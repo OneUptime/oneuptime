@@ -1,5 +1,9 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs, {
+  OwnerNotificationRows,
+  rowsOf,
+} from "../../Utils/OwnerNotificationJobs";
 import OwnerNotificationBacklog, {
   OwnerNotificationPage,
 } from "../../Utils/OwnerNotificationBacklog";
@@ -81,7 +85,17 @@ interface MemberAssigned {
 
 RunCron(
   "IncidentMember:SendMemberAddedEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a member was added (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork({
+      kinds: [OwnerNotificationKind.IncidentMemberAdded],
+      rows: (): Array<OwnerNotificationRows> => {
+        return [rowsOf(IncidentMemberService, { isMemberNotified: false })];
+      },
+    }),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The people a run that stopped part way left untold - a worker killed

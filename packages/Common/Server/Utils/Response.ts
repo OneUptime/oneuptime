@@ -10,6 +10,7 @@ import ClientRefusalLog, {
 } from "./ClientRefusalLog";
 import JsonToCsv from "./JsonToCsv";
 import logger, { getLogAttributesFromRequest } from "./Logger";
+import PublicCacheHeaders from "./PublicCacheHeaders";
 import { sendUnexplainedError } from "./UnexplainedServerError";
 import AnalyticsDataModel, {
   AnalyticsBaseModelType,
@@ -462,6 +463,8 @@ export default class Response {
    *
    * Any no-cache headers an earlier middleware set are taken off: a body
    * that says both "max-age" and "no-cache" is asked for again every time.
+   * One that any cache may keep carries nothing about who asked
+   * (PublicCacheHeaders).
    */
   @CaptureSpan()
   public static sendCachedFileResponse(
@@ -478,9 +481,7 @@ export default class Response {
   ): void {
     const oneUptimeResponse: OneUptimeResponse = res as OneUptimeResponse;
 
-    oneUptimeResponse.removeHeader("Pragma");
-    oneUptimeResponse.removeHeader("Expires");
-    oneUptimeResponse.set("Cache-Control", cacheControl);
+    PublicCacheHeaders.setCacheControl(res, cacheControl);
     oneUptimeResponse.set("ETag", file.etag);
 
     oneUptimeResponse.logBody = {
@@ -750,7 +751,6 @@ export default class Response {
     return this.sendJsonObjectResponse(req, res, response);
   }
 
-  @CaptureSpan()
   public static redirect(
     _req: ExpressRequest,
     res: ExpressResponse,
@@ -981,6 +981,9 @@ export default class Response {
    * gzip/raw buffer with zero per-request serialization or compression. Falls
    * back to sendJsonObjectResponse for synthetic mock Express objects used by
    * unit tests that inspect the parsed JSONObject passed to res.send.
+   *
+   * One with public cache headers carries nothing about who asked
+   * (PublicCacheHeaders): a cache in front of OneUptime hands it to everyone.
    */
   @CaptureSpan()
   public static sendCachedJsonResponse(
@@ -993,11 +996,7 @@ export default class Response {
     const isPublicCacheable: boolean = Boolean(options?.cacheControl);
 
     if (isPublicCacheable && options?.cacheControl) {
-      if (typeof oneUptimeResponse.removeHeader === "function") {
-        oneUptimeResponse.removeHeader("Pragma");
-        oneUptimeResponse.removeHeader("Expires");
-      }
-      oneUptimeResponse.setHeader("Cache-Control", options.cacheControl);
+      PublicCacheHeaders.setCacheControl(res, options.cacheControl);
       oneUptimeResponse.setHeader("ETag", payload.etag);
 
       if (Response.isETagMatched(req, payload.etag)) {

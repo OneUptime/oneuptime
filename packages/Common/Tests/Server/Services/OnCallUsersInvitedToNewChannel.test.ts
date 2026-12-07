@@ -854,8 +854,8 @@ describe("from the policy's escalation rule to the record's channel", () => {
       .spyOn(OnCallDutyPolicyScheduleService, "getCurrentOnCallInSchedule")
       .mockResolvedValue({ userId: ON_CALL, coveredUserId: null });
     jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
-      .mockResolvedValue(null);
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
+      .mockResolvedValue(new Map() as never);
 
     jest
       .spyOn(OnCallDutyPolicyExecutionLogTimelineService, "create")

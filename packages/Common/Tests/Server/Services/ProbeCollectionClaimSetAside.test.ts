@@ -1305,6 +1305,11 @@ describe("making a row due again", () => {
     ).toBeUndefined();
   });
 
+  /*
+   * The statement also answers the probes the stores it made due are on,
+   * so each is told of the work at once (#12511): see
+   * ProbePendingWorkMarkedOnEdit.test.ts.
+   */
   test("a probe store, only in the columns asked for, only while a probe scans it", async () => {
     const statements: Array<CapturedStatement> =
       captureClaimQueries(DataStoreService);
@@ -1324,10 +1329,10 @@ describe("making a row due again", () => {
 
     expect(statements).toHaveLength(2);
     expect(normalizeSql(statements[0]!.sql)).toBe(
-      'UPDATE "DataStore" SET "nextContentScanAt" = LEAST(COALESCE("nextContentScanAt", $2::timestamptz), $2::timestamptz) WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL AND "scanProbeId" IS NOT NULL',
+      'WITH "madeDue" AS ( UPDATE "DataStore" SET "nextContentScanAt" = LEAST(COALESCE("nextContentScanAt", $2::timestamptz), $2::timestamptz) WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL AND "scanProbeId" IS NOT NULL RETURNING "scanProbeId" ) SELECT DISTINCT "scanProbeId"::text AS "probeId" FROM "madeDue" WHERE "scanProbeId" IS NOT NULL',
     );
     expect(normalizeSql(statements[1]!.sql)).toBe(
-      'UPDATE "DataStore" SET "nextTableHealthCollectionAt" = LEAST(COALESCE("nextTableHealthCollectionAt", $2::timestamptz), $2::timestamptz), "nextContentScanAt" = LEAST(COALESCE("nextContentScanAt", $2::timestamptz), $2::timestamptz) WHERE "projectId" = ANY($1::uuid[]) AND "deletedAt" IS NULL AND "scanProbeId" IS NOT NULL',
+      'WITH "madeDue" AS ( UPDATE "DataStore" SET "nextTableHealthCollectionAt" = LEAST(COALESCE("nextTableHealthCollectionAt", $2::timestamptz), $2::timestamptz), "nextContentScanAt" = LEAST(COALESCE("nextContentScanAt", $2::timestamptz), $2::timestamptz) WHERE "projectId" = ANY($1::uuid[]) AND "deletedAt" IS NULL AND "scanProbeId" IS NOT NULL RETURNING "scanProbeId" ) SELECT DISTINCT "scanProbeId"::text AS "probeId" FROM "madeDue" WHERE "scanProbeId" IS NOT NULL',
     );
     expect(statements[1]!.parameters[0]).toEqual([PROJECT_ID.toString()]);
   });

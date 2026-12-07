@@ -72,6 +72,23 @@ function readSwitch(value: JSONValue | undefined): boolean {
   return value === true || value === "true";
 }
 
+// The columns that name a security event field, and what to send instead of a value that is no name.
+const DETECTION_RULE_FIELD_NAMES: ReadonlyArray<{
+  column: "groupByField" | "distinctCountField";
+  notTextMessage: string;
+}> = [
+  {
+    column: "groupByField",
+    notTextMessage:
+      "Group By Field must be the name of a security event field, such as principalHost, or empty to group every match together.",
+  },
+  {
+    column: "distinctCountField",
+    notTextMessage:
+      "Distinct Count Field must be the name of a security event field, such as principalUser, or empty to count matching events.",
+  },
+];
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -499,6 +516,41 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * A rule's Group By Field and Distinct Count Field, as they are saved.
+   *
+   * Each names a security event field, looked up verbatim: an unknown name
+   * silently becomes an attributes[] lookup that yields '' on every row, and
+   * for a distinct-count rule that means it never fires again with no error
+   * anywhere. So text is trimmed, which kills the whitespace-from-a-paste
+   * class of that outage.
+   *
+   * Empty is the feature off, written either way, and kept as it is written:
+   * '' - a box emptied on the form, or text that was only spaces - or null,
+   * the column's own empty. A rule that never set the field holds null, the
+   * API answers it as null, and the Edit form sends a field nobody touched
+   * back as it read it (#12539). Every reader treats the two alike.
+   *
+   * Undefined is left out: a create that does not name the field leaves it
+   * empty, an update keeps the rule's own. Anything else is no field name,
+   * and is refused with what to send.
+   */
+  private static normalizeFieldNames(data: JSONObject): void {
+    for (const fieldName of DETECTION_RULE_FIELD_NAMES) {
+      const value: JSONValue | undefined = data[fieldName.column];
+
+      if (value === undefined || value === null) {
+        continue;
+      }
+
+      if (typeof value !== "string") {
+        throw new BadDataException(fieldName.notTextMessage);
+      }
+
+      data[fieldName.column] = value.trim();
+    }
+  }
+
+  /*
    * A rule's own Risk Points: a whole number from 0 to 100, or empty (null)
    * for the points of its level (Types/SecurityCase/SecurityEntityRisk).
    */
@@ -533,6 +585,7 @@ export class Service extends ProjectReferencesService<Model> {
     this.validateMatchCountThreshold(createBy.data.matchCountThreshold);
     this.validateRiskScore(createBy.data.riskScore);
     this.normalizeResponseSteps(createBy.data as unknown as JSONObject);
+    Service.normalizeFieldNames(createBy.data as unknown as JSONObject);
 
     if (
       readSwitch(
@@ -549,24 +602,6 @@ export class Service extends ProjectReferencesService<Model> {
       if (projectId) {
         await this.assertRealTimeRoom(projectId);
       }
-    }
-
-    /*
-     * groupByField / distinctCountField are looked up verbatim: an
-     * unknown name silently becomes an attributes[] lookup that yields
-     * '' on every row, and for a distinct-count rule that means it never
-     * fires again with no error anywhere. Trimming here kills the whole
-     * whitespace-from-a-paste class of that outage; '' is preserved as
-     * the documented "feature off" value so clearing the field still
-     * works.
-     */
-    if (createBy.data.groupByField !== undefined) {
-      createBy.data.groupByField = createBy.data.groupByField.trim();
-    }
-
-    if (createBy.data.distinctCountField !== undefined) {
-      createBy.data.distinctCountField =
-        createBy.data.distinctCountField.trim();
     }
 
     /*
@@ -633,19 +668,7 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     this.normalizeResponseSteps(updateBy.data as unknown as JSONObject);
-
-    // Same trim as onBeforeCreate — see the rationale there.
-    if (updateBy.data.groupByField !== undefined) {
-      updateBy.data.groupByField = (
-        updateBy.data.groupByField as string
-      ).trim();
-    }
-
-    if (updateBy.data.distinctCountField !== undefined) {
-      updateBy.data.distinctCountField = (
-        updateBy.data.distinctCountField as string
-      ).trim();
-    }
+    Service.normalizeFieldNames(updateBy.data as unknown as JSONObject);
 
     const changes: RealTimeChanges = await this.checkRealTimeUpdate(updateBy);
 

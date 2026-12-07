@@ -8,10 +8,8 @@ import Section from "../../Components/Section/Section";
 import IncidentGroup from "../../Types/IncidentGroup";
 import ScheduledMaintenanceGroup from "../../Types/ScheduledMaintenanceGroup";
 import API from "../../Utils/API";
-import {
-  DASHBOARD_URL_OF_PREVIEW,
-  STATUS_PAGE_API_URL,
-} from "../../Utils/Config";
+import { DASHBOARD_URL_OF_PREVIEW } from "../../Utils/Config";
+import { readOverview, takeOverviewReadAhead } from "../../Utils/OverviewRead";
 import { getStatusPageResourcesByIdPath } from "Common/Types/StatusPage/StatusPageResourcesLink";
 import StatusPageUtil from "../../Utils/StatusPage";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
@@ -488,21 +486,18 @@ const Overview: FunctionComponent<PageComponentProps> = (
       if (!id) {
         throw new BadDataException("Status Page ID is required");
       }
-      const response: HTTPResponse<JSONObject> = await API.post<JSONObject>({
-        url: URL.fromString(STATUS_PAGE_API_URL.toString()).addRoute(
-          `/overview/${id.toString()}`,
-        ),
-        /*
-         * The zone the page shows every time in, so each bar of the uptime
-         * history is one of the visitor's own days, and the incidents and
-         * maintenance its tooltip lists - in that same zone - are the day's.
-         * The bars used to be UTC days for everyone (issue #6697).
-         */
-        data: {
-          timezone: OneUptimeDate.getCurrentTimezone(),
-        },
-        headers: API.getDefaultHeaders(),
-      });
+      /*
+       * Read with GET (Utils/OverviewRead), the first view and every
+       * refresh. The first view takes the read the master page started
+       * beside the page's settings, where it started one for this page
+       * (#12396); every refresh, and a first view it started none for, asks
+       * now.
+       */
+      const readAhead: HTTPResponse<JSONObject> | null = isSilent
+        ? null
+        : await takeOverviewReadAhead(id);
+      const response: HTTPResponse<JSONObject> =
+        readAhead || (await readOverview(id));
 
       if (!response.isSuccess()) {
         throw response;
@@ -579,6 +574,11 @@ const Overview: FunctionComponent<PageComponentProps> = (
         IncidentState,
       );
 
+      /*
+       * None from this server, which was asked for none (#12393). A server
+       * from before sends them, and what its day buckets leave out - a
+       * monitor it has none for - is still drawn from them.
+       */
       const monitorStatusTimelines: Array<MonitorStatusTimeline> =
         BaseModel.fromJSONArray(
           (data["monitorStatusTimelines"] as JSONArray) || [],

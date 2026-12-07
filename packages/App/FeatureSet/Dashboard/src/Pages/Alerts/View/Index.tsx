@@ -27,6 +27,8 @@ import Alert from "Common/Models/DatabaseModels/Alert";
 import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import ProjectUtil from "Common/UI/Utils/Project";
+import AlertStateUtil from "../../../Utils/AlertState";
 import AlertStateTimeline from "Common/Models/DatabaseModels/AlertStateTimeline";
 import getLabelsFormField from "../../../Utils/Form/LabelsFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -82,6 +84,7 @@ import AlertFeedElement from "../../../Components/Alert/AlertFeed";
 import InvestigationPanel, {
   InvestigationConversationSlot,
 } from "../../../Components/AI/InvestigationPanel";
+import InvestigationHeaderReader from "../../../Components/AI/InvestigationHeaderReader";
 import InvestigationConversation from "../../../Components/AI/InvestigationConversation/InvestigationConversation";
 import EventStatTile from "../../../Components/EventView/EventStatTile";
 import EventStatBar from "../../../Components/EventView/EventStatBar";
@@ -113,6 +116,7 @@ import {
   WorkspaceChannelRecordType,
 } from "Common/Types/Workspace/WorkspaceChannelLink";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
+import MountWhenTabOpened from "Common/UI/Components/Tabs/MountWhenTabOpened";
 import { AFFECTED_RESOURCES_PLACE_ID } from "../../../Components/AutoRemediation/RemediationDecisionLines";
 import { REVEAL_PAGE_PLACE_EVENT } from "../../../Components/AutoRemediation/RemediationDecisionList";
 import { scrollToAIInvestigationPanel } from "../../../Components/AI/AIInvestigationStatus";
@@ -510,7 +514,28 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
     });
   }, []);
 
-  const refreshFeedAfterAnalysisAvailable: () => void = refreshFeed;
+  /*
+   * The AI report is out, so is its RootCause entry: the feed reads again,
+   * once per run - the header's reader sees the report first, and the AI
+   * card sees it again once its tab is opened (#12512).
+   */
+  const feedRefreshedForRunsRef: React.MutableRefObject<Set<string>> = useRef<
+    Set<string>
+  >(new Set<string>());
+  const refreshFeedAfterAnalysisAvailable: (runId: string) => void =
+    useCallback(
+      (runId: string): void => {
+        const runKey: string = `${modelIdString}:${runId}`;
+
+        if (feedRefreshedForRunsRef.current.has(runKey)) {
+          return;
+        }
+
+        feedRefreshedForRunsRef.current.add(runKey);
+        refreshFeed();
+      },
+      [modelIdString, refreshFeed],
+    );
 
   /*
    * The alert's video calls: the card in the right column, and the Join
@@ -644,7 +669,7 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       // Independent reads: fetch them together instead of one after another.
       const [alertTimelines, alertStates, alert]: [
         ListResult<AlertStateTimeline>,
-        ListResult<AlertState>,
+        Array<AlertState> | null,
         Alert | null,
       ] = await Promise.all([
         ModelAPI.getList<AlertStateTimeline>({
@@ -668,22 +693,16 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             startsAt: SortOrder.Ascending,
           },
         }),
-        ModelAPI.getList<AlertState>({
-          modelType: AlertState,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            _id: true,
-            name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
-            order: true,
-          },
-          sort: {
-            order: SortOrder.Ascending,
-          },
-        }),
+        /*
+         * The project's states: on a first load, through the cache, and
+         * handed to the header too (#12443). Nothing this page does changes
+         * them, so a refresh after an action keeps the ones it holds.
+         */
+        options.isBackgroundRefresh
+          ? Promise.resolve(null)
+          : AlertStateUtil.getAlertStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
         ModelAPI.getItem<Alert>({
           id: modelId,
           modelType: Alert,
@@ -808,7 +827,9 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       );
 
       setTelemetryQuery(telemetryQuery);
-      setAlertStates(alertStates.data as AlertState[]);
+      if (alertStates) {
+        setAlertStates(alertStates);
+      }
       setAlertStateTimeline(alertTimelines.data as AlertStateTimeline[]);
       setError("");
       setRefreshError("");
@@ -832,9 +853,13 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
    * background: the cards stay mounted, so an open disclosure, the selected
    * telemetry tab, the AI panel's polling and the scroll position all survive
    * an acknowledge or an edit.
+   *
+   * It returns the refresh, for whoever waits for it: the header, after its
+   * own state action, holds its buttons until the timeline it is handed has
+   * been read again (#12443). It never fails: a failure is the refresh error.
    */
-  const refreshData: () => void = (): void => {
-    fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
+  const refreshData: () => Promise<void> = (): Promise<void> => {
+    return fetchData({ isBackgroundRefresh: true }).catch((err: Error) => {
       setRefreshError(BaseAPI.getFriendlyMessage(err));
     });
   };
@@ -1145,8 +1170,11 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               : undefined
           }
           onViewAIInvestigation={handleViewAIInvestigation}
-          onActionComplete={() => {
-            refreshData();
+          // What this page read, so the header reads neither again (#12443).
+          states={alertStates}
+          stateTimeline={alertStateTimeline}
+          onActionComplete={(): Promise<void> => {
+            const refreshed: Promise<void> = refreshData();
             setDetailsRefresher((current: boolean): boolean => {
               return !current;
             });
@@ -1154,6 +1182,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             refreshFeed();
             // Acknowledging it ends the reader's own page, if they had one.
             passOn.refresh();
+            // The header waits for the timeline it is handed to be read again.
+            return refreshed;
           }}
         />
         {passOn.dialog}
@@ -1796,6 +1826,8 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                     recordKind={OnCallTestPageRecordKind.Alert}
                     recordId={modelId}
                     isLive={standing !== EventStanding.Resolved}
+                    // An alert starts when it is created (#12435).
+                    recordCreatedAt={alertStartedAt}
                     refreshToken={feedRefreshToken}
                   />
 
@@ -2059,75 +2091,103 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             name: "Telemetry & AI",
             children: (
               <div className="space-y-6">
-                <InvestigationPanel
+                {/*
+                 * The header's AI status, report summary and verdict, read
+                 * on their own - and nothing else of the investigation -
+                 * until this tab is opened, when the AI card below reads
+                 * them with the rest (#12512). It draws nothing.
+                 */}
+                <InvestigationHeaderReader
                   subjectType="alert"
                   subjectId={modelId}
                   onStatusChange={onAIInvestigationStatusChange}
                   onReportSummaryChange={onAIInvestigationReportSummaryChange}
                   onVerdictChange={onAIInvestigationVerdictChange}
                   onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
-                  // Nothing is tried again on a resolved alert.
                   isRecordResolved={standing === EventStanding.Resolved}
-                  renderConversation={(slot: InvestigationConversationSlot) => {
-                    return (
-                      <InvestigationConversation
-                        subjectType="alert"
-                        subjectId={modelId}
-                        investigationStage={slot.investigationStage}
-                        fold={slot.fold}
-                        standing={standing}
-                        mayChangeState={mayChangeState}
-                      />
-                    );
-                  }}
                 />
 
-                {isMetricSnapshot && telemetryQuery ? (
-                  /*
-                   * A metrics monitor's alert: the metrics it watched, to
-                   * investigate right here - any time range, the ones around the
-                   * alert first, any other metric - with its moments marked on
-                   * the charts, and the other tabs on the same time range.
-                   */
-                  <EventMetricInvestigationPanel
-                    telemetryQuery={telemetryQuery}
-                    evaluationWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    seriesLabels={seriesLabels}
-                    subject={EventMetricSubject.Alert}
-                    eventId={modelIdString}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                    impactStartedAt={alertImpactStartedAt}
-                    stateTimeline={timelineDates}
-                    states={alertStates}
-                    stateList={StateListType.AlertState}
+                {/*
+                 * What only a reader of this tab needs reads what it shows
+                 * when the tab is first opened, not with the page: the AI
+                 * investigation, whose events, report and evidence are its
+                 * card's alone (#12512), the monitor's telemetry, which is
+                 * ClickHouse reads, its summary and the data lineage
+                 * (#12429).
+                 */}
+                <MountWhenTabOpened>
+                  <InvestigationPanel
+                    subjectType="alert"
+                    subjectId={modelId}
+                    onStatusChange={onAIInvestigationStatusChange}
+                    onReportSummaryChange={onAIInvestigationReportSummaryChange}
+                    onVerdictChange={onAIInvestigationVerdictChange}
+                    onAnalysisAvailable={refreshFeedAfterAnalysisAvailable}
+                    // Nothing is tried again on a resolved alert.
+                    isRecordResolved={standing === EventStanding.Resolved}
+                    renderConversation={(
+                      slot: InvestigationConversationSlot,
+                    ) => {
+                      return (
+                        <InvestigationConversation
+                          subjectType="alert"
+                          subjectId={modelId}
+                          investigationStage={slot.investigationStage}
+                          fold={slot.fold}
+                          standing={standing}
+                          mayChangeState={mayChangeState}
+                        />
+                      );
+                    }}
                   />
-                ) : (
-                  <></>
-                )}
 
-                {telemetryQuery && !isMetricSnapshot && (
-                  /*
-                   * A logs, traces or exceptions monitor's alert: what its query
-                   * finds, over the window the monitor evaluated or any range
-                   * around the alert the reader picks, with the other signals on
-                   * tabs that follow the same range.
-                   */
-                  <TelemetrySnapshotPanel
-                    telemetryQuery={telemetryQuery}
-                    snapshotWindow={telemetrySnapshotWindow}
-                    seriesSummary={seriesSummary}
-                    eventNoun="alert"
-                    subject={EventMetricSubject.Alert}
-                    startedAt={responseTimes.startedAt}
-                    endedAt={durationEndDate}
-                  />
-                )}
+                  {isMetricSnapshot && telemetryQuery ? (
+                    /*
+                     * A metrics monitor's alert: the metrics it watched, to
+                     * investigate right here - any time range, the ones around the
+                     * alert first, any other metric - with its moments marked on
+                     * the charts, and the other tabs on the same time range.
+                     */
+                    <EventMetricInvestigationPanel
+                      telemetryQuery={telemetryQuery}
+                      evaluationWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      seriesLabels={seriesLabels}
+                      subject={EventMetricSubject.Alert}
+                      eventId={modelIdString}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                      impactStartedAt={alertImpactStartedAt}
+                      stateTimeline={timelineDates}
+                      states={alertStates}
+                      stateList={StateListType.AlertState}
+                    />
+                  ) : (
+                    <></>
+                  )}
 
-                <MonitorSummarySnapshotCard alertId={modelId} />
+                  {telemetryQuery && !isMetricSnapshot && (
+                    /*
+                     * A logs, traces or exceptions monitor's alert: what its query
+                     * finds, over the window the monitor evaluated or any range
+                     * around the alert the reader picks, with the other signals on
+                     * tabs that follow the same range.
+                     */
+                    <TelemetrySnapshotPanel
+                      telemetryQuery={telemetryQuery}
+                      snapshotWindow={telemetrySnapshotWindow}
+                      seriesSummary={seriesSummary}
+                      eventNoun="alert"
+                      subject={EventMetricSubject.Alert}
+                      startedAt={responseTimes.startedAt}
+                      endedAt={durationEndDate}
+                    />
+                  )}
 
-                <DataAlertLineage alertId={modelId} />
+                  <MonitorSummarySnapshotCard alertId={modelId} />
+
+                  <DataAlertLineage alertId={modelId} />
+                </MountWhenTabOpened>
               </div>
             ),
           },
@@ -2135,7 +2195,10 @@ const AlertView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             name: "Runbooks",
             children: (
               <div className="space-y-6">
-                <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
+                {/* The runbooks list reads when the tab is first opened (#12429). */}
+                <MountWhenTabOpened>
+                  <EntityRunbooks alertId={modelId} hideIfEmpty={false} />
+                </MountWhenTabOpened>
               </div>
             ),
           },

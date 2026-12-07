@@ -375,8 +375,75 @@ export default class WorkspaceCreatedMessageFirst {
   public static async postHeld(record: WorkspaceRecord): Promise<void> {
     const key: string | null = this.keyOf(record);
 
-    if (key) {
+    if (!key) {
+      return;
+    }
+
+    if (HOLDS.has(key)) {
       await this.letGo(key);
+      return;
+    }
+
+    /*
+     * A hold its create chain handed over (handOver), on this server or
+     * another: the record's line in Valkey moves on from here.
+     */
+    await this.letGoHandedOver(key);
+  }
+
+  /*
+   * The record's create chain hands what is left of it - its Created
+   * message among it - to a job that may run on another App server
+   * (RecordCreatedFollowUp, #12323), which lets the held messages go
+   * there (postHeld). Its messages stay held, in the record's line in
+   * Valkey, where every server sees them:
+   *
+   *   - this server goes on saying it holds the line (keepHeld) until it
+   *     is released, from wherever: so it is never taken for a server that
+   *     stopped, and its own messages wait for the Created message too;
+   *   - a message made here from now on takes a ticket in the line like
+   *     any other server's, and one Valkey could not take as it was made
+   *     joins the line now, behind the rest;
+   *   - the hold is still let go once it has lasted HELD_FOR_AT_MOST_MS,
+   *     should the job never get to it.
+   *
+   * A hold only this server sees - Valkey had no line for it - could be
+   * let go here alone, and nothing is left here to do so: it is let go now.
+   * Never throws.
+   */
+  public static async handOver(record: WorkspaceRecord): Promise<void> {
+    const key: string | null = this.keyOf(record);
+    const hold: Hold | undefined = key ? HOLDS.get(key) : undefined;
+
+    if (!key || !hold || hold.posting) {
+      return;
+    }
+
+    await hold.isReady;
+
+    if (HOLDS.get(key) !== hold || hold.posting) {
+      return;
+    }
+
+    if (!hold.isShared) {
+      await this.letGo(key);
+      return;
+    }
+
+    HOLDS.delete(key);
+
+    for (const post of hold.kept.splice(0)) {
+      if (await this.keep({ record: record, post: post })) {
+        continue;
+      }
+
+      try {
+        await post();
+      } catch (error) {
+        logger.error(
+          `Posting a message held for a record's Created message failed: ${error}`,
+        );
+      }
     }
   }
 
@@ -570,11 +637,34 @@ export default class WorkspaceCreatedMessageFirst {
     }
   }
 
+  /*
+   * postHeld, for a record whose hold was handed over (handOver): its line
+   * is released, wherever it was held, and this server's messages in it
+   * are posted in their turn. Without Valkey there is nothing to let go.
+   */
+  private static async letGoHandedOver(key: string): Promise<void> {
+    if (!WorkspaceCreatedMessageLine.isAvailable()) {
+      return;
+    }
+
+    await WorkspaceCreatedMessageLine.release(key);
+    WorkspaceCreatedMessageLine.wake(key);
+    await WorkspaceCreatedMessageLine.drained(key);
+  }
+
   // Whether this server holds the record's line in Valkey, not let go yet.
   private static isHoldingLineHere(key: string): boolean {
     const hold: Hold | undefined = HOLDS.get(key);
 
-    return Boolean(hold && hold.isShared && !hold.isReleased);
+    if (!hold) {
+      /*
+       * Handed over (handOver): held for as long as this server says it
+       * holds the line, until it is released from wherever.
+       */
+      return WorkspaceCreatedMessageLine.isHeldHere(key);
+    }
+
+    return hold.isShared && !hold.isReleased;
   }
 
   /*

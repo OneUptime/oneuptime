@@ -25,7 +25,9 @@ import CloudAppService from "../../Services/CloudAppService";
 import CloudCostService from "../../Services/CloudCostService";
 import CloudResourceService from "../../Services/CloudResourceService";
 import AggregateByWithProps from "../../Types/AnalyticsDatabase/AggregateBy";
-import CloudCostAllocation from "./CloudCostAllocation";
+import CloudCostAllocation, {
+  CLOUD_COST_ALLOCATION_NO_EXTRAS,
+} from "./CloudCostAllocation";
 
 /*
  * THE COST BREAKDOWNS, READ ON THE SERVER (#11009).
@@ -77,6 +79,11 @@ export function getCloudCostServerReader(
         currency: data.currency,
         basis: data.basis,
         cloudAccountIds: data.cloudAccountIds,
+        /*
+         * A breakdown by group takes each group's figures and the
+         * unallocated total: never the tops a view's page lists.
+         */
+        extras: CLOUD_COST_ALLOCATION_NO_EXTRAS,
         props: options.props,
         now: options.now,
       });
@@ -142,10 +149,11 @@ export function getCloudCostServerReader(
 }
 
 /*
- * The currency the figures are in when none is asked: the one most of the
- * accounts read are billed in - Costs' own rule (totalCloudCosts), over the
- * accounts the same person may read, so the API, a report and the page
- * answer in the same currency.
+ * The currency the figures are in when none is asked: Costs' own rule
+ * (totalCloudCosts, getCloudCostTotalsCurrency) - the one most of the
+ * accounts read are billed in, or US dollars where their clouds convert
+ * enough of them (#12585) - over the accounts the same person may read, so
+ * the API, a report and the page answer in the same currency.
  */
 export function getCloudCostAccountsCurrency(
   accounts: Array<CloudAccount>,

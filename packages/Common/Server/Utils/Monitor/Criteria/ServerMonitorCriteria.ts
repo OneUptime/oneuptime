@@ -26,6 +26,11 @@ import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import ReceivingSilence from "../ReceivingSilence";
 import { withoutTrailingSlashes } from "../../../../Utils/TrailingRuns";
+import ServerProcessWatch, {
+  FoundProcess,
+  ProcessFilterKind,
+  ProcessPresence,
+} from "../../../../Utils/Monitor/ServerProcessWatch";
 
 /*
  * A Windows drive as the agent names it: its letter and a colon ("C:").
@@ -304,121 +309,48 @@ export default class ServerMonitorCriteria {
      * nothing about any process: "Is Not Executing" must not fire for every
      * process because the list could not be read.
      */
-    const processes: Array<ServerProcess> | undefined =
-      ServerMonitorCriteria.reportedProcesses(serverResponse);
+    const processKind: ProcessFilterKind | undefined =
+      ServerProcessWatch.kindOf(input.criteriaFilter.checkOn);
 
     if (
-      input.criteriaFilter.checkOn === CheckOn.ServerProcessName &&
-      threshold &&
+      processKind &&
+      threshold !== undefined &&
+      threshold !== null &&
+      ServerProcessWatch.normalize(threshold) &&
       !serverResponse.onlyCheckRequestReceivedAt
     ) {
-      if (!processes) {
-        return null;
-      }
-
-      const thresholdProcessName: string = threshold
-        .toString()
-        .trim()
-        .toLowerCase();
-
-      const processNames: Array<string> = processes.map(
-        (item: ServerProcess) => {
-          return (item.name || "").trim().toLowerCase();
+      const found: FoundProcess | undefined = ServerMonitorCriteria.findProcess(
+        {
+          serverResponse: serverResponse,
+          kind: processKind,
+          value: threshold,
         },
       );
 
-      if (input.criteriaFilter.filterType === FilterType.IsExecuting) {
-        if (processNames.includes(thresholdProcessName)) {
-          return `Process ${threshold} is executing.`;
-        }
-
+      /*
+       * No list, or a process outside the ones reported that the agent was
+       * not told to look for: whether it runs is not known, so neither
+       * condition is met.
+       */
+      if (!found || found.presence === ProcessPresence.Unknown) {
         return null;
       }
 
-      if (input.criteriaFilter.filterType === FilterType.IsNotExecuting) {
-        if (!processNames.includes(thresholdProcessName)) {
-          return `Process ${threshold} is not executing.`;
-        }
-
-        return null;
-      }
-    }
-
-    if (
-      input.criteriaFilter.checkOn === CheckOn.ServerProcessPID &&
-      threshold &&
-      !serverResponse.onlyCheckRequestReceivedAt
-    ) {
-      if (!processes) {
-        return null;
-      }
-
-      const thresholdProcessPID: string = threshold
-        .toString()
-        .trim()
-        .toLowerCase();
-
-      const processPIDs: Array<string> = processes.map(
-        (item: ServerProcess) => {
-          return String(item.pid ?? "")
-            .trim()
-            .toLowerCase();
-        },
+      const subject: string = ServerMonitorCriteria.describeProcessSubject(
+        processKind,
+        threshold,
       );
 
       if (input.criteriaFilter.filterType === FilterType.IsExecuting) {
-        if (processPIDs.includes(thresholdProcessPID)) {
-          return `Process with PID ${threshold} is executing.`;
-        }
-
-        return null;
+        return found.presence === ProcessPresence.Running
+          ? `${subject} is executing.`
+          : null;
       }
 
       if (input.criteriaFilter.filterType === FilterType.IsNotExecuting) {
-        if (!processPIDs.includes(thresholdProcessPID)) {
-          return `Process with PID ${threshold} is not executing.`;
-        }
-
-        return null;
-      }
-
-      return null;
-    }
-
-    if (
-      input.criteriaFilter.checkOn === CheckOn.ServerProcessCommand &&
-      threshold &&
-      !serverResponse.onlyCheckRequestReceivedAt
-    ) {
-      if (!processes) {
-        return null;
-      }
-
-      const thresholdProcessCommand: string = threshold
-        .toString()
-        .trim()
-        .toLowerCase();
-
-      const processCommands: Array<string> = processes.map(
-        (item: ServerProcess) => {
-          return (item.command || "").trim().toLowerCase();
-        },
-      );
-
-      if (input.criteriaFilter.filterType === FilterType.IsExecuting) {
-        if (processCommands.includes(thresholdProcessCommand)) {
-          return `Process with command ${threshold} is executing.`;
-        }
-
-        return null;
-      }
-
-      if (input.criteriaFilter.filterType === FilterType.IsNotExecuting) {
-        if (!processCommands.includes(thresholdProcessCommand)) {
-          return `Process with command ${threshold} is not executing.`;
-        }
-
-        return null;
+        return found.presence === ProcessPresence.NotRunning
+          ? `${subject} is not executing.`
+          : null;
       }
 
       return null;
@@ -704,6 +636,50 @@ export default class ServerMonitorCriteria {
     }
 
     return value;
+  }
+
+  /*
+   * Whether a process with the filter's value runs, as the report can tell
+   * (ServerProcessWatch.findProcess), or undefined when the report has no
+   * process list.
+   */
+  public static findProcess(input: {
+    serverResponse: ServerMonitorResponse;
+    kind: ProcessFilterKind;
+    value: string | number;
+  }): FoundProcess | undefined {
+    const serverResponse: ServerMonitorResponse = input.serverResponse;
+    const processes: Array<ServerProcess> | undefined =
+      ServerMonitorCriteria.reportedProcesses(serverResponse);
+
+    if (!processes) {
+      return undefined;
+    }
+
+    return ServerProcessWatch.findProcess({
+      processes: processes,
+      watched: serverResponse.watchedProcesses,
+      processCount: ServerMonitorCriteria.reportedNumber(
+        serverResponse.basicInfrastructureMetrics?.hostMetrics?.numProcesses,
+      ),
+      kind: input.kind,
+      value: ServerProcessWatch.normalize(input.value),
+    });
+  }
+
+  // How a process filter's sentences name the process it looks for.
+  public static describeProcessSubject(
+    kind: ProcessFilterKind,
+    value: string | number,
+  ): string {
+    switch (kind) {
+      case "names":
+        return `Process ${value}`;
+      case "commands":
+        return `Process with command ${value}`;
+      case "pids":
+        return `Process with PID ${value}`;
+    }
   }
 
   /*

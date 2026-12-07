@@ -92,12 +92,14 @@ import {
 } from "../../Types/Telemetry/ExceptionGroupFingerprints";
 
 /*
- * Hard cap on the fingerprint NOT IN list handed to the ClickHouse count
- * query. ClickHouse receives query params via the request URI (default
- * http_max_uri_size 1 MiB ≈ 14k sha256 fingerprints); 5k keeps a wide
- * safety margin while covering all realistic projects.
+ * The most fingerprints of resolved and archived exceptions an Exceptions
+ * monitor leaves out (getResolvedOrArchivedFingerprints). They are no longer
+ * sent to ClickHouse - each read counts per fingerprint and they are taken
+ * out of the sum in-process (ExceptionMonitorExclusion, #12264) - so what
+ * bounds them is the memory and the Postgres read they take: 20,000 is
+ * about 1.4 MB, read once a minute per project and service scope at most.
  */
-export const EXCLUDED_FINGERPRINT_LIMIT: number = 5000;
+export const EXCLUDED_FINGERPRINT_LIMIT: number = 20000;
 
 /*
  * A person who may read an exception but not change its repository asks
@@ -244,6 +246,9 @@ const RESOLVED_OR_ARCHIVED_REDIS_NAMESPACE: string =
   "exception-excluded-fingerprints";
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   /*
    * The fingerprints merged into each exception, by project, generation
    * and exception (getGroupFingerprints). An exception nothing was merged
@@ -331,6 +336,26 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     return super.countBy(countBy);
+  }
+
+  /*
+   * A grouped count of exception groups (the Error Class facet's numbers,
+   * #12442) reads what a list and a count of them read: the same rewrite as
+   * the two above, which ParallelListCountReadHooksGuard holds alike.
+   */
+  protected override async narrowGroupedCountQuery(
+    query: Query<Model>,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<Query<Model>> {
+    return await this.addExceptionScope(
+      Service.hideMergedExceptions(
+        await this.withMergedFingerprintAliases(
+          await Service.bindHashedAddressSearch(query, props),
+        ),
+      ),
+      props,
+      DatabaseRequestType.Read,
+    );
   }
 
   // A read's message search, bound to the project's IP Address tokens (#10418).
@@ -2311,14 +2336,16 @@ export class Service extends ProjectReferencesService<Model> {
    * fingerprint never collides across services and excluding by
    * fingerprint alone is exact.
    *
+   * The monitor never sends them to ClickHouse: it counts its occurrences
+   * per fingerprint and leaves these out of the sum (ExceptionMonitorExclusion,
+   * #12264). Sent as a NOT IN list, as they once were, more than about 1,790
+   * failed every check: ClickHouse refuses a parameter longer than 128 KiB.
    * The result is capped at EXCLUDED_FINGERPRINT_LIMIT, keeping the most
-   * recently seen groups: the ClickHouse client ships query params in the
-   * request URI, so an unbounded NOT IN list would blow past ClickHouse's
-   * http_max_uri_size (~1 MiB, roughly 14k fingerprints) and hard-fail the
-   * monitor's count query. Overflow groups simply stay counted (fail-open:
-   * better a stale incident than a silently swallowed one), and the
-   * lastSeenAt-descending order means what gets dropped is the groups
-   * least likely to have occurrences in the monitor window.
+   * recently seen groups, for the memory and the read it takes. Overflow
+   * groups simply stay counted (fail-open: better a stale incident than a
+   * silently swallowed one), and the lastSeenAt-descending order means what
+   * gets dropped is the groups least likely to have occurrences in the
+   * monitor window.
    *
    * Deliberately NO lastSeenAt lower bound: ExceptionInstance.time is the
    * client-reported occurrence timestamp while lastSeenAt is server-side

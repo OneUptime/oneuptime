@@ -114,7 +114,6 @@ export default class DataSecurityIdentity extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -449,6 +448,7 @@ export default class DataSecurityIdentity extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -479,6 +479,7 @@ export default class DataSecurityIdentity extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,

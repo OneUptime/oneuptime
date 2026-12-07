@@ -161,7 +161,6 @@ export default class CloudSavingsAction extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -781,6 +780,7 @@ export default class CloudSavingsAction extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Next Step At",
@@ -812,8 +812,7 @@ export default class CloudSavingsAction extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "requestedByUserId" })
@@ -857,8 +856,7 @@ export default class CloudSavingsAction extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "firstApprovedByUserId" })
@@ -920,8 +918,7 @@ export default class CloudSavingsAction extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "approvedByUserId" })
@@ -1059,8 +1056,7 @@ export default class CloudSavingsAction extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "dismissedByUserId" })
@@ -1138,8 +1134,7 @@ export default class CloudSavingsAction extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "undoneByUserId" })

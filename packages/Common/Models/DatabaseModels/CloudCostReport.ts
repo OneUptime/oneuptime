@@ -621,8 +621,7 @@ export default class CloudCostReport extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "outsideRecipientsSetByUserId" })
@@ -713,6 +712,7 @@ export default class CloudCostReport extends BaseModel {
     update: updatePermissions,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Next Send At",
     description: "When the report goes out next.",
@@ -731,6 +731,7 @@ export default class CloudCostReport extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Sent At",
     description: "When the report last went out to anyone.",
@@ -753,6 +754,7 @@ export default class CloudCostReport extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     title: "Last Send Result",
     description:
@@ -784,8 +786,7 @@ export default class CloudCostReport extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

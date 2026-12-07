@@ -280,7 +280,7 @@ Elk model wordt tegen zijn eigen tarief geprijsd, in welke vorm zijn id ook komt
 
 Tokens die een span meldt als gelezen uit of geschreven naar de promptcache van de aanbieder, worden geprijsd tegen de cachetarieven van de aanbieder, schrijfacties tegen het 5-minutentarief, en een model dat meer rekent voor een lange prompt, zoals Claude Haiku 5.5 boven 100.000 tokens, wordt geprijsd naar de lengte van de prompt. Schattingen zijn lijstprijzen: batchkortingen, snelle modi en regionale toeslagen worden niet toegepast.
 
-Om zelf een model te prijzen (een onderhandeld tarief, een fine-tune of een model dat je zelf host), voeg je het toe op het tabblad **Prijzen**, in **Aangepaste LLM-prijzen**: een **Modelvoorvoegsel**, een **Invoerprijs (USD per 1M tokens)** en een **Uitvoerprijs (USD per 1M tokens)**. Het langste overeenkomende voorvoegsel wint, over je eigen prijzen en de ingebouwde lijst heen; bij gelijkspel wint jouw prijs. Jouw prijs geldt voor elk invoertoken, uit de cache of niet. Een prijs geldt voor aanroepen die ongeveer een minuut na het opslaan binnenkomen; al opgeslagen aanroepen houden hun kosten.
+Om zelf een model te prijzen (een onderhandeld tarief, een fine-tune of een model dat je zelf host), voeg je het toe op het tabblad **Prijzen**, in **Aangepaste LLM-prijzen**: een **Modelvoorvoegsel**, een **Invoerprijs (USD per 1M tokens)** en een **Uitvoerprijs (USD per 1M tokens)**. Het langste overeenkomende voorvoegsel wint, over je eigen prijzen en de ingebouwde lijst heen; bij gelijkspel wint jouw prijs. Jouw prijs geldt voor elk invoertoken, uit de cache of niet. Een prijs geldt voor aanroepen die enkele seconden na het opslaan binnenkomen; al opgeslagen aanroepen houden hun kosten.
 
 ## Dagelijkse kostenbudgetten
 

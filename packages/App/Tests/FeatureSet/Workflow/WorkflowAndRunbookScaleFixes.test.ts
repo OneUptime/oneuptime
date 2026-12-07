@@ -328,6 +328,81 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
       expect(startupData["runAs"]).toBe(WorkflowRunAs.Default);
     });
 
+    /*
+     * A schedule's firing is counted in Valkey for the plan as its row is
+     * written (#12482; WorkflowRunQuotaValkey, with billing on). Here the
+     * project has no plan, as with billing off on every self-hosted install:
+     * there is no count, so a firing does not ask Valkey for one. The plan
+     * is pinned to none, as the firing asks for it (#12521) and CI's
+     * config.env turns billing on.
+     */
+    test("a schedule's firing does not touch the plan's run count where there are no plans", async () => {
+      registry[TEST_COMPONENT_ID] = {
+        run: async (): Promise<RunReturnType> => {
+          return { returnValues: {}, executePort: undefined };
+        },
+      } as unknown as ComponentCode;
+
+      const workflow: Workflow = new Workflow();
+      workflow.id = WORKFLOW_ID;
+      workflow.projectId = PROJECT_ID;
+      workflow.isEnabled = true;
+      workflow.name = "Nightly export";
+      workflow.graph = { nodes: [], edges: [] };
+
+      jest
+        .spyOn(WorkflowService, "findOneById")
+        .mockResolvedValue(workflow as never);
+
+      jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
+        plan: null,
+        isSubscriptionUnpaid: false,
+      } as never);
+
+      const createLogSpy: ReturnType<typeof jest.spyOn> = jest
+        .spyOn(WorkflowLogService, "create")
+        .mockImplementation(async (args: { data: WorkflowLog }) => {
+          args.data._id = WORKFLOW_LOG_ID.toString();
+          return args.data as never;
+        });
+
+      jest
+        .spyOn(WorkflowLogService, "updateColumnsByIdWithoutHooks")
+        .mockResolvedValue(undefined as never);
+
+      const countSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        QueueWorkflow,
+        "incrementMonthlyWorkflowRunCount",
+      );
+      const runner: RunWorkflow = new RunWorkflow();
+      jest.spyOn(runner, "makeRunStack").mockResolvedValue({
+        startWithComponentId: TEST_NODE.id,
+        stack: { [TEST_NODE.id]: { node: TEST_NODE, outPorts: {} } },
+      });
+      jest.spyOn(runner, "getVariables").mockResolvedValue({
+        storageMap: {
+          local: { variables: {}, components: {} },
+          global: { variables: {} },
+        },
+        variables: [],
+      });
+
+      await runner.runWorkflow({
+        arguments: {},
+        workflowId: WORKFLOW_ID,
+        workflowLogId: null,
+        timeout: 5_000,
+      });
+
+      // The firing's row was written: it is a run, and it ran.
+      expect(createLogSpy).toHaveBeenCalledTimes(1);
+      expect(
+        (createLogSpy.mock.calls[0]![0] as { data: WorkflowLog }).data
+          .workflowStatus,
+      ).toBe(WorkflowStatus.Running);
+      expect(countSpy).not.toHaveBeenCalled();
+    });
+
     test("capWorkflowLogsText truncates oversized logs while preserving both head and tail", () => {
       const head: string = "START_MARKER_" + "A".repeat(3000);
       const tail: string = "B".repeat(3000) + "_END_MARKER";

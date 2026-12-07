@@ -115,7 +115,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -266,6 +265,7 @@ export default class SecurityBlockEnforcement extends BaseModel {
 
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Last Confirmed At",

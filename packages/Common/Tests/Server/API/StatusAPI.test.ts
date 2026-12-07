@@ -6,6 +6,7 @@ import Redis from "../../../Server/Infrastructure/Redis";
 import InfrastructureStatus from "../../../Server/Infrastructure/Status";
 import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import logger from "../../../Server/Utils/Logger";
+import ServiceUnavailableException from "../../../Types/Exception/ServiceUnavailableException";
 import { JSONObject } from "../../../Types/JSON";
 import Sleep from "../../../Types/Sleep";
 import {
@@ -121,13 +122,24 @@ describe("StatusAPI probes when a datastore is down", () => {
     valkey: SpyInstance<() => Promise<boolean>>;
     clickhouse: SpyInstance<() => Promise<boolean>>;
   };
+  let logs: {
+    debug: SpyInstance<typeof logger.debug>;
+    info: SpyInstance<typeof logger.info>;
+    warn: SpyInstance<typeof logger.warn>;
+    error: SpyInstance<typeof logger.error>;
+  };
 
   beforeAll(async () => {
-    for (const level of ["debug", "info", "warn", "error"] as const) {
-      jest.spyOn(logger, level).mockImplementation(() => {
-        return undefined as never;
-      });
-    }
+    const quiet: () => never = (): never => {
+      return undefined as never;
+    };
+
+    logs = {
+      debug: jest.spyOn(logger, "debug").mockImplementation(quiet),
+      info: jest.spyOn(logger, "info").mockImplementation(quiet),
+      warn: jest.spyOn(logger, "warn").mockImplementation(quiet),
+      error: jest.spyOn(logger, "error").mockImplementation(quiet),
+    };
 
     jest.spyOn(Sleep, "sleep").mockResolvedValue(undefined);
 
@@ -180,6 +192,246 @@ describe("StatusAPI probes when a datastore is down", () => {
         body: { status: "ok" },
       });
     }
+  });
+
+  /*
+   * The kubelet probes readiness every ten seconds and a result is kept for
+   * five, so every probe runs the check. A healthy one wrote five lines at
+   * info a probe, on every pod (#12176).
+   */
+  describe("what a probe logs (#12176)", () => {
+    const firstArguments: (
+      spy: SpyInstance<typeof logger.info>,
+    ) => Array<unknown> = (
+      spy: SpyInstance<typeof logger.info>,
+    ): Array<unknown> => {
+      return spy.mock.calls.map(
+        (call: Parameters<typeof logger.info>): unknown => {
+          return call[0];
+        },
+      );
+    };
+
+    beforeEach(() => {
+      for (const spy of Object.values(logs)) {
+        spy.mockClear();
+      }
+
+      pings.postgres.mockClear();
+      pings.valkey.mockClear();
+      pings.clickhouse.mockClear();
+    });
+
+    test("a healthy probe of every route runs its check and writes no line at info, warn or error", async () => {
+      for (const path of ["/status/ready", "/status/live", ...DEEP_ROUTES]) {
+        expect(await get(port, path)).toEqual({
+          status: 200,
+          body: { status: "ok" },
+        });
+      }
+
+      // Each check ran: none of these was answered from a kept result.
+      expect(pings.postgres).toHaveBeenCalledTimes(2);
+      expect(pings.valkey).toHaveBeenCalledTimes(2);
+      expect(pings.clickhouse).toHaveBeenCalledTimes(2);
+      expect({
+        info: firstArguments(logs.info),
+        warn: firstArguments(logs.warn),
+        error: firstArguments(logs.error),
+      }).toEqual({ info: [], warn: [], error: [] });
+    });
+
+    test("a failed readiness probe logs each failed attempt at error, naming the datastore", async () => {
+      pings.valkey.mockResolvedValue(false);
+
+      expect(await get(port, "/status/ready")).toEqual({
+        status: 500,
+        body: { message: "Valkey is not connected" },
+      });
+
+      const errors: Array<unknown> = firstArguments(logs.error);
+
+      expect(
+        errors.filter((line: unknown): boolean => {
+          return typeof line === "string";
+        }),
+      ).toEqual([
+        "Error checking infrastructure status (attempt 1 of 3)",
+        "Error checking infrastructure status (attempt 2 of 3)",
+        "Error checking infrastructure status (attempt 3 of 3)",
+        "Ready check: failed",
+      ]);
+      // Each attempt's error: every one names Valkey.
+      const thrown: Array<string> = errors
+        .filter((line: unknown): boolean => {
+          return typeof line !== "string";
+        })
+        .map((line: unknown): string => {
+          return (line as Error).message;
+        });
+
+      expect(thrown).toEqual([
+        "Valkey is not connected",
+        "Valkey is not connected",
+        "Valkey is not connected",
+      ]);
+      expect(firstArguments(logs.info)).toEqual([]);
+      expect(firstArguments(logs.warn)).toEqual([]);
+    });
+
+    /*
+     * The last attempt's error was logged three times: by the retry loop that
+     * threw it, by the ready check under "Ready check: failed", and by
+     * Response.sendErrorResponse, which logs every 5xx it answers with.
+     */
+    test("a failed probe logs each error once: the attempts it retried, then the one it answers with", async () => {
+      pings.valkey.mockResolvedValue(false);
+
+      for (const path of ["/status/ready", "/status/global-cache"]) {
+        for (const spy of Object.values(logs)) {
+          spy.mockClear();
+        }
+        (
+          StatusAPI as unknown as {
+            checkResultCache: InMemoryTTLCache<unknown>;
+          }
+        ).checkResultCache.clear();
+
+        expect({ path, ...(await get(port, path)) }).toEqual({
+          path,
+          status: 500,
+          body: { message: "Valkey is not connected" },
+        });
+
+        const logged: Array<unknown> = firstArguments(logs.error).filter(
+          (line: unknown): boolean => {
+            return typeof line !== "string";
+          },
+        );
+
+        // One error an attempt, each a new one, and none of them twice.
+        expect({ path, errors: logged.length }).toEqual({ path, errors: 3 });
+        expect({ path, distinct: new Set<unknown>(logged).size }).toEqual({
+          path,
+          distinct: 3,
+        });
+      }
+    });
+
+    /*
+     * What a check threw, logged once: an Exception by the answer, which is
+     * it; anything else before the answer, which replaces it with a
+     * ServerException of the route's own.
+     */
+    test.each([
+      {
+        path: "/status/live",
+        option: "liveCheck",
+        failedLine: ["Live check: failed"],
+        replacedWith: "Server is not live",
+      },
+      {
+        path: "/status/database",
+        option: "databaseCheck",
+        failedLine: [],
+        replacedWith: "Database is not ready",
+      },
+    ])(
+      "a failed $path check logs what it threw once, and what isn't an Exception before its answer",
+      async ({
+        path,
+        option,
+        failedLine,
+        replacedWith,
+      }: {
+        path: string;
+        option: string;
+        failedLine: Array<string>;
+        replacedWith: string;
+      }) => {
+        const exception: ServiceUnavailableException =
+          new ServiceUnavailableException("The event loop is stuck.");
+        const plainError: Error = new Error(
+          "A check that threw a plain Error.",
+        );
+        const thrown: Array<Error> = [exception, plainError];
+        let next: number = 0;
+        const app: express.Express = express();
+        app.use(
+          "/",
+          StatusAPI.init({
+            ...OPTIONS,
+            [option]: async (): Promise<void> => {
+              throw thrown[next++];
+            },
+          }),
+        );
+        const checkServer: http.Server = http.createServer(app);
+        await new Promise<void>((resolve: () => void) => {
+          checkServer.listen(0, "127.0.0.1", resolve);
+        });
+        const checkPort: number = (checkServer.address() as AddressInfo).port;
+
+        const probe: () => Promise<{
+          result: HttpResult;
+          logged: Array<unknown>;
+        }> = async (): Promise<{
+          result: HttpResult;
+          logged: Array<unknown>;
+        }> => {
+          for (const spy of Object.values(logs)) {
+            spy.mockClear();
+          }
+          (
+            StatusAPI as unknown as {
+              checkResultCache: InMemoryTTLCache<unknown>;
+            }
+          ).checkResultCache.clear();
+
+          const result: HttpResult = await get(checkPort, path);
+
+          return { result, logged: firstArguments(logs.error) };
+        };
+
+        try {
+          // An Exception: the answer is it, and logs it.
+          const failed: { result: HttpResult; logged: Array<unknown> } =
+            await probe();
+
+          expect(failed.result).toEqual({
+            status: 503,
+            body: { message: "The event loop is stuck." },
+          });
+          expect(failed.logged).toEqual([...failedLine, exception]);
+
+          // A plain Error: logged, then the answer that replaces it.
+          const replaced: { result: HttpResult; logged: Array<unknown> } =
+            await probe();
+
+          expect(replaced.result).toEqual({
+            status: 500,
+            body: { message: replacedWith },
+          });
+          expect(replaced.logged.slice(0, failedLine.length + 1)).toEqual([
+            ...failedLine,
+            plainError,
+          ]);
+          expect(
+            replaced.logged
+              .slice(failedLine.length + 1)
+              .map((line: unknown): string => {
+                return (line as Error).message;
+              }),
+          ).toEqual([replacedWith]);
+        } finally {
+          await new Promise<void>((resolve: () => void) => {
+            checkServer.close(() => {
+              resolve();
+            });
+          });
+        }
+      },
+    );
   });
 
   type Outage = {

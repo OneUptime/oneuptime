@@ -192,8 +192,7 @@ export default class OpenStackCloudCheck extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -296,7 +295,6 @@ export default class OpenStackCloudCheck extends BaseModel {
     read: READERS,
     update: EDITORS,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

@@ -6,7 +6,6 @@ import Express, {
   ExpressApplication,
   ExpressRequest,
   ExpressResponse,
-  ExpressStatic,
   NextFunction,
   RequestHandler,
 } from "Common/Server/Utils/Express";
@@ -21,6 +20,7 @@ import {
   handleLlmsTxt,
   StatusPageData,
   getStatusPageData,
+  statusPageLoadsTailwindRuntime,
 } from "./Utils/StatusPage";
 import applyStatusPageRobotsHeader from "Common/Server/Utils/StatusPageSearchEngineIndexing";
 import applyPublicPageNotFound, {
@@ -43,6 +43,12 @@ import {
   getStatusPageLanguageHead,
   StatusPageLanguageHead,
 } from "Common/Types/StatusPage/StatusPageLanguage";
+import {
+  getStatusPageBootstrap,
+  getStatusPageBootstrapScriptJson,
+  STATUS_PAGE_BOOTSTRAP_VIEW_VARIABLE,
+  StatusPageBootstrap,
+} from "Common/Types/StatusPage/StatusPageBootstrap";
 import {
   getPublicDashboardData,
   handlePublicDashboardLlmsTxt,
@@ -67,7 +73,14 @@ import {
   shouldSkipDashboardFallbackRoute,
   shouldSkipStatusPageDomainFallbackRoute,
 } from "./RouteReservations";
-import { sendFrontendEnvironmentResponse } from "Common/Server/Utils/FrontendEnvironment";
+import { getFrontendStaticFilesHandler } from "./FrontendStaticFiles";
+import {
+  FRONTEND_ENVIRONMENT_VIEW_VARIABLE,
+  FrontendEnvironmentOptions,
+  getInlineFrontendEnvironmentScript,
+  sendFrontendEnvironmentResponse,
+  setFrontendEnvironmentCacheHeaders,
+} from "Common/Server/Utils/FrontendEnvironment";
 import HelpAndSupportServerSettings from "Common/Server/Utils/HelpAndSupport/HelpAndSupportServerSettings";
 import {
   HelpAndSupportSettings,
@@ -81,9 +94,21 @@ import { sendToRegisterBeforeFirstAccount } from "../Identity/Utils/FirstAccount
 import StatusPageMaintenanceCalendarFeed from "Common/Server/Utils/StatusPage/StatusPageMaintenanceCalendarFeed";
 import HostAddressUtil from "Common/Utils/HostAddressUtil";
 import fsp from "fs/promises";
+import {
+  createFrontendTailwindStylesheetLocator,
+  FrontendTailwindStylesheet,
+  FrontendTailwindStylesheetLocator,
+  getFrontendTailwindStylesheetClasses,
+} from "./FrontendTailwindStylesheet";
+import {
+  createFrontendEntryScriptLocator,
+  FrontendEntryScriptLocator,
+} from "Common/Server/Utils/FrontendEntryScript";
 
 const app: ExpressApplication = Express.getExpressApp();
 
+// Where the sign-in app's files are served (registerFrontendApp, in init).
+const AccountsRoutePrefix: string = "/accounts";
 const AccountsPublicPath: string = "/usr/src/app/FeatureSet/Accounts/public";
 const AccountsViewPath: string =
   "/usr/src/app/FeatureSet/Accounts/views/index.ejs";
@@ -132,6 +157,96 @@ interface RenderFrontendOptions {
   frontendConfig: FrontendConfig;
 }
 
+/*
+ * Each frontend's Tailwind stylesheet, which its build writes beside its
+ * bundle (FrontendTailwindStylesheet.ts): the address its index.ejs links
+ * as tailwindStylesheetHref, or null where nothing was built, and the page
+ * loads Tailwind's runtime as it always did.
+ */
+const tailwindStylesheets: Map<string, FrontendTailwindStylesheetLocator> =
+  new Map<string, FrontendTailwindStylesheetLocator>();
+
+const locateTailwindStylesheet: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => FrontendTailwindStylesheet | null = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): FrontendTailwindStylesheet | null => {
+  let locate: FrontendTailwindStylesheetLocator | undefined =
+    tailwindStylesheets.get(frontend.publicPath);
+
+  if (!locate) {
+    locate = createFrontendTailwindStylesheetLocator({
+      distDirectory: `${frontend.publicPath}/dist`,
+      hrefPrefix: `${frontend.routePrefix}/dist/`,
+    });
+    tailwindStylesheets.set(frontend.publicPath, locate);
+  }
+
+  return locate();
+};
+
+const getTailwindStylesheetHref: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => string | null = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): string | null => {
+  const stylesheet: FrontendTailwindStylesheet | null =
+    locateTailwindStylesheet(frontend);
+
+  return stylesheet ? stylesheet.href : null;
+};
+
+// The classes a frontend's stylesheet styles (#12502); null where none was built or read.
+const getTailwindStylesheetClasses: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => ReadonlySet<string> | null = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): ReadonlySet<string> | null => {
+  const stylesheet: FrontendTailwindStylesheet | null =
+    locateTailwindStylesheet(frontend);
+
+  return stylesheet ? getFrontendTailwindStylesheetClasses(stylesheet) : null;
+};
+
+/*
+ * Each frontend's entry script (FrontendEntryScript.ts): the address its
+ * index.ejs loads as entryScriptSrc - the Index-<HASH>.js a production
+ * build named for its content, which a browser keeps for a year, or
+ * Index.js where its build.json names none.
+ */
+const entryScripts: Map<string, FrontendEntryScriptLocator> = new Map<
+  string,
+  FrontendEntryScriptLocator
+>();
+
+const getEntryScriptSrc: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => string = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): string => {
+  let locate: FrontendEntryScriptLocator | undefined = entryScripts.get(
+    frontend.publicPath,
+  );
+
+  if (!locate) {
+    locate = createFrontendEntryScriptLocator({
+      distDirectory: `${frontend.publicPath}/dist`,
+      srcPrefix: `${frontend.routePrefix}/dist/`,
+    });
+    entryScripts.set(frontend.publicPath, locate);
+  }
+
+  return locate();
+};
+
 const StatusPageFrontendConfig: FrontendConfig = {
   routePrefix: "/status-page",
   publicPath: StatusPagePublicPath,
@@ -159,6 +274,25 @@ const StatusPageFrontendConfig: FrontendConfig = {
         ? `/status-page/${previewStatusPageId}/rss`
         : "/rss";
 
+    /*
+     * A page whose own code - header or footer HTML, or JavaScript - is
+     * served here may write any Tailwind class, which only the runtime
+     * styles: it loads the runtime, as every page did before the
+     * stylesheet was built (#12407), unless the stylesheet holds every
+     * class its HTML writes and it has no JavaScript (#12502).
+     */
+    const tailwindRuntimeVariables: JSONObject =
+      (await statusPageLoadsTailwindRuntime({
+        req: req,
+        statusPageData: statusPageData,
+        isPreviewPage: isPreviewPage,
+        getStylesheetClasses: (): ReadonlySet<string> | null => {
+          return getTailwindStylesheetClasses(StatusPageFrontendConfig);
+        },
+      }))
+        ? { tailwindStylesheetHref: null }
+        : {};
+
     if (statusPageData === PUBLIC_PAGE_NOT_FOUND) {
       /*
        * There is no such page: none was made, it is archived, or a master
@@ -184,7 +318,24 @@ const StatusPageFrontendConfig: FrontendConfig = {
         statusPageData.defaultLanguage,
       );
 
+      /*
+       * Which page this address is, for the app to start from rather than
+       * ask the API (StatusPageBootstrap, #12396): on the page's own domain,
+       * with the address it was found by, and whether anyone may read it -
+       * then the app asks for its overview with its settings. A preview
+       * link names its page.
+       */
+      const bootstrap: StatusPageBootstrap | null =
+        !isPreviewPage && statusPageData.host
+          ? getStatusPageBootstrap({
+              statusPageId: statusPageData.id,
+              host: statusPageData.host,
+              isOpenToEveryone: statusPageData.isOpenToEveryone === true,
+            })
+          : null;
+
       return {
+        ...tailwindRuntimeVariables,
         title: statusPageData.title,
         description: statusPageData.description,
         faviconUrl: statusPageData.faviconUrl,
@@ -198,6 +349,9 @@ const StatusPageFrontendConfig: FrontendConfig = {
         statusPageStyle: getStatusPageStyleHeadSetting(
           statusPageData.visualTheme,
         ),
+        [STATUS_PAGE_BOOTSTRAP_VIEW_VARIABLE]: bootstrap
+          ? getStatusPageBootstrapScriptJson(bootstrap)
+          : null,
       };
     }
 
@@ -218,6 +372,7 @@ const StatusPageFrontendConfig: FrontendConfig = {
     applyStatusPageRobotsHeader(res, isSearchEngineIndexingEnabled);
 
     return {
+      ...tailwindRuntimeVariables,
       title: "Status Page",
       description:
         "Status Page lets you see real-time information about the status of our services.",
@@ -371,12 +526,50 @@ const isPrimaryHostRequest: (req: ExpressRequest) => boolean = (
 };
 
 /*
- * A frontend's env.js. The Dashboard's and the sign-in pages' also say where
- * this server sends its people for help (Types/HelpAndSupport/
- * HelpAndSupport, #10864-#10866), read here, where the database is, from the
- * copy every env.js is served from (HelpAndSupportServerSettings); the other
- * frontends never ask for it.
+ * What a frontend's environment is built with, wherever it is sent: as its
+ * env.js, or written into its page (#12396). The Dashboard's and the sign-in
+ * pages' also say where this server sends its people for help
+ * (Types/HelpAndSupport/HelpAndSupport, #10864-#10866), read here, where the
+ * database is, from the copy every env.js is served from
+ * (HelpAndSupportServerSettings); the other frontends never ask for it.
  */
+const getFrontendEnvironmentOptions: (
+  frontend: string,
+) => Promise<FrontendEnvironmentOptions> = async (
+  frontend: string,
+): Promise<FrontendEnvironmentOptions> => {
+  const helpAndSupport: HelpAndSupportSettings | null =
+    shouldCarryHelpAndSupport(frontend)
+      ? await HelpAndSupportServerSettings.getSettings()
+      : null;
+
+  return {
+    frontend: frontend,
+    helpAndSupport: helpAndSupport,
+  };
+};
+
+/*
+ * A frontend's environment as its page carries it (#12396): the script its
+ * env.js is, built with the same options. Null where it could not be built;
+ * the page then loads env.js, as it always did, and is asked for it there.
+ */
+const getPageEnvironmentScript: (
+  frontend: string,
+) => Promise<string | null> = async (
+  frontend: string,
+): Promise<string | null> => {
+  try {
+    return getInlineFrontendEnvironmentScript(
+      await getFrontendEnvironmentOptions(frontend),
+    );
+  } catch (err) {
+    logger.error(err, { service: "frontend" });
+    return null;
+  }
+};
+
+// A frontend's env.js.
 const sendFrontendEnvScript: (
   req: ExpressRequest,
   res: ExpressResponse,
@@ -389,15 +582,11 @@ const sendFrontendEnvScript: (
   frontend: string,
 ): Promise<void> => {
   try {
-    const helpAndSupport: HelpAndSupportSettings | null =
-      shouldCarryHelpAndSupport(frontend)
-        ? await HelpAndSupportServerSettings.getSettings()
-        : null;
-
-    sendFrontendEnvironmentResponse(req, res, {
-      frontend: frontend,
-      helpAndSupport: helpAndSupport,
-    });
+    sendFrontendEnvironmentResponse(
+      req,
+      res,
+      await getFrontendEnvironmentOptions(frontend),
+    );
   } catch (err) {
     next(err);
   }
@@ -409,8 +598,32 @@ const renderFrontendIndexPage: (
   const { req, res, next, frontendConfig } = options;
 
   try {
-    // The installation's name and tab icon, for the page title and icons.
-    let variables: JSONObject = getProductBrandingViewVariables();
+    let variables: JSONObject = {
+      // The installation's name and tab icon, for the page title and icons.
+      ...getProductBrandingViewVariables(),
+      // The stylesheet its build wrote; a frontend's own variables may say none.
+      tailwindStylesheetHref: getTailwindStylesheetHref(frontendConfig),
+      // The entry script its build named.
+      entryScriptSrc: getEntryScriptSrc(frontendConfig),
+    };
+
+    /*
+     * The frontend's env.js, written into its page (#12396, #12423): the
+     * page then waits on no request to the App before its scripts run,
+     * where every view of every frontend waited on one. Sent under env.js's
+     * own cache policy - kept by no browser or cache, as env.js never is
+     * (setFrontendEnvironmentCacheHeaders). Where it could not be built,
+     * nothing is written, and the template loads env.js, which still
+     * answers - for a tab running an older page too.
+     */
+    const environmentScript: string | null = await getPageEnvironmentScript(
+      frontendConfig.routePrefix,
+    );
+
+    if (environmentScript) {
+      variables[FRONTEND_ENVIRONMENT_VIEW_VARIABLE] = environmentScript;
+      setFrontendEnvironmentCacheHeaders(res);
+    }
 
     if (frontendConfig.getVariablesToRenderIndexPage) {
       try {
@@ -453,30 +666,17 @@ const ensureMasterAdminAccess: (
   });
 };
 
-const IMMUTABLE_DIST_CHUNK_PATTERN: RegExp =
-  /[\\/]dist[\\/].+-[A-Z0-9]{8,}\.(js|css)$/;
-const IMMUTABLE_VERSIONED_ASSET_PATTERN: RegExp =
-  /[\\/]assets[\\/](js[\\/]tailwind-[0-9.]+\.js|fonts[\\/].+\.woff2)$/;
-
 const registerFrontendApp: (frontendConfig: FrontendConfig) => void = (
   frontendConfig: FrontendConfig,
 ): void => {
-  const staticHandler: RequestHandler = ExpressStatic(
+  /*
+   * The frontend's files: each script and stylesheet as its build compressed
+   * it, brotli or gzip, not compressed again by the ingress for every
+   * visitor (FrontendStaticFiles.ts, #12392).
+   */
+  const staticHandler: RequestHandler = getFrontendStaticFilesHandler(
     frontendConfig.publicPath,
-    {
-      setHeaders: (res: ExpressResponse, filePath: string): void => {
-        if (
-          IMMUTABLE_DIST_CHUNK_PATTERN.test(filePath) ||
-          IMMUTABLE_VERSIONED_ASSET_PATTERN.test(filePath)
-        ) {
-          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
-          return;
-        }
-
-        res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
-      },
-    },
-  ) as RequestHandler;
+  );
 
   /*
    * Whether this request may be answered with the frontend's built files
@@ -596,12 +796,19 @@ const serveFormDomainPage: (data: {
       );
     }
 
-    const formName: string | null = await FormService.getFormNameOnCustomDomain(
-      {
-        hostname: data.hostname,
-        clientIp: resolveClientIp(req),
-      },
-    );
+    /*
+     * The form's name, and the sign-in app's environment, which the page
+     * carries rather than waiting on env.js for it (#12396): the script the
+     * form's domain serves as /accounts/env.js.
+     */
+    const [formName, environmentScript]: [string | null, string | null] =
+      await Promise.all([
+        FormService.getFormNameOnCustomDomain({
+          hostname: data.hostname,
+          clientIp: resolveClientIp(req),
+        }),
+        getPageEnvironmentScript(AccountsRoutePrefix),
+      ]);
 
     if (res.headersSent) {
       return;
@@ -611,11 +818,27 @@ const serveFormDomainPage: (data: {
       res.setHeader(header, FORM_DOMAIN_PAGE_HEADERS[header]!);
     }
 
+    // Carrying what env.js carries, it goes out as env.js does: kept by none.
+    if (environmentScript) {
+      setFrontendEnvironmentCacheHeaders(res);
+    }
+
     res.render(AccountsViewPath, {
       // The installation's name and tab icon.
       ...getProductBrandingViewVariables(),
+      // The sign-in app's stylesheet: its files are served on the form's domain too.
+      tailwindStylesheetHref: getTailwindStylesheetHref({
+        routePrefix: AccountsRoutePrefix,
+        publicPath: AccountsPublicPath,
+      }),
+      // And the sign-in app's entry, which draws the form.
+      entryScriptSrc: getEntryScriptSrc({
+        routePrefix: AccountsRoutePrefix,
+        publicPath: AccountsPublicPath,
+      }),
       // Not OneUptime's to measure: the page is its owner's.
       enableGoogleTagManager: false,
+      [FRONTEND_ENVIRONMENT_VIEW_VARIABLE]: environmentScript,
       ...getFormDomainPageVariables({
         hostname: data.hostname,
         formName: formName,

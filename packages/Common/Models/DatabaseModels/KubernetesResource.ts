@@ -141,7 +141,6 @@ export default class KubernetesResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -401,7 +400,8 @@ export default class KubernetesResource extends BaseModel {
     required: false,
     type: TableColumnType.JSON,
     title: "Annotations",
-    description: "Kubernetes metadata.annotations.",
+    description:
+      "Kubernetes metadata.annotations, except kubectl.kubernetes.io/last-applied-configuration (a second copy of the whole manifest) and any value longer than 4,096 characters.",
   })
   @Column({
     nullable: true,
@@ -478,6 +478,149 @@ export default class KubernetesResource extends BaseModel {
     type: ColumnType.JSON,
   })
   public status?: JSONObject = undefined;
+
+  /*
+   * What the last snapshot said of the object, as two hashes: what it
+   * declares (labels, annotations, owners and spec) and its status. A
+   * snapshot that says the same again leaves those columns as they are
+   * instead of writing them again - the agent sends every object every five
+   * minutes, and nearly all of them say the same each time (#12344). Server
+   * only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Spec Fingerprint",
+    description:
+      "A hash of the labels, annotations, owner references and spec of the object's last snapshot. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public specFingerprint?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Status Fingerprint",
+    description:
+      "A hash of the status of the object's last snapshot. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public statusFingerprint?: string = undefined;
+
+  /*
+   * When the object appeared in the inventory, or what it declares last
+   * changed: a snapshot moves it only when the spec fingerprint changed, so
+   * the cluster can tell an inventory that changed from one that was only
+   * seen again (KubernetesCluster.inventoryChangedAt). Server only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Spec Changed At",
+    description:
+      "When the object first appeared, or its labels, annotations, owner references or spec last changed. Used by OneUptime only.",
+    isDefaultValueColumn: true,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+    default: () => {
+      return "now()";
+    },
+  })
+  public specChangedAt?: Date = undefined;
+
+  /*
+   * Which version of the object the row holds (metadata.resourceVersion),
+   * and when its last snapshot was written in full - its Log row, and every
+   * column here. A snapshot of the same version, less than about an hour
+   * after that, writes only that the object was seen and its verdict then,
+   * and no Log row (#12488). Server only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Resource Version",
+    description:
+      "The object's metadata.resourceVersion in the snapshot last written in full. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public resourceVersion?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Snapshot Written At",
+    description:
+      "When the object's last snapshot was written in full, with its log record. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public snapshotWrittenAt?: Date = undefined;
+
+  /*
+   * How often the agent sends the object when it does not change, in
+   * minutes, when it says so: a watched kind's hourly resync
+   * (Common/Types/Kubernetes/KubernetesObjectRefresh). The stale sweep keeps
+   * the row three of these. Null: every pull, and the sweep's own
+   * threshold. Server only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Refresh Interval (Minutes)",
+    description:
+      "How often, in minutes, the agent sends this object when it does not change, when the agent says so. Used by OneUptime only.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public refreshIntervalMinutes?: number = undefined;
 
   /*
    * The object's verdict when it was last seen, by
@@ -932,8 +1075,7 @@ export default class KubernetesResource extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

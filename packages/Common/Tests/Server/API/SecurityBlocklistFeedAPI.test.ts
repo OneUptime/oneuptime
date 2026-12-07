@@ -932,8 +932,11 @@ describe("what is served", () => {
     expect(feed!.lastFetchedAt).toEqual(NOW);
     expect(feed!.lastFetchSourceIp).toBe("127.0.0.1");
     expect(feed!.lastFetchUserAgent).toBe("PAN-OS 11.1");
+
+    // A pass of what is due: the feed's rows, not every destination of the project (#12162).
     expect(SecurityBlocklistJobs.queueReconcile).toHaveBeenCalledWith(
       PROJECT_ID,
+      { onlyDue: true },
     );
   });
 });

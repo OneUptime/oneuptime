@@ -11,7 +11,9 @@ import ProfileService from "../../../Server/Services/ProfileService";
 import RumSessionService from "../../../Server/Services/RumSessionService";
 import SecurityEventService from "../../../Server/Services/SecurityEventService";
 import SpanService from "../../../Server/Services/SpanService";
-import TelemetryUsageBillingService from "../../../Server/Services/TelemetryUsageBillingService";
+import TelemetryUsageBillingService, {
+  ClaimedUsageBilling,
+} from "../../../Server/Services/TelemetryUsageBillingService";
 import { TracesDataIngestMetredPlan } from "../../../Server/Types/Billing/MeteredPlan/AllMeteredPlans";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import logger from "../../../Server/Utils/Logger";
@@ -546,7 +548,10 @@ describePostgres(
           }),
         ).toEqual([]);
 
-        // What the cloud marketplaces' hourly report asks for: every row owed.
+        /*
+         * What the cloud marketplaces' hourly report reads, every row owed,
+         * and then claims, pricing each from what the claim answers (#12575).
+         */
         const owed: Array<TelemetryUsageBilling> =
           await TelemetryUsageBillingService.findBy({
             query: {
@@ -554,14 +559,23 @@ describePostgres(
               isReportedToBillingProvider: false,
               totalCostInUSD: QueryHelper.greaterThan(0),
             },
-            select: { _id: true, totalCostInUSD: true, day: true },
+            select: { _id: true, day: true },
             skip: 0,
             limit: 1000,
             props: { isRoot: true },
           });
 
         expect(owed).toHaveLength(1);
-        expect(Number(owed[0]!.totalCostInUSD!.value)).toBeCloseTo(price, 10);
+
+        const claimed: Array<ClaimedUsageBilling> =
+          await TelemetryUsageBillingService.claimUnreportedUsageBilling({
+            projectId: projectId,
+            ids: [owed[0]!.id!],
+            billingReportId: ObjectID.generate(),
+          });
+
+        expect(claimed).toHaveLength(1);
+        expect(claimed[0]!.totalCostInUSD).toBeCloseTo(price, 10);
       });
 
       test("with billing on, for a project that may not pay, stages nothing - no part either", async () => {

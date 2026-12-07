@@ -14,10 +14,8 @@ import CustomRole from "../../../../Models/DatabaseModels/CustomRole";
 import CustomRolePermission from "../../../../Models/DatabaseModels/CustomRolePermission";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import TeamPermission from "../../../../Models/DatabaseModels/TeamPermission";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 
 /*
  * The four Service Telemetry Link permissions, which nothing checks, leave

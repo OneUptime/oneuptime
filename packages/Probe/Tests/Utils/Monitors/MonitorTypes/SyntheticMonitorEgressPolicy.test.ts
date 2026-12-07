@@ -152,10 +152,18 @@ async function bootProbe(deployment: Deployment): Promise<LoadedProbe> {
       .spyOn(processRunner.default.prototype, "run")
       .mockResolvedValue({
         result: {
-          returnValue: { data: true },
-          logMessages: [],
-          capturedMetrics: [],
-          screenshots: {},
+          screenSizes: [
+            {
+              screenSizeType: ScreenSizeType.Desktop,
+              elapsedInMs: 0,
+              execution: {
+                returnValue: { data: true },
+                logMessages: [],
+                capturedMetrics: [],
+                screenshots: {},
+              },
+            },
+          ],
         },
         stdout: "",
         stderr: "",

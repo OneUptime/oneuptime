@@ -24,6 +24,7 @@ import ServerlessFunctionOwnerUserService from "../../../../../Server/Services/S
 import ServiceOwnerTeamService from "../../../../../Server/Services/ServiceOwnerTeamService";
 import ServiceOwnerUserService from "../../../../../Server/Services/ServiceOwnerUserService";
 import StatusPageResourceService from "../../../../../Server/Services/StatusPageResourceService";
+import AnalyticsModelPermission from "../../../../../Server/Types/AnalyticsDatabase/ModelPermission";
 import ModelPermission from "../../../../../Server/Types/Database/Permissions/Index";
 import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import logger from "../../../../../Server/Utils/Logger";
@@ -65,7 +66,14 @@ import {
   TopologyEntityResponseJSON,
 } from "../../../../../Types/Topology/TopologyApi";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import { readStatementValues } from "../../../../Helpers/StatementEcho";
+import {
+  AnsweredReads,
+  answerReadsOf,
+} from "../../../../Helpers/ClickhouseRequest";
+import {
+  echoStatement,
+  readStatementValues,
+} from "../../../../Helpers/StatementEcho";
 
 /*
  * What a case puts at risk: what its records call and what calls them, the
@@ -1226,6 +1234,176 @@ describe("SecurityCaseImpact.build", () => {
         expect.objectContaining({ props: CALLER }),
       );
     }
+  });
+});
+
+/*
+ * THE CHANGES, READ AS CLICKHOUSE IS SENT THEM (#12542).
+ *
+ * The tests above stand in for ChangeEventService.findBy whole, so the read
+ * itself was never compiled. It asked for the records' changes with
+ * Postgres's QueryHelper.any - a TypeORM operator, which the ClickHouse
+ * client could not write ("TypeError: Cannot convert a Symbol value to a
+ * string") - and the Changes failed for every case that named a record.
+ * Here the service's own findBy compiles each read, and the client's own
+ * code writes it into the request it sends (Helpers/ClickhouseRequest).
+ */
+describe("a case's changes, read as ClickHouse is sent them", () => {
+  const CLOUD_ID: string = "efefefef-efef-4fef-8fef-efefefefefef";
+
+  // A deploy of the case's service, as ClickHouse answers its row.
+  const DEPLOY_ROW: JSONObject = {
+    _id: "abababab-abab-4bab-8bab-abababababab",
+    time: "2026-10-27 04:00:00.000000000",
+    eventType: "deployment",
+    title: "checkout v1.4.2",
+    primaryEntityId: SERVICE_ID,
+    attributes: { "service.version": "v1.4.2" },
+  };
+
+  // A cloud resource's change: no primary record, the resource by its attribute.
+  const CLOUD_ROW: JSONObject = {
+    _id: "abababab-abab-4bab-8bab-abababababad",
+    time: "2026-10-27 05:15:00.000000000",
+    eventType: "cloud-change",
+    title: "Failed: DeleteLoadBalancer on checkout-alb",
+    primaryEntityId: "",
+    attributes: {
+      "oneuptime.change.source": "cloud",
+      "oneuptime.cloud.operation": "DeleteLoadBalancer",
+      "oneuptime.change.status": "failed",
+      "oneuptime.cloud.resource_name": "checkout-alb",
+      "oneuptime.resource.type": "CloudResource",
+      "oneuptime.resource.id": CLOUD_ID,
+    },
+  };
+
+  let reads: AnsweredReads;
+
+  beforeEach(() => {
+    // The service's own read, in place of the stand-in every test above uses.
+    jest.spyOn(ChangeEventService, "findBy").mockRestore();
+    // The reader may read changes: what they may read is not what this tests.
+    jest
+      .spyOn(AnalyticsModelPermission, "checkReadPermission")
+      .mockImplementation((async (
+        _modelType: unknown,
+        query: unknown,
+        select: unknown,
+      ): Promise<unknown> => {
+        return { query, select };
+      }) as never);
+    reads = answerReadsOf(
+      ChangeEventService,
+      (statement: Statement): Array<JSONObject> => {
+        const sent: string = echoStatement(statement);
+
+        if (sent.includes("primaryEntityId IN")) {
+          return [DEPLOY_ROW];
+        }
+
+        return sent.includes(CLOUD_ID) ? [CLOUD_ROW] : [];
+      },
+    );
+  });
+
+  test("the records' changes are sent by the records' ids, and each record names its last", async () => {
+    const json: SecurityCaseImpactJson = await impact();
+
+    // Read, not failed: before #12542 the Changes failed here, every time.
+    expect(json.failedSources).toEqual([]);
+    expect(json.unreadableSources).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(recordOf(json, SecurityConnectionKind.Service).lastChange).toEqual({
+      id: "abababab-abab-4bab-8bab-abababababab",
+      time: at(-120).toISOString(),
+      title: "checkout v1.4.2",
+      eventType: "deployment",
+      version: "v1.4.2",
+      isBeforeFirstDetection: true,
+    });
+    // The host's changes were asked for too; none was answered.
+    expect(recordOf(json, SecurityConnectionKind.Host).lastChange).toBeNull();
+
+    // One read, by both records' ids: a list of texts ClickHouse matches the column against.
+    expect(reads.statements).toHaveLength(1);
+    expect(echoStatement(reads.statements[0]!)).toContain(
+      `primaryEntityId IN _CAST(['${SERVICE_ID}', '${HOST_ID}'], 'Array(String)')`,
+    );
+  });
+
+  test("a cloud resource's changes are sent by the attribute that names it, beside the records' own", async () => {
+    jest.spyOn(SecurityConnections, "forCase").mockResolvedValue(
+      connections({
+        resources: [
+          connectedResource(
+            SecurityConnectionKind.Service,
+            SERVICE_ID,
+            "checkout",
+          ),
+          connectedResource(
+            SecurityConnectionKind.CloudResource,
+            CLOUD_ID,
+            "checkout-alb",
+          ),
+        ],
+      }),
+    );
+    jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+    jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
+
+    const json: SecurityCaseImpactJson = await impact();
+
+    expect(json.failedSources).toEqual([]);
+    expect(
+      recordOf(json, SecurityConnectionKind.CloudResource).lastChange,
+    ).toEqual({
+      id: "abababab-abab-4bab-8bab-abababababad",
+      time: at(-45).toISOString(),
+      title: "Failed: DeleteLoadBalancer on checkout-alb",
+      eventType: "cloud-change",
+      cloudChange: {
+        operation: "DeleteLoadBalancer",
+        resource: "checkout-alb",
+        failed: true,
+      },
+      isBeforeFirstDetection: true,
+    });
+    expect(recordOf(json, SecurityConnectionKind.Service).lastChange?.id).toBe(
+      "abababab-abab-4bab-8bab-abababababab",
+    );
+
+    // The records' own read, then the cloud resource's by its attribute.
+    expect(reads.statements).toHaveLength(2);
+    expect(echoStatement(reads.statements[0]!)).toContain(
+      `primaryEntityId IN _CAST(['${SERVICE_ID}', '${CLOUD_ID}'], 'Array(String)')`,
+    );
+    expect(echoStatement(reads.statements[1]!)).toContain(
+      `attributes['oneuptime.resource.id'] = '${CLOUD_ID}'`,
+    );
+  });
+
+  test("every read stays in the case's project and its window, as the case's reader", async () => {
+    const reader: jest.SpyInstance = jest.spyOn(
+      AnalyticsModelPermission,
+      "checkReadPermission",
+    );
+
+    await impact();
+
+    const sent: string = echoStatement(reads.statements[0]!);
+
+    expect(sent).toContain(`projectId = '${PROJECT_ID.toString()}'`);
+    expect(sent).toMatch(/time >= _CAST\('[^']+', 'DateTime64\(9\)'\)/);
+    expect(sent).toMatch(/time <= _CAST\('[^']+', 'DateTime64\(9\)'\)/);
+    expect(reader).toHaveBeenCalledWith(
+      ChangeEvent,
+      expect.anything(),
+      expect.anything(),
+      CALLER,
+      undefined,
+      expect.anything(),
+    );
   });
 });
 

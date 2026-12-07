@@ -41,10 +41,12 @@ import {
 } from "../../../Types/MessageQueue/MessagingSystem";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
-  PermissionProps,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { describe, expect, test } from "@jest/globals";
 import { getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
@@ -220,11 +222,11 @@ const MESSAGE_QUEUE_ROOT_ONLY_COLUMNS: Array<string> = [
   "archivedByUserId",
 ];
 
-const PERMISSION_PROPS: Array<PermissionProps> =
-  PermissionHelper.getAllPermissionProps();
+const PERMISSION_PROPS: Array<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionProps();
 
-const PERMISSION_PROPS_BY_NAME: Map<string, PermissionProps> = new Map(
-  PERMISSION_PROPS.map((props: PermissionProps) => {
+const PERMISSION_PROPS_BY_NAME: Map<string, DescribedPermissionProps> = new Map(
+  PERMISSION_PROPS.map((props: DescribedPermissionProps) => {
     return [props.permission.toString(), props];
   }),
 );
@@ -772,13 +774,27 @@ describe("Queues (MessageQueue) models", () => {
       expect(system?.unique).not.toBe(true);
     });
 
-    test("indexes projectId, name and queueIdentifier on their own", () => {
-      for (const column of ["projectId", "name", "queueIdentifier"]) {
+    test("indexes name and queueIdentifier on their own, and projectId first of the list's indexes", () => {
+      for (const column of ["name", "queueIdentifier"]) {
         expect({
           column,
           indexed: Boolean(propertyIndex(MessageQueue, column)),
         }).toEqual({ column, indexed: true });
       }
+
+      /*
+       * A project's queues, and the delete of a project, are read by
+       * ("projectId", "isArchived"), which leads with the project:
+       * ("projectId") alone repeated it and went (#12209).
+       */
+      const list: IndexMetadataArgs | undefined = indexOnColumns(MessageQueue, [
+        "projectId",
+        "isArchived",
+      ]);
+
+      expect(list?.columns).toEqual(["projectId", "isArchived"]);
+      expect(list?.where).toBeUndefined();
+      expect(propertyIndex(MessageQueue, "projectId")).toBeUndefined();
     });
 
     test("carries every column of the SPEC schema", () => {
@@ -1306,7 +1322,7 @@ describe("Queues (MessageQueue) models", () => {
       );
     });
 
-    test("the project relation cascades; the user relations survive their user", () => {
+    test("the project relation cascades; the user relations survive their user, keeping no key (#12212)", () => {
       expect(relationArgs(MessageQueue, "project").options.onDelete).toBe(
         "CASCADE",
       );
@@ -1315,9 +1331,13 @@ describe("Queues (MessageQueue) models", () => {
         ["createdByUser", "createdByUserId"],
         ["archivedByUser", "archivedByUserId"],
       ] as Array<[string, string]>) {
-        expect(relationArgs(MessageQueue, property).options.onDelete).toBe(
-          "SET NULL",
-        );
+        expect(
+          relationArgs(MessageQueue, property).options
+            .createForeignKeyConstraints,
+        ).toBe(false);
+        expect(
+          relationArgs(MessageQueue, property).options.onDelete,
+        ).toBeUndefined();
         expect(joinColumnArgs(MessageQueue, property).name).toBe(idColumn);
         expect(model.getTableColumnMetadata(property).modelType).toBe(User);
       }
@@ -1889,7 +1909,7 @@ describe("Queues (MessageQueue) models", () => {
         expect(enumValues.has(name)).toBe(true);
         expect(Permission[name as keyof typeof Permission]).toBe(name);
 
-        const props: PermissionProps | undefined =
+        const props: DescribedPermissionProps | undefined =
           PERMISSION_PROPS_BY_NAME.get(name);
 
         expect(props).toBeDefined();
@@ -1907,7 +1927,7 @@ describe("Queues (MessageQueue) models", () => {
         expect(PermissionHelper.getTitle(name as Permission)).toBe(
           props!.title,
         );
-        expect(PermissionHelper.getDescription(name as Permission)).toBe(
+        expect(PermissionDescriptions.getDescription(name as Permission)).toBe(
           props!.description,
         );
       }
@@ -1925,9 +1945,11 @@ describe("Queues (MessageQueue) models", () => {
     test("each permission appears exactly once in the props catalogue", () => {
       for (const name of MESSAGE_QUEUE_PERMISSIONS) {
         expect(
-          PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
-            return props.permission.toString() === name;
-          }),
+          PERMISSION_PROPS.filter(
+            (props: DescribedPermissionProps): boolean => {
+              return props.permission.toString() === name;
+            },
+          ),
         ).toHaveLength(1);
       }
     });
@@ -1937,16 +1959,19 @@ describe("Queues (MessageQueue) models", () => {
         const title: string = PERMISSION_PROPS_BY_NAME.get(name)!.title;
 
         expect(
-          PERMISSION_PROPS.filter((props: PermissionProps): boolean => {
-            return props.title === title;
-          }),
+          PERMISSION_PROPS.filter(
+            (props: DescribedPermissionProps): boolean => {
+              return props.title === title;
+            },
+          ),
         ).toHaveLength(1);
       }
     });
 
     test("queue Delete/Edit/Read are label-scoped access-control permissions; nothing else is", () => {
       for (const name of MESSAGE_QUEUE_PERMISSIONS) {
-        const props: PermissionProps = PERMISSION_PROPS_BY_NAME.get(name)!;
+        const props: DescribedPermissionProps =
+          PERMISSION_PROPS_BY_NAME.get(name)!;
         const labelScoped: boolean = [
           "DeleteMessageQueue",
           "EditMessageQueue",
@@ -2009,8 +2034,8 @@ describe("Queues (MessageQueue) models", () => {
          */
         const model: BaseModel = new spec.modelType();
         const roles: Set<string> = new Set(
-          PermissionHelper.getRolePermissionProps().map(
-            (props: PermissionProps): string => {
+          PermissionDescriptions.getRolePermissionProps().map(
+            (props: DescribedPermissionProps): string => {
               return props.permission.toString();
             },
           ),

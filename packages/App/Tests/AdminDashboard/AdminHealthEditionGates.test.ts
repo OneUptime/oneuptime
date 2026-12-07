@@ -147,6 +147,7 @@ import AdminHealthRouter, {
   QUERY_CONSOLE_PATHS,
   QUERY_CONSOLE_UNAVAILABLE_MESSAGE,
 } from "../../API/AdminHealth";
+import { SUPPORT_QUEUE_NAMES } from "../../API/AdminHealthProbes";
 import { MasterAdminApis } from "../../FeatureSet/APIReference/Service/MasterAdminApis";
 import EnterpriseEdition from "Common/Server/Enterprise/EnterpriseEdition";
 import EnterpriseFeature from "Common/Server/Enterprise/EnterpriseFeature";
@@ -209,6 +210,7 @@ const ENTERPRISE_ROUTES: Array<string> = [
  * (InstallationHealthRoute.test.ts).
  */
 const COMMUNITY_ROUTES: Array<string> = [
+  "/capacity",
   "/clickhouse-capacity",
   "/doctor",
   "/instance-health-logs",
@@ -810,6 +812,25 @@ describe("the Community routes answer on every edition", () => {
     expect(InstanceHealthLogService.findBy).toHaveBeenCalledTimes(1);
   });
 
+  test("what the server is about to run out of is reported on the Community Edition, and says Unknown - never healthy - while its datastores are away", async () => {
+    const result: HttpResult = await get("/capacity");
+
+    expect(result.status).toBe(200);
+    expect(
+      (result.body["results"] as Array<JSONObject>).map(
+        (row: JSONObject): [unknown, unknown] => {
+          return [row["check"], row["state"]];
+        },
+      ),
+    ).toEqual([
+      ["valkey-memory", "unknown"],
+      ["queue-backlog", "unknown"],
+      ["postgres-connections", "unknown"],
+      ["probe-backlog", "unknown"],
+    ]);
+    expect(typeof result.body["checkedAt"]).toBe("string");
+  });
+
   test("where people sign in from is reported on the Community Edition, and claims nothing while Postgres is away", async () => {
     const result: HttpResult = await get("/visitor-addresses");
 
@@ -950,8 +971,11 @@ describe("the support bundle keeps every probe it shares with the dashboards", (
       expect(Object.keys(components).sort()).toEqual(
         ["clickhouse", "postgres", "queues", "redis"].sort(),
       );
-      expect(components["queues"]).toHaveLength(11);
-      expect(result.body["queueDiagnostics"]).toHaveLength(11);
+      // Every queue the instance runs (SUPPORT_QUEUE_NAMES).
+      expect(components["queues"]).toHaveLength(SUPPORT_QUEUE_NAMES.length);
+      expect(result.body["queueDiagnostics"]).toHaveLength(
+        SUPPORT_QUEUE_NAMES.length,
+      );
       expect(Object.keys(result.body["logs"] as JSONObject).sort()).toEqual(
         [
           "application",

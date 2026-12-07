@@ -193,6 +193,9 @@ import logger, { EXTERNAL_FAULT } from "../../../Server/Utils/Logger";
 import ConfigLogLevel from "../../../Server/Types/ConfigLogLevel";
 import * as EnvironmentConfig from "../../../Server/EnvironmentConfig";
 import { NOTHING_EXPORTED_WITHOUT_A_HEADER } from "../../../Server/Utils/Telemetry/OtlpExporterHeaders";
+import TraceSampling, {
+  OneUptimeTraceSampler,
+} from "../../../Server/Utils/Telemetry/TraceSampling";
 
 const ENDPOINT: string = "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT";
 const HEADERS: string = "OPENTELEMETRY_EXPORTER_OTLP_HEADERS";
@@ -800,5 +803,79 @@ describe("Telemetry.init NodeSDK isolation and shutdown flushing", () => {
     expect(mockRuntimeShutdowns.count).toBe(1);
     expect(meterShutdownSpy).toHaveBeenCalledTimes(1);
     expect(loggerShutdownSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * Which of OneUptime's own traces are kept (#12167). The SDK used to be built
+ * with no sampler, so every request, job and cron run was traced in full,
+ * telemetry ingest included. Telemetry.init now hands it OneUptime's own,
+ * at the ratios the operator set - unless OTEL_TRACES_SAMPLER names one,
+ * which the SDK then builds itself.
+ */
+describe("Telemetry.init's trace sampler", () => {
+  const SAMPLE_SETTINGS: Array<string> = [
+    "OPENTELEMETRY_TRACES_SAMPLE_RATIO",
+    "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
+    "OTEL_TRACES_SAMPLER",
+    "OTEL_TRACES_SAMPLER_ARG",
+  ];
+
+  afterEach(() => {
+    for (const setting of SAMPLE_SETTINGS) {
+      delete process.env[setting];
+    }
+
+    TraceSampling.resetRatios();
+  });
+
+  const exportTraces: () => void = (): void => {
+    process.env[ENDPOINT] = "https://oneuptime.example.com/otlp";
+    process.env[HEADERS] = "x-oneuptime-token=key";
+  };
+
+  test("hands the SDK OneUptime's sampler, keeping every request and one ingest request in ten by default", () => {
+    exportTraces();
+
+    Telemetry.init({ serviceName: "app" });
+
+    const sampler: unknown = mockSdkConfigs[0]?.["sampler"];
+
+    expect(sampler).toBeInstanceOf(OneUptimeTraceSampler);
+    expect((sampler as OneUptimeTraceSampler).getRatios()).toEqual({
+      traces: 1,
+      ingestTraces: 0.1,
+    });
+  });
+
+  test("at the ratios the operator set", () => {
+    exportTraces();
+    process.env["OPENTELEMETRY_TRACES_SAMPLE_RATIO"] = "0.2";
+    process.env["OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO"] = "0.01";
+
+    Telemetry.init({ serviceName: "worker" });
+
+    expect(
+      (mockSdkConfigs[0]?.["sampler"] as OneUptimeTraceSampler).getRatios(),
+    ).toEqual({ traces: 0.2, ingestTraces: 0.01 });
+    expect(TraceSampling.getIngestTracesSampleRatio()).toBe(0.01);
+  });
+
+  test("leaves the sampler to the SDK when OTEL_TRACES_SAMPLER names one", () => {
+    exportTraces();
+    process.env["OTEL_TRACES_SAMPLER"] = "parentbased_traceidratio";
+    process.env["OTEL_TRACES_SAMPLER_ARG"] = "0.05";
+
+    Telemetry.init({ serviceName: "app" });
+
+    expect(mockSdkConfigs).toHaveLength(1);
+    expect(mockSdkConfigs[0]).not.toHaveProperty("sampler");
+  });
+
+  test("builds no sampler when no traces are exported", () => {
+    Telemetry.init({ serviceName: "app" });
+
+    expect(mockSdkConfigs).toHaveLength(1);
+    expect(mockSdkConfigs[0]).not.toHaveProperty("sampler");
   });
 });

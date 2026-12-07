@@ -34,7 +34,12 @@
             </svg>
         </a>
     </div>
-    <%- include('./Nav.ejs', { nav: nav, category: category, link: link, t: t, lang: lang, navIdPrefix: 'drawer' }) %>
+    <%#
+        The page's navigation: the sidebar's own <nav>, which the page script
+        (Static/js/docs.js) moves in here while the drawer is open and back
+        once it has closed. A page draws it once (#12600).
+    -%>
+    <div data-mobile-menu-nav></div>
 
     <%
     /*

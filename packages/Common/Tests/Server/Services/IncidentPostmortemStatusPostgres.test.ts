@@ -14,7 +14,10 @@ import IncidentPostmortemStatusService, {
 } from "../../../Server/Services/IncidentPostmortemStatusService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import logger from "../../../Server/Utils/Logger";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import { CountByGroupResult } from "../../../Types/Database/CountByGroup";
+import Permission from "../../../Types/Permission";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -47,7 +50,10 @@ import { DataSource, QueryRunner } from "typeorm";
  *     a time, the project's first built-in status of each kind from the top,
  *     deleted statuses and projects with none left alone, idempotent;
  *   - the reads the Postmortems list makes - its status chip, its row pill
- *     and the count of each tile - through the real incident service.
+ *     and the count of each tile - through the real incident service;
+ *   - the tiles' one grouped count (#12442): each reader's number for each
+ *     tile is what that tile's own count gives them, private incidents
+ *     counted for their owners alone.
  *
  * Opt in with RUN_POSTGRES_POSTMORTEM_STATUS_TESTS=true against a Postgres
  * migrated to the current head (the copies take public.<table>'s shape) -
@@ -560,7 +566,18 @@ describePostgres(
 
     beforeAll(async () => {
       database = await connect(schema);
-      await copyTables(database, schema, [STATUS_TABLE, "Incident"]);
+      /*
+       * The owners a private incident's privacy clause reads
+       * (applyIncidentSelfPrivacyFilter): its owner users, its owner teams
+       * and their members.
+       */
+      await copyTables(database, schema, [
+        STATUS_TABLE,
+        "Incident",
+        "IncidentOwnerUser",
+        "IncidentOwnerTeam",
+        "TeamMember",
+      ]);
     });
 
     afterAll(async () => {
@@ -583,7 +600,7 @@ describePostgres(
         .mockReturnValue(database);
 
       await database.query(
-        `DELETE FROM "${schema}"."Incident"; DELETE FROM "${schema}"."${STATUS_TABLE}"`,
+        `DELETE FROM "${schema}"."Incident"; DELETE FROM "${schema}"."${STATUS_TABLE}"; DELETE FROM "${schema}"."IncidentOwnerUser"; DELETE FROM "${schema}"."IncidentOwnerTeam"; DELETE FROM "${schema}"."TeamMember"`,
       );
     });
 
@@ -1032,6 +1049,225 @@ describePostgres(
       }
 
       expect(counts).toEqual([1, 1, 1, 0]);
+    });
+
+    /*
+     * THE TILES' ONE GROUPED COUNT, FOR EVERY READER (#12442).
+     *
+     * The Postmortems list's tiles ask one grouped count of the project's
+     * incidents by postmortem status, where each tile asked a count. A
+     * count of incidents leaves out the private incidents the reader does
+     * not own (IncidentService.countBy); the grouped count leaves out the
+     * same, by the same clause (narrowGroupedCountQuery). Here, through the
+     * real incident service and the permission layer, each reader's number
+     * for each tile is the number that tile's own count gives them.
+     */
+    test("the tiles' one grouped count gives each reader what each tile's count gives them: a private incident counted for its owners alone", async () => {
+      const projectId: string = ObjectID.generate().toString();
+      const statuses: {
+        notStarted: string;
+        draft: string;
+        completed: string;
+        notNeeded: string;
+      } = await addDefaults(projectId);
+
+      const owner: ObjectID = ObjectID.generate();
+      const teamMate: ObjectID = ObjectID.generate();
+      const invited: ObjectID = ObjectID.generate();
+      const member: ObjectID = ObjectID.generate();
+      const teamId: string = ObjectID.generate().toString();
+
+      const insertWithPrivacy: (data: {
+        postmortemStatusId: string;
+        isPrivate: boolean;
+      }) => Promise<string> = async (data: {
+        postmortemStatusId: string;
+        isPrivate: boolean;
+      }): Promise<string> => {
+        const id: string = ObjectID.generate().toString();
+
+        await database.query(
+          `INSERT INTO "${schema}"."Incident" ("_id", "projectId", "title", "postmortemStatusId", "isPrivate") VALUES ($1, $2, 'Checkout errors', $3, $4)`,
+          [id, projectId, data.postmortemStatusId, data.isPrivate],
+        );
+
+        return id;
+      };
+
+      // Public: two in Draft, one in Completed, one Not Started.
+      await insertWithPrivacy({
+        postmortemStatusId: statuses.draft,
+        isPrivate: false,
+      });
+      await insertWithPrivacy({
+        postmortemStatusId: statuses.draft,
+        isPrivate: false,
+      });
+      await insertWithPrivacy({
+        postmortemStatusId: statuses.completed,
+        isPrivate: false,
+      });
+      await insertWithPrivacy({
+        postmortemStatusId: statuses.notStarted,
+        isPrivate: false,
+      });
+
+      // Private: one owned by a person, one by a team, one by nobody.
+      const ownedByOwner: string = await insertWithPrivacy({
+        postmortemStatusId: statuses.draft,
+        isPrivate: true,
+      });
+      const ownedByTeam: string = await insertWithPrivacy({
+        postmortemStatusId: statuses.completed,
+        isPrivate: true,
+      });
+      await insertWithPrivacy({
+        postmortemStatusId: statuses.notNeeded,
+        isPrivate: true,
+      });
+
+      await database.query(
+        `INSERT INTO "${schema}"."IncidentOwnerUser" ("_id", "projectId", "incidentId", "userId") VALUES ($1, $2, $3, $4)`,
+        [
+          ObjectID.generate().toString(),
+          projectId,
+          ownedByOwner,
+          owner.toString(),
+        ],
+      );
+      await database.query(
+        `INSERT INTO "${schema}"."IncidentOwnerTeam" ("_id", "projectId", "incidentId", "teamId") VALUES ($1, $2, $3, $4)`,
+        [ObjectID.generate().toString(), projectId, ownedByTeam, teamId],
+      );
+      // A member of the team, and one invited who has not joined it.
+      await database.query(
+        `INSERT INTO "${schema}"."TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, $2, $3, $4, TRUE), ($5, $2, $3, $6, FALSE)`,
+        [
+          ObjectID.generate().toString(),
+          projectId,
+          teamId,
+          teamMate.toString(),
+          ObjectID.generate().toString(),
+          invited.toString(),
+        ],
+      );
+
+      const readerProps: (
+        userId: ObjectID,
+        permission: Permission,
+      ) => DatabaseCommonInteractionProps = (
+        userId: ObjectID,
+        permission: Permission,
+      ): DatabaseCommonInteractionProps => {
+        return {
+          userId: userId,
+          tenantId: new ObjectID(projectId),
+          userTenantAccessPermission: {
+            [projectId]: {
+              projectId: new ObjectID(projectId),
+              _type: "UserTenantAccessPermission",
+              permissions: [
+                {
+                  _type: "UserPermission",
+                  permission: permission,
+                  labelIds: [],
+                  isBlockPermission: false,
+                },
+              ],
+            },
+          },
+        };
+      };
+
+      const statusOrder: Array<string> = [
+        statuses.notStarted,
+        statuses.draft,
+        statuses.completed,
+        statuses.notNeeded,
+      ];
+
+      const readers: Array<{
+        who: string;
+        props: DatabaseCommonInteractionProps;
+        // Not Started, Draft, Completed, Not Needed.
+        expected: Array<number>;
+      }> = [
+        {
+          who: "OneUptime itself",
+          props: { isRoot: true },
+          expected: [1, 3, 2, 1],
+        },
+        {
+          who: "a project admin",
+          props: readerProps(ObjectID.generate(), Permission.ProjectAdmin),
+          expected: [1, 3, 2, 1],
+        },
+        {
+          who: "a member who owns none",
+          props: readerProps(member, Permission.ProjectMember),
+          expected: [1, 2, 1, 0],
+        },
+        {
+          who: "the private incident's owner",
+          props: readerProps(owner, Permission.ProjectMember),
+          expected: [1, 3, 1, 0],
+        },
+        {
+          who: "a member of the team that owns one",
+          props: readerProps(teamMate, Permission.ProjectMember),
+          expected: [1, 2, 2, 0],
+        },
+        {
+          who: "one invited to that team who has not joined it",
+          props: readerProps(invited, Permission.ProjectMember),
+          expected: [1, 2, 1, 0],
+        },
+      ];
+
+      for (const reader of readers) {
+        const grouped: CountByGroupResult = await IncidentService.countByGroup({
+          query: { projectId: new ObjectID(projectId) },
+          groupBy: ["postmortemStatusId"],
+          props: reader.props,
+        });
+
+        const byStatus: Record<string, number> = {};
+
+        for (const group of grouped.groups) {
+          byStatus[String(group.values["postmortemStatusId"]).toLowerCase()] =
+            group.count;
+        }
+
+        const tileCounts: Array<number> = [];
+
+        for (const statusId of statusOrder) {
+          const count: PositiveNumber = await IncidentService.countBy({
+            query: {
+              projectId: new ObjectID(projectId),
+              postmortemStatusId: new ObjectID(statusId),
+            },
+            props: reader.props,
+          });
+
+          tileCounts.push(count.toNumber());
+        }
+
+        const groupedCounts: Array<number> = statusOrder.map(
+          (statusId: string): number => {
+            return byStatus[statusId.toLowerCase()] || 0;
+          },
+        );
+
+        expect({ who: reader.who, counts: groupedCounts }).toEqual({
+          who: reader.who,
+          counts: tileCounts,
+        });
+        expect({ who: reader.who, counts: groupedCounts }).toEqual({
+          who: reader.who,
+          counts: reader.expected,
+        });
+        expect(grouped.hasMore).toBe(false);
+      }
     });
   },
 );

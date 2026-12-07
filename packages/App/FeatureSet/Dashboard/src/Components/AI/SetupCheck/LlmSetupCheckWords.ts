@@ -863,7 +863,9 @@ export function getConnectionLine(data: {
   /*
    * Before the day of the last usage: a read that found no resource reads
    * nothing now, even when an earlier read - before the role was taken
-   * away - found usage.
+   * away - found usage. Such a read fails since #12551, and is said as a
+   * failure above; this is a result earlier releases stored, until the
+   * connection's next read.
    */
   if (connection.resources === 0) {
     return {

@@ -60,9 +60,8 @@ import {
   findWiderRelationReads,
   WiderRelationRead,
 } from "../../Models/DatabaseModels/RelationReadWidening";
-import HeldPermissionsUtil, {
-  ALWAYS_SELECTABLE_COLUMNS,
-} from "../../../Types/HeldPermissions";
+import { ALWAYS_SELECTABLE_COLUMNS } from "../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../Types/PermissionRefusal";
 import { JSONObject } from "../../../Types/JSON";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
@@ -538,9 +537,9 @@ const REFUSED: number = 422;
  * #11058): what they may not do, and who can give them which permission.
  */
 const MONITOR_READ_REFUSAL: string =
-  HeldPermissionsUtil.getMissingPermissionRefusal({
+  PermissionRefusalUtil.getMissingPermissionRefusal({
     operation: "read",
-    records: HeldPermissionsUtil.getRecordsInSentence(new Monitor()),
+    records: PermissionRefusalUtil.getRecordsInSentence(new Monitor()),
     permissions: TablePermission.getTablePermission(
       Monitor,
       DatabaseRequestType.Read,

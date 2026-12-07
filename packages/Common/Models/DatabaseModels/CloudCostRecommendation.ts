@@ -134,7 +134,6 @@ export default class CloudCostRecommendation extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -503,6 +502,7 @@ export default class CloudCostRecommendation extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,

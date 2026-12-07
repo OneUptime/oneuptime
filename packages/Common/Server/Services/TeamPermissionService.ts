@@ -18,10 +18,8 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
 import PermissionScope from "../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../Types/Permission";
+import Permission, { UserPermission } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import {
   getPermissionGrantRefusedMessage,
   getPermissionTitleForSentence,

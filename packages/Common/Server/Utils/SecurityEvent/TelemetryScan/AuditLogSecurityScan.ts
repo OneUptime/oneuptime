@@ -14,6 +14,7 @@ import { Statement } from "../../AnalyticsDatabase/Statement";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import AuditRecordNameReaders from "./AuditRecordNameReaders";
 import {
+  AUDIT_SCAN_ORDER_COLUMNS,
   TelemetryScanWindow,
   buildAuditRecordsStatement,
   buildMassDeleteStatement,
@@ -24,7 +25,11 @@ import {
   readRowText,
   readRowTextArray,
 } from "./TelemetryScanRows";
-import { TelemetryWindowRead } from "./TelemetryScanTypes";
+import {
+  TelemetryPageRequest,
+  TelemetryWindowRead,
+} from "./TelemetryScanTypes";
+import { readPageEnd } from "../ArrivalPaging";
 
 /*
  * "Your OneUptime data" - the audit log: a window of the project's own
@@ -100,17 +105,16 @@ async function readRows(statement: Statement): Promise<Array<JSONObject>> {
 
 export default class AuditLogSecurityScan {
   @CaptureSpan()
-  public static async readWindow(data: {
-    window: TelemetryScanWindow;
-    offset: number;
-    pageSize: number;
-  }): Promise<TelemetryWindowRead> {
+  public static async readWindow(
+    data: TelemetryPageRequest & { window: TelemetryScanWindow },
+  ): Promise<TelemetryWindowRead> {
     const rows: Array<JSONObject> = await readRows(
       buildAuditRecordsStatement({
         projectId: data.window.projectId,
         arrivedAfter: data.window.arrivedAfter,
         arrivedUntil: data.window.arrivedUntil,
         limit: data.pageSize,
+        after: data.after,
         offset: data.offset,
       }),
     );
@@ -131,8 +135,8 @@ export default class AuditLogSecurityScan {
 
     let recordsRead: number = rows.length;
 
-    // Read once a window: a scan that resumes part way has read it already.
-    if (data.offset === 0) {
+    // Read once a window, with its first page: a scan that resumes part way has read it already.
+    if (!data.after && data.offset === 0) {
       const deleteRows: Array<JSONObject> = await readRows(
         buildMassDeleteStatement({
           projectId: data.window.projectId,
@@ -157,11 +161,17 @@ export default class AuditLogSecurityScan {
       }
     }
 
+    const hasMore: boolean = rows.length >= data.pageSize;
+
     return {
       events,
       recordsRead,
       pageRows: rows.length,
-      hasMore: rows.length >= data.pageSize,
+      hasMore,
+      // Where the next page starts (#12358): only a full page has one.
+      last: hasMore
+        ? readPageEnd(rows, AUDIT_SCAN_ORDER_COLUMNS, "audit record")
+        : null,
     };
   }
 }

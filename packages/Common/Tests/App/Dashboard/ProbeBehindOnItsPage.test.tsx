@@ -579,6 +579,73 @@ describe("Network Device Polls, on the probe's page (#9499)", () => {
     expect(screen.getByText("On Time")).toBeInTheDocument();
   });
 
+  /*
+   * Since #12606 a device waiting its turn on a probe that is behind keeps
+   * its monitors' status until it is polled (NetworkDeviceStalePoll), so
+   * the owner reading why their devices read Stale learns that nothing
+   * pages for the wait, and when it would (#12619).
+   */
+  test("a probe behind on its devices says a device waiting its turn keeps its monitors' status, and pages nobody (#12619)", async () => {
+    await draw(
+      <ProbeChecksElement
+        probe={connectedProbe({ devicesLateFor: 5 * MINUTE })}
+        work={ProbeBehindWork.DevicePolls}
+      />,
+    );
+
+    const whileBehind: HTMLElement = screen.getByTestId(
+      "probe-device-polls-behind-while-behind",
+    );
+
+    expect(whileBehind.textContent).toBe(
+      "A device waiting its turn keeps its monitors' status, and pages nobody, until it is polled. Its monitors say it is unreachable only once it has waited longer than this backlog explains.",
+    );
+    expect(PROBE_DEVICE_POLLS_COPY.whileBehind).toBe(whileBehind.textContent);
+
+    // Under what says it is behind, before what to do about it.
+    const behind: HTMLElement = screen.getByTestId("probe-device-polls-behind");
+    const setting: HTMLElement | null = behind.querySelector("code");
+
+    expect(behind).toContainElement(whileBehind);
+    expect(setting?.textContent).toBe(PROBE_DEVICE_POLL_CONCURRENCY_SETTING);
+    expect(
+      whileBehind.compareDocumentPosition(setting as HTMLElement) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("monitor checks have no devices to wait, and a probe that keeps up with its devices has none waiting", async () => {
+    await draw(
+      <ProbeChecksElement
+        probe={connectedProbe({
+          lateFor: 5 * MINUTE,
+          devicesLateFor: 5 * MINUTE,
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId("probe-checks-behind")).toBeInTheDocument();
+    expect(PROBE_CHECKS_COPY.whileBehind).toBeUndefined();
+    expect(screen.queryByTestId("probe-checks-behind-while-behind")).toBeNull();
+    expect(
+      screen.queryByText(PROBE_DEVICE_POLLS_COPY.whileBehind as string),
+    ).toBeNull();
+
+    cleanup();
+
+    await draw(
+      <ProbeChecksElement
+        probe={connectedProbe({ lateFor: 5 * MINUTE })}
+        work={ProbeBehindWork.DevicePolls}
+      />,
+    );
+
+    expect(screen.getByText("On Time")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("probe-device-polls-behind-while-behind"),
+    ).toBeNull();
+  });
+
   test.each(["de", "fa", "ja"])("reads in %s", async (language: string) => {
     await act(async () => {
       await i18next.changeLanguage(language);
@@ -604,6 +671,14 @@ describe("Network Device Polls, on the probe's page (#9499)", () => {
       ),
     );
     expect(text).not.toContain("network devices have waited");
+    // What waiting means for its devices, in the reader's words (#12619).
+    expect(
+      withoutIsolateMarks(
+        screen.getByTestId("probe-device-polls-behind-while-behind")
+          .textContent || "",
+      ),
+    ).toBe(locale[PROBE_DEVICE_POLLS_COPY.whileBehind as string]);
+    expect(text).not.toContain("pages nobody");
   });
 });
 
@@ -751,6 +826,8 @@ describe("in every language the Dashboard speaks", () => {
     PROBE_DEVICE_POLLS_COPY.title,
     PROBE_DEVICE_POLLS_COPY.description,
     PROBE_DEVICE_POLLS_COPY.behindWords,
+    // What waiting means for its devices (#12619).
+    PROBE_DEVICE_POLLS_COPY.whileBehind as string,
     PROBE_DEVICE_POLLS_COPY.behindFix,
     "Device Polls Late Since",
     "Device Polls Last Late At",

@@ -307,6 +307,26 @@ function rowsOf(
   );
 }
 
+/* The sessions on a breakdown's rows, added up. */
+function sessionsOnRows(breakdown: ProductAnalyticsBreakdownDto): number {
+  return breakdown.rows.reduce(
+    (sum: number, row: ProductAnalyticsBreakdownRowDto): number => {
+      return sum + row.sessions;
+    },
+    0,
+  );
+}
+
+/*
+ * The web application's sessions: a1 to a3, b1's one per café spelling, b2,
+ * b3, and c1 to c3 - by nine visitors.
+ */
+const WEB_SESSIONS: number = fixtures.filter(
+  (fixture: SessionFixture): boolean => {
+    return fixture.application === undefined;
+  },
+).length;
+
 /* Both query analyzers: 1 is the new one (the default), 0 the old one. */
 for (const analyzer of [1, 0]) {
   integration(
@@ -468,9 +488,18 @@ for (const analyzer of [1, 0]) {
       });
 
       test("the Entry page breakdown has a row for each route, and one for a page in every spelling", async () => {
-        const rows: Array<[string, number, number]> = rowsOf(
-          await breakdown(ProductAnalyticsDimension.EntryPage),
+        const entryPages: ProductAnalyticsBreakdownDto = await breakdown(
+          ProductAnalyticsDimension.EntryPage,
         );
+        const rows: Array<[string, number, number]> = rowsOf(entryPages);
+
+        /*
+         * A session has one entry page: its rows add up to the total, the
+         * range's WEB_SESSIONS by its nine visitors (#12251).
+         */
+        expect(entryPages.totalSessions).toBe(WEB_SESSIONS);
+        expect(entryPages.totalUsers).toBe(9);
+        expect(sessionsOnRows(entryPages)).toBe(WEB_SESSIONS);
 
         // The café: three spellings by b1, once by b2 and b3 - one row.
         expect(rows).toContainEqual([CAFE_PAGE, 3, CAFE_ADDRESSES.length + 2]);
@@ -496,9 +525,20 @@ for (const analyzer of [1, 0]) {
       });
 
       test("the Page breakdown has a row for each route, and counts a session once on a page it saw in two spellings", async () => {
-        const rows: Array<[string, number, number]> = rowsOf(
-          await breakdown(ProductAnalyticsDimension.Page),
+        const pages: ProductAnalyticsBreakdownDto = await breakdown(
+          ProductAnalyticsDimension.Page,
         );
+        const rows: Array<[string, number, number]> = rowsOf(pages);
+
+        /*
+         * Its total counts each session once (#12251), from the same read
+         * as the rows: a1 and a2 saw two routes each and b3 the café (in
+         * two spellings) and /pricing, so the rows hold three visits more
+         * than the range had sessions.
+         */
+        expect(pages.totalSessions).toBe(WEB_SESSIONS);
+        expect(pages.totalUsers).toBe(9);
+        expect(sessionsOnRows(pages)).toBe(WEB_SESSIONS + 3);
 
         expect(rows).toContainEqual([CAFE_PAGE, 3, CAFE_ADDRESSES.length + 2]);
         expect(rows).toContainEqual(["/orders/42", 1, 1]);
@@ -526,17 +566,18 @@ for (const analyzer of [1, 0]) {
             ),
           ),
         ).toEqual([["/Checkout", 2, 2]]);
-        expect(
-          rowsOf(
-            await breakdown(
-              ProductAnalyticsDimension.Page,
-              mobileApplicationId,
-            ),
-          ),
-        ).toEqual([
+
+        const screens: ProductAnalyticsBreakdownDto = await breakdown(
+          ProductAnalyticsDimension.Page,
+          mobileApplicationId,
+        );
+
+        expect(rowsOf(screens)).toEqual([
           ["/Checkout", 2, 2],
           ["/Home", 2, 2],
         ]);
+        /* Two sessions saw both screens: four visits, two sessions. */
+        expect([screens.totalSessions, screens.totalUsers]).toEqual([2, 2]);
       });
 
       test("a person's sessions name their entry page and pages as the breakdowns do", async () => {

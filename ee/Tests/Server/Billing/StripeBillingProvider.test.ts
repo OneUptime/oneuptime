@@ -36,6 +36,7 @@ import MeteredPlan from "Common/Types/Billing/MeteredPlan";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import SubscriptionStatus from "Common/Types/Billing/SubscriptionStatus";
 import OneUptimeDate from "Common/Types/Date";
+import UsageWriteOutcomeUnknownException from "Common/Types/Exception/UsageWriteOutcomeUnknownException";
 
 jest.mock("Common/Server/Services/PayAsYouGoBillingService", () => {
   return {
@@ -898,6 +899,275 @@ describe("StripeBillingProvider", () => {
         ).toHaveBeenCalledWith(subscriptionItem?.id, {
           quantity: quantity,
         });
+      });
+
+      it("waits for the caller's pacing right before each write to Stripe, and never before a read", async () => {
+        /*
+         * The daily usage report paces its writes this way (#12340): the
+         * price added, then the usage written, each waiting its turn.
+         */
+        const events: Array<string> = [];
+
+        mockSubscription.items.data = [];
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("read the subscription");
+            return mockSubscription;
+          });
+        mockStripe.subscriptionItems.create =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("add the price");
+            return { id: "sub_item_123" };
+          });
+        mockStripe.subscriptionItems.createUsageRecord =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("write the usage");
+            return {};
+          });
+
+        await billingService.addOrUpdateMeteredPricingOnSubscription(
+          mockSubscription.id,
+          ActiveMonitoringMeteredPlan,
+          quantity,
+          {
+            beforeUsageWrite: async (): Promise<void> => {
+              events.push("wait");
+            },
+          },
+        );
+
+        expect(events).toEqual([
+          "read the subscription",
+          "wait",
+          "add the price",
+          "wait",
+          "write the usage",
+        ]);
+      });
+
+      it("with the price on the subscription already, waits once, for its one write", async () => {
+        const events: Array<string> = [];
+
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("read the subscription");
+            return mockSubscription;
+          });
+        mockStripe.subscriptionItems.createUsageRecord =
+          getJestMockFunction().mockImplementation(async () => {
+            events.push("write the usage");
+            return {};
+          });
+
+        await billingService.addOrUpdateMeteredPricingOnSubscription(
+          mockSubscription.id,
+          ActiveMonitoringMeteredPlan,
+          quantity,
+          {
+            beforeUsageWrite: async (): Promise<void> => {
+              events.push("wait");
+            },
+          },
+        );
+
+        expect(events).toEqual([
+          "read the subscription",
+          "wait",
+          "write the usage",
+        ]);
+      });
+
+      /*
+       * A telemetry report claims its usage rows before it writes, under a
+       * report id it hands here as the usage record's idempotency key
+       * (#12373): Stripe counts a record sent again under it once, and the
+       * key names the rows a record charged.
+       */
+      it("writes the usage record under the idempotency key it is handed", async () => {
+        const subscriptionItem: SubscriptionItem | undefined =
+          mockSubscription.items.data[0];
+
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockResolvedValue(mockSubscription);
+        mockStripe.subscriptionItems.createUsageRecord =
+          getJestMockFunction().mockResolvedValue({});
+
+        await billingService.addOrUpdateMeteredPricingOnSubscription(
+          mockSubscription.id,
+          ActiveMonitoringMeteredPlan,
+          quantity,
+          { idempotencyKey: "12373000-0000-4000-8000-0000000000e1" },
+        );
+
+        expect(
+          mockStripe.subscriptionItems.createUsageRecord,
+        ).toHaveBeenCalledWith(
+          subscriptionItem?.id,
+          { quantity: quantity },
+          { idempotencyKey: "12373000-0000-4000-8000-0000000000e1" },
+        );
+      });
+
+      it("writes a newly added price's usage under the key too", async () => {
+        mockSubscription.items.data = [];
+
+        mockStripe.subscriptions.retrieve =
+          getJestMockFunction().mockResolvedValue(mockSubscription);
+        mockStripe.subscriptionItems.create =
+          getJestMockFunction().mockResolvedValue({ id: "sub_item_123" });
+        mockStripe.subscriptionItems.createUsageRecord =
+          getJestMockFunction().mockResolvedValue({});
+
+        await billingService.addOrUpdateMeteredPricingOnSubscription(
+          mockSubscription.id,
+          ActiveMonitoringMeteredPlan,
+          quantity,
+          { idempotencyKey: "12373000-0000-4000-8000-0000000000e2" },
+        );
+
+        expect(
+          mockStripe.subscriptionItems.createUsageRecord,
+        ).toHaveBeenCalledWith(
+          "sub_item_123",
+          { quantity: quantity },
+          { idempotencyKey: "12373000-0000-4000-8000-0000000000e2" },
+        );
+      });
+
+      describe("a usage write that fails", () => {
+        const key: string = "12373000-0000-4000-8000-0000000000e3";
+
+        function failWith(error: unknown): void {
+          mockStripe.subscriptions.retrieve =
+            getJestMockFunction().mockResolvedValue(mockSubscription);
+          mockStripe.subscriptionItems.createUsageRecord =
+            getJestMockFunction().mockRejectedValue(error);
+        }
+
+        async function write(): Promise<void> {
+          await billingService.addOrUpdateMeteredPricingOnSubscription(
+            mockSubscription.id,
+            ActiveMonitoringMeteredPlan,
+            quantity,
+            { idempotencyKey: key },
+          );
+        }
+
+        it.each([
+          [
+            "the connection failed",
+            {
+              type: "StripeConnectionError",
+              message: "An error occurred with our connection to Stripe.",
+            },
+          ],
+          [
+            "the answer could not be read",
+            {
+              type: "StripeAPIError",
+              message: "Invalid JSON received from the Stripe API",
+            },
+          ],
+          [
+            "the socket was reset",
+            Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+          ],
+          [
+            "Stripe failed",
+            {
+              type: "StripeAPIError",
+              statusCode: 500,
+              message: "Something went wrong on Stripe's end.",
+            },
+          ],
+          [
+            "a request under the same key is still being worked on",
+            {
+              type: "StripeIdempotencyError",
+              statusCode: 409,
+              message: "There is currently another in-progress request",
+            },
+          ],
+        ])(
+          "that Stripe may have counted (%s) is thrown as an outcome not known, naming the key",
+          async (_case: string, error: unknown) => {
+            failWith(error);
+
+            let thrown: unknown = null;
+            try {
+              await write();
+            } catch (err) {
+              thrown = err;
+            }
+
+            /*
+             * Told apart by its mark: the provider's copy of the exception
+             * module is not this test's (nor, in a server, necessarily the
+             * caller's), so instanceof cannot tell - which is why the mark
+             * is there.
+             */
+            expect(
+              (thrown as { isUsageWriteOutcomeUnknown?: unknown })
+                .isUsageWriteOutcomeUnknown,
+            ).toBe(true);
+            expect(
+              UsageWriteOutcomeUnknownException.isOutcomeUnknown(thrown),
+            ).toBe(true);
+            expect((thrown as Error).message).toContain(key);
+            expect((thrown as Error).message).toContain(
+              (error as { message: string }).message,
+            );
+          },
+        );
+
+        it.each([
+          [
+            "a declined card",
+            {
+              type: "StripeCardError",
+              statusCode: 402,
+              code: "card_declined",
+              message: "Your card was declined.",
+            },
+          ],
+          [
+            "a bad request",
+            {
+              type: "StripeInvalidRequestError",
+              statusCode: 400,
+              message: "No such subscription item",
+            },
+          ],
+          [
+            "a rate limit",
+            {
+              type: "StripeRateLimitError",
+              statusCode: 429,
+              message: "Too many requests",
+            },
+          ],
+          [
+            "a programming error before the request left",
+            new TypeError("Cannot read properties of undefined"),
+          ],
+        ])(
+          "that Stripe refused, or that never reached it (%s), is thrown as it came: nothing was counted",
+          async (_case: string, error: unknown) => {
+            failWith(error);
+
+            let thrown: unknown = null;
+            try {
+              await write();
+            } catch (err) {
+              thrown = err;
+            }
+
+            expect(thrown).toBe(error);
+            expect(
+              UsageWriteOutcomeUnknownException.isOutcomeUnknown(thrown),
+            ).toBe(false);
+          },
+        );
       });
 
       it("should handle non-existent subscription", async () => {

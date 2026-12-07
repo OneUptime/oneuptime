@@ -15,7 +15,10 @@ import PaymentRequiredException from "../../../Types/Exception/PaymentRequiredEx
 import { JSONObject, JSONValue } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import OldestKeyMap from "../../../Utils/OldestKeyMap";
-import Queue, { QueueName } from "../../Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../Infrastructure/Queue";
 import Redis, { ClientType } from "../../Infrastructure/Redis";
 import CloudConnectionService from "../../Services/CloudConnectionService";
 import CloudResourceService from "../../Services/CloudResourceService";
@@ -23,6 +26,7 @@ import PayAsYouGoBillingService from "../../Services/PayAsYouGoBillingService";
 import ProjectService from "../../Services/ProjectService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import DataSourceHttpFetch from "../DataSource/HttpFetch";
+import JobDeadline from "../JobDeadline";
 import EntraTokenClient, {
   MicrosoftCloud,
 } from "../LlmObservability/Connectors/Microsoft/EntraTokenClient";
@@ -50,9 +54,11 @@ import { KafkaRecord } from "./Kafka/KafkaProtocol";
 /*
  * ONE READ OF AN AZURE CONNECTION'S EVENT HUBS.
  *
- * A Workers cron queues it every minute for each Azure connection that is
+ * A Workers cron queues it every minute for every Azure connection that is
  * on and streams (streamKeyCreatedAt set), one job per connection at a
- * time (deduplication). A read:
+ * time (deduplication), a page of them to a statement and a Redis round
+ * trip. Until #12343 it queued the newest 500 and no more, so past 500 the
+ * oldest streaming connections were never read. A read:
  *
  *   1. holds to the project as every ingest path does: a plan with
  *      telemetry, a project not blocked, one that may be billed - else it
@@ -86,8 +92,8 @@ const RESOURCES_TTL_MS: number = 10 * 60 * 1000;
 const MAX_CACHED_CONNECTIONS: number = 1000;
 // The most resources of one connection read for linking events.
 const MAX_RESOURCES: number = 10_000;
-// The most connections queued in one tick; the rest wait for the next minute.
-const MAX_CONNECTIONS_PER_TICK: number = 500;
+// The streaming connections read, and queued in one Redis round trip, at a time.
+export const CLOUD_STREAM_READS_PER_PAGE: number = 500;
 const REDIS_OFFSET_PREFIX: string = "cloudstream:eventhub:";
 const REDIS_OFFSET_TTL_SECONDS: number = 7 * 24 * 60 * 60;
 
@@ -167,41 +173,61 @@ export default class CloudStreamReader {
     CloudStreamReader.resources.clear();
   }
 
-  // Queues a read of each Azure connection that streams. Returns how many.
-  public static async enqueueDue(now: Date = new Date()): Promise<number> {
-    const connections: Array<CloudConnection> =
-      await CloudConnectionService.findBy({
-        query: {
-          provider: CloudProvider.Azure,
-          isEnabled: true,
-          streamKeyCreatedAt: QueryHelper.notNull(),
+  // The queue job that reads one connection's event hubs. Its payload is the id only.
+  public static jobOf(connectionId: ObjectID, now: Date): QueueBulkJobInput {
+    return {
+      jobId: `cloud-stream-read-${connectionId.toString()}-${Math.floor(now.getTime() / 60000)}`,
+      jobName: CLOUD_STREAM_READ_JOB,
+      data: { connectionId: connectionId.toString() },
+      options: {
+        attempts: 1,
+        deduplication: {
+          id: `cloud-stream-read-${connectionId.toString()}`,
         },
-        select: { _id: true },
-        limit: MAX_CONNECTIONS_PER_TICK,
-        skip: 0,
-        props: { isRoot: true },
-      });
+      },
+    };
+  }
 
-    for (const connection of connections) {
-      if (!connection.id) {
-        continue;
-      }
+  /*
+   * Queues a read of every Azure connection that streams, a page at a time
+   * in the order of their ids, until the deadline passes. Returns how many.
+   */
+  public static async enqueueDue(
+    now: Date = new Date(),
+    deadline?: JobDeadline | undefined,
+  ): Promise<number> {
+    let queued: number = 0;
 
-      await Queue.addJob(
-        QueueName.Worker,
-        `cloud-stream-read-${connection.id.toString()}-${Math.floor(now.getTime() / 60000)}`,
-        CLOUD_STREAM_READ_JOB,
-        { connectionId: connection.id.toString() },
-        {
-          attempts: 1,
-          deduplication: {
-            id: `cloud-stream-read-${connection.id.toString()}`,
-          },
-        },
-      );
-    }
+    await CloudConnectionService.forEachBatchByKeyset({
+      query: {
+        provider: CloudProvider.Azure,
+        isEnabled: true,
+        streamKeyCreatedAt: QueryHelper.notNull(),
+      },
+      select: { _id: true },
+      batchSize: CLOUD_STREAM_READS_PER_PAGE,
+      props: { isRoot: true },
+      onBatch: async (
+        connections: Array<CloudConnection>,
+      ): Promise<boolean> => {
+        const jobs: Array<QueueBulkJobInput> = [];
 
-    return connections.length;
+        for (const connection of connections) {
+          if (connection.id) {
+            jobs.push(CloudStreamReader.jobOf(connection.id, now));
+          }
+        }
+
+        if (jobs.length > 0) {
+          await Queue.addJobs(QueueName.Worker, jobs);
+          queued += jobs.length;
+        }
+
+        return !deadline?.hasPassed();
+      },
+    });
+
+    return queued;
   }
 
   /*

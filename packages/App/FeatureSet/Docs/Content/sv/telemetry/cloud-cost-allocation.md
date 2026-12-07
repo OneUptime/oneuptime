@@ -159,7 +159,7 @@ OneUptime skapar de saknade grupperna varje timme: en för varje taggvärde i de
 :::
 
 :::details Siffrorna utelämnar ett konto
-En vys siffror är i den valuta som de flesta av dina konton faktureras i. Ett konto som faktureras i en annan utelämnas från dem, och det gör även en post i en annan valuta.
+En vys siffror är i den valuta som de flesta av dina konton faktureras i, eller i amerikanska dollar där deras moln räknar om tillräckligt många av dem. Ett konto som inte kan räknas i den utelämnas från dem, och det gör även en post i en annan valuta.
 :::
 
 ## Nästa steg

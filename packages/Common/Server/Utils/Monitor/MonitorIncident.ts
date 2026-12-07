@@ -2,7 +2,6 @@ import Incident from "../../../Models/DatabaseModels/Incident";
 import OnCallPageTiming from "../OnCall/OnCallPageTiming";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
-import IncidentMember from "../../../Models/DatabaseModels/IncidentMember";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -27,8 +26,6 @@ import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/
 import ProjectScopedReferenceValidator from "../Database/ProjectScopedReferenceValidator";
 import { toStorableJson } from "../Database/PostgresStorableValue";
 import IncidentStateTimelineService from "../../Services/IncidentStateTimelineService";
-import IncidentMemberService from "../../Services/IncidentMemberService";
-import TeamMemberService from "../../Services/TeamMemberService";
 import NetworkDeviceOwnerUserService, {
   NetworkDeviceOwners,
 } from "../../Services/NetworkDeviceOwnerUserService";
@@ -36,6 +33,7 @@ import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import DataToProcess from "./DataToProcess";
 import MonitorTemplateUtil from "./MonitorTemplateUtil";
+import ExceptionMonitorTemplateExceptions from "./ExceptionMonitorTemplateExceptions";
 import MonitorRecordEvidence from "./MonitorRecordEvidence";
 import MonitorStoredCheck from "./MonitorStoredCheck";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
@@ -70,18 +68,21 @@ import PerSeriesResolutionRootCause from "./PerSeriesResolutionRootCause";
 import OpenStackAlertContext, {
   OpenStackSeriesDescription,
 } from "../OpenStack/OpenStackAlertContext";
-import OpenStackProjectNotices from "../OpenStack/OpenStackProjectNotices";
+import OpenStackProjectNotices, {
+  OpenStackIncidentNotices,
+} from "../OpenStack/OpenStackProjectNotices";
 import OpenStackScopedRules, {
   OpenStackScopedRulesMatch,
 } from "../OpenStack/OpenStackScopedRules";
 import SeriesResourceLinker from "./SeriesResourceLinker";
 import SeriesResourceLabels from "./SeriesResourceLabels";
-import IncidentRoleFeedText from "../Incident/IncidentRoleFeedText";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Notification/CreatedNotificationHold";
+import MonitorCreateAdditionsUtil from "./MonitorCreateAdditions";
+import HandedOverOwners from "../RecordCreatedFollowUp/HandedOverOwners";
 import CreateBy from "../../Types/Database/CreateBy";
 import MonitorOpenRecords from "./MonitorOpenRecords";
+import MonitorSeriesRollup, {
+  MAX_SERIES_RECORDS_PER_EVALUATION,
+} from "./MonitorSeriesRollup";
 import { EventLoopBudget } from "../EventLoop";
 
 export default class MonitorIncident {
@@ -182,6 +183,7 @@ export default class MonitorIncident {
         currentIncidentStateId: true,
         seriesFingerprint: true,
         seriesLabels: true,
+        rolledUpSeriesFingerprints: true,
       },
       props: {
         isRoot: true,
@@ -217,6 +219,10 @@ export default class MonitorIncident {
           input.breachingSeriesFingerprints !== undefined &&
           Boolean(openIncident.seriesFingerprint);
 
+        // One that stood for many series says so (MonitorSeriesRollup).
+        const rolledUpSeriesCount: number =
+          MonitorSeriesRollup.getRolledUpFingerprints(openIncident).length;
+
         const rootCause: string = isPerSeriesResolution
           ? PerSeriesResolutionRootCause.build({
               seriesLabels: openIncident.seriesLabels,
@@ -224,6 +230,8 @@ export default class MonitorIncident {
                 openIncident.createdCriteriaId?.toString() || undefined,
               criteriaInstancesById: input.criteriaInstancesById,
               seriesFingerprint: openIncident.seriesFingerprint || undefined,
+              rolledUpSeriesCount:
+                rolledUpSeriesCount > 0 ? rolledUpSeriesCount : undefined,
             })
           : input.rootCause;
 
@@ -362,6 +370,7 @@ export default class MonitorIncident {
         incidentNumber: true,
         incidentNumberWithPrefix: true,
         seriesFingerprint: true,
+        rolledUpSeriesFingerprints: true,
       },
       props: {
         isRoot: true,
@@ -372,16 +381,37 @@ export default class MonitorIncident {
       const fingerprint: string | undefined =
         openIncident.seriesFingerprint || undefined;
 
-      const isRecoveredValue: boolean = Boolean(
-        fingerprint &&
-          (input.fingerprintsByCriteriaId
-            ? (
-                input.fingerprintsByCriteriaId[
-                  openIncident.createdCriteriaId?.toString() || ""
-                ] || []
-              ).includes(fingerprint)
-            : fingerprintSet.has(fingerprint)),
-      );
+      // Whether the criteria that opened this incident reads a value recovered.
+      const isRecovered: (value: string) => boolean = (
+        value: string,
+      ): boolean => {
+        return input.fingerprintsByCriteriaId
+          ? (
+              input.fingerprintsByCriteriaId[
+                openIncident.createdCriteriaId?.toString() || ""
+              ] || []
+            ).includes(value)
+          : fingerprintSet.has(value);
+      };
+
+      /*
+       * An incident that stands for many series (MonitorSeriesRollup)
+       * resolves once each of them has been reported recovered. Until then
+       * it stands for those not reported yet: the series left. Its own
+       * fingerprint is no series', and is never reported.
+       */
+      const rolledUpFingerprints: Array<string> =
+        MonitorSeriesRollup.getRolledUpFingerprints(openIncident);
+      const seriesLeft: Array<string> | null =
+        MonitorSeriesRollup.seriesLeftAfterRecoveries({
+          rolledUpFingerprints: rolledUpFingerprints,
+          isRecovered: isRecovered,
+        });
+
+      const isRecoveredValue: boolean =
+        rolledUpFingerprints.length > 0
+          ? seriesLeft !== null
+          : Boolean(fingerprint && isRecovered(fingerprint));
       const isRecoveredWholeMonitor: boolean =
         !fingerprint &&
         wholeMonitorCriteriaIds.has(
@@ -424,6 +454,22 @@ export default class MonitorIncident {
             at: OneUptimeDate.getCurrentDate(),
           });
         }
+
+        continue;
+      }
+
+      if (seriesLeft && seriesLeft.length > 0) {
+        // OneUptime's own record of what it stands for: nobody is told.
+        await IncidentService.updateOneById({
+          id: openIncident.id!,
+          data: {
+            rolledUpSeriesFingerprints: seriesLeft,
+          },
+          props: {
+            isRoot: true,
+            ignoreHooks: true,
+          },
+        });
 
         continue;
       }
@@ -769,6 +815,28 @@ export default class MonitorIncident {
     }
 
     /*
+     * And each series an open incident of this criteria stands for, beside
+     * the others past the incidents an evaluation opens at once
+     * (MonitorSeriesRollup): open for its template as if the series had its
+     * own, which comes first.
+     */
+    for (const incident of openIncidents) {
+      if ((incident.createdCriteriaId || undefined) !== criteriaId) {
+        continue;
+      }
+
+      for (const fingerprint of MonitorSeriesRollup.getRolledUpFingerprints(
+        incident,
+      )) {
+        const ofSeries: Array<Incident> =
+          openIncidentsBySeries.get(fingerprint) || [];
+
+        ofSeries.push(incident);
+        openIncidentsBySeries.set(fingerprint, ofSeries);
+      }
+    }
+
+    /*
      * The resources of every series this pass will open an incident for,
      * read together before it: one read per resource kind, where each
      * series used to read its own (#10315), and once for the incidents and
@@ -790,18 +858,33 @@ export default class MonitorIncident {
 
     for (const criteriaIncident of input.criteriaInstance.data?.incidents ||
       []) {
-      for (const seriesMatch of seriesToProcess) {
+      /*
+       * At most MAX_SERIES_RECORDS_PER_EVALUATION series open an incident of
+       * this template here; those past them are held back, and one more
+       * incident, opened after the others, stands for them all
+       * (MonitorSeriesRollup, #12327).
+       */
+      const rollup: MonitorSeriesRollup = new MonitorSeriesRollup();
+
+      for (const seriesMatch of rollup.over(seriesToProcess)) {
         // Outside the catch below: a lost lock stops every series.
         await input.keepEvaluationLock?.();
 
         try {
+          // The series held back, when this is the incident that stands for them.
+          const rolledUpSeries: ReadonlyArray<PerSeriesCriteriaMatch> | null =
+            rollup.summaryOf(seriesMatch);
           const seriesFingerprint: string | undefined =
             seriesMatch?.fingerprint;
           const seriesLabels: JSONObject | undefined = seriesMatch?.labels;
           // Which device it is, for the words only (#9925): never its identity.
           const seriesContext: JSONObject | undefined = seriesMatch?.context;
-          const seriesRootCause: string =
-            seriesMatch?.rootCause || input.rootCause;
+          const seriesRootCause: string = rolledUpSeries
+            ? MonitorSeriesRollup.buildRootCause({
+                rolledUpSeries: rolledUpSeries,
+                rootCause: input.rootCause,
+              })
+            : seriesMatch?.rootCause || input.rootCause;
 
           /*
            * Per-series scheduled-maintenance suppression: this series'
@@ -812,9 +895,11 @@ export default class MonitorIncident {
            * open for this series is left to the normal resolve path
            * (checkOpenIncidentsAndCloseIfResolved still sees the full
            * breaching set), so a real incident raised before maintenance
-           * is not silently closed.
+           * is not silently closed. The incident for the series held back is
+           * past this: each of them was looked at already.
            */
           if (
+            !rolledUpSeries &&
             seriesFingerprint &&
             input.suppressedSeriesFingerprints?.has(seriesFingerprint)
           ) {
@@ -845,6 +930,7 @@ export default class MonitorIncident {
            * monitor's series.
            */
           if (
+            !rolledUpSeries &&
             MonitorDependencyRule.isSeriesSuppressed({
               suppression: input.dependencySuppression,
               labels: seriesLabels,
@@ -963,12 +1049,34 @@ export default class MonitorIncident {
             continue;
           }
 
+          // Past the limit: held back, for the incident that stands for the rest.
+          if (rollup.holdsBack(seriesMatch)) {
+            continue;
+          }
+
           logger.debug(
             `${input.monitor.id?.toString()} - Create incident.`,
             incidentLogAttributes,
           );
 
           const incident: Incident = new Incident();
+          /*
+           * What an Exceptions monitor's incident can say of the
+           * exceptions it is about (#12517): read now that it is really
+           * opened, only when its templates name them, once for every
+           * record of this check. [] for any other monitor.
+           */
+          const exceptions: Awaited<
+            ReturnType<typeof ExceptionMonitorTemplateExceptions.read>
+          > = await ExceptionMonitorTemplateExceptions.read({
+            dataToProcess: input.dataToProcess,
+            criteriaInstance: input.criteriaInstance,
+            templates: [
+              criteriaIncident.title,
+              criteriaIncident.description,
+              criteriaIncident.remediationNotes,
+            ],
+          });
           const storageMap: JSONObject =
             MonitorTemplateUtil.buildTemplateStorageMap({
               monitorType: input.monitor.monitorType!,
@@ -976,7 +1084,27 @@ export default class MonitorIncident {
               monitor: input.monitor,
               seriesLabels,
               seriesContext,
+              exceptions: exceptions,
             });
+          /*
+           * The incident for the series held back is rendered as if for
+           * the whole monitor. What its templates would say only of one
+           * series is said of the first of them instead
+           * (MonitorSeriesRollup, #12730), from what that series' own
+           * incident would be rendered with.
+           */
+          const firstRolledUpSeries: PerSeriesCriteriaMatch | undefined =
+            rolledUpSeries?.[0];
+          const firstSeriesStorageMap: JSONObject | null = firstRolledUpSeries
+            ? MonitorTemplateUtil.buildTemplateStorageMap({
+                monitorType: input.monitor.monitorType!,
+                dataToProcess: input.dataToProcess,
+                monitor: input.monitor,
+                seriesLabels: firstRolledUpSeries.labels,
+                seriesContext: firstRolledUpSeries.context,
+                exceptions: exceptions,
+              })
+            : null;
 
           /*
            * Render the criteria's template, then make it say WHICH
@@ -1028,8 +1156,33 @@ export default class MonitorIncident {
             continue;
           }
 
-          incident.title = text.title;
-          incident.description = text.description;
+          /*
+           * The incident for the series held back says how many, and names
+           * them - never a series' placeholder as written (#12730).
+           */
+          incident.title = rolledUpSeries
+            ? MonitorSeriesRollup.buildTitle({
+                title: text.title,
+                seriesCount: rolledUpSeries.length,
+                titleTemplate: criteriaIncident.title,
+                criteriaName: input.criteriaInstance.data?.name,
+                monitorName: input.monitor.name,
+              })
+            : text.title;
+          incident.description = rolledUpSeries
+            ? MonitorSeriesRollup.buildDescription({
+                description: text.description,
+                rolledUpSeries: rolledUpSeries,
+                recordKind: "incident",
+                descriptionTemplate: criteriaIncident.description,
+                descriptionForFirstSeries: firstSeriesStorageMap
+                  ? MonitorTemplateUtil.processMarkdownTemplateString({
+                      value: criteriaIncident.description,
+                      storageMap: firstSeriesStorageMap,
+                    })
+                  : "",
+              })
+            : text.description;
 
           /*
            * Resolve the incident severity. `criteriaIncident.incidentSeverityId`
@@ -1148,6 +1301,14 @@ export default class MonitorIncident {
               check: input.dataToProcess,
             }),
             seriesFingerprint: seriesFingerprint,
+            // The whole check for the series held back: theirs first.
+            firstFingerprints: rolledUpSeries
+              ? new Set<string>(
+                  rolledUpSeries.map((series: PerSeriesCriteriaMatch) => {
+                    return series.fingerprint;
+                  }),
+                )
+              : undefined,
           });
 
           /*
@@ -1206,6 +1367,15 @@ export default class MonitorIncident {
           if (seriesFingerprint) {
             incident.seriesFingerprint = seriesFingerprint;
           }
+
+          if (rolledUpSeries) {
+            incident.rolledUpSeriesFingerprints = rolledUpSeries.map(
+              (series: PerSeriesCriteriaMatch): string => {
+                return series.fingerprint;
+              },
+            );
+          }
+
           if (seriesLabels && Object.keys(seriesLabels).length > 0) {
             incident.seriesLabels = toStorableJson(seriesLabels);
 
@@ -1327,37 +1497,101 @@ export default class MonitorIncident {
           }
 
           if (criteriaIncident.remediationNotes) {
-            incident.remediationNotes =
+            const notes: string =
               MonitorTemplateUtil.processMarkdownTemplateString({
                 value: criteriaIncident.remediationNotes,
                 storageMap,
               });
+
+            incident.remediationNotes = rolledUpSeries
+              ? MonitorSeriesRollup.buildRemediationNotes({
+                  notes: notes,
+                  notesTemplate: criteriaIncident.remediationNotes,
+                  notesForFirstSeries: firstSeriesStorageMap
+                    ? MonitorTemplateUtil.processMarkdownTemplateString({
+                        value: criteriaIncident.remediationNotes,
+                        storageMap: firstSeriesStorageMap,
+                      })
+                    : "",
+                  rolledUpSeries: rolledUpSeries,
+                })
+              : notes;
           }
 
           /*
-           * Its owners are added below, once it exists - the rules on an
-           * OpenStack project's, the criteria's and the network device's -
-           * and its owners' "Incident Created" notification waits for them
-           * (CreatedNotificationHold): until they are in, or adding them
-           * failed.
+           * Its owners: those the criteria names, merged (deduped) with the
+           * owners of the network device this monitor watches, so device
+           * ownership flows into the incidents its monitor raises. Read
+           * before the create, which hands them over. Should the device's
+           * not be read, it opens with the criteria's.
+           */
+          if (networkDeviceOwners === null) {
+            networkDeviceOwners = await this.readNetworkDeviceOwners({
+              monitor: input.monitor,
+              dataToProcess: input.dataToProcess,
+              logAttributes: incidentLogAttributes,
+            });
+          }
+
+          const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
+            criteriaIncident.ownerUserIds || [],
+            networkDeviceOwners?.ownerUserIds || [],
+          );
+
+          const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
+            criteriaIncident.ownerTeamIds || [],
+            networkDeviceOwners?.ownerTeamIds || [],
+          );
+
+          // Whoever asked to hear about a project this reaches, once they have seen who that tells.
+          const openStackNotices: OpenStackIncidentNotices | null =
+            await OpenStackProjectNotices.prepareForIncident({
+              projectId: input.monitor.projectId!,
+              isPrivate: incident.isPrivate,
+              series: openStackSeries,
+              monitorSteps: input.monitor.monitorSteps,
+            });
+
+          /*
+           * What the monitor adds to the incident goes with its create, and
+           * the incident's first steps add it - here, or in its follow-up
+           * job should this server stop first - so that a stop right after
+           * the create loses none of it (#12533): its owners, notified, whom
+           * its owners' "Incident Created" notification waits for
+           * (CreatedNotificationHold), and the rest (MonitorCreateAdditions):
+           * what the rules on an OpenStack project or domain add, who is to
+           * be told of it, and the criteria's member roles - a user who has
+           * since left the project gets none.
            */
           const createBy: CreateBy<Incident> = {
             data: incident,
+            miscDataProps: {
+              ...HandedOverOwners.toMiscDataProps({
+                userIds: ownerUserIds,
+                teamIds: ownerTeamIds,
+              }),
+              ...MonitorCreateAdditionsUtil.toMiscDataProps({
+                monitorName: input.monitor.name?.toString() || undefined,
+                memberRoles: MonitorCreateAdditionsUtil.memberRolesOf(
+                  criteriaIncident.incidentMemberRoles as
+                    | Array<IncidentMemberRoleAssignment>
+                    | undefined,
+                ),
+                openStackRules: openStackRules,
+                openStackNotices: openStackNotices || undefined,
+              }),
+            },
             props: {
               isRoot: true,
             },
           };
 
-          CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-          let createdIncident: Incident;
-
-          try {
-            /*
-             * Its pages start when OneUptime received the data that tripped
-             * the monitor, when it knows it (OnCallPageTiming).
-             */
-            createdIncident = await OnCallPageTiming.runAsMonitorTriggered(
+          /*
+           * Its pages start when OneUptime received the data that tripped
+           * the monitor, when it knows it (OnCallPageTiming).
+           */
+          const createdIncident: Incident =
+            await OnCallPageTiming.runAsMonitorTriggered(
               {
                 dataReceivedAt: OnCallPageTiming.getMonitorDataReceivedAt(
                   input.dataToProcess,
@@ -1368,150 +1602,15 @@ export default class MonitorIncident {
               },
             );
 
-            /*
-             * An open incident this monitor's criteria raised: what was known
-             * of its open incidents no longer counts, so the next result reads
-             * them - and resolves this one when it recovers
-             * (MonitorOpenRecords). IncidentService's own update hook says the same
-             * once the incident's state is set; this says it before anything
-             * else can go wrong.
-             */
-            await MonitorOpenRecords.forgetMonitors([input.monitor.id]);
-
-            await OpenStackScopedRules.finishIncident({
-              projectId: input.monitor.projectId!,
-              incidentId: createdIncident.id!,
-              match: openStackRules,
-            });
-
-            // Whoever asked to hear about a project this reaches, once they have seen who that tells.
-            await OpenStackProjectNotices.recordForIncident({
-              projectId: input.monitor.projectId!,
-              incidentId: createdIncident.id!,
-              isPrivate: incident.isPrivate,
-              series: openStackSeries,
-              monitorSteps: input.monitor.monitorSteps,
-            });
-
-            /*
-             * Add owner teams and users after incident creation. Owners
-             * configured on the criteria template are merged (deduped) with
-             * the owners of the network device this monitor watches, so
-             * device ownership flows into the incidents its monitor raises.
-             */
-            if (networkDeviceOwners === null) {
-              networkDeviceOwners =
-                await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
-                  monitor: input.monitor,
-                  monitorStepId: (
-                    input.dataToProcess as ProbeMonitorResponse
-                  ).monitorStepId?.toString(),
-                });
-            }
-
-            const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
-              criteriaIncident.ownerUserIds || [],
-              networkDeviceOwners.ownerUserIds,
-            );
-
-            const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
-              criteriaIncident.ownerTeamIds || [],
-              networkDeviceOwners.ownerTeamIds,
-            );
-
-            if (ownerTeamIds.length || ownerUserIds.length) {
-              await IncidentService.addOwners(
-                input.monitor.projectId!,
-                createdIncident.id!,
-                ownerUserIds,
-                ownerTeamIds,
-                true, // notify owners
-                {
-                  isRoot: true,
-                },
-              );
-            }
-          } finally {
-            await CreatedNotificationHold.ownersAreIn(
-              createBy,
-              OwnersAddedBy.Caller,
-            );
-          }
-
-          // Add incident member role assignments after incident creation
-          if (
-            criteriaIncident.incidentMemberRoles &&
-            criteriaIncident.incidentMemberRoles.length > 0
-          ) {
-            for (const roleAssignment of criteriaIncident.incidentMemberRoles) {
-              try {
-                const assignment: IncidentMemberRoleAssignment =
-                  roleAssignment as IncidentMemberRoleAssignment;
-
-                /*
-                 * The criteria is saved configuration and can name a user
-                 * who has since left the project; they get no role on new
-                 * incidents.
-                 */
-                if (
-                  assignment.roleId &&
-                  assignment.userId &&
-                  !(await TeamMemberService.isUserMemberOfProject({
-                    projectId: input.monitor.projectId!,
-                    userId: new ObjectID(assignment.userId.toString()),
-                  }))
-                ) {
-                  logger.debug(
-                    `${input.monitor.id?.toString()} - Skipped incident member role ${assignment.roleId.toString()} for user ${assignment.userId.toString()}: not a member of the project`,
-                    incidentLogAttributes,
-                  );
-                  continue;
-                }
-
-                if (assignment.roleId && assignment.userId) {
-                  const incidentMember: IncidentMember = new IncidentMember();
-                  incidentMember.incidentId = createdIncident.id!;
-                  incidentMember.projectId = input.monitor.projectId!;
-                  incidentMember.userId = new ObjectID(
-                    assignment.userId.toString(),
-                  );
-                  incidentMember.incidentRoleId = new ObjectID(
-                    assignment.roleId.toString(),
-                  );
-
-                  /*
-                   * The monitor gives the role, and the incident's feed
-                   * says so: "Monitor API Health added Deane Looi as
-                   * Responder" (IncidentRoleFeedText).
-                   */
-                  await IncidentMemberService.create({
-                    data: incidentMember,
-                    ...(input.monitor.name
-                      ? {
-                          miscDataProps: IncidentRoleFeedText.toMiscDataProps({
-                            kind: "monitor",
-                            monitorName: input.monitor.name.toString(),
-                          }),
-                        }
-                      : {}),
-                    props: {
-                      isRoot: true,
-                    },
-                  });
-
-                  logger.debug(
-                    `${input.monitor.id?.toString()} - Assigned incident member role ${assignment.roleId.toString()} to user ${assignment.userId.toString()}`,
-                    incidentLogAttributes,
-                  );
-                }
-              } catch (memberError) {
-                logger.error(
-                  `${input.monitor.id?.toString()} - Failed to assign incident member role: ${memberError}`,
-                  incidentLogAttributes,
-                );
-              }
-            }
-          }
+          /*
+           * An open incident this monitor's criteria raised: what was known
+           * of its open incidents no longer counts, so the next result reads
+           * them - and resolves this one when it recovers
+           * (MonitorOpenRecords). IncidentService's own update hook says the same
+           * once the incident's state is set; this says it before anything
+           * else can go wrong.
+           */
+          await MonitorOpenRecords.forgetMonitors([input.monitor.id]);
 
           input.evaluationSummary?.events.push({
             type: "incident-created",
@@ -1520,14 +1619,25 @@ export default class MonitorIncident {
               title: translatableSentence("Incident created: {{title}}", {
                 title: String(createdIncident.title || criteriaIncident.title),
               }),
-              message: translatableSentence(
-                'Incident triggered from criteria "{{criteria}}".',
-                {
-                  criteria: EvaluationEventText.criteriaName(
-                    input.criteriaInstance.data?.name,
+              message: rolledUpSeries
+                ? translatableSentence(
+                    'Incident triggered from criteria "{{criteria}}" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.',
+                    {
+                      criteria: EvaluationEventText.criteriaName(
+                        input.criteriaInstance.data?.name,
+                      ),
+                      count: rolledUpSeries.length,
+                      limit: MAX_SERIES_RECORDS_PER_EVALUATION,
+                    },
+                  )
+                : translatableSentence(
+                    'Incident triggered from criteria "{{criteria}}".',
+                    {
+                      criteria: EvaluationEventText.criteriaName(
+                        input.criteriaInstance.data?.name,
+                      ),
+                    },
                   ),
-                },
-              ),
             }),
             relatedCriteriaId: input.criteriaInstance.data?.id,
             relatedIncidentId: createdIncident.id?.toString(),
@@ -1545,11 +1655,14 @@ export default class MonitorIncident {
            * `finally` that releases the lock) and abandon every series
            * after the failing one, plus the monitor log for the tick.
            */
+          // The incident for the series held back is about no one series.
+          const failedSeries: string | undefined = rollup.summaryOf(seriesMatch)
+            ? undefined
+            : seriesMatch?.fingerprint;
+
           logger.error(
             `${input.monitor.id?.toString()} - Failed to create incident${
-              seriesMatch?.fingerprint
-                ? ` for series ${seriesMatch.fingerprint}`
-                : ""
+              failedSeries ? ` for series ${failedSeries}` : ""
             }.`,
           );
           logger.error(err);
@@ -1560,13 +1673,13 @@ export default class MonitorIncident {
 
           input.evaluationSummary?.events.push({
             type: "incident-skipped",
-            ...EvaluationEventSeries.of(seriesMatch?.fingerprint),
+            ...EvaluationEventSeries.of(failedSeries),
             ...EvaluationEventText.from({
               title: translatableSentence("Incident creation failed"),
-              message: seriesMatch?.fingerprint
+              message: failedSeries
                 ? translatableSentence(
                     "Could not create an incident for series {{series}}: {{error}}",
-                    { series: seriesMatch.fingerprint, error: error },
+                    { series: failedSeries, error: error },
                   )
                 : translatableSentence(
                     "Could not create an incident: {{error}}",
@@ -1585,11 +1698,12 @@ export default class MonitorIncident {
 
   /*
    * The labels of each series the create pass will open an incident for:
-   * one with labels, not under a maintenance window or a parent's
-   * suppression, and with a template of this criteria that has no incident
-   * open for it (as the pass looks it up). The pass decides again, series
-   * by series; this only says whose resources to read before it (#10315).
-   * Hands the event loop back between series, as the pass does.
+   * one not under a maintenance window or a parent's suppression, with a
+   * template of this criteria that has no incident open for it (as the pass
+   * looks it up) and has not opened as many as the pass opens at once
+   * (MonitorSeriesRollup) - of those, each with labels. The pass decides
+   * again, series by series; this only says whose resources to read before
+   * it (#10315). Hands the event loop back between series, as the pass does.
    */
   private static async getLabelsOfSeriesToOpen(input: {
     seriesToProcess: Array<PerSeriesCriteriaMatch | undefined>;
@@ -1601,22 +1715,23 @@ export default class MonitorIncident {
     const budget: EventLoopBudget = new EventLoopBudget();
     const labelsToOpen: Array<JSONObject> = [];
 
+    // How many series each template opens an incident for, as the pass counts them.
+    const openedByTemplate: Array<number> = input.templates.map((): number => {
+      return 0;
+    });
+
     for (const seriesMatch of input.seriesToProcess) {
       if (budget.isSpent()) {
         await budget.handBack();
       }
 
-      const seriesLabels: JSONObject | undefined = seriesMatch?.labels;
-
       if (
         !seriesMatch ||
-        !seriesLabels ||
-        Object.keys(seriesLabels).length === 0 ||
         (seriesMatch.fingerprint &&
           input.suppressedSeriesFingerprints?.has(seriesMatch.fingerprint)) ||
         MonitorDependencyRule.isSeriesSuppressed({
           suppression: input.dependencySuppression,
-          labels: seriesLabels,
+          labels: seriesMatch.labels,
         })
       ) {
         continue;
@@ -1625,24 +1740,56 @@ export default class MonitorIncident {
       const openForSeries: Array<Incident> =
         input.openIncidentsBySeries.get(seriesMatch.fingerprint) || [];
 
-      const opensOne: boolean = input.templates.some(
-        (template: CriteriaIncident): boolean => {
-          return !openForSeries.some((incident: Incident): boolean => {
+      let opensOne: boolean = false;
+
+      for (let index: number = 0; index < input.templates.length; index++) {
+        const template: CriteriaIncident = input.templates[index]!;
+        const opened: number = openedByTemplate[index]!;
+
+        // The pass holds back the rest of this template's series.
+        if (opened >= MAX_SERIES_RECORDS_PER_EVALUATION) {
+          continue;
+        }
+
+        const isOpen: boolean = openForSeries.some(
+          (incident: Incident): boolean => {
             return (
               !incident.createdIncidentTemplateId ||
               incident.createdIncidentTemplateId ===
                 (template.id?.toString() || undefined)
             );
-          });
-        },
-      );
-
-      if (opensOne) {
-        // What it is linked by: a PromQL series' attributes (#10559).
-        labelsToOpen.push(
-          SeriesResourceLabels.identityOf(seriesMatch) || seriesLabels,
+          },
         );
+
+        if (!isOpen) {
+          openedByTemplate[index] = opened + 1;
+          opensOne = true;
+        }
       }
+
+      if (!opensOne) {
+        // Every template has opened all it opens at once: their resources are never read.
+        if (
+          openedByTemplate.every((opened: number): boolean => {
+            return opened >= MAX_SERIES_RECORDS_PER_EVALUATION;
+          })
+        ) {
+          break;
+        }
+
+        continue;
+      }
+
+      const seriesLabels: JSONObject | undefined = seriesMatch.labels;
+
+      if (!seriesLabels || Object.keys(seriesLabels).length === 0) {
+        continue;
+      }
+
+      // What it is linked by: a PromQL series' attributes (#10559).
+      labelsToOpen.push(
+        SeriesResourceLabels.identityOf(seriesMatch) || seriesLabels,
+      );
     }
 
     return labelsToOpen;
@@ -1691,6 +1838,33 @@ export default class MonitorIncident {
     }
 
     return result.usableIds;
+  }
+
+  /*
+   * The owners of the network device the monitor watches, for its new
+   * incidents' owners. Null when they could not be read: the incident opens
+   * with its criteria's owners, and the next one reads them again.
+   */
+  private static async readNetworkDeviceOwners(data: {
+    monitor: Monitor;
+    dataToProcess: DataToProcess;
+    logAttributes: LogAttributes;
+  }): Promise<NetworkDeviceOwners | null> {
+    try {
+      return await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
+        monitor: data.monitor,
+        monitorStepId: (
+          data.dataToProcess as ProbeMonitorResponse
+        ).monitorStepId?.toString(),
+      });
+    } catch (error) {
+      logger.error(
+        `${data.monitor.id?.toString()} - Could not read the owners of the network device this monitor watches. Its incident opens with its criteria's owners: ${error}`,
+        data.logAttributes,
+      );
+
+      return null;
+    }
   }
 
   /*
@@ -1953,17 +2127,32 @@ export default class MonitorIncident {
        * Per-series auto-resolve: resolve whenever this fingerprint is no
        * longer breaching the criteria that raised it — regardless of
        * whether some *other* series is still breaching. That is the
-       * whole point of per-host incidents.
+       * whole point of per-host incidents. One that stands for many
+       * series (MonitorSeriesRollup) stays open while any of them still
+       * breaches.
        */
-      if (
-        MonitorIncident.isSeriesStillBreaching({
+      const rolledUpFingerprints: Array<string> =
+        MonitorSeriesRollup.getRolledUpFingerprints(input.openIncident);
+      const breachingSeriesFingerprints: Set<string> =
+        input.breachingSeriesFingerprints;
+
+      const isStillBreaching: (fingerprint: string) => boolean = (
+        fingerprint: string,
+      ): boolean => {
+        return MonitorIncident.isSeriesStillBreaching({
           openIncident: input.openIncident,
           criteriaInstance: input.criteriaInstance,
-          openSeriesFingerprint,
-          breachingSeriesFingerprints: input.breachingSeriesFingerprints,
+          openSeriesFingerprint: fingerprint,
+          breachingSeriesFingerprints: breachingSeriesFingerprints,
           breachingSeriesFingerprintsByCriteriaId:
             input.breachingSeriesFingerprintsByCriteriaId,
-        })
+        });
+      };
+
+      if (
+        rolledUpFingerprints.length > 0
+          ? rolledUpFingerprints.some(isStillBreaching)
+          : isStillBreaching(openSeriesFingerprint)
       ) {
         return false;
       }

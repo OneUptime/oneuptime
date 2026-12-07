@@ -5,7 +5,9 @@ import ModelServiceHandler, {
 import ResourceUtil, {
   ModelDocumentation,
 } from "../../../FeatureSet/APIReference/Utils/Resources";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
+import PermissionDescriptions from "Common/Types/PermissionDescriptions";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { describe, expect, it, jest } from "@jest/globals";
 import type * as Path from "path";
@@ -39,7 +41,9 @@ describe("getDocumentedPermissions", () => {
       {
         permission: Permission.CurrentUser,
         title: PermissionHelper.getTitle(Permission.CurrentUser),
-        description: PermissionHelper.getDescription(Permission.CurrentUser),
+        description: PermissionDescriptions.getDescription(
+          Permission.CurrentUser,
+        ),
       },
     ]);
   });
@@ -55,7 +59,9 @@ describe("getDocumentedPermissions", () => {
       {
         permission: Permission.CurrentUser,
         title: PermissionHelper.getTitle(Permission.CurrentUser),
-        description: PermissionHelper.getDescription(Permission.CurrentUser),
+        description: PermissionDescriptions.getDescription(
+          Permission.CurrentUser,
+        ),
       },
       {
         permission: Permission.AuthenticatedRequest,

@@ -891,13 +891,22 @@ function findImmutableLocation(serverBlock) {
   });
 }
 
-test("all three server blocks serve far-future immutable caching for hashed chunks and versioned assets", () => {
+// Inter, split by script (#12399), and Vazirmatn, its Arabic-script face
+// (#12653): named for their content, the same on every host, in one location.
+const INTER_SUBSETS_ADDRESS = "/oneuptime-assets/fonts/inter/";
+const ARABIC_SCRIPT_FONT_ADDRESS = "/oneuptime-assets/fonts/vazirmatn/";
+
+function isProductFontsLocation(location) {
+  return location.spec.startsWith('~ "^/oneuptime-assets/fonts/');
+}
+
+test("all three server blocks serve far-future immutable caching for hashed chunks, versioned assets and Inter's subsets", () => {
   const immutableLocations = serverBlocks.flatMap(findImmutableLocations);
 
   assert.equal(
     immutableLocations.length,
-    6,
-    "expected hashed-chunk and versioned-asset immutable locations in all three server blocks",
+    9,
+    "expected hashed-chunk, versioned-asset and Inter immutable locations in all three server blocks",
   );
 
   for (const serverBlock of serverBlocks) {
@@ -905,8 +914,8 @@ test("all three server blocks serve far-future immutable caching for hashed chun
 
     assert.equal(
       locations.length,
-      2,
-      "each server block must carry immutable locations for hashed chunks and versioned assets",
+      3,
+      "each server block must carry immutable locations for hashed chunks, versioned assets and Inter's subsets",
     );
     assert.ok(
       locations.some((location) => {
@@ -919,6 +928,10 @@ test("all three server blocks serve far-future immutable caching for hashed chun
         return location.spec.includes("/assets/");
       }),
       "missing versioned-asset immutable location",
+    );
+    assert.ok(
+      locations.some(isProductFontsLocation),
+      "missing Inter's subsets' immutable location",
     );
   }
 });
@@ -945,12 +958,14 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
    * happens, and it is not visible in nginx's own add_header list.
    *
    * add_header APPENDS. It cannot replace a header the upstream already sent,
-   * and the upstream for these paths is the ExpressStatic handler registered
-   * in App/FeatureSet/Frontend/Index.ts with NO maxAge -- so `send` emits its
-   * own "Cache-Control: public, max-age=0". Without proxy_hide_header the
-   * client receives both headers and honours the first max-age it sees, which
-   * is zero: the immutable header is inert and every page load still
-   * re-downloads the whole bundle.
+   * and the upstream for these paths was the ExpressStatic handler registered
+   * in App/FeatureSet/Frontend/Index.ts with NO maxAge -- so `send` emitted
+   * its own "Cache-Control: public, max-age=0". Without proxy_hide_header the
+   * client received both headers and honoured the first max-age it saw, which
+   * was zero: the immutable header was inert and every page load still
+   * re-downloaded the whole bundle. The App sends the immutable header itself
+   * since #12392 (FrontendStaticFiles.ts); hiding its own keeps the one a
+   * browser gets should it ever send another.
    *
    * Config order between the two directives is irrelevant (they are applied by
    * different modules, not in file order), so only presence is asserted.
@@ -984,9 +999,91 @@ test("any location pinning an immutable Cache-Control hides the upstream one", (
 
   assert.equal(
     checked,
-    6,
-    "expected all six immutable locations (chunks + versioned assets across all three server blocks) to be checked",
+    9,
+    "expected all nine immutable locations (chunks, versioned assets and Inter's subsets across all three server blocks) to be checked",
   );
+});
+
+test("every immutable location keeps its files at the ingress, as long as the App says (#12395)", () => {
+  /*
+   * Each of these addresses names one file for all time, so the ingress
+   * answers every visitor after the first itself - an outage crowd is mostly
+   * first visits, which no browser cache helps - and keeps answering while
+   * the App restarts. nginx keeps only what the App's own Cache-Control lets
+   * anyone keep: no proxy_cache_valid of its own, and the App's headers
+   * never ignored, so a missing chunk's no-store 404 is never kept. Keyed by
+   * host, as on a custom domain the App picks the frontend by host - but
+   * Inter's subsets by address alone: the vendored-asset mount answers every
+   * host with the same file, so every host shares one copy (#12399).
+   */
+  let checked = 0;
+
+  for (const serverBlock of serverBlocks) {
+    for (const location of findImmutableLocations(serverBlock)) {
+      checked++;
+
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache"),
+        ["proxy_cache static_asset_cache;"],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_key"),
+        [
+          isProductFontsLocation(location)
+            ? 'proxy_cache_key "$uri";'
+            : 'proxy_cache_key "$host$uri";',
+        ],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_lock"),
+        ["proxy_cache_lock on;"],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_use_stale"),
+        [
+          "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
+        ],
+        location.spec,
+      );
+      assert.ok(
+        getDirectives(location.body, "add_header").includes(
+          "add_header X-Cache-Status $upstream_cache_status always;",
+        ),
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_cache_valid"),
+        [],
+        location.spec,
+      );
+      assert.deepEqual(
+        getDirectives(location.body, "proxy_ignore_headers"),
+        [],
+        location.spec,
+      );
+    }
+  }
+
+  assert.equal(checked, 9);
+
+  // The cache itself, in the http context and kept in every rendering.
+  assert.match(
+    template,
+    /^proxy_cache_path \/var\/cache\/nginx\/static levels=1:2 keys_zone=static_asset_cache:10m max_size=512m inactive=7d use_temp_path=off;$/m,
+  );
+
+  const keptOnlyWhenTurnedOn = [
+    ...template.matchAll(/^# BEGIN ([a-z-]+)\n[\s\S]*?^# END \1$/gm),
+  ].map((block) => {
+    return block[0];
+  });
+
+  for (const block of keptOnlyWhenTurnedOn) {
+    assert.ok(!block.includes("static_asset_cache"), block.slice(0, 80));
+  }
 });
 
 test("the immutable location reuses pooled upstream connections", () => {
@@ -1150,6 +1247,195 @@ test("the immutable location repeats every security header of the block it pre-e
   }
 });
 
+test("Inter's subsets: on every host, only a subset's own name, from the App, with the headers of the server it is in (#12399)", () => {
+  const subsets = fs.readdirSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Static",
+      "Vendor",
+      "fonts",
+      "inter",
+    ),
+  );
+  const partial = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Views",
+      "Partials",
+      "InterFontFaces.ejs",
+    ),
+    "utf8",
+  );
+  const named = [
+    ...partial.matchAll(/url\('(\/oneuptime-assets\/fonts\/inter\/[^']+)'\)/g),
+  ].map((match) => {
+    return match[1];
+  });
+
+  assert.ok(subsets.length > 5, subsets.join(", "));
+  assert.ok(named.length > 5, "the faces partial names the subsets");
+
+  for (const serverBlock of serverBlocks) {
+    const location = getLocationBlocks(serverBlock.body).find(
+      isProductFontsLocation,
+    );
+
+    assert.ok(location, "every server block keeps Inter's subsets");
+
+    const pattern = new RegExp(locationRegexSource(location.spec));
+
+    for (const address of [
+      ...named,
+      ...subsets.map((name) => {
+        return `${INTER_SUBSETS_ADDRESS}${name}`;
+      }),
+    ]) {
+      assert.ok(pattern.test(address), `should match ${address}`);
+      // Nothing earlier in the server takes it first.
+      assert.equal(
+        resolveLocation(getLocationBlocks(serverBlock.body), address).spec,
+        location.spec,
+        address,
+      );
+    }
+
+    for (const address of [
+      // The source, which no page names, and the other fonts.
+      "/oneuptime-assets/fonts/InterVariable.woff2",
+      "/oneuptime-assets/fonts/VazirmatnArabicVariable.woff2",
+      // Names that are not a subset's: no hash, another case, another file.
+      "/oneuptime-assets/fonts/inter/inter-latin.woff2",
+      "/oneuptime-assets/fonts/inter/inter-latin.EF869DE818.woff2",
+      "/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2.map",
+      "/oneuptime-assets/fonts/inter/",
+      "/oneuptime-assets/fonts/inter/nested/inter-latin.ef869de818.woff2",
+      // Not at the root.
+      "/status-page/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2",
+    ]) {
+      assert.ok(!pattern.test(address), `should NOT match ${address}`);
+    }
+
+    // The App serves them, as it serves the rest of /oneuptime-assets.
+    assert.deepEqual(getDirectives(location.body, "proxy_pass"), [
+      "proxy_pass ${BACKEND_APP_TARGET};",
+    ]);
+
+    // The headers every immutable location of its server adds.
+    const securityHeaders = (candidate) => {
+      return getDirectives(candidate.body, "add_header").filter((directive) => {
+        return /X-(Content-Type-Options|Frame-Options|XSS-Protection)/.test(
+          directive,
+        );
+      });
+    };
+
+    for (const other of findImmutableLocations(serverBlock)) {
+      assert.deepEqual(
+        securityHeaders(location),
+        securityHeaders(other),
+        other.spec,
+      );
+    }
+  }
+
+  // On the plain-HTTP status-page server, the same redirect to https as its other files.
+  const [plainHttp] = serverBlocks;
+  const plainHttpLocation = getLocationBlocks(plainHttp.body).find(
+    isProductFontsLocation,
+  );
+
+  assert.ok(
+    plainHttpLocation.body.includes(
+      "if ($billing_enabled = true) {\n            return 301 https://$host$request_uri;",
+    ),
+  );
+});
+
+test("Vazirmatn: on every host, only its own content-named file, from the App, in the location that keeps Inter's (#12653)", () => {
+  const files = fs.readdirSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Static",
+      "Vendor",
+      "fonts",
+      "vazirmatn",
+    ),
+  );
+  const partial = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Views",
+      "Partials",
+      "ArabicScriptFontFace.ejs",
+    ),
+    "utf8",
+  );
+  const named = [
+    ...partial.matchAll(
+      /url\('(\/oneuptime-assets\/fonts\/vazirmatn\/[^']+)'\)/g,
+    ),
+  ].map((match) => {
+    return match[1];
+  });
+
+  assert.equal(files.length, 1, files.join(", "));
+  assert.equal(named.length, 2, "the partial names the file, twice");
+
+  for (const serverBlock of serverBlocks) {
+    const location = getLocationBlocks(serverBlock.body).find(
+      isProductFontsLocation,
+    );
+
+    assert.ok(location, "every server block keeps the product's fonts");
+
+    const pattern = new RegExp(locationRegexSource(location.spec));
+
+    for (const address of [
+      ...named,
+      `${ARABIC_SCRIPT_FONT_ADDRESS}${files[0]}`,
+    ]) {
+      assert.ok(pattern.test(address), `should match ${address}`);
+      // Nothing earlier in the server takes it first.
+      assert.equal(
+        resolveLocation(getLocationBlocks(serverBlock.body), address).spec,
+        location.spec,
+        address,
+      );
+    }
+
+    for (const address of [
+      // Its address before it was named for its content, and the frontends'.
+      "/oneuptime-assets/fonts/VazirmatnArabicVariable.woff2",
+      "/status-page/assets/fonts/VazirmatnArabicVariable.woff2",
+      // Names that are not its own: no hash, another case, another script.
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84A382E46C.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-latin.84a382e46c.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2.map",
+      // Each font in the other's folder.
+      "/oneuptime-assets/fonts/inter/vazirmatn-arabic.84a382e46c.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/inter-latin.ef869de818.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/",
+      // Not at the root.
+      "/status-page/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2",
+    ]) {
+      assert.ok(!pattern.test(address), `should NOT match ${address}`);
+    }
+  }
+});
+
 test("the immutable regex matches content-hashed chunks only", () => {
   const location = findImmutableLocation(primaryServerBlock);
 
@@ -1167,6 +1453,10 @@ test("the immutable regex matches content-hashed chunks only", () => {
     "/status-page/dist/chunk-QWERTY23.js",
     "/public-dashboard/dist/chunk-ABCDEFGH.js",
     "/dashboard/dist/nested/chunk-ABCDEFGH.js",
+    // A production build's entry, named for its content (#12411).
+    "/dashboard/dist/Index-VBWK6RSS.js",
+    "/accounts/dist/Index-ABCDEFGH.js",
+    "/status-page/dist/Index-A2B3C4D5.js",
   ];
 
   for (const uri of shouldMatch) {
@@ -1174,8 +1464,8 @@ test("the immutable regex matches content-hashed chunks only", () => {
   }
 
   const shouldNotMatch = [
-    // The esbuild ENTRY file is not content-hashed. A year-long cache entry
-    // here would pin a client to one build forever.
+    // A development build's esbuild ENTRY file is not content-hashed. A
+    // year-long cache entry here would pin a client to one build forever.
     "/dashboard/dist/Index.js",
     "/accounts/dist/Index.js",
     // HTML entrypoints must keep revalidating.
@@ -1186,7 +1476,7 @@ test("the immutable regex matches content-hashed chunks only", () => {
     "/status-page/index.html",
     // Not under /dist/.
     "/dashboard/assets/js/tailwind-3.4.5.js",
-    "/dashboard/assets/fonts/InterVariable.woff2",
+    "/dashboard/assets/fonts/VazirmatnArabicVariable.woff2",
     // Lowercase is not esbuild's hash alphabet, so a hand-written name with a
     // dash in it cannot be mistaken for a content hash.
     "/dashboard/dist/mermaid-wrapper.js",
@@ -1237,11 +1527,19 @@ test("HTML entrypoints revalidate on every load from their prefix locations", ()
     });
 
     assert.ok(location, `missing location ${appPath}`);
+    assert.deepEqual(
+      getDirectives(location.body, "add_header").filter((header) => {
+        return header.startsWith("add_header Cache-Control ");
+      }),
+      ["add_header Cache-Control $spa_cache_control always;"],
+      `${appPath} must keep no-store on its pages ($spa_cache_control) so authenticated documents are not cached`,
+    );
+    // The App's own Cache-Control - env.js's private no-store - still reaches the browser.
     assert.ok(
-      location.body.includes(
-        'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
+      !getDirectives(location.body, "proxy_hide_header").includes(
+        "proxy_hide_header Cache-Control;",
       ),
-      `${appPath} must keep no-store so authenticated documents are not cached`,
+      `${appPath} must not hide the App's Cache-Control`,
     );
   }
 
@@ -1256,6 +1554,197 @@ test("HTML entrypoints revalidate on every load from their prefix locations", ()
         'add_header Cache-Control "no-cache, must-revalidate" always;',
       ),
       `${appPath} must revalidate with ETag/304 without blocking conditional requests via no-store`,
+    );
+  }
+});
+
+/*
+ * $spa_cache_control: what /accounts, /dashboard and /admin add to the App's
+ * Cache-Control (#12400). It is no-store on every page, on env.js and on
+ * every error, as before. It adds nothing to a file the App says anyone may
+ * keep and ask for again: a development build's Index.js, build.json, the
+ * reading-direction script, the icons and images. Those used to get no-store
+ * beside the App's own header, and were downloaded whole on every load.
+ * Read from the template, and run as nginx runs a map: the first regex that
+ * matches, in the order written, else the default. FrontendFilesRevalidate
+ * .test.js runs it in a real nginx.
+ */
+const SPA_CACHE_CONTROL_MAP_PATTERN =
+  /^map\s+"([^"]*)"\s+\$spa_cache_control\s*\{([^}]*)\}/m;
+
+const SPA_NO_STORE = "no-cache, no-store, must-revalidate";
+
+function spaCacheControlMap() {
+  const match = SPA_CACHE_CONTROL_MAP_PATTERN.exec(stripComments(template));
+
+  assert.ok(match, "expected a map driving $spa_cache_control");
+
+  const unquote = (word) => {
+    return word.startsWith('"') ? word.slice(1, -1) : word;
+  };
+
+  const entries = match[2]
+    .split(";")
+    .map((entry) => {
+      return entry.trim();
+    })
+    .filter((entry) => {
+      return entry.length > 0;
+    })
+    .map((entry) => {
+      const parsed = /^("[^"]*"|\S+)\s+("[^"]*"|\S+)$/.exec(entry);
+
+      assert.ok(parsed, `could not read the map entry ${entry}`);
+
+      return { key: unquote(parsed[1]), value: unquote(parsed[2]) };
+    });
+
+  return { source: match[1], entries };
+}
+
+// What nginx adds to an answer the App sent with these two headers.
+function spaCacheControlFor(cacheControl, contentType) {
+  const { entries } = spaCacheControlMap();
+  const subject = `${cacheControl}|${contentType}`;
+
+  for (const entry of entries) {
+    if (!entry.key.startsWith("~")) {
+      continue;
+    }
+
+    const caseless = entry.key.startsWith("~*");
+    const pattern = new RegExp(
+      entry.key.slice(caseless ? 2 : 1),
+      caseless ? "i" : "",
+    );
+
+    if (pattern.test(subject)) {
+      return entry.value;
+    }
+  }
+
+  return entries.find((entry) => {
+    return entry.key === "default";
+  }).value;
+}
+
+// A string constant of another package's source, as it is written there.
+function sourceConstant(relativePath, name) {
+  const source = fs.readFileSync(
+    path.join(NGINX_DIRECTORY, "..", relativePath),
+    "utf8",
+  );
+  const match = new RegExp(`export const ${name}: string =\\s*"([^"]*)"`).exec(
+    source,
+  );
+
+  assert.ok(match, `expected ${name} in ${relativePath}`);
+
+  return match[1];
+}
+
+test("$spa_cache_control reads the App's Cache-Control and Content-Type, and is no-store unless one of its regexes says otherwise", () => {
+  const { source, entries } = spaCacheControlMap();
+
+  assert.equal(
+    source,
+    "$upstream_http_cache_control|$upstream_http_content_type",
+  );
+  assert.deepEqual(
+    entries.filter((entry) => {
+      return entry.key === "default";
+    }),
+    [{ key: "default", value: SPA_NO_STORE }],
+  );
+  // Every other key a regex, which nginx tries in the order written.
+  assert.ok(
+    entries.every((entry) => {
+      return entry.key === "default" || entry.key.startsWith("~");
+    }),
+    JSON.stringify(entries),
+  );
+  // It yields only no-store, or nothing at all.
+  assert.deepEqual(
+    [
+      ...new Set(
+        entries.map((entry) => {
+          return entry.value;
+        }),
+      ),
+    ].sort(),
+    ["", SPA_NO_STORE],
+  );
+});
+
+test("$spa_cache_control adds nothing to a file the App says anyone may keep and ask for again, nor to the 304 it answers it with", () => {
+  const revalidated = sourceConstant(
+    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "REVALIDATED_CACHE_CONTROL",
+  );
+  const immutable = sourceConstant(
+    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "IMMUTABLE_CACHE_CONTROL",
+  );
+
+  for (const [cacheControl, contentType] of [
+    // A development build's Index.js, the reading-direction script.
+    [revalidated, "application/javascript; charset=UTF-8"],
+    // build.json.
+    [revalidated, "application/json; charset=UTF-8"],
+    // The icons and images.
+    [revalidated, "image/svg+xml"],
+    [revalidated, "image/vnd.microsoft.icon"],
+    [revalidated, "image/png"],
+    // The 304 for any of them: the App's Cache-Control, no Content-Type.
+    [revalidated, ""],
+    // A hashed file, which the regex locations take first, as the App says too.
+    [immutable, "application/javascript; charset=UTF-8"],
+    ["PUBLIC, MAX-AGE=0", "text/css"],
+  ]) {
+    assert.equal(
+      spaCacheControlFor(cacheControl, contentType),
+      "",
+      `${cacheControl} | ${contentType}`,
+    );
+  }
+});
+
+test("$spa_cache_control is no-store on every page, env.js, an error, and anything the App does not call public", () => {
+  const environment = sourceConstant(
+    "Common/Server/Utils/FrontendEnvironment.ts",
+    "FRONTEND_ENVIRONMENT_CACHE_CONTROL",
+  );
+  const revalidated = sourceConstant(
+    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "REVALIDATED_CACHE_CONTROL",
+  );
+
+  for (const [cacheControl, contentType] of [
+    // A page, which carries its settings (#12396, #12423), and env.js.
+    [environment, "text/html; charset=utf-8"],
+    [environment, "application/javascript; charset=utf-8"],
+    // A page whose settings could not be built: no Cache-Control at all.
+    ["", "text/html; charset=utf-8"],
+    // A page, even one the App would call public.
+    [revalidated, "text/html; charset=UTF-8"],
+    ["public, max-age=600", "TEXT/HTML"],
+    // A file the App does not have: 404, no-store.
+    ["no-store", "text/plain; charset=utf-8"],
+    // nginx's own 502, a redirect: nothing from the App.
+    ["", ""],
+    ["", "application/json; charset=utf-8"],
+    // What the App does not call public, or says no one may keep or share.
+    ["no-cache", "application/manifest+json; charset=utf-8"],
+    ["max-age=600", "application/javascript"],
+    ["public, no-store", "application/javascript"],
+    ["public, max-age=600, private", "application/json"],
+    ["Private, Public", "image/png"],
+    ["publicity=1", "image/png"],
+  ]) {
+    assert.equal(
+      spaCacheControlFor(cacheControl, contentType),
+      SPA_NO_STORE,
+      `${cacheControl} | ${contentType}`,
     );
   }
 });
@@ -1308,6 +1797,12 @@ test("nginx location precedence sends chunks to the immutable block and pages to
     "the unhashed entry file must fall through to the revalidating prefix location",
   );
 
+  assert.equal(
+    resolveLocation(locations, "/dashboard/dist/Index-VBWK6RSS.js").spec,
+    immutableLocation.spec,
+    "a production build's entry, named for its content, is cached like a chunk",
+  );
+
   assert.equal(resolveLocation(locations, "/dashboard").spec, "/dashboard");
   assert.equal(resolveLocation(locations, "/admin").spec, "/admin");
 });
@@ -1321,7 +1816,7 @@ test("the custom-domain server blocks also carry immutable caching for chunks an
 
   for (const block of otherBlocks) {
     const immutableLocations = findImmutableLocations(block);
-    assert.equal(immutableLocations.length, 2);
+    assert.equal(immutableLocations.length, 3);
 
     for (const location of immutableLocations) {
       assert.ok(location.body.includes(IMMUTABLE_CACHE_CONTROL));
@@ -1584,8 +2079,13 @@ for (const spec of CREDENTIAL_TAKING_SPA_LOCATIONS) {
     );
     assert.ok(
       location.body.includes(
-        'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
+        "add_header Cache-Control $spa_cache_control always;",
       ),
+      `${spec} serves an authenticated document and must not be cached`,
+    );
+    assert.equal(
+      spaCacheControlFor("", "text/html; charset=utf-8"),
+      SPA_NO_STORE,
       `${spec} serves an authenticated document and must not be cached`,
     );
   });
@@ -2355,6 +2855,14 @@ test("the marketing alias locations leave the redirect itself to Home", () => {
   }
 });
 
+/*
+ * The micro-cache's location: what the status page app reads of a page, with
+ * GET - the overview, summary, settings, SEO data and badge, and since #12391
+ * each tab's list and each item's page.
+ */
+const STATUS_PAGE_MICRO_CACHE_SPEC =
+  "~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/";
+
 test("everything the status page app serves still reaches it", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
 
@@ -2363,14 +2871,92 @@ test("everything the status page app serves still reaches it", () => {
     ["/status-page/6a7b", "/status-page"],
     ["/status-page/6a7b/incidents", "/status-page"],
     ["/status-page/dist/Index.js", "/status-page"],
+    ["/status-page-api/overview/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/master-page/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/incidents/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/incidents/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/episodes/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/episodes/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/announcements/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/announcements/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
     [
-      "/status-page-api/overview/6a7b",
-      "~ ^/status-page-api/(overview|summary|master-page|seo|badge)/",
+      "/status-page-api/scheduled-maintenance-events/6a7b",
+      STATUS_PAGE_MICRO_CACHE_SPEC,
     ],
+    [
+      "/status-page-api/scheduled-maintenance-events/6a7b/8c9d",
+      STATUS_PAGE_MICRO_CACHE_SPEC,
+    ],
+    // Everything else under /status-page-api/ reaches the app as before.
     ["/status-page-api/subscribe/email", "/status-page-api/"],
+    ["/status-page-api/domain", "/status-page-api/"],
+    ["/status-page-api/uptime/6a7b", "/status-page-api/"],
+    ["/status-page-api/logo/6a7b", "/status-page-api/"],
   ]) {
     assert.equal(resolveLocation(locations, uri).spec, spec, uri);
   }
+});
+
+/*
+ * The status page micro-cache's locations, one in each server block, as the
+ * template writes them between its BEGIN/END status-page-proxy-cache marks.
+ */
+function statusPageMicroCacheLocations() {
+  return serverBlocks.flatMap((block) => {
+    return getLocationBlocks(block.body).filter((location) => {
+      return getDirectives(location.body, "proxy_cache").includes(
+        "proxy_cache status_page_cache;",
+      );
+    });
+  });
+}
+
+/*
+ * A kept answer is served stale on the app's errors, and within the app's
+ * own stale-while-revalidate - never while "updating": an answer the app no
+ * longer lets anyone keep (a page made private) never replaces the stale
+ * copy, so every visitor was served the page's public answer for as long as
+ * it kept being read (#12391; StatusPageMicroCache.test.js asks a real nginx).
+ */
+test("the status page micro-cache serves a stale answer on errors only, never while updating, in every server block", () => {
+  const locations = statusPageMicroCacheLocations();
+
+  // The two status page servers (7849, 7850) and the primary.
+  assert.equal(locations.length, 3);
+
+  for (const location of locations) {
+    assert.equal(location.spec, STATUS_PAGE_MICRO_CACHE_SPEC);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_use_stale"), [
+      "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
+    ]);
+    /*
+     * Only what the app's Cache-Control lets a cache keep: none of its
+     * headers ignored, and no proxy_cache_valid of its own, so an answer
+     * that says nothing is kept for no one (StatusPageMicroCache.test.js
+     * asks a real nginx).
+     */
+    assert.deepEqual(getDirectives(location.body, "proxy_ignore_headers"), []);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_valid"), []);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_methods"), [
+      "proxy_cache_methods GET HEAD;",
+    ]);
+    assert.deepEqual(getDirectives(location.body, "proxy_cache_key"), [
+      'proxy_cache_key "$scheme$host$request_uri";',
+    ]);
+    assert.deepEqual(getDirectives(location.body, "proxy_no_cache"), [
+      "proxy_no_cache $http_authorization;",
+    ]);
+  }
+
+  // The same in each server block, so one tried in a real nginx is all three.
+  assert.equal(
+    new Set(
+      locations.map((location) => {
+        return `${location.spec}\n${location.body}`;
+      }),
+    ).size,
+    1,
+  );
 });
 
 test("everything the app serves under /workflow and /runbook still reaches it", () => {

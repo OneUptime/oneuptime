@@ -142,7 +142,7 @@ describe("BillingPaymentMethodService provider sync", () => {
     const invalidate: SpyInstance<typeof PayAsYouGoBillingService.invalidate> =
       jest
         .spyOn(PayAsYouGoBillingService, "invalidate")
-        .mockReturnValue(undefined);
+        .mockResolvedValue(undefined);
 
     await find();
 
@@ -152,17 +152,82 @@ describe("BillingPaymentMethodService provider sync", () => {
     );
   });
 
+  /*
+   * The admission check answers a Free project from whether it has a payment
+   * method, kept on the project (#12353): this read is what keeps it current
+   * when a card is added. Kept before every server is told to look again, so
+   * the look finds it; and as of before the read, so a check that read the
+   * provider earlier never overwrites it.
+   */
+  it("keeps whether the project has a payment method, as of before the read, before telling every server", async () => {
+    const calls: Array<string> = [];
+    let readAt: number = 0;
+
+    getPaymentMethods.mockImplementationOnce(async () => {
+      readAt = Date.now();
+      calls.push("read");
+      return [CARD];
+    });
+    const keepPaymentMethod: SpyInstance<
+      typeof PayAsYouGoBillingService.keepPaymentMethod
+    > = jest
+      .spyOn(PayAsYouGoBillingService, "keepPaymentMethod")
+      .mockImplementation(async () => {
+        calls.push("keep");
+      });
+    jest
+      .spyOn(PayAsYouGoBillingService, "invalidate")
+      .mockImplementation(async () => {
+        calls.push("invalidate");
+      });
+
+    await find();
+
+    expect(calls).toEqual(["read", "keep", "invalidate"]);
+    expect(keepPaymentMethod).toHaveBeenCalledTimes(1);
+
+    const kept: Parameters<
+      typeof PayAsYouGoBillingService.keepPaymentMethod
+    >[0] = keepPaymentMethod.mock.calls[0]![0]!;
+
+    expect(kept.projectId.toString()).toBe(PROJECT_ID.toString());
+    expect(kept.hasPaymentMethod).toBe(true);
+    expect(kept.readStartedAt.getTime()).toBeLessThanOrEqual(readAt);
+  });
+
+  it("keeps that a project whose customer has no payment method has none", async () => {
+    getPaymentMethods.mockResolvedValueOnce([] as never);
+    const keepPaymentMethod: SpyInstance<
+      typeof PayAsYouGoBillingService.keepPaymentMethod
+    > = jest
+      .spyOn(PayAsYouGoBillingService, "keepPaymentMethod")
+      .mockResolvedValue(undefined);
+    jest
+      .spyOn(PayAsYouGoBillingService, "invalidate")
+      .mockResolvedValue(undefined);
+
+    await find();
+
+    expect(keepPaymentMethod.mock.calls[0]![0]!.hasPaymentMethod).toBe(false);
+  });
+
   it("does not clear the cached authorization when the provider read fails", async () => {
     const invalidate: SpyInstance<typeof PayAsYouGoBillingService.invalidate> =
       jest
         .spyOn(PayAsYouGoBillingService, "invalidate")
-        .mockReturnValue(undefined);
+        .mockResolvedValue(undefined);
+    const keepPaymentMethod: SpyInstance<
+      typeof PayAsYouGoBillingService.keepPaymentMethod
+    > = jest
+      .spyOn(PayAsYouGoBillingService, "keepPaymentMethod")
+      .mockResolvedValue(undefined);
     getPaymentMethods.mockRejectedValueOnce(new Error("provider unreachable"));
 
     await expect(find()).rejects.toThrow("provider unreachable");
 
     // A failed read learned nothing, so it must not claim the cache is stale.
     expect(invalidate).not.toHaveBeenCalled();
+    expect(keepPaymentMethod).not.toHaveBeenCalled();
   });
 
   it("does not strand later callers when a provider read fails", async () => {

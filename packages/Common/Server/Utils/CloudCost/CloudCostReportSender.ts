@@ -53,6 +53,7 @@ import MailService from "../../Services/MailService";
 import ProjectService from "../../Services/ProjectService";
 import TeamMemberService from "../../Services/TeamMemberService";
 import UserNotificationSettingService from "../../Services/UserNotificationSettingService";
+import SharedReads from "../SharedReads";
 import UserService from "../../Services/UserService";
 import WorkspaceNotificationSummaryService, {
   MicrosoftTeamsTeamOfSummary,
@@ -262,6 +263,7 @@ export class CloudCostReportSender {
       return result;
     }
 
+    const reportId: ObjectID = report.id;
     const projectId: ObjectID = report.projectId;
     const project: Project | null = await ProjectService.findOneById({
       id: projectId,
@@ -315,54 +317,67 @@ export class CloudCostReportSender {
       return content;
     };
 
-    for (const audience of audiences) {
-      const who: string =
-        audience.user.name?.toString() ||
-        audience.user.email?.toString() ||
-        audience.user.id?.toString() ||
-        "";
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: audiences.map((audience: Audience): ObjectID | null => {
+        return audience.user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const audience of audiences) {
+        const who: string =
+          audience.user.name?.toString() ||
+          audience.user.email?.toString() ||
+          audience.user.id?.toString() ||
+          "";
 
-      try {
-        const props: DatabaseCommonInteractionProps =
-          await AccessTokenService.getDatabaseCommonInteractionPropsByUserAndProject(
-            { userId: audience.user.id!, projectId },
-          );
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await AccessTokenService.getDatabaseCommonInteractionPropsByUserAndProject(
+              { userId: audience.user.id!, projectId },
+            );
 
-        if (!this.mayReadCosts(props, projectId)) {
-          result.skipped.push({
-            who,
-            reason: CloudCostReportSkipReason.MayNotRead,
+          if (!this.mayReadCosts(props, projectId)) {
+            result.skipped.push({
+              who,
+              reason: CloudCostReportSkipReason.MayNotRead,
+            });
+            continue;
+          }
+
+          const content: CloudCostReportContent = await buildFor({
+            props,
+            groupId: audience.groupId,
           });
-          continue;
+
+          await this.sendToPerson({
+            report,
+            projectId,
+            projectName,
+            user: audience.user,
+            content,
+            groupName: audience.groupName,
+          });
+
+          if (audience.groupId) {
+            result.groupSections++;
+          } else {
+            result.people++;
+          }
+        } catch (error) {
+          logger.error(
+            `Cloud cost report ${reportId.toString()} could not be sent to user ${audience.user.id?.toString()}:`,
+          );
+          logger.error(error);
+          result.errors.push(`${who}: ${(error as Error).message || error}`);
         }
-
-        const content: CloudCostReportContent = await buildFor({
-          props,
-          groupId: audience.groupId,
-        });
-
-        await this.sendToPerson({
-          report,
-          projectId,
-          projectName,
-          user: audience.user,
-          content,
-          groupName: audience.groupName,
-        });
-
-        if (audience.groupId) {
-          result.groupSections++;
-        } else {
-          result.people++;
-        }
-      } catch (error) {
-        logger.error(
-          `Cloud cost report ${report.id.toString()} could not be sent to user ${audience.user.id?.toString()}:`,
-        );
-        logger.error(error);
-        result.errors.push(`${who}: ${(error as Error).message || error}`);
       }
-    }
+    });
 
     if (!data.onlyToUserId) {
       await this.sendOutside({

@@ -30,7 +30,7 @@ import {
 import PacketCaptureStatus from "Common/Types/PacketCapture/PacketCaptureStatus";
 import API from "Common/Utils/API";
 import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
 
 /*
@@ -411,6 +411,17 @@ const InitJob: VoidFunction = (): void => {
       await fetchAndRunPacketCaptures();
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a packet capture asked for from the dashboard (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.PacketCaptures,
+    (): void => {
+      runBasicCronJobNow("Probe:PacketCaptures").catch(() => {});
+    },
+  );
 };
 
 export default InitJob;

@@ -2,6 +2,8 @@ import URL from "Common/Types/API/URL";
 import Protocol from "Common/Types/API/Protocol";
 import Hostname from "Common/Types/API/Hostname";
 import Route from "Common/Types/API/Route";
+import http from "http";
+import https from "https";
 
 /*
  * ProxyConfig reads HTTP_PROXY_URL / HTTPS_PROXY_URL / NO_PROXY from
@@ -34,6 +36,11 @@ interface ProxyConfigModule {
       passphrase?: string;
     },
   ) => { httpAgent?: unknown; httpsAgent?: unknown };
+  getControlPlaneAgents: (targetUrl: URL | string) => {
+    httpAgent?: unknown;
+    httpsAgent?: unknown;
+  };
+  destroyControlPlaneAgents: () => void;
 }
 
 type LoadProxyConfigFunction = (config: {
@@ -457,6 +464,211 @@ describe("ProxyConfig", () => {
       expect(proxyConfig.getRequestProxyAgents("https://example.com")).toEqual(
         {},
       );
+    });
+  });
+
+  /*
+   * The agents every request to OneUptime goes out on keep their
+   * connections open between requests, and close one after 55 idle seconds
+   * (issue #12312). They go the way such a request went before: through the
+   * probe's proxy where it is one for the URL, or else directly. Real
+   * requests over them: ProbeControlPlaneConnections.test.ts.
+   */
+  describe("getControlPlaneAgents (#12312)", () => {
+    const ONEUPTIME: string = "https://oneuptime.example.com";
+    const ENVIRONMENT_PROXY_VARIABLES: Array<string> = [
+      "http_proxy",
+      "HTTP_PROXY",
+      "https_proxy",
+      "HTTPS_PROXY",
+      "all_proxy",
+      "ALL_PROXY",
+    ];
+    const savedEnvironment: Map<string, string | undefined> = new Map<
+      string,
+      string | undefined
+    >();
+    const loaded: Array<ProxyConfigModule> = [];
+
+    beforeEach(() => {
+      for (const name of ENVIRONMENT_PROXY_VARIABLES) {
+        savedEnvironment.set(name, process.env[name]);
+        delete process.env[name];
+      }
+    });
+
+    afterEach(() => {
+      while (loaded.length > 0) {
+        loaded.pop()!.destroyControlPlaneAgents();
+      }
+
+      for (const name of ENVIRONMENT_PROXY_VARIABLES) {
+        const value: string | undefined = savedEnvironment.get(name);
+
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    });
+
+    const load: (config: {
+      httpProxyUrl?: string | null;
+      httpsProxyUrl?: string | null;
+      noProxy?: Array<string>;
+    }) => ProxyConfigModule = (config: {
+      httpProxyUrl?: string | null;
+      httpsProxyUrl?: string | null;
+      noProxy?: Array<string>;
+    }): ProxyConfigModule => {
+      const proxyConfig: ProxyConfigModule = loadProxyConfig(config);
+
+      loaded.push(proxyConfig);
+
+      return proxyConfig;
+    };
+
+    /*
+     * The proxy agents come from the module registry jest.isolateModules
+     * made, so they are told by their class's name, not by instanceof.
+     */
+    const kindOf: (agent: unknown) => string = (agent: unknown): string => {
+      return (agent as { constructor: { name: string } }).constructor.name;
+    };
+
+    const expectKeptOpen: (agent: unknown) => void = (agent: unknown): void => {
+      const kept: {
+        keepAlive?: boolean;
+        maxFreeSockets?: number;
+        options?: { timeout?: number };
+      } = agent as {
+        keepAlive?: boolean;
+        maxFreeSockets?: number;
+        options?: { timeout?: number };
+      };
+
+      expect(kept.keepAlive).toBe(true);
+      // Closed after 55 idle seconds, before OneUptime's ingress does (65).
+      expect(kept.options?.timeout).toBe(55 * 1000);
+      expect(kept.maxFreeSockets).toBe(4);
+    };
+
+    test("with no proxy, go directly on agents of their own that keep their connections open", () => {
+      const proxyConfig: ProxyConfigModule = load({});
+      const agents: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents(ONEUPTIME);
+
+      expect(kindOf(agents.httpAgent)).toBe("Agent");
+      expect(agents.httpAgent).toBeInstanceOf(http.Agent);
+      expect(agents.httpsAgent).toBeInstanceOf(https.Agent);
+      expectKeptOpen(agents.httpAgent);
+      expectKeptOpen(agents.httpsAgent);
+
+      // One pool for every request the probe sends OneUptime.
+      const again: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents(`${ONEUPTIME}/monitor/list`);
+
+      expect(again.httpAgent).toBe(agents.httpAgent);
+      expect(again.httpsAgent).toBe(agents.httpsAgent);
+    });
+
+    test("through the probe's proxy, go on proxy agents of their own that keep their connections open", () => {
+      const proxyConfig: ProxyConfigModule = load({
+        httpProxyUrl: HTTP_PROXY,
+        httpsProxyUrl: HTTPS_PROXY,
+      });
+      const agents: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents(ONEUPTIME);
+
+      expect(kindOf(agents.httpAgent)).toBe("HttpProxyAgent");
+      expect(kindOf(agents.httpsAgent)).toBe("HttpsProxyAgent");
+      // Through the probe's own proxy.
+      expect((agents.httpAgent as { proxy: { href: string } }).proxy.href).toBe(
+        `${HTTP_PROXY}/`,
+      );
+      expect(
+        (agents.httpsAgent as { proxy: { href: string } }).proxy.href,
+      ).toBe(`${HTTPS_PROXY}/`);
+      expectKeptOpen(agents.httpAgent);
+      expectKeptOpen(agents.httpsAgent);
+
+      const again: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents(`${ONEUPTIME}/monitor/list`);
+
+      expect(again.httpAgent).toBe(agents.httpAgent);
+      expect(again.httpsAgent).toBe(agents.httpsAgent);
+    });
+
+    test("a monitor's agents through the proxy still keep no connection open", () => {
+      const proxyConfig: ProxyConfigModule = load({
+        httpProxyUrl: HTTP_PROXY,
+        httpsProxyUrl: HTTPS_PROXY,
+      });
+      const controlPlane: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents(ONEUPTIME);
+      const monitors: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getRequestProxyAgents(ONEUPTIME);
+
+      expect(monitors.httpAgent).toBe(proxyConfig.getHttpProxyAgent());
+      expect(monitors.httpsAgent).toBe(proxyConfig.getHttpsProxyAgent());
+      expect(monitors.httpAgent).not.toBe(controlPlane.httpAgent);
+      expect(monitors.httpsAgent).not.toBe(controlPlane.httpsAgent);
+
+      for (const agent of [monitors.httpAgent, monitors.httpsAgent]) {
+        expect((agent as { keepAlive?: boolean }).keepAlive).toBe(false);
+      }
+    });
+
+    test("with a proxy for https alone, an http request goes directly, as before", () => {
+      const proxyConfig: ProxyConfigModule = load({
+        httpsProxyUrl: HTTPS_PROXY,
+      });
+      const agents: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents(ONEUPTIME);
+
+      expect(kindOf(agents.httpsAgent)).toBe("HttpsProxyAgent");
+      expect(kindOf(agents.httpAgent)).toBe("Agent");
+      expectKeptOpen(agents.httpAgent);
+    });
+
+    test("OneUptime named in NO_PROXY is reached directly, past the proxy", () => {
+      const proxyConfig: ProxyConfigModule = load({
+        httpProxyUrl: HTTP_PROXY,
+        httpsProxyUrl: HTTPS_PROXY,
+        noProxy: ["oneuptime.example.com"],
+      });
+      const agents: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents(ONEUPTIME);
+
+      expect(kindOf(agents.httpAgent)).toBe("Agent");
+      expect(agents.httpsAgent).toBeInstanceOf(https.Agent);
+      expectKeptOpen(agents.httpsAgent);
+      // Another host still goes through the proxy.
+      expect(
+        kindOf(
+          proxyConfig.getControlPlaneAgents("https://other.example.com")
+            .httpsAgent,
+        ),
+      ).toBe("HttpsProxyAgent");
+    });
+
+    test("where the environment names a proxy of its own, a request the probe's proxy is not for is left to the API client's route, as before", () => {
+      process.env["HTTPS_PROXY"] = "http://environment-proxy.internal:3128";
+      const proxyConfig: ProxyConfigModule = load({
+        httpsProxyUrl: HTTPS_PROXY,
+        noProxy: ["oneuptime.example.com"],
+      });
+
+      // NO_PROXY names it: no agents, so the API client routes it.
+      expect(proxyConfig.getControlPlaneAgents(ONEUPTIME)).toEqual({});
+
+      // The probe's proxy is for https only: http is left to the client too.
+      const other: { httpAgent?: unknown; httpsAgent?: unknown } =
+        proxyConfig.getControlPlaneAgents("https://other.example.com");
+
+      expect(kindOf(other.httpsAgent)).toBe("HttpsProxyAgent");
+      expect(other.httpAgent).toBeUndefined();
     });
   });
 });

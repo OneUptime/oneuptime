@@ -116,6 +116,8 @@ const categoryLabels: string = STORAGE_ARRAY_TEMPLATE_CATEGORIES.map(
   },
 ).join(" | ");
 const monitorStepSource: string = readSource("MonitorStep.tsx");
+// What MonitorStep draws the form through: it loads the form when drawn (#12633).
+const lazyStepFormsSource: string = readSource("LazyMonitorStepForms.tsx");
 
 /*
  * Every key of StorageArrayResourceFilters, restated as a total Record so
@@ -723,8 +725,15 @@ describe("MonitorStep.tsx switches on MonitorType.StorageArray", () => {
     expect(monitorStepSource).toContain(
       "{props.monitorType === MonitorType.StorageArray && (",
     );
-    expect(monitorStepSource).toContain(
-      'import StorageArrayMonitorStepForm from "./StorageArrayMonitor/StorageArrayMonitorStepForm";',
+    /*
+     * Through what loads it the first time a storage array step is drawn
+     * (#12633), so the other types' pages do not download it.
+     */
+    expect(monitorStepSource).toMatch(
+      /import \{[^}]*\bStorageArrayMonitorStepForm,[^}]*\} from "\.\/LazyMonitorStepForms";/,
+    );
+    expect(lazyStepFormsSource).toContain(
+      'return import("./StorageArrayMonitor/StorageArrayMonitorStepForm");',
     );
     expect(monitorStepSource).toContain("<StorageArrayMonitorStepForm");
   });

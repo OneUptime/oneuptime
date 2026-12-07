@@ -134,7 +134,6 @@ export default class DataPipelineRun extends BaseModel {
   public dataPipeline?: DataPipeline = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -336,8 +335,7 @@ export default class DataPipelineRun extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

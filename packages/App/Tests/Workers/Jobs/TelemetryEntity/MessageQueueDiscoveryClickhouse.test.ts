@@ -114,9 +114,11 @@ import {
  *     npx jest Tests/Workers/Jobs/TelemetryEntity/MessageQueueDiscoveryClickhouse.test.ts
  *
  * The suite creates (and drops) its own database, named from
- * TEST_CLICKHOUSE_DATABASE_PREFIX when that is set. The App Test workflow
- * provides the server; the guard at the bottom fails the run there if it
- * ever goes missing.
+ * TEST_CLICKHOUSE_DATABASE_PREFIX when that is set, and its connection opens
+ * it, as a server's opens CLICKHOUSE_DATABASE: the queries name their tables
+ * without a database, so they run here as the job sends them (#12647). The
+ * App Test workflow provides the server; the guard at the bottom fails the
+ * run there if it ever goes missing.
  * ------------------------------------------------------------------
  */
 
@@ -1472,14 +1474,10 @@ integration("Message queue discovery SQL against ClickHouse", () => {
     Array<MessagingMetricDiscoveryRow>
   >();
 
+  // A statement as the job sends it, on the connection to this suite's database.
   async function query<T>(sql: string): Promise<Array<T>> {
     const result: { json: () => Promise<unknown> } = await client.query({
-      query: sql
-        .replace(`FROM oneuptime.${spanTable}`, `FROM ${database}.${spanTable}`)
-        .replace(
-          `FROM oneuptime.${metricTable}`,
-          `FROM ${database}.${metricTable}`,
-        ),
+      query: sql,
       format: "JSON",
     });
     return ((await result.json()) as { data: Array<T> }).data;
@@ -1495,7 +1493,9 @@ integration("Message queue discovery SQL against ClickHouse", () => {
       endSql: END_SQL,
       maxRows: maxRows,
     });
-    expect(sql).toContain(`FROM oneuptime.${spanTable}`);
+    // Named without a database: the connection's (#12647).
+    expect(sql).toContain(`FROM ${spanTable}`);
+    expect(sql).not.toContain(`.${spanTable}`);
     return query<MessagingSpanDiscoveryRow>(sql);
   }
 
@@ -1509,7 +1509,8 @@ integration("Message queue discovery SQL against ClickHouse", () => {
       endSql: END_SQL,
       maxRows: maxRows,
     });
-    expect(sql).toContain(`FROM oneuptime.${metricTable}`);
+    expect(sql).toContain(`FROM ${metricTable}`);
+    expect(sql).not.toContain(`.${metricTable}`);
     return query<MessagingMetricDiscoveryRow>(sql);
   }
 
@@ -1627,7 +1628,7 @@ integration("Message queue discovery SQL against ClickHouse", () => {
     const stored: Array<Record<string, string>> = await query<
       Record<string, string>
     >(
-      `SELECT attributes['messaging.url'] AS url, attributes['messaging.destination.temporary'] AS temporary, attributes['server.port'] AS port FROM oneuptime.${spanTable} WHERE projectId = '${PROJECT_ID}' AND (has(attributeKeys, 'messaging.url') OR has(attributeKeys, 'messaging.destination.temporary') OR attributes['http.request.method'] = 'GET') ORDER BY url, temporary, port LIMIT 1 BY url, temporary, port`,
+      `SELECT attributes['messaging.url'] AS url, attributes['messaging.destination.temporary'] AS temporary, attributes['server.port'] AS port FROM ${spanTable} WHERE projectId = '${PROJECT_ID}' AND (has(attributeKeys, 'messaging.url') OR has(attributeKeys, 'messaging.destination.temporary') OR attributes['http.request.method'] = 'GET') ORDER BY url, temporary, port LIMIT 1 BY url, temporary, port`,
     );
     expect(stored).toEqual(
       expect.arrayContaining([
@@ -1777,7 +1778,7 @@ integration("Message queue discovery SQL against ClickHouse", () => {
     // Stored as the real pipeline wrote them: NULL for the kindless spans.
     expect(
       await query<{ destination: string; kind: string | null }>(
-        `SELECT DISTINCT attributes['messaging.destination.name'] AS destination, kind FROM oneuptime.${spanTable} WHERE projectId = '${PROJECT_ID}' AND attributes['messaging.destination.name'] IN (${REMAPPED.map(
+        `SELECT DISTINCT attributes['messaging.destination.name'] AS destination, kind FROM ${spanTable} WHERE projectId = '${PROJECT_ID}' AND attributes['messaging.destination.name'] IN (${REMAPPED.map(
           (destination: string): string => {
             return `'${destination}'`;
           },
@@ -1887,7 +1888,7 @@ integration("Message queue discovery SQL against ClickHouse", () => {
     expect(
       (
         await query<{ destination: string; kind: string | null }>(
-          `SELECT DISTINCT attributes['messaging.destination.name'] AS destination, kind FROM oneuptime.${spanTable} WHERE projectId = '${PROJECT_ID}' AND startsWith(attributes['messaging.destination.name'], 'numeric-kind-')`,
+          `SELECT DISTINCT attributes['messaging.destination.name'] AS destination, kind FROM ${spanTable} WHERE projectId = '${PROJECT_ID}' AND startsWith(attributes['messaging.destination.name'], 'numeric-kind-')`,
         )
       ).sort(byDestination),
     ).toEqual(
@@ -2229,7 +2230,7 @@ integration("Message queue discovery SQL against ClickHouse", () => {
       PER_MESSAGE_PROJECT_ID,
     ]) {
       const stored: Array<StoredSpan> = await query<StoredSpan>(
-        `SELECT kind, attributeKeys, attributes FROM oneuptime.${spanTable} WHERE projectId = '${projectId}' AND startTime >= ${START_SQL} AND startTime < ${END_SQL}`,
+        `SELECT kind, attributeKeys, attributes FROM ${spanTable} WHERE projectId = '${projectId}' AND startTime >= ${START_SQL} AND startTime < ${END_SQL}`,
       );
       expect(stored.length).toBeGreaterThan(10);
 
@@ -2673,9 +2674,10 @@ integration("Message queue discovery SQL against ClickHouse", () => {
     });
     const limit: string = `max_execution_time = ${MESSAGE_QUEUE_DISCOVERY_MAX_EXECUTION_SECONDS},`;
     expect(sql).toContain(limit);
-    const slow: string = sql
-      .replace(`FROM oneuptime.${spanTable}`, `FROM ${database}.${spanTable}`)
-      .replace(limit, `max_execution_time = ${SHORT_LIMIT_SECONDS},`);
+    const slow: string = sql.replace(
+      limit,
+      `max_execution_time = ${SHORT_LIMIT_SECONDS},`,
+    );
     return overflowMode
       ? slow.replace(
           /timeout_overflow_mode = '[a-z]+'/,

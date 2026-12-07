@@ -6,27 +6,25 @@ import {
   headerValueToString,
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
-import { JSONObject } from "Common/Types/JSON";
+import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
-import { COMPATIBLE_JSON_MAX_VALUES } from "Common/Types/Telemetry/CompatibleIngest";
+import { TelemetryIngestionBudgetRefusal } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import CompatibleIngestBody, {
-  CompatibleBodyError,
+  CompatibleUndecodedBody,
 } from "../Utils/Compatible/CompatibleIngestBody";
 import CompatibleIngestFailureMapper, {
   CompatibleIngestFailure,
 } from "../Utils/Compatible/CompatibleIngestFailure";
-import JsonElementCounter, {
-  JsonElementCount,
-  JsonElementCountOutcome,
-} from "Common/Utils/JsonElementCount";
-import SplunkHec, {
+import {
+  CompatibleTranslationKind,
+  CompatibleTranslationResult,
+} from "../Utils/Compatible/CompatibleTranslation";
+import CompatibleTranslator from "../Utils/Compatible/CompatibleTranslationPool";
+import {
   HEC_HTTP_STATUS,
   HEC_RESPONSES,
   SplunkHecDefaults,
-  SplunkHecEventsOtlp,
-  SplunkHecParseResult,
-  SplunkHecRawOtlp,
   SplunkHecResponseName,
 } from "../Utils/Compatible/SplunkHec";
 import CompatibleIngestService from "./CompatibleIngestService";
@@ -51,6 +49,15 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * The token travels as HEC's own `Authorization: Splunk <token>`, as basic
  * auth (any username, the key as the password), as a bearer token or as an
  * x-oneuptime-token header.
+ *
+ * A body is read here, and decoded, counted, parsed and translated in a
+ * translation thread (CompatibleTranslation), which says what HEC answers
+ * a body it refuses.
+ *
+ * While OneUptime catches up (TelemetryIngestShedding), a batch is HEC's
+ * "Server is busy" with a Retry-After (answerShed): before its body is
+ * read when every signal it may carry is refused, and before any of it is
+ * queued when one it holds is (#12291).
  */
 export default class SplunkHecIngestService {
   public static setProductType(
@@ -60,6 +67,26 @@ export default class SplunkHecIngestService {
   ): void {
     (req as TelemetryRequest).productType = ProductType.Logs;
     next();
+  }
+
+  /*
+   * A batch refused while OneUptime catches up: answered as Splunk answers
+   * a HEC that cannot take more - 503, "Server is busy", code 9, which HEC
+   * clients send again - with a Retry-After saying when (#12291).
+   */
+  public static answerShed(data: {
+    res: ExpressResponse;
+    refusal: TelemetryIngestionBudgetRefusal;
+  }): void {
+    if (data.res.headersSent) {
+      return;
+    }
+
+    if (data.refusal.retryAfterSeconds) {
+      data.res.setHeader("Retry-After", String(data.refusal.retryAfterSeconds));
+    }
+
+    SplunkHecIngestService.answer(data.res, "serverBusy");
   }
 
   // HEC's health check: no token needed, as in Splunk.
@@ -74,34 +101,34 @@ export default class SplunkHecIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      const parsed: SplunkHecParseResult = SplunkHec.parseEvents(
-        SplunkHecIngestService.countedJson(body),
-      );
+      const body: CompatibleUndecodedBody =
+        await CompatibleIngestBody.readUndecoded(req);
 
-      if ("error" in parsed) {
-        const refusal: { httpStatus: number; body: JSONObject } =
-          SplunkHec.refusalFor(parsed);
+      const translation: CompatibleTranslationResult =
+        await CompatibleTranslator.translate(
+          {
+            kind: CompatibleTranslationKind.SplunkHecEvents,
+            encoding: body.encoding,
+            defaults: SplunkHecIngestService.defaultsOf(req),
+            serviceName: headerValueToString(
+              req.headers["x-oneuptime-service-name"],
+            ),
+          },
+          body.raw,
+        );
 
-        res.status(refusal.httpStatus).json(refusal.body);
+      if (translation.splunkRefusal) {
+        res
+          .status(translation.splunkRefusal.httpStatus)
+          .json(translation.splunkRefusal.body);
         return;
       }
 
-      const translation: SplunkHecEventsOtlp = SplunkHec.eventsToOtlp(
-        parsed.events,
-        {
-          defaults: SplunkHecIngestService.defaultsOf(req),
-          serviceName: headerValueToString(
-            req.headers["x-oneuptime-service-name"],
-          ),
-        },
-      );
-
-      await CompatibleIngestService.enqueue({
+      await CompatibleIngestService.enqueueStaged({
         req: req as TelemetryRequest,
         surface: TelemetryIngestSurface.SplunkHec,
-        batch: { logs: translation.logs, metrics: translation.metrics },
-        ingestBytes: body.length,
+        signals: translation.signals,
+        ingestBytes: translation.ingestBytes,
       });
 
       SplunkHecIngestService.answer(res, "success");
@@ -117,53 +144,38 @@ export default class SplunkHecIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
+      const body: CompatibleUndecodedBody =
+        await CompatibleIngestBody.readUndecoded(req);
 
-      const translation: SplunkHecRawOtlp = SplunkHec.rawToOtlp(body, {
-        defaults: SplunkHecIngestService.defaultsOf(req),
-        serviceName: headerValueToString(
-          req.headers["x-oneuptime-service-name"],
-        ),
-      });
+      const translation: CompatibleTranslationResult =
+        await CompatibleTranslator.translate(
+          {
+            kind: CompatibleTranslationKind.SplunkHecRaw,
+            encoding: body.encoding,
+            defaults: SplunkHecIngestService.defaultsOf(req),
+            serviceName: headerValueToString(
+              req.headers["x-oneuptime-service-name"],
+            ),
+          },
+          body.raw,
+        );
 
       if (translation.logCount === 0) {
         SplunkHecIngestService.answer(res, "noData");
         return;
       }
 
-      await CompatibleIngestService.enqueue({
+      await CompatibleIngestService.enqueueStaged({
         req: req as TelemetryRequest,
         surface: TelemetryIngestSurface.SplunkHec,
-        batch: { logs: translation.logs },
-        ingestBytes: body.length,
+        signals: translation.signals,
+        ingestBytes: translation.ingestBytes,
       });
 
       SplunkHecIngestService.answer(res, "success");
     } catch (error) {
       SplunkHecIngestService.fail(error, res, next);
     }
-  }
-
-  /*
-   * An event body as text, its JSON values counted before anything parses
-   * it: over COMPATIBLE_JSON_MAX_VALUES is a 413 (HEC's invalid data
-   * format, with why).
-   */
-  private static countedJson(body: Buffer): string {
-    const text: string = body.toString("utf8");
-    const values: JsonElementCount = JsonElementCounter.count(
-      text,
-      COMPATIBLE_JSON_MAX_VALUES,
-    );
-
-    if (values.outcome === JsonElementCountOutcome.OverLimit) {
-      throw new CompatibleBodyError(
-        413,
-        `${JsonElementCounter.tooManyValuesMessage(COMPATIBLE_JSON_MAX_VALUES)} Send fewer events a request.`,
-      );
-    }
-
-    return text;
   }
 
   // ?host=&source=&sourcetype=&index=&time=: what an event leaves out.
@@ -203,6 +215,11 @@ export default class SplunkHecIngestService {
     res: ExpressResponse,
     next: NextFunction,
   ): void {
+    if (error instanceof TelemetryIngestShedError) {
+      SplunkHecIngestService.answerShed({ res: res, refusal: error.refusal });
+      return;
+    }
+
     const failure: CompatibleIngestFailure | null =
       CompatibleIngestFailureMapper.fromError(error, []);
 

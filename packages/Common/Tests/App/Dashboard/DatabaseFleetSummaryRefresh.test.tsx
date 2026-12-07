@@ -11,10 +11,11 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 /*
  * When the Databases list refreshes the stat strip above it. The strip's
- * nine counts are project-wide, so what the table below is showing — a
+ * counts are project-wide, so what the table below is showing — a
  * page, a sort, a search, a facet — cannot change them: those fetches must
  * not re-run them, and the table's first fetch must not repeat the strip's
  * own first one. What CAN change them does refresh them at once: a
@@ -286,6 +287,8 @@ describe("the Databases list's summary strip", () => {
     beforeEach(() => {
       // Date stays the suite's own: only the watch's timer is driven.
       jest.useFakeTimers({ doNotFake: ["Date"] });
+      // Its checks come exactly on their interval (#12692).
+      tickOnTheInterval();
       countMock.mockResolvedValue(0);
     });
 

@@ -254,6 +254,20 @@ function matchesRaw(
     );
   }
 
+  /*
+   * A presented key stored as written (QueryHelper.equalsStoredAsWritten):
+   * the value, and no ciphertext. The pattern's case is kept, as LIKE keeps
+   * it; an empty value matches neither.
+   */
+  match = sql.match(/^\(c = :(\w+) AND c NOT LIKE '([^']*)'\)$/);
+  if (match) {
+    return (
+      storedText !== null &&
+      storedText === normalize(parameters[match[1]!]) &&
+      !matchesLikePattern(match[2]!, String(stored), { isCaseSensitive: true })
+    );
+  }
+
   // SQL's != never matches an empty value either (QueryHelper.notEquals).
   match = sql.match(/^\((?:c|LOWER\(c\)) != :(\w+)\)$/);
   if (match) {

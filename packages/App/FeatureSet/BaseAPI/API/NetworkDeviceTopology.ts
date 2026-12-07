@@ -1080,6 +1080,7 @@ export default class NetworkDeviceTopologyAPI {
                 key: true,
                 name: true,
                 topologyShape: true,
+                topologyIcon: true,
                 isCoreLayer: true,
                 isSnmpWalkable: true,
               },
@@ -1098,6 +1099,7 @@ export default class NetworkDeviceTopologyAPI {
               key: role.key || "",
               name: role.name || "",
               topologyShape: role.topologyShape,
+              topologyIcon: role.topologyIcon,
               isCoreLayer: role.isCoreLayer,
               isSnmpWalkable: role.isSnmpWalkable,
             };

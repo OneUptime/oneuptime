@@ -28,6 +28,7 @@ import HTTPResponse from "../../../Types/API/HTTPResponse";
 import OneUptimeDate from "../../../Types/Date";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { resetTabVisibility, setTabVisibility } from "./SlowLoadHarness";
 
 const INSIGHT_ID: string = "11111111-1111-4111-8111-111111111111";
 const RUN_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -203,6 +204,8 @@ describe("AI insight detail — triage activity", () => {
   afterEach(() => {
     cleanup();
     jest.useRealTimers();
+    jest.restoreAllMocks();
+    resetTabVisibility();
   });
 
   /*
@@ -433,6 +436,70 @@ describe("AI insight detail — triage activity", () => {
     expect(getItemMock).toHaveBeenCalledTimes(2);
     expect(screen.getByText(RCA)).toBeVisible();
     expectNoActivity();
+  });
+
+  /*
+   * #12426: a triage stuck short of its end (its worker gone) was read
+   * every 5 seconds for as long as the tab stayed open, hidden or not, and
+   * a read slower than that was overlapped by the next.
+   */
+  test("a running triage is read only while the tab is shown: hidden for ten minutes, never; shown again, once at once", async () => {
+    jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
+    await renderPage();
+    expect(postMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      jest.advanceTimersByTime(POLL_INTERVAL_MS);
+    });
+    expect(postMock).toHaveBeenCalledTimes(2);
+
+    await setTabVisibility("hidden");
+    await act(async () => {
+      jest.advanceTimersByTime(10 * 60_000);
+    });
+    expect(postMock).toHaveBeenCalledTimes(2);
+
+    await setTabVisibility("visible");
+    expect(postMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByText("Searching logs")).toBeVisible();
+  });
+
+  test("a triage read slower than the poll is left to land: the polls while it runs read nothing", async () => {
+    jest.useFakeTimers();
+    jest.spyOn(Math, "random").mockReturnValue(0.5);
+    await renderPage();
+    expect(postMock).toHaveBeenCalledTimes(1);
+
+    const answerAtOnce: (...args: Array<unknown>) => unknown =
+      postMock.getMockImplementation() as (...args: Array<unknown>) => unknown;
+    let land: () => void = (): void => {};
+    postMock.mockImplementationOnce((...args: Array<unknown>) => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        land = (): void => {
+          resolve(answerAtOnce(...args));
+        };
+      });
+    });
+
+    await act(async () => {
+      jest.advanceTimersByTime(POLL_INTERVAL_MS);
+    });
+    expect(postMock).toHaveBeenCalledTimes(2);
+
+    // Three polls come and go while it runs.
+    await act(async () => {
+      jest.advanceTimersByTime(3 * POLL_INTERVAL_MS);
+    });
+    expect(postMock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      land();
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(POLL_INTERVAL_MS);
+    });
+    expect(postMock).toHaveBeenCalledTimes(3);
   });
 });
 

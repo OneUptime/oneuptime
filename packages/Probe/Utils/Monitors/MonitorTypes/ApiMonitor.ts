@@ -1,6 +1,8 @@
 import OnlineCheck from "../../OnlineCheck";
 import MonitorLogUrl from "../MonitorLogUrl";
 import MonitorRetry from "../MonitorRetry";
+import MonitorCheckBudget from "../MonitorCheckBudget";
+import HeadRequestRefusals from "../HeadRequestRefusals";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -24,6 +26,7 @@ import MonitorRequestBodyFormat, {
 import RequestFailedDetailsUtil from "Common/Utils/RequestFailedDetailsUtil";
 import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
 import HttpPhaseTimings from "Common/Types/Monitor/HttpPhaseTimings";
+import { StatusCodeRange } from "Common/Types/Monitor/StatusCodeRanges";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -308,6 +311,14 @@ export default class ApiMonitor {
        * headers and body as configured stay what is reported.
        */
       totpCodes?: TotpCodeIssuer | undefined;
+      /*
+       * What the step's criteria say about trying an answer again (#12305,
+       * MonitorRetry): the error statuses they take as healthy, and whether
+       * a slow answer is tried again. Unset - a step from an older server -
+       * every error and slow answer is, as before.
+       */
+      healthyErrorStatusCodes?: ReadonlyArray<StatusCodeRange> | undefined;
+      retrySlowResponses?: boolean | undefined;
     },
   ): Promise<APIResponse | null> {
     if (!options) {
@@ -332,7 +343,20 @@ export default class ApiMonitor {
       return totpCodes ? totpCodes.redact(value) : value;
     };
 
-    const requestType: HTTPMethod = options.requestType || HTTPMethod.GET;
+    /*
+     * A HEAD the target answered with 405 or 501 in the last hour is sent
+     * as GET straight away (HeadRequestRefusals, #12305): the GET it falls
+     * back to below is what the check reports either way. Keyed by the
+     * monitor's own URL, which one-time codes never change.
+     */
+    const requestType: HTTPMethod =
+      options.requestType === HTTPMethod.HEAD &&
+      HeadRequestRefusals.isRefused({
+        monitorId: options.monitorId,
+        url: url.toString(),
+      })
+        ? HTTPMethod.GET
+        : options.requestType || HTTPMethod.GET;
 
     /*
      * The URLs this attempt sends - the monitor's own, its one-time codes
@@ -364,8 +388,14 @@ export default class ApiMonitor {
 
     const ownsExecutionContext: boolean = !options.executionContext;
     if (!options.executionContext) {
+      /*
+       * The attempt's timeout, or what is left of its check's time budget
+       * when that is less (MonitorCheckBudget, #12298).
+       */
       options.executionContext = new HttpMonitorExecutionContext(
-        options.timeout?.toNumber() || 5000,
+        MonitorCheckBudget.capAttemptTimeoutInMs(
+          options.timeout?.toNumber() || 5000,
+        ),
       );
     }
     const executionContext: HttpMonitorExecutionContext =
@@ -549,6 +579,14 @@ export default class ApiMonitor {
         result.statusCode < 600 &&
         requestType === HTTPMethod.HEAD
       ) {
+        // One that says it does not do HEAD is asked with GET for an hour.
+        if (HeadRequestRefusals.isRefusalStatus(result.statusCode)) {
+          HeadRequestRefusals.note({
+            monitorId: options.monitorId,
+            url: url.toString(),
+          });
+        }
+
         /*
          * Preserve this attempt's execution context/deadline, but report
          * response time and phase timings for the GET that produced the
@@ -596,7 +634,16 @@ export default class ApiMonitor {
             : undefined,
       });
 
-      if (result.statusCode >= 400 && result.statusCode < 600) {
+      /*
+       * An error status is asked again - its request, body and all - unless
+       * the step's criteria take it as healthy (MonitorRetry, #12305).
+       */
+      if (
+        MonitorRetry.isRetriedStatusCode({
+          statusCode: result.statusCode,
+          healthyErrorStatusCodes: options.healthyErrorStatusCodes,
+        })
+      ) {
         if (!options) {
           options = {};
         }
@@ -620,10 +667,16 @@ export default class ApiMonitor {
         }
       }
 
-      // if response time is greater than 10 seconds then give it one more try
+      /*
+       * A response slower than ten seconds gets one more try, when the
+       * step's criteria read the response time (MonitorRetry, #12305).
+       */
 
       if (
-        responseTimeInMS.toNumber() > 10000 &&
+        MonitorRetry.isRetriedSlowResponse({
+          responseTimeInMs: responseTimeInMS.toNumber(),
+          retrySlowResponses: options.retrySlowResponses,
+        }) &&
         MonitorRetry.canRetry({
           attemptNumber: options.currentRetryCount,
           retries: options.retry,

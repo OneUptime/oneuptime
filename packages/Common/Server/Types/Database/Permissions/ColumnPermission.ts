@@ -29,7 +29,6 @@ import HeldPermissionsUtil, {
 } from "../../../../Types/HeldPermissions";
 import TablePermission from "./TablePermission";
 
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import logger from "../../../Utils/Logger";
 import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import ServerSetColumns from "../../../Utils/Database/ServerSetColumns";
@@ -38,7 +37,6 @@ import ColumnWriteRefusedException from "./ColumnWriteRefusedException";
 import ComputedColumnsReplacedOnCreate from "./ComputedColumnsReplacedOnCreate";
 
 export default class ColumnPermissions {
-  @CaptureSpan()
   public static getExcludedColumnNames(): string[] {
     const returnArr: Array<string> = [
       "_id",
@@ -109,7 +107,6 @@ export default class ColumnPermissions {
    * too, as the table check does; a column narrower than its table on
    * purpose keeps exactly its own list.
    */
-  @CaptureSpan()
   public static getModelColumnsByPermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     userPermissions: Array<UserPermission>,
@@ -244,7 +241,6 @@ export default class ColumnPermissions {
    * asks them. Returns the server-set columns the caller gave a value and
    * may create: the ones the check after the hooks holds to their lists.
    */
-  @CaptureSpan()
   public static checkComputedColumnsSentOnCreate<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     data: TBaseModel,
@@ -333,7 +329,6 @@ export default class ColumnPermissions {
    * (checkComputedColumnsSentOnCreate); called without a list, as on a record
    * the caller built, every such value is the caller's and is refused here.
    */
-  @CaptureSpan()
   public static checkDataColumnPermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     data: TBaseModel,

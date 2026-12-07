@@ -14,6 +14,20 @@ node_modules
 
 # production
 /build
+# What a package's own `npm run compile` writes (tsc's outDir, build/dist).
+# The images copy their packages whole, so without this an image built from a
+# checkout where a package was compiled carried that output too, its compiled
+# tests included; release builds start from a clean checkout. No image reads
+# a package's build folder from the context: the App and Home images build
+# Common/build/mermaid-browser and Home's build/tailwind themselves (#12561).
+packages/*/build
+# Common/UI's component screenshots (Components/<Name>/Screenshots): only the
+# README beside them shows them, and nothing an image runs reads them. Every
+# image that copies packages/Common carried their 1.8 MB (#12658): the App's,
+# Nginx's, the Runner's, the Probe's, E2E's, Home's and the Test Server's.
+# Tests/Ops/ContainerImageHardening.test.js holds every picture under
+# Common/UI outside its Images folder to being left out here.
+packages/Common/UI/**/Screenshots
 
 # misc
 .DS_Store

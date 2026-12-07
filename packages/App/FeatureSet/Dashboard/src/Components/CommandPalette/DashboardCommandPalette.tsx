@@ -125,6 +125,7 @@ import {
 import KeyboardKey from "Common/UI/Components/KeyboardShortcut/KeyboardKey";
 import { ADMIN_DASHBOARD_URL, BILLING_ENABLED } from "Common/UI/Config";
 import GlobalEvents from "Common/UI/Utils/GlobalEvents";
+import { isCommandPaletteShortcut } from "./CommandPaletteShortcut";
 import { DocsSearchHit, searchDocs } from "Common/UI/Utils/DocsSearch";
 import ProjectMemberSearch from "Common/UI/Utils/ProjectMemberSearch";
 import { ProjectMemberSearchMatch } from "Common/Types/Team/ProjectMemberSearch";
@@ -893,13 +894,7 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
     const onKeyDown: (event: KeyboardEvent) => void = (
       event: KeyboardEvent,
     ): void => {
-      if (
-        !(event.metaKey || event.ctrlKey) ||
-        event.shiftKey ||
-        event.altKey ||
-        event.key.toLowerCase() !== "k" ||
-        event.defaultPrevented
-      ) {
+      if (!isCommandPaletteShortcut(event)) {
         return;
       }
 
@@ -1439,7 +1434,15 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         icon: IconProp.Alert,
         iconColor: "rose",
         category: quickLinksCategory,
-        keywords: ["ongoing", "open"],
+        // Every project's incidents not resolved yet, in one list (#12604).
+        keywords: [
+          "ongoing",
+          "open",
+          "unresolved",
+          "not acknowledged",
+          "all projects",
+          "across projects",
+        ],
         onSelect: () => {
           navigateToPageMap(PageMap.ACTIVE_INCIDENTS);
         },

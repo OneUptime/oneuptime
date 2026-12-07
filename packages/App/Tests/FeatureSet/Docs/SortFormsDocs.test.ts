@@ -67,9 +67,10 @@ const MCP_SERVER: string = "ai/mcp-server";
  * search_docs, read_docs and get_setup_health were added above it (#11689),
  * 43 more when the extra MCP client tabs were added above it (#12017), and 2
  * more when oneuptime_call_read_tool was added above it (#12038), in every
- * language alike.
+ * language alike. The API reference's moved 2 lines down when the owners
+ * filter's me and myTeams were said above it (#12702).
  */
-const API_REFERENCE_SORT_LINE: number = 98;
+const API_REFERENCE_SORT_LINE: number = 100;
 const MCP_SERVER_SORT_LINE: number = 454;
 
 // The sorts and values the paragraphs quote, as inline code.

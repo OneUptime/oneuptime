@@ -30,6 +30,11 @@ import {
 } from "../../Types/Database/ListChanges";
 import { FIELDS_LEFT_OUT_HEADER } from "../../Types/API/FieldsLeftOut";
 import {
+  COUNT_BY_GROUP_MAX_COLUMNS,
+  COUNT_BY_GROUP_MAX_GROUPS,
+  COUNT_BY_GROUP_ROUTE,
+} from "../../Types/Database/CountByGroup";
+import {
   DeleteChoicesOfTable,
   getDeleteChoiceApiName,
   getDeleteChoices,
@@ -39,23 +44,230 @@ import {
   getListOrderFacts,
   listOrderFactsToJSON,
 } from "../../Utils/DeveloperDocs/ListOrderFacts";
+import { getCountByGroupColumns } from "../../Utils/DeveloperDocs/CountByGroupFacts";
 import {
   doesTableMatchOpenApiGroups,
   OpenApiSpecGroupKey,
 } from "../../Utils/ApiResourceCategories";
-import crypto from "crypto";
+import OpenAPISpecThread, { OpenAPISpecResponse } from "./OpenAPISpecThread";
+import {
+  OPENAPI_SPEC_SERVER_URL_PLACEHOLDER,
+  PREBUILT_OPENAPI_SPEC_PATH,
+  openAPISpecResponseOf,
+  prebuiltOpenAPISpecOf,
+  readPrebuiltOpenAPISpec,
+} from "./OpenAPISpecPrebuilt";
+import logger from "./Logger";
+import fs from "fs";
 import zlib from "zlib";
+
+/*
+ * THE FIELDS EVERY LIST OR GET-ITEM TAKES OR ANSWERS, DESCRIBED ONCE.
+ *
+ * Each has the same type and words on every resource. Written out on each
+ * endpoint, they took 0.4 MB more of a spec held to a budget
+ * (OpenAPISpecBudget). So each is a schema of its own, published once by
+ * these names, that each endpoint refers to:
+ * - readableColumnsOnly (BaseAPI.readsOnlyReadableColumns, #12183), on
+ *   every database model's list and get-item;
+ * - a list's limit and skip, on every resource's list (#12677);
+ * - countUpTo (BaseAPI.getCountUpTo; the cap is getList's countCap) and
+ *   the answer's isCountCapped, on every database model's list (#12677).
+ */
+export const READABLE_COLUMNS_ONLY_SCHEMA_NAME: string = "ReadableColumnsOnly";
+export const LIST_LIMIT_SCHEMA_NAME: string = "ListLimit";
+export const LIST_SKIP_SCHEMA_NAME: string = "ListSkip";
+export const LIST_COUNT_UP_TO_SCHEMA_NAME: string = "ListCountUpTo";
+export const LIST_IS_COUNT_CAPPED_SCHEMA_NAME: string = "ListIsCountCapped";
+
+const SHARED_FIELD_SCHEMAS: Readonly<Record<string, SchemaObject>> = {
+  [READABLE_COLUMNS_ONLY_SCHEMA_NAME]: {
+    type: "boolean",
+    description:
+      "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+  },
+  [LIST_LIMIT_SCHEMA_NAME]: {
+    type: "number",
+    description: "Maximum number of items to return. Defaults to 10.",
+    default: 10,
+    minimum: 1,
+  },
+  [LIST_SKIP_SCHEMA_NAME]: {
+    type: "number",
+    description: "Number of items to skip for pagination. Defaults to 0.",
+    default: 0,
+    minimum: 0,
+  },
+  [LIST_COUNT_UP_TO_SCHEMA_NAME]: {
+    type: "integer",
+    description:
+      "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
+    minimum: 1,
+  },
+  [LIST_IS_COUNT_CAPPED_SCHEMA_NAME]: {
+    type: "boolean",
+    description:
+      "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
+  },
+};
+
+// A field's shared schema (SHARED_FIELD_SCHEMAS), as an endpoint refers to it.
+function sharedField(name: string): ReferenceObject {
+  return { $ref: `#/components/schemas/${name}` };
+}
+
+/*
+ * WHAT A GROUPED COUNT ANSWERS, DESCRIBED ONCE (#12670).
+ *
+ * POST <path>/count-by-group (Types/Database/CountByGroup) answers the same
+ * shape on every resource that answers it: the groups, the largest first,
+ * and whether there were more. Published once, by this name, as each
+ * grouped count's answer; what each resource may group by is its own
+ * <Table>GroupBySchema.
+ */
+export const COUNT_BY_GROUP_ANSWER_SCHEMA_NAME: string = "CountByGroupAnswer";
+
+const COUNT_BY_GROUP_ANSWER_SCHEMA: SchemaObject = {
+  type: "object",
+  description: `How many of the records the query matches have each value of the fields named in groupBy: the largest groups first, at most ${COUNT_BY_GROUP_MAX_GROUPS.toLocaleString("en-US")} of them.`,
+  properties: {
+    groups: {
+      type: "array",
+      maxItems: COUNT_BY_GROUP_MAX_GROUPS,
+      items: {
+        type: "object",
+        properties: {
+          values: {
+            type: "object",
+            description:
+              "The group's value of each field named in groupBy, by the field's name: an ID as text, a date as ISO text, null for none.",
+            additionalProperties: {
+              oneOf: [
+                { type: "string", nullable: true },
+                { type: "number" },
+                { type: "boolean" },
+              ],
+            },
+          },
+          count: {
+            type: "integer",
+            minimum: 0,
+            description: "How many of the matched records have those values.",
+          },
+        },
+      },
+    },
+    hasMore: {
+      type: "boolean",
+      description:
+        "True when there were more groups: the smallest are left out.",
+    },
+  },
+};
+
+/*
+ * THE ERROR ANSWERS, DESCRIBED ONCE (#12677).
+ *
+ * Every endpoint documents the same nine error answers in the same words,
+ * and every one that names a record by its id a 404 too. Written out on
+ * each of about 3,100 endpoints, they were 3.8 MB of the spec, held to a
+ * budget (OpenAPISpecBudget). So each is a response of its own, published
+ * once under components/responses by its name here, that each endpoint
+ * refers to. What an endpoint answers is unchanged: only how the spec says
+ * it.
+ */
+interface SharedErrorResponse {
+  status: string;
+  name: string;
+  description: string;
+}
+
+// In the order every endpoint lists them.
+const GENERIC_ERROR_RESPONSES: ReadonlyArray<SharedErrorResponse> = [
+  {
+    status: "400",
+    name: "BadRequest",
+    description:
+      "Bad request. This response indicates that the request was malformed or contained invalid data.",
+  },
+  {
+    status: "401",
+    name: "Unauthorized",
+    description:
+      "Unauthorized. This response indicates that the request requires user authentication.",
+  },
+  {
+    status: "402",
+    name: "PaymentRequired",
+    description:
+      "Payment Required. This response indicates that the request requires payment or a valid subscription.",
+  },
+  {
+    status: "403",
+    name: "Forbidden",
+    description:
+      "Forbidden. This response indicates that the server understood the request, but refuses to authorize it.",
+  },
+  {
+    status: "408",
+    name: "RequestTimeout",
+    description:
+      "Request Timeout. This response indicates that the server timed out waiting for the request.",
+  },
+  {
+    status: "405",
+    name: "ProjectNotFound",
+    description:
+      "Project not found. This response indicates that the requested project does not exist or is not accessible.",
+  },
+  {
+    status: "415",
+    name: "ServerUnreachable",
+    description:
+      "Unable to reach server. This response indicates that the server is currently unreachable or down.",
+  },
+  {
+    status: "422",
+    name: "NotAuthorized",
+    description:
+      "Not authorized. This response indicates that the user does not have permission to access the requested resource.",
+  },
+  {
+    status: "500",
+    name: "InternalServerError",
+    description:
+      "Internal Server Error. This response indicates that the server encountered an unexpected condition that prevented it from fulfilling the request.",
+  },
+];
+
+// The 404 of an endpoint that names one record by its id.
+const NOT_FOUND_RESPONSE: SharedErrorResponse = {
+  status: "404",
+  name: "NotFound",
+  description:
+    "Not found. The record does not exist, belongs to another project, or is one you may not read - the same answer for each.",
+};
+
+// Each error answer, by its status, as an endpoint refers to it.
+function sharedErrorResponses(
+  responses: ReadonlyArray<SharedErrorResponse>,
+): JSONObject {
+  const byStatus: JSONObject = {};
+
+  for (const response of responses) {
+    byStatus[response.status] = {
+      $ref: `#/components/responses/${response.name}`,
+    };
+  }
+
+  return byStatus;
+}
 
 /*
  * The spec as GET /api/openapi/spec serves it: its JSON, gzipped, with an
  * ETag. See OpenAPIUtil.getOpenAPISpecResponse.
  */
-export interface OpenAPISpecResponse {
-  gzip: Buffer;
-  etag: string;
-  // The JSON's size in bytes, before gzip.
-  bytes: number;
-}
+export type { OpenAPISpecResponse };
 
 export default class OpenAPIUtil {
   private static specResponse: OpenAPISpecResponse | null = null;
@@ -64,6 +276,12 @@ export default class OpenAPIUtil {
     string,
     OpenAPISpecResponse
   > = new OldestKeyMap<string, OpenAPISpecResponse>();
+  // Builds the thread runs or will run, by their groups: asked again, shared.
+  private static buildsInThread: Map<string, Promise<OpenAPISpecResponse>> =
+    new Map<string, Promise<OpenAPISpecResponse>>();
+  // The spec the image built (OpenAPISpecPrebuilt), and the read of it under way.
+  private static prebuiltSpecPath: string = PREBUILT_OPENAPI_SPEC_PATH;
+  private static prebuiltSpecRead: Promise<OpenAPISpecResponse> | null = null;
 
   /**
    * Helper method to check if permissions should exclude API generation.
@@ -112,11 +330,6 @@ export default class OpenAPIUtil {
   }
 
   /*
-   * What GET /api/openapi/spec serves: the spec's JSON, gzipped, built the
-   * first time it is asked for and kept. The App asks at boot, before it
-   * serves requests, because building it walks every model for about ten
-   * seconds of CPU.
-   *
    * Kept gzipped because the document is large and asked for rarely: its
    * JSON was 22.9 MB on 2026-11-16, twice that as a string (it has
    * characters past Latin-1, so V8 holds two bytes a character), and more
@@ -128,40 +341,129 @@ export default class OpenAPIUtil {
    */
   private static toGzippedSpecResponse(spec: JSONObject): OpenAPISpecResponse {
     const json: Buffer = Buffer.from(JSON.stringify(spec), "utf8");
-    const hash: string = crypto
-      .createHash("sha1")
-      .update(json)
-      .digest("base64")
-      .slice(0, 27);
 
-    return {
-      gzip: zlib.gzipSync(json),
-      // Weak: the gzipped and the plain body are the same document.
-      etag: `W/"${json.length.toString(16)}-${hash}"`,
-      bytes: json.length,
-    };
+    return openAPISpecResponseOf(json, zlib.gzipSync(json));
   }
 
-  public static getOpenAPISpecResponse(): OpenAPISpecResponse {
+  /*
+   * What the App image keeps for the whole spec (OpenAPISpecPrebuilt): its
+   * JSON, gzipped, with a placeholder in place of the server URL. Built here,
+   * in this thread, by OpenAPISpecPrebuild.ts when the image is built.
+   */
+  public static buildPrebuiltOpenAPISpec(): Buffer {
+    const spec: JSONObject = OpenAPIUtil.buildOpenAPISpec({
+      serverUrl: OPENAPI_SPEC_SERVER_URL_PLACEHOLDER,
+    });
+
+    return prebuiltOpenAPISpecOf(Buffer.from(JSON.stringify(spec), "utf8"));
+  }
+
+  // The URL of this deployment's API, which a spec names as its server.
+  private static serverUrl(): string {
+    return `${HttpProtocol.toString()}${Host.toString()}/api`;
+  }
+
+  // Test seam: where the App looks for the spec its image built.
+  public static setPrebuiltSpecPath(filePath: string): void {
+    OpenAPIUtil.prebuiltSpecPath = filePath;
+  }
+
+  /*
+   * The spec's gzipped JSON and ETag, built here, in this thread: the whole
+   * spec for no groups, or the spec of these groups. What the OpenAPI
+   * spec's thread runs (OpenAPISpecWorker.cjs); the App does not call it.
+   */
+  public static buildOpenAPISpecResponse(
+    groups: ReadonlyArray<OpenApiSpecGroupKey> = [],
+  ): OpenAPISpecResponse {
+    return OpenAPIUtil.toGzippedSpecResponse(
+      groups.length > 0
+        ? OpenAPIUtil.buildOpenAPISpec({ groups: groups })
+        : OpenAPIUtil.buildOpenAPISpec(),
+    );
+  }
+
+  /*
+   * What GET /api/openapi/spec serves: the spec's JSON, gzipped. It is made
+   * the first time it is asked for and then kept. The App asks for it a few
+   * seconds after it starts serving, so the first request finds it ready.
+   *
+   * In an image, it is the spec the image built, read from disk with this
+   * deployment's server URL put in (OpenAPISpecPrebuilt, #12497): no build
+   * at all.
+   *
+   * Without one (the App running from its TypeScript sources), it is built
+   * in a thread of its own (OpenAPISpecThread, #12168): building it walks
+   * every model for seconds of CPU, which on the event loop held up every
+   * request on the pod. A build asked for while one runs is the same build,
+   * and so is a read.
+   */
+  public static async getOpenAPISpecResponse(): Promise<OpenAPISpecResponse> {
     if (!OpenAPIUtil.specResponse) {
-      // The document scripts or tests built already, or a new one, not kept.
-      const spec: JSONObject =
-        (LocalCache.getJSON("openapi", "spec") as JSONObject | undefined) ||
-        OpenAPIUtil.buildOpenAPISpec();
-      OpenAPIUtil.specResponse = OpenAPIUtil.toGzippedSpecResponse(spec);
+      OpenAPIUtil.specResponse = await OpenAPIUtil.readOrBuildWholeSpec();
     }
 
     return OpenAPIUtil.specResponse;
   }
 
   /*
+   * The prebuilt spec if the image has one, otherwise the thread's build.
+   * Checked synchronously, so that without a prebuilt spec the thread is
+   * asked at once, as it always was.
+   */
+  private static readOrBuildWholeSpec(): Promise<OpenAPISpecResponse> {
+    if (!fs.existsSync(OpenAPIUtil.prebuiltSpecPath)) {
+      return OpenAPIUtil.buildInThread([]);
+    }
+
+    if (!OpenAPIUtil.prebuiltSpecRead) {
+      OpenAPIUtil.prebuiltSpecRead = OpenAPIUtil.readPrebuiltSpec().finally(
+        (): void => {
+          OpenAPIUtil.prebuiltSpecRead = null;
+        },
+      );
+    }
+
+    return OpenAPIUtil.prebuiltSpecRead;
+  }
+
+  /*
+   * A prebuilt spec that can't be read is a fault in the image's build. The
+   * thread then builds the same document, so the API still serves it, and
+   * the error says why it is slower.
+   */
+  private static async readPrebuiltSpec(): Promise<OpenAPISpecResponse> {
+    const filePath: string = OpenAPIUtil.prebuiltSpecPath;
+
+    try {
+      const prebuilt: OpenAPISpecResponse | null =
+        await readPrebuiltOpenAPISpec({
+          filePath: filePath,
+          serverUrl: OpenAPIUtil.serverUrl(),
+        });
+
+      if (prebuilt) {
+        return prebuilt;
+      }
+    } catch (error) {
+      logger.error(
+        `The OpenAPI spec this image built (${filePath}) could not be read. It is built in its thread instead:`,
+      );
+      logger.error(error);
+    }
+
+    return OpenAPIUtil.buildInThread([]);
+  }
+
+  /*
    * Category-scoped OpenAPI spec for GET /api/openapi/spec?group=<category>.
    * Keeps the response small enough for Swagger Editor, Postman, and browser
-   * tools without loading the full 22+ MB spec.
+   * tools without loading the full 22+ MB spec. Built in the spec's thread,
+   * as the whole spec is, and the last MAX_SCOPED_SPEC_CACHE_ENTRIES kept.
    */
-  public static getScopedOpenAPISpecResponse(
+  public static async getScopedOpenAPISpecResponse(
     groups: ReadonlyArray<OpenApiSpecGroupKey>,
-  ): OpenAPISpecResponse {
+  ): Promise<OpenAPISpecResponse> {
     const canonicalGroups: Array<OpenApiSpecGroupKey> = Array.from(
       new Set<OpenApiSpecGroupKey>(groups),
     ).sort();
@@ -178,11 +480,15 @@ export default class OpenAPIUtil {
       return cached;
     }
 
-    const spec: JSONObject = OpenAPIUtil.buildOpenAPISpec({
-      groups: canonicalGroups,
-    });
     const response: OpenAPISpecResponse =
-      OpenAPIUtil.toGzippedSpecResponse(spec);
+      await OpenAPIUtil.buildInThread(canonicalGroups);
+    // Kept by a caller that asked for the same build, while this one waited.
+    const keptMeanwhile: OpenAPISpecResponse | undefined =
+      OpenAPIUtil.scopedSpecResponses.get(cacheKey);
+
+    if (keptMeanwhile) {
+      return keptMeanwhile;
+    }
 
     if (
       OpenAPIUtil.scopedSpecResponses.size >=
@@ -200,14 +506,62 @@ export default class OpenAPIUtil {
     return response;
   }
 
-  // The spec, built anew from every model (or only the requested groups). Nothing is kept.
+  // A build in the spec's thread, or the one of these groups it runs already.
+  private static buildInThread(
+    groups: Array<OpenApiSpecGroupKey>,
+  ): Promise<OpenAPISpecResponse> {
+    const key: string = groups.join(",");
+    const inFlight: Promise<OpenAPISpecResponse> | undefined =
+      OpenAPIUtil.buildsInThread.get(key);
+
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const build: Promise<OpenAPISpecResponse> = OpenAPISpecThread.build(
+      groups,
+    ).finally((): void => {
+      OpenAPIUtil.buildsInThread.delete(key);
+    });
+
+    OpenAPIUtil.buildsInThread.set(key, build);
+
+    return build;
+  }
+
+  /*
+   * The spec, built anew from every model (or only the requested groups),
+   * naming this deployment's API as its server unless told another URL.
+   * Nothing is kept.
+   */
   public static buildOpenAPISpec(options?: {
     groups?: ReadonlyArray<OpenApiSpecGroupKey>;
+    serverUrl?: string;
   }): JSONObject {
     const requestedGroups: ReadonlyArray<OpenApiSpecGroupKey> =
       options?.groups || [];
     const isScoped: boolean = requestedGroups.length > 0;
     const registry: OpenAPIRegistry = new OpenAPIRegistry();
+
+    // Published once; the lists and get-items refer to them.
+    for (const [name, schema] of Object.entries(SHARED_FIELD_SCHEMAS)) {
+      registry.registerComponent("schemas", name, schema);
+    }
+
+    // Published once; each grouped count refers to it.
+    registry.registerComponent(
+      "schemas",
+      COUNT_BY_GROUP_ANSWER_SCHEMA_NAME,
+      COUNT_BY_GROUP_ANSWER_SCHEMA,
+    );
+
+    // Published once; every endpoint refers to them.
+    for (const response of [...GENERIC_ERROR_RESPONSES, NOT_FOUND_RESPONSE]) {
+      registry.registerComponent("responses", response.name, {
+        description: response.description,
+      });
+    }
+
     const tags: Array<{
       name: string;
       description: string;
@@ -290,6 +644,10 @@ export default class OpenAPIUtil {
       });
 
       this.generateCountApiSpec({
+        modelType: ModelClass,
+        registry,
+      });
+      this.generateCountByGroupApiSpec({
         modelType: ModelClass,
         registry,
       });
@@ -397,7 +755,7 @@ export default class OpenAPIUtil {
       },
       servers: [
         {
-          url: `${HttpProtocol.toString()}${Host.toString()}/api`,
+          url: options?.serverUrl ?? OpenAPIUtil.serverUrl(),
           description: "API Server",
         },
       ],
@@ -467,27 +825,13 @@ export default class OpenAPIUtil {
                 query: { $ref: `#/components/schemas/${querySchemaName}` },
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
                 sort: { $ref: `#/components/schemas/${sortSchemaName}` },
-                limit: {
-                  type: "number",
-                  description:
-                    "Maximum number of items to return. Defaults to 10.",
-                  default: 10,
-                  minimum: 1,
-                },
-                skip: {
-                  type: "number",
-                  description:
-                    "Number of items to skip for pagination. Defaults to 0.",
-                  default: 0,
-                  minimum: 0,
-                },
-                // BaseAPI.getCountUpTo; the cap is getList's countCap.
-                countUpTo: {
-                  type: "integer",
-                  description:
-                    "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
-                  minimum: 1,
-                },
+                // Each described once (SHARED_FIELD_SCHEMAS).
+                limit: sharedField(LIST_LIMIT_SCHEMA_NAME),
+                skip: sharedField(LIST_SKIP_SCHEMA_NAME),
+                countUpTo: sharedField(LIST_COUNT_UP_TO_SCHEMA_NAME),
+                readableColumnsOnly: sharedField(
+                  READABLE_COLUMNS_ONLY_SCHEMA_NAME,
+                ),
               },
             },
           },
@@ -508,11 +852,7 @@ export default class OpenAPIUtil {
                     },
                   },
                   count: { type: "number" },
-                  isCountCapped: {
-                    type: "boolean",
-                    description:
-                      "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
-                  },
+                  isCountCapped: sharedField(LIST_IS_COUNT_CAPPED_SCHEMA_NAME),
                 },
               },
             },
@@ -567,6 +907,67 @@ export default class OpenAPIUtil {
                   count: { type: "number" },
                 },
               },
+            },
+          },
+        },
+        ...this.getGenericStatusResponseSchema(),
+      },
+    });
+  }
+
+  /*
+   * POST <path>/count-by-group (#12670): how many of the records a query
+   * matches have each value of one to three fields, in one request - for a
+   * model an API key may read, that has a field to group by, and whose
+   * service answers a grouped count (DeveloperDocs/CountByGroupFacts). What
+   * it groups by is the model's <Table>GroupBySchema (registerQuerySchemas,
+   * registered for these models alone); its answer is the shared
+   * CountByGroupAnswer.
+   */
+  public static generateCountByGroupApiSpec(data: {
+    modelType: new () => DatabaseBaseModel;
+    registry: OpenAPIRegistry;
+  }): void {
+    const modelType: new () => DatabaseBaseModel = data.modelType;
+    const model: DatabaseBaseModel = new modelType();
+    const tableName: string = model.tableName || "UnknownModel";
+    const singularModelName: string = getApiSingularName(model) || tableName;
+
+    if (getCountByGroupColumns(model).length === 0) {
+      return;
+    }
+
+    data.registry.registerPath({
+      method: "post",
+      path: `${model.crudApiPath}${COUNT_BY_GROUP_ROUTE}`,
+      operationId: `countByGroup${tableName}`,
+      summary: `Count ${singularModelName} by group`,
+      description: `How many of the ${singularModelName} items the query matches have each value of the fields named in groupBy: from 1 to ${COUNT_BY_GROUP_MAX_COLUMNS} of them, each once. A field you may not read is refused.`,
+      tags: [singularModelName],
+      parameters: [...OpenAPIUtil.getDefaultApiHeaders()],
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: {
+              type: "object",
+              required: ["groupBy"],
+              properties: {
+                query: { $ref: `#/components/schemas/${tableName}QuerySchema` },
+                groupBy: {
+                  $ref: `#/components/schemas/${tableName}GroupBySchema`,
+                },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": {
+          description: "Successful response",
+          content: {
+            "application/json": {
+              schema: sharedField(COUNT_BY_GROUP_ANSWER_SCHEMA_NAME),
             },
           },
         },
@@ -673,54 +1074,14 @@ export default class OpenAPIUtil {
     };
   }
 
+  // The 404 (NOT_FOUND_RESPONSE), described once.
   public static getNotFoundResponseSchema(): JSONObject {
-    return {
-      "404": {
-        description:
-          "Not found. The record does not exist, belongs to another project, or is one you may not read - the same answer for each.",
-      },
-    };
+    return sharedErrorResponses([NOT_FOUND_RESPONSE]);
   }
 
+  // The error answers every endpoint has (GENERIC_ERROR_RESPONSES), described once.
   public static getGenericStatusResponseSchema(): JSONObject {
-    return {
-      "400": {
-        description:
-          "Bad request. This response indicates that the request was malformed or contained invalid data.",
-      },
-      "401": {
-        description:
-          "Unauthorized. This response indicates that the request requires user authentication.",
-      },
-      "402": {
-        description:
-          "Payment Required. This response indicates that the request requires payment or a valid subscription.",
-      },
-      "403": {
-        description:
-          "Forbidden. This response indicates that the server understood the request, but refuses to authorize it.",
-      },
-      "408": {
-        description:
-          "Request Timeout. This response indicates that the server timed out waiting for the request.",
-      },
-      "405": {
-        description:
-          "Project not found. This response indicates that the requested project does not exist or is not accessible.",
-      },
-      "415": {
-        description:
-          "Unable to reach server. This response indicates that the server is currently unreachable or down.",
-      },
-      "422": {
-        description:
-          "Not authorized. This response indicates that the user does not have permission to access the requested resource.",
-      },
-      "500": {
-        description:
-          "Internal Server Error. This response indicates that the server encountered an unexpected condition that prevented it from fulfilling the request.",
-      },
-    };
+    return sharedErrorResponses(GENERIC_ERROR_RESPONSES);
   }
 
   public static generateGetApiSpec(data: {
@@ -768,6 +1129,10 @@ export default class OpenAPIUtil {
               type: "object",
               properties: {
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
+                // Described once (SHARED_FIELD_SCHEMAS).
+                readableColumnsOnly: sharedField(
+                  READABLE_COLUMNS_ONLY_SCHEMA_NAME,
+                ),
               },
             },
           },
@@ -1160,14 +1525,19 @@ export default class OpenAPIUtil {
     const sortSchema: ModelSchemaType = ModelSchema.getSortModelSchema({
       modelType: modelType,
     });
-    const groupBySchema: ModelSchemaType = ModelSchema.getGroupByModelSchema({
-      modelType: modelType,
-    });
+    // What a grouped count groups by, for a model the spec documents one of.
+    const groupBySchema: ReturnType<typeof ModelSchema.getGroupByModelSchema> =
+      ModelSchema.getGroupByModelSchema({
+        modelType: modelType,
+      });
 
     registry.register(querySchemaName, querySchema);
     registry.register(selectSchemaName, selectSchema);
     registry.register(sortSchemaName, sortSchema);
-    registry.register(groupBySchemaName, groupBySchema);
+
+    if (groupBySchema) {
+      registry.register(groupBySchemaName, groupBySchema);
+    }
   }
 
   // Analytics-specific methods
@@ -1320,20 +1690,9 @@ export default class OpenAPIUtil {
                 select: { $ref: `#/components/schemas/${selectSchemaName}` },
                 sort: { $ref: `#/components/schemas/${sortSchemaName}` },
                 groupBy: { $ref: `#/components/schemas/${groupBySchemaName}` },
-                limit: {
-                  type: "number",
-                  description:
-                    "Maximum number of items to return. Defaults to 10.",
-                  default: 10,
-                  minimum: 1,
-                },
-                skip: {
-                  type: "number",
-                  description:
-                    "Number of items to skip for pagination. Defaults to 0.",
-                  default: 0,
-                  minimum: 0,
-                },
+                // Each described once (SHARED_FIELD_SCHEMAS).
+                limit: sharedField(LIST_LIMIT_SCHEMA_NAME),
+                skip: sharedField(LIST_SKIP_SCHEMA_NAME),
               },
             },
           },

@@ -142,8 +142,19 @@ describe("ScheduledMaintenanceExternalCalendar: the table", () => {
   });
 
   test("the calendars due to be read are found by an index", () => {
+    /*
+     * A project's calendars are read by ("projectId", "name"), which leads
+     * with the project: ("projectId") alone repeated it and went (#12209).
+     */
     expect(indexColumnLists(ScheduledMaintenanceExternalCalendar)).toEqual(
-      expect.arrayContaining([["nextReadAt"], ["isEnabled"], ["projectId"]]),
+      expect.arrayContaining([
+        ["nextReadAt"],
+        ["isEnabled"],
+        ["projectId", "name"],
+      ]),
+    );
+    expect(indexColumnLists(ScheduledMaintenanceExternalCalendar)).not.toEqual(
+      expect.arrayContaining([["projectId"]]),
     );
   });
 });

@@ -748,6 +748,11 @@ describe("a scheduled run, whose row the runner writes when it fires", () => {
     jest
       .spyOn(ProjectService, "isProjectBlocked")
       .mockResolvedValue(false as never);
+    // The firing asks the plan first (#12521): none, as with billing off.
+    jest.spyOn(ProjectService as never, "getCurrentPlan").mockResolvedValue({
+      plan: null,
+      isSubscriptionUnpaid: false,
+    } as never);
 
     const created: WorkflowLog = new WorkflowLog();
     created.id = RUN_ID;

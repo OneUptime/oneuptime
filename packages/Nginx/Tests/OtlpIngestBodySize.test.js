@@ -56,6 +56,7 @@ const {
   resolveLocation,
   stripComments,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 /*
  * The shared escape. Its module imports nothing, so the Node.js these tests
@@ -382,10 +383,13 @@ function appGrpcMaxReceiveBytes() {
   );
 }
 
-/** The worker's cap on one OTLP body AFTER gunzip. */
+/**
+ * The worker's cap on one OTLP body AFTER gunzip: OtelPayloadDecoder
+ * inflates with OtelPayloadDecompression, which holds it (#12278).
+ */
 function appPostGunzipCapBytes() {
   return readByteConstant(
-    path.join("Utils", "OtelPayloadDecoder.ts"),
+    path.join("Utils", "OtelPayloadDecompression.ts"),
     /export const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*number\s*=\s*([^;]+);/,
   );
 }
@@ -466,11 +470,13 @@ const hasOpenssl = isOnPath("openssl", ["version"]);
 
 /*
  * The config uses `http2 on;`, which nginx added in 1.25.1 and older builds
- * reject outright (Ubuntu runners carry 1.24), so a live run needs at least
- * this. The shipped image runs the nginx Nginx/Dockerfile.tpl's base stage
- * names, which Tests/Ops/NginxVersion.test.js holds to a fixed release.
+ * reject outright (Ubuntu runners carry 1.24), and with the upstream pools
+ * `sticky` (/realtime's, #12595), which open-source nginx has since 1.29.6,
+ * so a live run needs at least this. The shipped image runs the nginx
+ * Nginx/Dockerfile.tpl's base stage names, which
+ * Tests/Ops/NginxVersion.test.js holds to a fixed release.
  */
-const MINIMUM_NGINX_VERSION = [1, 27, 4];
+const MINIMUM_NGINX_VERSION = [1, 29, 6];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
@@ -621,9 +627,16 @@ function upstreamTargets() {
   return [branches[1], branches[2]].map((branch) => {
     return {
       BACKEND_APP_TARGET: exported(branch, "BACKEND_APP_TARGET"),
+      BACKEND_APP_REALTIME_TARGET: exported(
+        branch,
+        "BACKEND_APP_REALTIME_TARGET",
+      ),
       BACKEND_APP_GRPC_TARGET: exported(branch, "BACKEND_APP_GRPC_TARGET"),
       BACKEND_INGEST_TARGET: exported(branch, "BACKEND_INGEST_TARGET"),
-      BACKEND_INGEST_GRPC_TARGET: exported(branch, "BACKEND_INGEST_GRPC_TARGET"),
+      BACKEND_INGEST_GRPC_TARGET: exported(
+        branch,
+        "BACKEND_INGEST_GRPC_TARGET",
+      ),
     };
   });
 }
@@ -632,11 +645,11 @@ const [KEEPALIVE_TARGETS, PER_REQUEST_TARGETS] = upstreamTargets();
 
 const UPSTREAM_MODES = [
   {
-    name: "per-request resolver (docker-compose)",
+    name: "per-request resolver (NGINX_UPSTREAM_KEEPALIVE=false)",
     environment: { ...PER_REQUEST_TARGETS },
   },
   {
-    name: "upstream keepalive pools (Kubernetes)",
+    name: "upstream keepalive pools (Docker Compose and Kubernetes)",
     environment: {
       ...KEEPALIVE_TARGETS,
       NGINX_UPSTREAM_KEEPALIVE: "true",
@@ -675,6 +688,7 @@ function baseEnvironment(overrides = {}) {
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
+    SERVER_APP_REALTIME_HOSTNAME: "app",
     SERVER_INGEST_HOSTNAME: "app",
     SERVER_HOME_HOSTNAME: "home",
     ...PER_REQUEST_TARGETS,
@@ -979,10 +993,13 @@ test("the OTLP/gRPC location still passes to the port the App's gRPC server bind
     "grpc_pass ${BACKEND_INGEST_GRPC_TARGET};",
   ]);
 
-  // ...and so do the Kubernetes-mode keepalive pools both targets can name.
+  // ...and so do the keepalive pools both targets can name.
   const source = stripComments(template);
   const [grpcPool] = findBlocks(source, /^upstream\s+backend_ingest_grpc\s*\{/);
-  const [ingestHttpPool] = findBlocks(source, /^upstream\s+backend_ingest\s*\{/);
+  const [ingestHttpPool] = findBlocks(
+    source,
+    /^upstream\s+backend_ingest\s*\{/,
+  );
   const [httpPool] = findBlocks(source, /^upstream\s+backend_app\s*\{/);
 
   assert.ok(
@@ -1806,6 +1823,7 @@ async function startIngress({
     NGINX_LISTEN_ADDRESS: "127.0.0.1:",
     NGINX_RESOLVER: "127.0.0.1",
     SERVER_APP_HOSTNAME: "127.0.0.1",
+    SERVER_APP_REALTIME_HOSTNAME: "127.0.0.1",
     SERVER_INGEST_HOSTNAME: "127.0.0.1",
     SERVER_HOME_HOSTNAME: "127.0.0.1",
     ...environmentOverrides,
@@ -1863,6 +1881,8 @@ async function startIngress({
     "/var/log/nginx/",
     `${prefix}/logs/`,
   );
+  // And its caches the image's /var/cache/nginx, which another nginx may lack.
+  rendered = defaultConfInPrefix(rendered, prefix);
 
   const temporaryPaths = [
     "client_body_temp_path",

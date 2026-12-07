@@ -68,6 +68,13 @@ import { AIChatPageContext } from "../../Types/AI/AIChatPageContext";
   ],
   update: [],
 })
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
 export default class AIConversation extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -166,6 +173,7 @@ export default class AIConversation extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Message At",
@@ -410,8 +418,7 @@ export default class AIConversation extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -110,7 +110,7 @@ describe("the form's steps and fields", () => {
     ]);
   });
 
-  test("a project's provider: the provider, how to reach it, its name, then its description, default switch, parameters and response timeout folded", () => {
+  test("a project's provider: the provider, how to reach it, its name, then its description, default switch, parameters, response timeout and fast model folded", () => {
     const fields: Array<ProviderField> = getProjectLlmProviderFormFields();
 
     expect(fields.map(columnOf)).toEqual([
@@ -123,6 +123,7 @@ describe("the form's steps and fields", () => {
       "isDefault",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
     ]);
     expect(
       fields
@@ -135,6 +136,7 @@ describe("the form's steps and fields", () => {
       "isDefault",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
     ]);
     // One fold, and a new provider is the default.
     expect(
@@ -163,6 +165,7 @@ describe("the form's steps and fields", () => {
       "description",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
     ]);
 
     const billed: Array<ProviderField> = getGlobalLlmProviderFormFields({
@@ -173,6 +176,44 @@ describe("the form's steps and fields", () => {
     expect(billed.map(columnOf)).not.toContain("isDefault");
     expect(fieldOf(billed, "costPerMillionTokensInUSDCents").defaultValue).toBe(
       0,
+    );
+  });
+
+  /*
+   * The fast model's price (#12611), after the provider's own: left empty,
+   * a call on the fast model is charged the provider's price, so it has no
+   * default, and no price is below nothing.
+   */
+  test("a global provider's fast model has a price of its own where projects are billed, and none is needed", () => {
+    const billed: Array<ProviderField> = getGlobalLlmProviderFormFields({
+      includeCost: true,
+    });
+
+    expect(billed.map(columnOf).slice(-2)).toEqual([
+      "costPerMillionTokensInUSDCents",
+      "fastModelCostPerMillionTokensInUSDCents",
+    ]);
+
+    const field: ProviderField = fieldOf(
+      billed,
+      "fastModelCostPerMillionTokensInUSDCents",
+    );
+
+    expect(field.title).toBe("Fast Model Cost Per Million Tokens (USD Cents)");
+    expect(field.description).toBe(
+      "Cost per million tokens of calls on the Fast Model Name, in USD cents. Leave empty to charge them the Cost Per Million Tokens.",
+    );
+    expect(field.stepId).toBe("connection");
+    expect(Boolean(field.collapsibleSection)).toBe(true);
+    expect(isRequired(field, LlmType.OpenAI)).toBe(false);
+    expect(field.defaultValue).toBeUndefined();
+    expect(field.validation).toEqual({ minValue: 0 });
+
+    expect(
+      getGlobalLlmProviderFormFields({ includeCost: false }).map(columnOf),
+    ).not.toContain("fastModelCostPerMillionTokensInUSDCents");
+    expect(getProjectLlmProviderFormFields().map(columnOf)).not.toContain(
+      "fastModelCostPerMillionTokensInUSDCents",
     );
   });
 

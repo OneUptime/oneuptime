@@ -1389,8 +1389,10 @@ describe("Session replay storage budget alerts docs", (): void => {
       }
 
       /*
-       * Valkey keeps nothing across a restart, on either install path:
-       * neither an append-only file nor RDB snapshots.
+       * By default Valkey keeps nothing across a restart, on either install
+       * path: no RDB snapshots, and an append-only file only with
+       * VALKEY_APPEND_ONLY=yes, which compose and config.example.env leave
+       * at no (#12628).
        */
       const valkeyService: string =
         readCheckout("docker-compose.base.yml")
@@ -1400,8 +1402,16 @@ describe("Session replay storage budget alerts docs", (): void => {
         valkeyService.match(/^ {4}command:\s*((?:[^\n]|\n {6})*)/m)?.[1] || "";
 
       expect(composeCommand).toContain("valkey-server");
-      expect(composeCommand).toContain("--appendonly no");
+      expect(composeCommand).toContain(
+        '--appendonly "$${VALKEY_APPEND_ONLY:-no}"',
+      );
       expect(composeCommand).toContain('--save ""');
+      expect(valkeyService).toContain(
+        "VALKEY_APPEND_ONLY: ${VALKEY_APPEND_ONLY:-no}",
+      );
+      expect(readCheckout("config.example.env")).toMatch(
+        /^VALKEY_APPEND_ONLY=no$/m,
+      );
 
       /*
        * The chart writes Valkey's persistence lines itself, from

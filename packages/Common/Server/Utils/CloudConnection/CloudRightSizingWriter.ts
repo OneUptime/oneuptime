@@ -1,8 +1,6 @@
 import CloudCostRecommendation from "../../../Models/DatabaseModels/CloudCostRecommendation";
 import CloudResource from "../../../Models/DatabaseModels/CloudResource";
 import AggregatedModel from "../../../Types/BaseDatabase/AggregatedModel";
-import AggregatedResult from "../../../Types/BaseDatabase/AggregatedResult";
-import AggregationInterval from "../../../Types/BaseDatabase/AggregationInterval";
 import AggregationType from "../../../Types/BaseDatabase/AggregationType";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../Types/BaseDatabase/Includes";
@@ -86,11 +84,12 @@ import CloudHostLinks, {
  * speaks for, loses it on the next run, and the cloud's writer never
  * removes it (CloudSavingsWriter).
  *
- * Reads are grouped: one per type and kind of reading (CPU's 95th
- * percentile, its highest, its count, memory's peak) over all the
- * resources of a type, grouped by the attributes that tell them apart -
- * never one per resource. Only the resources linked to the connection are
- * sized: two connections reading one account each size their own.
+ * Reads are grouped: over all the resources of a type, grouped by the
+ * attributes that tell them apart - never one per resource - and one scan
+ * of a metric's rows each (#12257): its CPU's 95th percentile, highest and
+ * count in one, its memory's peak (and, for a VM, count) in another. Only
+ * the resources linked to the connection are sized: two connections
+ * reading one account each size their own.
  *
  * A VM that OneUptime's host collector runs on is that host
  * (CloudHostLinks), and the host reads its memory: where its cloud reads
@@ -384,7 +383,7 @@ export default class CloudRightSizingWriter {
   }
 
   /*
-   * What each group's readings say, from its four grouped reads: the CPU's
+   * What each group's readings say, from its grouped reads' rows: the CPU's
    * 95th percentile (whose time is its first reading in the window), its
    * highest reading and how many there are, and memory's peak.
    */
@@ -461,20 +460,26 @@ export default class CloudRightSizingWriter {
     return observations;
   }
 
-  // One grouped read of a group's readings over the window.
+  /*
+   * One grouped read of a group's readings over the window: each of the
+   * aggregations, in one scan of the rows (#12257). A list of rows each, in
+   * the order asked - what aggregateBy reads for each.
+   */
   private static async readGroup(data: {
     projectId: ObjectID;
     group: CloudRightSizingReadGroup;
     names: Array<string>;
-    aggregationType: AggregationType;
+    aggregationTypes: Array<AggregationType>;
     start: Date;
     end: Date;
-  }): Promise<Array<AggregatedModel>> {
+  }): Promise<Array<Array<AggregatedModel>>> {
     if (data.names.length === 0) {
-      return [];
+      return data.aggregationTypes.map((): Array<AggregatedModel> => {
+        return [];
+      });
     }
 
-    const result: AggregatedResult = await MetricService.aggregateBy({
+    return await MetricService.aggregateWindowByAttributes({
       query: {
         projectId: data.projectId,
         name:
@@ -482,19 +487,11 @@ export default class CloudRightSizingWriter {
         time: new InBetween<Date>(data.start, data.end),
         attributes: data.group.filter,
       } as never,
-      aggregationType: data.aggregationType,
-      aggregateColumnName: "value",
-      aggregationTimestampColumnName: "time",
-      aggregationInterval: AggregationInterval.Total,
-      startTimestamp: data.start,
-      endTimestamp: data.end,
+      aggregationTypes: data.aggregationTypes,
       groupByAttributeKeys: data.group.keys,
       limit: LIMIT_MAX,
-      skip: 0,
       props: { isRoot: true },
     });
-
-    return (result.data || []) as Array<AggregatedModel>;
   }
 
   /*
@@ -519,52 +516,52 @@ export default class CloudRightSizingWriter {
       try {
         const read: (
           names: Array<string>,
-          aggregationType: AggregationType,
-        ) => Promise<Array<AggregatedModel>> = (
+          aggregationTypes: Array<AggregationType>,
+        ) => Promise<Array<Array<AggregatedModel>>> = (
           names: Array<string>,
-          aggregationType: AggregationType,
-        ): Promise<Array<AggregatedModel>> => {
+          aggregationTypes: Array<AggregationType>,
+        ): Promise<Array<Array<AggregatedModel>>> => {
           return CloudRightSizingWriter.readGroup({
             projectId: data.projectId,
             group,
             names,
-            aggregationType,
+            aggregationTypes,
             start,
             end,
           });
         };
 
-        const cpuP95: Array<AggregatedModel> = await read(
+        // The CPU's 95th percentile, highest and count: one scan.
+        const cpu: Array<Array<AggregatedModel>> = await read(
           group.profile.cpu.names,
-          AggregationType.P95,
+          [AggregationType.P95, AggregationType.Max, AggregationType.Count],
         );
+        const cpuP95: Array<AggregatedModel> = cpu[0] || [];
+        const cpuMax: Array<AggregatedModel> = cpu[1] || [];
+        const cpuCount: Array<AggregatedModel> = cpu[2] || [];
 
         // No CPU readings at all: nothing more to read for the group.
         if (cpuP95.length === 0) {
           continue;
         }
 
-        const cpuMax: Array<AggregatedModel> = await read(
-          group.profile.cpu.names,
-          AggregationType.Max,
-        );
-        const cpuCount: Array<AggregatedModel> = await read(
-          group.profile.cpu.names,
-          AggregationType.Count,
-        );
-        const memoryMax: Array<AggregatedModel> = group.profile.memory
-          ? await read(group.profile.memory.names, AggregationType.Max)
-          : [];
         /*
-         * A VM's memory may come from its host too: how many readings its
-         * cloud gave is what the two are told apart by.
+         * Memory's peak, in one scan with - for a VM, whose memory may come
+         * from its host too - how many readings its cloud gave: what the
+         * two are told apart by.
          */
+        const isVm: boolean = isCloudHostVmProfile(group.profile);
+        const memory: Array<Array<AggregatedModel>> = group.profile.memory
+          ? await read(
+              group.profile.memory.names,
+              isVm
+                ? [AggregationType.Max, AggregationType.Count]
+                : [AggregationType.Max],
+            )
+          : [];
+        const memoryMax: Array<AggregatedModel> = memory[0] || [];
         const memoryCount: Array<AggregatedModel> =
-          group.profile.memory &&
-          memoryMax.length > 0 &&
-          isCloudHostVmProfile(group.profile)
-            ? await read(group.profile.memory.names, AggregationType.Count)
-            : [];
+          isVm && memoryMax.length > 0 ? memory[1] || [] : [];
 
         for (const [id, observation] of CloudRightSizingWriter.toObservations({
           group,
@@ -589,47 +586,44 @@ export default class CloudRightSizingWriter {
     return observations;
   }
 
-  // One grouped read of the hosts' memory over the window, by host name.
+  /*
+   * One grouped read of the hosts' memory over the window, by host name: its
+   * highest share used and how many readings, in one scan (#12257).
+   */
   private static async readHostMemoryRows(data: {
     projectId: ObjectID;
     hostNames: Array<string>;
-    aggregationType: AggregationType;
     start: Date;
     end: Date;
-  }): Promise<Array<AggregatedModel>> {
-    const result: AggregatedResult = await MetricService.aggregateBy({
-      query: {
-        projectId: data.projectId,
-        name: CLOUD_HOST_MEMORY_METRIC,
-        time: new InBetween<Date>(data.start, data.end),
-        attributes: {
-          [CLOUD_HOST_MEMORY_STATE_ATTRIBUTE]: CLOUD_HOST_MEMORY_STATE_USED,
-          [CLOUD_HOST_NAME_ATTRIBUTE]:
-            data.hostNames.length === 1
-              ? data.hostNames[0]!
-              : new Includes(data.hostNames),
-        },
-      } as never,
-      aggregationType: data.aggregationType,
-      aggregateColumnName: "value",
-      aggregationTimestampColumnName: "time",
-      aggregationInterval: AggregationInterval.Total,
-      startTimestamp: data.start,
-      endTimestamp: data.end,
-      groupByAttributeKeys: [CLOUD_HOST_NAME_ATTRIBUTE],
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: { isRoot: true },
-    });
+  }): Promise<{ max: Array<AggregatedModel>; count: Array<AggregatedModel> }> {
+    const [max, count]: Array<Array<AggregatedModel>> =
+      await MetricService.aggregateWindowByAttributes({
+        query: {
+          projectId: data.projectId,
+          name: CLOUD_HOST_MEMORY_METRIC,
+          time: new InBetween<Date>(data.start, data.end),
+          attributes: {
+            [CLOUD_HOST_MEMORY_STATE_ATTRIBUTE]: CLOUD_HOST_MEMORY_STATE_USED,
+            [CLOUD_HOST_NAME_ATTRIBUTE]:
+              data.hostNames.length === 1
+                ? data.hostNames[0]!
+                : new Includes(data.hostNames),
+          },
+        } as never,
+        aggregationTypes: [AggregationType.Max, AggregationType.Count],
+        groupByAttributeKeys: [CLOUD_HOST_NAME_ATTRIBUTE],
+        limit: LIMIT_MAX,
+        props: { isRoot: true },
+      });
 
-    return (result.data || []) as Array<AggregatedModel>;
+    return { max: max || [], count: count || [] };
   }
 
   /*
    * Each host's memory as a reading, by the host's row id: its highest
    * share used (whose time is its first reading in the window) and how
-   * many readings, from the two grouped reads. A host none of whose
-   * readings came in is left out.
+   * many readings, from the grouped read's two aggregations. A host none
+   * of whose readings came in is left out.
    */
   public static toHostMemoryReadings(data: {
     hosts: Array<CloudLinkedHost>;
@@ -750,11 +744,13 @@ export default class CloudRightSizingWriter {
             return host.hostIdentifier;
           },
         );
-        const max: Array<AggregatedModel> =
+        const {
+          max,
+          count,
+        }: { max: Array<AggregatedModel>; count: Array<AggregatedModel> } =
           await CloudRightSizingWriter.readHostMemoryRows({
             projectId: data.projectId,
             hostNames,
-            aggregationType: AggregationType.Max,
             start,
             end,
           });
@@ -762,15 +758,6 @@ export default class CloudRightSizingWriter {
         if (max.length === 0) {
           continue;
         }
-
-        const count: Array<AggregatedModel> =
-          await CloudRightSizingWriter.readHostMemoryRows({
-            projectId: data.projectId,
-            hostNames,
-            aggregationType: AggregationType.Count,
-            start,
-            end,
-          });
 
         for (const [
           hostId,

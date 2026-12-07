@@ -18,6 +18,7 @@ import {
 } from "Common/Types/VMware/VMwareProbeCollection";
 import ProbeAuthorization from "../../FeatureSet/Telemetry/Middleware/ProbeAuthorization";
 import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -451,6 +452,13 @@ describe("POST /probe/vmware/collection", () => {
       isCurrent: true,
       queuedResourceCount: 1,
     });
+  });
+
+  test("queues the metrics as OTLP JSON it built, which the queue stores without the binary replacer (#12283)", async () => {
+    await call(COLLECTION_URI, makeRequest({ body: collectionReport() }));
+
+    expect(queue.addMetricIngestJob).toHaveBeenCalledTimes(1);
+    expectQueuedAsPlainJson(queue.addMetricIngestJob.mock.calls[0]![0]);
   });
 
   test("a failed collection is recorded, and queues nothing", async () => {

@@ -293,11 +293,31 @@ describe("Crl", () => {
   test("verifies the issuer's CRL (ECDSA) and lists only the revoked serial", () => {
     const crl: VerifiedCrl = verifiedCrl();
 
-    expect(crl.entries.size).toBe(1);
+    expect(Crl.countEntries(crl)).toBe(1);
+    expect(Crl.findRevoked(crl.revoked, revokedLeaf.serialNumber)).toBe(0);
+    expect(Crl.findRevoked(crl.revoked, goodLeaf.serialNumber)).toBe(-1);
+  });
+
+  test("keeps what it read, and none of the CRL's DER (#12306)", () => {
+    const der: Buffer = Buffer.from(pki.crlDer);
+    const crl: VerifiedCrl = verifiedCrl(der);
+
+    expect(Object.keys(crl).sort()).toEqual([
+      "incompleteBecause",
+      "nextUpdate",
+      "revoked",
+      "thisUpdate",
+    ]);
+    expect(crl.revoked.serials.buffer).not.toBe(der.buffer);
+    expect(crl.revoked.serials.equals(revokedLeaf.serialNumber)).toBe(true);
+
+    // Overwritten once read, the DER changes nothing it answers.
+    der.fill(0);
+
     expect(
-      crl.entries.has(
-        CertificateInfoParser.serialNumberHex(revokedLeaf.serialNumber),
-      ),
+      expectSigned(
+        Crl.lookup({ crl: crl, certificate: revokedLeaf, now: new Date() }),
+      ).isRevoked,
     ).toBe(true);
   });
 

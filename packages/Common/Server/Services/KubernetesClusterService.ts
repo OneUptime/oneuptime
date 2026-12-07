@@ -39,7 +39,7 @@ import {
   isAgentAiSettingsSourceAgent,
 } from "../../Types/AI/AgentAiSettings";
 import { KUBERNETES_AI_ACCESS_ADMIN_PERMISSIONS } from "../../Types/Kubernetes/KubernetesClusterAiAccessPermissions";
-import { PermissionHelper } from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import KubernetesClusterFeedService from "./KubernetesClusterFeedService";
 import KubernetesAiAgentService from "./KubernetesAiAgentService";
 import { KubernetesClusterFeedEventType } from "../../Models/DatabaseModels/KubernetesClusterFeed";
@@ -1455,6 +1455,38 @@ export class Service extends ProjectReferencesService<Model> {
           AND "lastSeenAt" < $1
           AND "deletedAt" IS NULL`,
       [silenceCutoff],
+    );
+  }
+
+  /*
+   * A compliance setting of these clusters changed (#12345), however it was
+   * changed - their page, the API, Terraform, a workflow: their summaries
+   * are due at once, for the next run of Kubernetes:RefreshComplianceSummaries.
+   *
+   * Set to now even on a cluster due already, so its change mark moves
+   * (KubernetesClusterComplianceSummary): a scoring of it running at this
+   * moment may have read the settings before the change, and keeps it due.
+   */
+  @CaptureSpan()
+  public async markComplianceSummaryDue(
+    clusterIds: Array<ObjectID>,
+  ): Promise<void> {
+    const ids: Array<string> = Array.from(
+      new Set(
+        clusterIds.map((id: ObjectID): string => {
+          return id.toString();
+        }),
+      ),
+    );
+
+    if (ids.length === 0) {
+      return;
+    }
+
+    await this.getRepository().manager.query(
+      `UPDATE "KubernetesCluster" SET "complianceSummaryDueAt" = now()
+        WHERE "_id" = ANY($1::uuid[])`,
+      [ids],
     );
   }
 

@@ -11,18 +11,15 @@ import DatabaseCommonInteractionPropsUtil, {
   PermissionType,
 } from "../../../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import WorkflowPrincipal from "../../../Utils/Workflow/WorkflowPrincipal";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../Types/Permission";
+import { PermissionHelper } from "../../../../Types/PermissionHelper";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../Types/PermissionRefusal";
 
 export default class TablePermission {
-  @CaptureSpan()
   public static getTablePermission(
     modelType: DatabaseBaseModelType,
     type: DatabaseRequestType,
@@ -55,7 +52,6 @@ export default class TablePermission {
    * allowed, and only the data shows whether it does (BillingPermission).
    * Without it, such an update is refused.
    */
-  @CaptureSpan()
   public static checkTableLevelPermissions(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -133,7 +129,7 @@ export default class TablePermission {
 
       if (permissions.length === 0) {
         throw new NotAuthorizedException(
-          HeldPermissionsUtil.getNobodyMayRefusal({
+          PermissionRefusalUtil.getNobodyMayRefusal({
             recordName: getCanonicalModelOrNew(modelType).singularName,
             operation: type,
           }),
@@ -142,9 +138,9 @@ export default class TablePermission {
 
       // What the caller may not do, and who can give them what allows it (#11058).
       throw new NotAuthorizedException(
-        HeldPermissionsUtil.getMissingPermissionRefusal({
+        PermissionRefusalUtil.getMissingPermissionRefusal({
           operation: type,
-          records: HeldPermissionsUtil.getRecordsInSentence(
+          records: PermissionRefusalUtil.getRecordsInSentence(
             getCanonicalModelOrNew(modelType),
           ),
           permissions: modelPermissions,
@@ -217,7 +213,6 @@ export default class TablePermission {
    * them again - does it only for a caller the read would let through.
    * OneUptime itself and a master admin read every table.
    */
-  @CaptureSpan()
   public static assertCallerMayReadTable(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -245,16 +240,15 @@ export default class TablePermission {
    * one who holds none of the table's read permissions (nor its read
    * wildcard), or whose block with no labels takes one of them away. Refused
    * like a missing write permission, naming the read permissions it needs
-   * (HeldPermissionsUtil.getReadForWriteRefusal - the analytics models
+   * (PermissionRefusalUtil.getReadForWriteRefusal - the analytics models
    * refuse with the same rule and words).
    */
-  @CaptureSpan()
   public static checkTableLevelReadForWrite(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
     type: DatabaseRequestType,
   ): void {
-    const refusal: string | null = HeldPermissionsUtil.getReadForWriteRefusal(
+    const refusal: string | null = PermissionRefusalUtil.getReadForWriteRefusal(
       TablePermission.getHeldPermissions(props),
       {
         readPermissions: TablePermission.getTablePermission(
@@ -266,7 +260,7 @@ export default class TablePermission {
           DatabaseRequestType.Read,
         ),
         recordName: getCanonicalModelOrNew(modelType).singularName,
-        recordsName: HeldPermissionsUtil.getRecordsInSentence(
+        recordsName: PermissionRefusalUtil.getRecordsInSentence(
           getCanonicalModelOrNew(modelType),
         ),
         operation: type,
@@ -278,7 +272,6 @@ export default class TablePermission {
     }
   }
 
-  @CaptureSpan()
   public static checkTableLevelBlockPermissions(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -315,7 +308,7 @@ export default class TablePermission {
     );
 
     if (tableWideBlock) {
-      const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+      const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
         permission: tableWideBlock.permission,
         teamName: tableWideBlock.teamName,
       });

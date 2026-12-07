@@ -15,6 +15,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -24,8 +25,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @EnableDocumentation()
 @CanAccessIfCanReadOn("site")
 @TenantColumn("projectId")
-@Index(["siteId", "projectId", "startsAt"]) // Composite index for efficient timeline queries
-@Index(["siteId", "startsAt"]) // Alternative index for site-specific timeline queries
+/*
+ * A site's timeline, by its range and newest first, and the delete of a
+ * site. A site is in one project, so this serves the reads that also name
+ * the project, and ("siteId") and ("siteId", "projectId", "startsAt") went
+ * (#12209).
+ */
+@Index(["siteId", "startsAt"])
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -64,6 +70,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/network-site-status-timeline"))
 @OwnedThrough("siteId", NetworkSite)
+@TimeOrderedIds()
 @Entity({
   name: "NetworkSiteStatusTimeline",
 })
@@ -218,7 +225,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -434,8 +440,7 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

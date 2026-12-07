@@ -7,7 +7,6 @@ import UILink from "Common/UI/Components/Link/Link";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
-import File from "Common/Models/DatabaseModels/File";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -19,9 +18,13 @@ import { useTranslation } from "react-i18next";
 
 export interface ComponentProps {
   links: Array<Link>;
-  logo?: File | undefined;
+  /*
+   * Where the page's logo is read from (Utils/StatusPageImages): nothing
+   * for a page with none.
+   */
+  logoUrl?: string | undefined;
   // The logo made for the dark theme, shown instead while the page is dark.
-  darkLogo?: File | undefined;
+  darkLogoUrl?: string | undefined;
   logoAltText?: string | undefined;
   /*
    * The page's name as its visitors read it (Common/Types/StatusPage/
@@ -110,7 +113,7 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
 
   const hasLinks: boolean = Boolean(props.links && props.links.length > 0);
   const hasSubscribe: boolean = Boolean(props.subscribeRoute);
-  const hasLogo: boolean = Boolean(props.logo || props.darkLogo);
+  const hasLogo: boolean = Boolean(props.logoUrl || props.darkLogoUrl);
 
   /*
    * A page with no logo names itself here: a new page has none, and its
@@ -182,9 +185,9 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
             id="status-page-logo"
             className="flex items-center"
             darkLogo={
-              props.darkLogo ? (
+              props.darkLogoUrl ? (
                 <Logo
-                  file={props.darkLogo}
+                  imageUrl={props.darkLogoUrl}
                   alt={props.logoAltText}
                   onClick={() => {
                     props.onLogoClicked();
@@ -193,9 +196,9 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
               ) : undefined
             }
           >
-            {props.logo ? (
+            {props.logoUrl ? (
               <Logo
-                file={props.logo}
+                imageUrl={props.logoUrl}
                 alt={props.logoAltText}
                 onClick={() => {
                   props.onLogoClicked();

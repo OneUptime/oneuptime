@@ -152,7 +152,6 @@ export default class SecurityPlaybook extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -346,6 +345,7 @@ export default class SecurityPlaybook extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     computed: true,
     title: "Run Count",
@@ -366,6 +366,7 @@ export default class SecurityPlaybook extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
@@ -397,8 +398,7 @@ export default class SecurityPlaybook extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

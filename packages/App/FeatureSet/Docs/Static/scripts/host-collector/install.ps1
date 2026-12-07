@@ -32,6 +32,9 @@ Parameters:
                       layout as GitHub's releases/download.
   -Proxy URL          Send the downloads and the collector's traffic through
                       this HTTP(S) proxy.
+  -MemoryLimit MIB    The most memory the collector may use, in MiB (default
+                      1024, at least 512; 0 for no limit). The collector
+                      frees memory to stay under it.
   -ReplaceExisting    Stop and disable a collector installed by hand (the
                       otelcol-contrib service) on this host.
   -Uninstall          Remove the service and everything this installed.
@@ -47,6 +50,7 @@ param(
     [string]$Version = "0.165.0",
     [string]$DownloadUrl = "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download",
     [string]$Proxy = "",
+    [string]$MemoryLimit = "1024",
     [switch]$ReplaceExisting,
     [switch]$Uninstall
 )
@@ -151,6 +155,14 @@ if (-not (Test-UrlValue $DownloadUrl)) { Stop-WithError "-DownloadUrl must be an
 if ($Version -cnotmatch '^[0-9]+(\.[0-9]+)*\z') { Stop-WithError "-Version must be a release number, such as 0.165.0." }
 $Proxy = Get-TrimmedUrl $Proxy
 if ($Proxy -and -not (Test-UrlValue $Proxy)) { Stop-WithError "-Proxy must be an http:// or https:// address, such as http://proxy:3128." }
+# The most memory the collector may use, in MiB: its Go runtime works to
+# stay under four fifths of it (GOMEMLIMIT), so it frees memory before it
+# gets there. Windows has no ceiling for a service to enforce it, as systemd
+# does on Linux. Far above what OneUptime's default config takes, whose
+# memory_limiter acts at 256 MiB.
+if ($MemoryLimit -cnotmatch '^(0|[1-9][0-9]{0,6})\z' -or ($MemoryLimit -ne "0" -and [int]$MemoryLimit -lt 512)) {
+    Stop-WithError "-MemoryLimit must be a number of MiB, 512 or more (such as 2048), or 0 for no limit."
+}
 
 $labelLines = ""
 foreach ($text in $Label) {
@@ -162,6 +174,7 @@ foreach ($text in $Label) {
 }
 
 $envLines = ""
+$goMemLimitGiven = $false
 foreach ($text in $EnvVar) {
     $separator = $text.IndexOf("=")
     if ($separator -le 0) {
@@ -178,7 +191,14 @@ foreach ($text in $EnvVar) {
     if ($envValue.Contains("`n") -or $envValue.Contains("`r")) {
         Stop-WithError "-EnvVar $envName may not hold a line break."
     }
+    # Given outright, it wins over the one -MemoryLimit sets.
+    if ($envName -eq "GOMEMLIMIT") {
+        $goMemLimitGiven = $true
+    }
     $envLines += "    ${envName}: $(ConvertTo-YamlString $envValue)`n"
+}
+if ($MemoryLimit -ne "0" -and -not $goMemLimitGiven) {
+    $envLines = "    GOMEMLIMIT: $(ConvertTo-YamlString "$([math]::Floor([int]$MemoryLimit * 4 / 5))MiB")`n" + $envLines
 }
 
 # Everything given is checked: only now does anything need an administrator.

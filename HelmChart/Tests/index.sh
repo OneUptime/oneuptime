@@ -177,3 +177,17 @@ if [ $attempt -gt $max_attempts ]; then
     fi
     exit 1
 fi
+
+# Every pod is Burstable (or Guaranteed): a stock install requests CPU and
+# memory for each container (#12133), so none is BestEffort, the class the
+# kubelet evicts first and the scheduler reserves nothing for.
+# Tests/Ops/HelmStockResources.test.js holds the rendered chart to the same.
+echo "Checking each pod's QoS class..."
+kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.qosClass}{"\n"}{end}'
+best_effort_pods=$(kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.qosClass}{"\n"}{end}' | awk '$2 == "BestEffort" {print $1}')
+if [ -n "$best_effort_pods" ]; then
+    echo "These pods are BestEffort: they request no CPU and no memory."
+    echo "$best_effort_pods"
+    exit 1
+fi
+echo "No pod is BestEffort."

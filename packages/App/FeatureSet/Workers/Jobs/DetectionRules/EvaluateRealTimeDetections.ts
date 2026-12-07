@@ -10,18 +10,19 @@ import RealTimeDetectionJob, {
 } from "Common/Server/Utils/SecurityEvent/RealTime/RealTimeDetectionJob";
 
 /*
- * One real-time detection rule's confirmation, queued by every path that
- * writes security events when the rule's screen let some of them through
- * (RealTimeDetections.screen): the rule's own query, restricted to those
- * events, once they can be read. A job of an older shape names nothing and
- * is refused.
+ * The confirmation of the events one write handed a project's real-time
+ * detection rules, queued by every path that writes security events when a
+ * rule's screen let some of them through (RealTimeDetections.screen): one
+ * count of whether they can be read, then each rule's own query, restricted
+ * to its events (#12268). A handover names a rule and a window instead. A
+ * job that names no project, nor any rule, is refused.
  */
 export async function evaluateRealTimeDetection(job?: QueueJob): Promise<void> {
   const data: RealTimeJobData | null = readRealTimeJobData(job?.data);
 
   if (!data) {
     throw new BadDataException(
-      "A real-time detection job needs a project, a rule and its events.",
+      "A real-time detection job needs a project, and the rules its events are for.",
     );
   }
 
@@ -32,5 +33,5 @@ JobDictionary.setJobFunction(
   REAL_TIME_DETECTION_JOB,
   evaluateRealTimeDetection,
 );
-// A count and one rule's query over a few hundred events.
+// A count, and each rule's query over a few hundred events: a rule that counts, a dozen windows at most.
 JobDictionary.setTimeoutInMs(REAL_TIME_DETECTION_JOB, 5 * 60 * 1000);

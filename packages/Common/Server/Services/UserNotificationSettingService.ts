@@ -61,6 +61,12 @@ import {
 } from "../../Types/Workspace/WorkspaceMessagePayload";
 import EmailRollupWriter from "../Utils/EmailRollup/EmailRollupWriter";
 import ProjectMembership from "../Utils/TeamMember/ProjectMembership";
+import SharedReads from "../Utils/SharedReads";
+import Query from "../Types/Database/Query";
+import QueryHelper from "../Types/Database/QueryHelper";
+import Select from "../Types/Database/Select";
+import { FindWhereProperty } from "../../Types/BaseDatabase/Query";
+import DatabaseBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { appendRecipientToWhatsAppMessage } from "../Utils/WhatsAppTemplateUtil";
 import DatabaseConfig from "../DatabaseConfig";
@@ -206,6 +212,43 @@ export enum UserNotificationChannels {
   AllButChat = "AllButChat",
 }
 
+// Each channel's switch of a setting: what sendUserNotification reads of it.
+const NOTIFICATION_SETTING_CHANNELS_SELECT: Select<UserNotificationSetting> = {
+  alertByEmail: true,
+  alertBySMS: true,
+  alertByWhatsApp: true,
+  alertByTelegram: true,
+  alertBySlack: true,
+  alertByMicrosoftTeams: true,
+  alertByMattermost: true,
+  alertByCall: true,
+  alertByPush: true,
+  alertByWebhook: true,
+  alertByCustomChannel: true,
+};
+
+/*
+ * What a pass reads of a person's setting for an event in a project
+ * (readNotificationSettingOf), by its key in the pass (SharedReads).
+ */
+function settingReadKey(
+  projectId: ObjectID,
+  eventType: NotificationSettingEventType,
+): string {
+  return `UserNotificationSettingService:setting:${projectId.toString()}:${eventType}`;
+}
+
+/*
+ * What a pass reads of whether a person has a setting for an event in a
+ * project at all (hasSettingFor), by its key in the pass (SharedReads).
+ */
+function settingFoundReadKey(
+  projectId: ObjectID,
+  eventType: NotificationSettingEventType,
+): string {
+  return `UserNotificationSettingService:settingFound:${projectId.toString()}:${eventType}`;
+}
+
 export class Service extends DatabaseService<UserNotificationSetting> {
   public constructor() {
     super(UserNotificationSetting);
@@ -307,33 +350,17 @@ export class Service extends DatabaseService<UserNotificationSetting> {
      * set up, so a leftover row - an owner on a closed incident, a reference
      * a failed cleanup left behind - never reaches them. The membership check
      * rides on this read, so it costs no extra query (ProjectMembership).
+     *
+     * This read, and each channel's read of the person's verified methods
+     * below, is made once for everybody a pass names - the owners a
+     * notification is told to (OwnerNotificationDelivery, #12334) - each
+     * handed what a read of their own finds. Elsewhere, read on its own.
      */
     const notificationSettings: UserNotificationSetting | null =
-      await this.findOneBy({
-        query: {
-          userId: ProjectMembership.userIdWhileMember({
-            userId: data.userId,
-            projectId: data.projectId,
-          }),
-          projectId: data.projectId,
-          eventType: data.eventType,
-        },
-        select: {
-          alertByEmail: true,
-          alertBySMS: true,
-          alertByWhatsApp: true,
-          alertByTelegram: true,
-          alertBySlack: true,
-          alertByMicrosoftTeams: true,
-          alertByMattermost: true,
-          alertByCall: true,
-          alertByPush: true,
-          alertByWebhook: true,
-          alertByCustomChannel: true,
-        },
-        props: {
-          isRoot: true,
-        },
+      await this.readNotificationSettingOf({
+        userId: data.userId,
+        projectId: data.projectId,
+        eventType: data.eventType,
       });
 
     if (notificationSettings) {
@@ -348,19 +375,13 @@ export class Service extends DatabaseService<UserNotificationSetting> {
 
       if (isSentElsewhere && notificationSettings.alertByEmail) {
         // get all the emails of the user.
-        const userEmails: Array<UserEmail> = await UserEmailService.findBy({
-          query: {
-            userId: data.userId,
-            projectId: data.projectId,
-            isVerified: true,
-          },
+        const userEmails: Array<UserEmail> = await this.readOwnRowsOf({
+          service: UserEmailService,
+          userId: data.userId,
+          projectId: data.projectId,
+          isVerifiedOnly: true,
           select: {
             email: true,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          props: {
-            isRoot: true,
           },
         });
 
@@ -455,24 +476,15 @@ export class Service extends DatabaseService<UserNotificationSetting> {
          * config (Types/CallAndSMS/TwilioConfigDefaults).
          */
         const projectTwilioConfigForSms: TwilioConfig | undefined =
-          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
-            data.projectId,
-            TwilioMessageKind.SMS,
-          );
+          await this.readProjectTwilioConfigForSms(data.projectId);
 
-        const userSmses: Array<UserSMS> = await UserSmsService.findBy({
-          query: {
-            userId: data.userId,
-            projectId: data.projectId,
-            isVerified: true,
-          },
+        const userSmses: Array<UserSMS> = await this.readOwnRowsOf({
+          service: UserSmsService,
+          userId: data.userId,
+          projectId: data.projectId,
+          isVerifiedOnly: true,
           select: {
             phone: true,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          props: {
-            isRoot: true,
           },
         });
 
@@ -526,22 +538,15 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       }
 
       if (isSentElsewhere && notificationSettings.alertByWhatsApp) {
-        const userWhatsApps: Array<UserWhatsApp> =
-          await UserWhatsAppService.findBy({
-            query: {
-              userId: data.userId,
-              projectId: data.projectId,
-              isVerified: true,
-            },
-            select: {
-              phone: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            props: {
-              isRoot: true,
-            },
-          });
+        const userWhatsApps: Array<UserWhatsApp> = await this.readOwnRowsOf({
+          service: UserWhatsAppService,
+          userId: data.userId,
+          projectId: data.projectId,
+          isVerifiedOnly: true,
+          select: {
+            phone: true,
+          },
+        });
 
         /*
          * WhatsApp delivers only a message made from a template Meta
@@ -588,22 +593,15 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       }
 
       if (isSentElsewhere && notificationSettings.alertByTelegram) {
-        const userTelegrams: Array<UserTelegram> =
-          await UserTelegramService.findBy({
-            query: {
-              userId: data.userId,
-              projectId: data.projectId,
-              isVerified: true,
-            },
-            select: {
-              telegramChatId: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            props: {
-              isRoot: true,
-            },
-          });
+        const userTelegrams: Array<UserTelegram> = await this.readOwnRowsOf({
+          service: UserTelegramService,
+          userId: data.userId,
+          projectId: data.projectId,
+          isVerifiedOnly: true,
+          select: {
+            telegramChatId: true,
+          },
+        });
 
         /*
          * When the caller did not provide a Telegram-specific message we build a
@@ -788,19 +786,13 @@ export class Service extends DatabaseService<UserNotificationSetting> {
             getChatMessage(WorkspaceType.Mattermost);
 
           if (notificationSettings.alertBySlack && slackMessage) {
-            const userSlacks: Array<UserSlack> = await UserSlackService.findBy({
-              query: {
-                userId: data.userId,
-                projectId: data.projectId,
-                isVerified: true,
-              },
+            const userSlacks: Array<UserSlack> = await this.readOwnRowsOf({
+              service: UserSlackService,
+              userId: data.userId,
+              projectId: data.projectId,
+              isVerifiedOnly: true,
               select: {
                 slackUserId: true,
-              },
-              limit: LIMIT_PER_PROJECT,
-              skip: 0,
-              props: {
-                isRoot: true,
               },
             });
 
@@ -836,19 +828,13 @@ export class Service extends DatabaseService<UserNotificationSetting> {
 
           if (notificationSettings.alertByMicrosoftTeams && teamsMessage) {
             const userMicrosoftTeamsAccounts: Array<UserMicrosoftTeams> =
-              await UserMicrosoftTeamsService.findBy({
-                query: {
-                  userId: data.userId,
-                  projectId: data.projectId,
-                  isVerified: true,
-                },
+              await this.readOwnRowsOf({
+                service: UserMicrosoftTeamsService,
+                userId: data.userId,
+                projectId: data.projectId,
+                isVerifiedOnly: true,
                 select: {
                   microsoftTeamsUserId: true,
-                },
-                limit: LIMIT_PER_PROJECT,
-                skip: 0,
-                props: {
-                  isRoot: true,
                 },
               });
 
@@ -884,19 +870,13 @@ export class Service extends DatabaseService<UserNotificationSetting> {
 
           if (notificationSettings.alertByMattermost && mattermostMessage) {
             const userMattermostAccounts: Array<UserMattermost> =
-              await UserMattermostService.findBy({
-                query: {
-                  userId: data.userId,
-                  projectId: data.projectId,
-                  isVerified: true,
-                },
+              await this.readOwnRowsOf({
+                service: UserMattermostService,
+                userId: data.userId,
+                projectId: data.projectId,
+                isVerifiedOnly: true,
                 select: {
                   mattermostUserId: true,
-                },
-                limit: LIMIT_PER_PROJECT,
-                skip: 0,
-                props: {
-                  isRoot: true,
                 },
               });
 
@@ -941,24 +921,15 @@ export class Service extends DatabaseService<UserNotificationSetting> {
          * global config.
          */
         const projectTwilioConfigForCalls: TwilioConfig | undefined =
-          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
-            data.projectId,
-            TwilioMessageKind.Call,
-          );
+          await this.readProjectTwilioConfigForCalls(data.projectId);
 
-        const userCalls: Array<UserCall> = await UserCallService.findBy({
-          query: {
-            userId: data.userId,
-            projectId: data.projectId,
-            isVerified: true,
-          },
+        const userCalls: Array<UserCall> = await this.readOwnRowsOf({
+          service: UserCallService,
+          userId: data.userId,
+          projectId: data.projectId,
+          isVerifiedOnly: true,
           select: {
             phone: true,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          props: {
-            isRoot: true,
           },
         });
 
@@ -1020,23 +991,17 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       }
 
       if (isSentElsewhere && notificationSettings.alertByWebhook) {
-        const userWebhooks: Array<UserWebhook> =
-          await UserWebhookService.findBy({
-            query: {
-              userId: data.userId,
-              projectId: data.projectId,
-            },
-            select: {
-              webhookUrl: true,
-              secret: true,
-              name: true,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            props: {
-              isRoot: true,
-            },
-          });
+        const userWebhooks: Array<UserWebhook> = await this.readOwnRowsOf({
+          service: UserWebhookService,
+          userId: data.userId,
+          projectId: data.projectId,
+          isVerifiedOnly: false,
+          select: {
+            webhookUrl: true,
+            secret: true,
+            name: true,
+          },
+        });
 
         const webhookPayload: JSONObject = {
           eventType: data.eventType,
@@ -1145,35 +1110,89 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     eventType: NotificationSettingEventType;
     pushNotificationMessage: PushNotificationMessage;
   }): Promise<void> {
-    const channels: Array<CustomNotificationChannel> =
-      await CustomNotificationChannelService.getChannelsThatAreOn();
+    /*
+     * The channels, the project and the person: each read once for a pass
+     * that shares its reads - the person with everybody it names (#12334) -
+     * and each time elsewhere.
+     */
+    const channels: Array<CustomNotificationChannel> = await SharedReads.once(
+      "UserNotificationSettingService:customChannelsThatAreOn",
+      async (): Promise<Array<CustomNotificationChannel>> => {
+        const channelsThatAreOn: Array<CustomNotificationChannel> =
+          await CustomNotificationChannelService.getChannelsThatAreOn();
+
+        return channelsThatAreOn;
+      },
+    );
 
     if (channels.length === 0) {
       return;
     }
 
     const [user, project]: [User | null, Project | null] = await Promise.all([
-      UserService.findOneById({
-        id: data.userId,
-        select: {
-          _id: true,
-          name: true,
-          email: true,
+      SharedReads.forPerson<User | null>({
+        key: "UserNotificationSettingService:customChannelPerson",
+        userId: data.userId,
+        readForPeople: async (
+          userIds: Array<string>,
+        ): Promise<Map<string, User | null>> => {
+          const users: Array<User> = await UserService.findBy({
+            query: {
+              _id: QueryHelper.any(userIds),
+            },
+            select: {
+              _id: true,
+              name: true,
+              email: true,
+            },
+            limit: userIds.length,
+            skip: 0,
+            props: {
+              isRoot: true,
+            },
+          });
+
+          const usersById: Map<string, User | null> = new Map<
+            string,
+            User | null
+          >();
+
+          for (const user of users) {
+            usersById.set(user.id?.toString().toLowerCase() || "", user);
+          }
+
+          return usersById;
         },
-        props: {
-          isRoot: true,
+        readForOne: (): Promise<User | null> => {
+          return UserService.findOneById({
+            id: data.userId,
+            select: {
+              _id: true,
+              name: true,
+              email: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
         },
+        nobody: null,
       }),
-      ProjectService.findOneById({
-        id: data.projectId,
-        select: {
-          _id: true,
-          name: true,
+      SharedReads.once(
+        `UserNotificationSettingService:customChannelProject:${data.projectId.toString()}`,
+        (): Promise<Project | null> => {
+          return ProjectService.findOneById({
+            id: data.projectId,
+            select: {
+              _id: true,
+              name: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
         },
-        props: {
-          isRoot: true,
-        },
-      }),
+      ),
     ]);
 
     const message: PushNotificationMessage = data.pushNotificationMessage || {
@@ -1247,6 +1266,201 @@ export class Service extends DatabaseService<UserNotificationSetting> {
             `Custom channel ${channelId}: a ${data.eventType} notification for user ${data.userId.toString()} was not delivered. ${result.value.message}`,
           );
         }
+      },
+    );
+  }
+
+  /*
+   * A person's setting for an event in a project, read only while they are
+   * a member of it (ProjectMembership): their first row, by id, or none.
+   * Inside a pass that names them, read once for everybody it names
+   * (SharedReads.forPerson, #12334): the membership condition rides on that
+   * read as it does on theirs. Elsewhere, read on its own.
+   */
+  private async readNotificationSettingOf(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+    eventType: NotificationSettingEventType;
+  }): Promise<UserNotificationSetting | null> {
+    return await SharedReads.forPerson<UserNotificationSetting | null>({
+      key: settingReadKey(data.projectId, data.eventType),
+      userId: data.userId,
+      readForPeople: async (
+        userIds: Array<string>,
+      ): Promise<Map<string, UserNotificationSetting | null> | undefined> => {
+        const settings: Array<UserNotificationSetting> = await this.findBy({
+          query: {
+            userId: ProjectMembership.userIdAmongMembers({
+              userIds: userIds,
+              projectId: data.projectId,
+            }),
+            projectId: data.projectId,
+            eventType: data.eventType,
+          },
+          select: {
+            ...NOTIFICATION_SETTING_CHANNELS_SELECT,
+            userId: true,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        // Every row of theirs, or each reads their own.
+        if (settings.length >= LIMIT_PER_PROJECT) {
+          return undefined;
+        }
+
+        const settingOfPerson: Map<string, UserNotificationSetting | null> =
+          new Map<string, UserNotificationSetting | null>();
+
+        // In the order read, by id: each person's first, as their own read's.
+        for (const setting of settings) {
+          const person: string = setting.userId?.toString().toLowerCase() || "";
+
+          if (person && !settingOfPerson.has(person)) {
+            settingOfPerson.set(person, setting);
+          }
+        }
+
+        return settingOfPerson;
+      },
+      readForOne: (): Promise<UserNotificationSetting | null> => {
+        return this.findOneBy({
+          query: {
+            userId: ProjectMembership.userIdWhileMember({
+              userId: data.userId,
+              projectId: data.projectId,
+            }),
+            projectId: data.projectId,
+            eventType: data.eventType,
+          },
+          select: {
+            ...NOTIFICATION_SETTING_CHANNELS_SELECT,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+      nobody: null,
+    });
+  }
+
+  /*
+   * A person's rows of one of their method tables - their emails, numbers,
+   * chat accounts or webhooks - in a project: only the ones they verified,
+   * when the channel needs that, in the order they were added. Inside a pass
+   * that names them, read once for everybody it names (SharedReads.forPerson,
+   * #12334). Elsewhere, read on its own.
+   */
+  private async readOwnRowsOf<TRow extends DatabaseBaseModel>(data: {
+    service: DatabaseService<TRow>;
+    userId: ObjectID;
+    projectId: ObjectID;
+    isVerifiedOnly: boolean;
+    select: Select<TRow>;
+  }): Promise<Array<TRow>> {
+    const queryFor: (
+      userId: ObjectID | FindWhereProperty<any>,
+    ) => Query<TRow> = (
+      userId: ObjectID | FindWhereProperty<any>,
+    ): Query<TRow> => {
+      return (data.isVerifiedOnly
+        ? {
+            userId: userId,
+            projectId: data.projectId,
+            isVerified: true,
+          }
+        : {
+            userId: userId,
+            projectId: data.projectId,
+          }) as unknown as Query<TRow>;
+    };
+
+    return await SharedReads.forPerson<Array<TRow>>({
+      key: `UserNotificationSettingService:${data.service.getModel().tableName}:${data.projectId.toString()}:${data.isVerifiedOnly ? "verified" : "all"}`,
+      userId: data.userId,
+      readForPeople: async (
+        userIds: Array<string>,
+      ): Promise<Map<string, Array<TRow>> | undefined> => {
+        const rows: Array<TRow> = await data.service.findBy({
+          query: queryFor(QueryHelper.any(userIds)),
+          select: {
+            ...data.select,
+            userId: true,
+          } as Select<TRow>,
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        // Every row of theirs, or each reads their own.
+        if (rows.length >= LIMIT_PER_PROJECT) {
+          return undefined;
+        }
+
+        return SharedReads.byPerson(rows, (row: TRow): unknown => {
+          return row.getColumnValue("userId");
+        });
+      },
+      readForOne: (): Promise<Array<TRow>> => {
+        return data.service.findBy({
+          query: queryFor(data.userId),
+          select: data.select,
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+      nobody: [],
+    });
+  }
+
+  /*
+   * The project's default Twilio config for SMS, and its default for calls:
+   * the SMS and calls to its team members go through it instead of the
+   * global config (Types/CallAndSMS/TwilioConfigDefaults). Each read once
+   * for a pass that shares its reads (#12334), and each time elsewhere. One
+   * for each kind of message, so a text never goes through the config read
+   * for calls.
+   */
+  private async readProjectTwilioConfigForSms(
+    projectId: ObjectID,
+  ): Promise<TwilioConfig | undefined> {
+    return await SharedReads.once(
+      `UserNotificationSettingService:projectTwilioConfig:${projectId.toString()}:${TwilioMessageKind.SMS}`,
+      async (): Promise<TwilioConfig | undefined> => {
+        const projectTwilioConfigForSms: TwilioConfig | undefined =
+          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+            projectId,
+            TwilioMessageKind.SMS,
+          );
+
+        return projectTwilioConfigForSms;
+      },
+    );
+  }
+
+  private async readProjectTwilioConfigForCalls(
+    projectId: ObjectID,
+  ): Promise<TwilioConfig | undefined> {
+    return await SharedReads.once(
+      `UserNotificationSettingService:projectTwilioConfig:${projectId.toString()}:${TwilioMessageKind.Call}`,
+      async (): Promise<TwilioConfig | undefined> => {
+        const projectTwilioConfigForCalls: TwilioConfig | undefined =
+          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+            projectId,
+            TwilioMessageKind.Call,
+          );
+
+        return projectTwilioConfigForCalls;
       },
     );
   }
@@ -1733,19 +1947,14 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     userId: ObjectID,
     projectId: ObjectID,
   ): Promise<void> {
-    const existing: PositiveNumber = await this.countBy({
-      query: {
-        userId,
-        projectId,
+    if (
+      await this.hasSettingFor({
+        userId: userId,
+        projectId: projectId,
         eventType:
           NotificationSettingEventType.SEND_INCIDENT_SLA_BREACHED_OWNER_NOTIFICATION,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (existing.toNumber() > 0) {
+      })
+    ) {
       return;
     }
 
@@ -1789,12 +1998,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
 
     item.alertByEmail = true;
 
-    await this.create({
-      data: item,
-      props: {
-        isRoot: true,
-      },
-    });
+    await this.createDefaultSetting(item);
   }
 
   /*
@@ -1810,19 +2014,14 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     userId: ObjectID,
     projectId: ObjectID,
   ): Promise<void> {
-    const existing: PositiveNumber = await this.countBy({
-      query: {
-        userId,
-        projectId,
+    if (
+      await this.hasSettingFor({
+        userId: userId,
+        projectId: projectId,
         eventType:
           NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (existing.toNumber() > 0) {
+      })
+    ) {
       return;
     }
 
@@ -1857,12 +2056,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
 
     item.alertByEmail = true;
 
-    await this.create({
-      data: item,
-      props: {
-        isRoot: true,
-      },
-    });
+    await this.createDefaultSetting(item);
   }
 
   private async addMonitorNotificationSettings(
@@ -2040,40 +2234,183 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     );
   }
 
+  /*
+   * Whether a person has a setting for an event in a project at all, member
+   * or not: what a job that tells several people checks before it hands each
+   * of them to sendUserNotification, which sends nothing without one
+   * (OnCallShiftReminderRunner). Inside a pass that names them, read once
+   * for everybody it names, and a setting made since that read is still
+   * found (hasSettingFor, #12689). Elsewhere, read on its own.
+   */
+  @CaptureSpan()
+  public async hasNotificationSetting(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+    eventType: NotificationSettingEventType;
+  }): Promise<boolean> {
+    return await this.hasSettingFor(data);
+  }
+
   private async addNotificationSettingIfNotExists(
     userId: ObjectID,
     projectId: ObjectID,
     eventType: NotificationSettingEventType,
     options?: { alertByPush?: boolean | undefined },
   ): Promise<void> {
-    const existingNotification: PositiveNumber = await this.countBy({
-      query: {
-        userId,
-        projectId,
-        eventType,
+    if (
+      await this.hasSettingFor({
+        userId: userId,
+        projectId: projectId,
+        eventType: eventType,
+      })
+    ) {
+      return;
+    }
+
+    const item: UserNotificationSetting = new UserNotificationSetting();
+    item.userId = userId;
+    item.projectId = projectId;
+    item.eventType = eventType;
+    item.alertByEmail = true;
+
+    if (options?.alertByPush) {
+      item.alertByPush = true;
+    }
+
+    await this.createDefaultSetting(item);
+  }
+
+  /*
+   * Whether a person has a setting for an event in a project: any row of
+   * theirs, member or not, as the check before a create counts them.
+   *
+   * Inside a pass that names them - a notification that tells several
+   * people, each seeded as they are told (#12603) - it is read once for
+   * everybody the pass names, and only a setting that read finds is taken
+   * from it. A person it finds none for is read again on their own, as
+   * everybody was: a setting another server made since the read is found
+   * then, and not made twice. Made since, it may be newer than the pass's
+   * read of everybody's settings too, so their notification reads their
+   * own setting, and finds it (forgetPerson), as after a setting is made
+   * for them here. Elsewhere, read on its own.
+   */
+  private async hasSettingFor(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+    eventType: NotificationSettingEventType;
+  }): Promise<boolean> {
+    const isTheirsFound: () => Promise<boolean> =
+      async (): Promise<boolean> => {
+        const settings: PositiveNumber = await this.countBy({
+          query: {
+            userId: data.userId,
+            projectId: data.projectId,
+            eventType: data.eventType,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return settings.toNumber() > 0;
+      };
+
+    // Null: the read for everybody found no setting of theirs.
+    const isFound: boolean | null = await SharedReads.forPerson<boolean | null>(
+      {
+        key: settingFoundReadKey(data.projectId, data.eventType),
+        userId: data.userId,
+        readForPeople: async (
+          userIds: Array<string>,
+        ): Promise<Map<string, boolean | null> | undefined> => {
+          const settings: Array<UserNotificationSetting> = await this.findBy({
+            query: {
+              userId: QueryHelper.any(userIds),
+              projectId: data.projectId,
+              eventType: data.eventType,
+            },
+            select: {
+              userId: true,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            props: {
+              isRoot: true,
+            },
+          });
+
+          // Every row of theirs, or each reads their own.
+          if (settings.length >= LIMIT_PER_PROJECT) {
+            return undefined;
+          }
+
+          const found: Map<string, boolean | null> = new Map<
+            string,
+            boolean | null
+          >();
+
+          for (const setting of settings) {
+            const person: string =
+              setting.userId?.toString().toLowerCase() || "";
+
+            if (person) {
+              found.set(person, true);
+            }
+          }
+
+          return found;
+        },
+        readForOne: isTheirsFound,
+        nobody: null,
       },
-      props: {
-        isRoot: true,
-      },
-    });
+    );
 
-    if (existingNotification.toNumber() === 0) {
-      const item: UserNotificationSetting = new UserNotificationSetting();
-      item.userId = userId;
-      item.projectId = projectId;
-      item.eventType = eventType;
-      item.alertByEmail = true;
+    if (isFound !== null) {
+      return isFound;
+    }
 
-      if (options?.alertByPush) {
-        item.alertByPush = true;
-      }
+    const isMadeSince: boolean = await isTheirsFound();
 
+    if (isMadeSince) {
+      SharedReads.forgetPerson({
+        key: settingReadKey(data.projectId, data.eventType),
+        userId: data.userId,
+      });
+    }
+
+    return isMadeSince;
+  }
+
+  /*
+   * Makes a person's default setting for an event: what every add...
+   * NotificationSettings method above makes for one who has none. Each of
+   * them makes it through here, never with create() of its own.
+   *
+   * It is made as a notification tells them, in a pass that may have read
+   * the settings of everybody it tells before this one existed - and a
+   * create that failed may have lost to another server's. So their
+   * notification reads their own setting, and finds it (forgetPerson). Read
+   * with everybody's, it was missed: of the people a notification told
+   * together, none of them with a setting for its event yet, only the first
+   * was told (#12664). Outside a pass, nothing to forget.
+   */
+  private async createDefaultSetting(
+    setting: UserNotificationSetting,
+  ): Promise<void> {
+    try {
       await this.create({
-        data: item,
+        data: setting,
         props: {
           isRoot: true,
         },
       });
+    } finally {
+      if (setting.userId && setting.projectId && setting.eventType) {
+        SharedReads.forgetPerson({
+          key: settingReadKey(setting.projectId, setting.eventType),
+          userId: setting.userId,
+        });
+      }
     }
   }
 

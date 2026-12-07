@@ -24,6 +24,8 @@ import {
   PagingLadderCell,
   PagingLadderRule,
   PagingLadderStep,
+  getChannelForPagingMethodColumn,
+  getPagingLadderMethodKey,
   readPagingLadder,
 } from "../../../../Types/NotificationRule/PagingLadder";
 import {
@@ -65,11 +67,15 @@ import WidgetBuilder from "./WidgetBuilder";
  * person is reached, with the code the ladder's own page saves through:
  *
  *   - each step names a way to be reached and a wait, and is mapped to the
- *     person's own verified methods of it, as the project's default ladder
- *     is mapped for a member (getPagingLadderFromDefault): "SMS at once" is
- *     every verified number at once; a way they have verified no method of
- *     is left out, and the card says where to add one - Ask AI never adds
- *     a phone number or the app;
+ *     person's own methods of it that a page reaches, as the project's
+ *     default ladder is mapped for a member (getPagingLadderFromDefault):
+ *     "SMS at once" is every such number at once. Those are the verified
+ *     ones - and, on a self-hosted server that pages numbers administrators
+ *     added before they are verified (#11265), such an SMS or call number
+ *     too, which How to Reach Me marks Unverified (#12627): the result says
+ *     which ways go to one, so the model never says they are all verified.
+ *     A way with no such method is left out, and the card says where to add
+ *     one - Ask AI never adds a phone number or the app;
  *   - their custom channels' steps are kept, as a default keeps them;
  *   - it is saved through PagingLadderService.applyLadder, as the person,
  *     with every check the page's save makes (who may, R1, R3), as the
@@ -171,12 +177,60 @@ export interface LadderPlan {
   asked: Array<PagingLadderDefaultStep>;
   fromDefault: PagingLadderFromDefault;
   current: Array<PagingLadderStep>;
+  /*
+   * The ways asked for that go to a number not verified yet: an SMS or
+   * call number an administrator added, which this server pages before
+   * its owner verifies it (#11265, #12627). Empty where the server does
+   * not - always, on OneUptime Cloud.
+   */
+  unverifiedChannels: Array<OnCallPageChannel>;
 }
 
 /*
- * The person's verified methods and their ladder now, read as the ladder's
- * page reads them for its save (PagingLadderService), and the ladder the
- * asked steps make of them.
+ * The ways of the ladder that send to a number not verified yet, in the
+ * order the ladder takes them: a step of a way asked for whose method is
+ * such a number.
+ */
+export function getUnverifiedLadderChannels(data: {
+  methods: ReadonlyArray<PagingLadderMethodReference>;
+  fromDefault: Pick<PagingLadderFromDefault, "steps" | "appliedSteps">;
+}): Array<OnCallPageChannel> {
+  const unverifiedKeys: Set<string> = new Set<string>(
+    data.methods
+      .filter((method: PagingLadderMethodReference): boolean => {
+        return Boolean(method.isUsableUnverified);
+      })
+      .map((method: PagingLadderMethodReference): string => {
+        return getPagingLadderMethodKey(method);
+      }),
+  );
+  const channels: Array<OnCallPageChannel> = [];
+
+  for (const step of data.fromDefault.steps) {
+    const channel: OnCallPageChannel = getChannelForPagingMethodColumn(
+      step.methodColumn,
+    );
+
+    if (
+      unverifiedKeys.has(getPagingLadderMethodKey(step)) &&
+      !channels.includes(channel) &&
+      data.fromDefault.appliedSteps.some(
+        (applied: PagingLadderDefaultStep): boolean => {
+          return applied.channel === channel;
+        },
+      )
+    ) {
+      channels.push(channel);
+    }
+  }
+
+  return channels;
+}
+
+/*
+ * The person's methods a page reaches and their ladder now, read as the
+ * ladder's page reads them for its save (PagingLadderService), and the
+ * ladder the asked steps make of them.
  */
 async function planLadder(
   ctx: ToolContext,
@@ -205,13 +259,19 @@ async function planLadder(
     rules: rules as unknown as Array<PagingLadderRule>,
   }).steps;
 
+  const fromDefault: PagingLadderFromDefault = getPagingLadderFromDefault({
+    defaultSteps: asked,
+    methods: methods,
+    currentSteps: current,
+  });
+
   return {
     asked: asked,
     current: current,
-    fromDefault: getPagingLadderFromDefault({
-      defaultSteps: asked,
+    fromDefault: fromDefault,
+    unverifiedChannels: getUnverifiedLadderChannels({
       methods: methods,
-      currentSteps: current,
+      fromDefault: fromDefault,
     }),
   };
 }
@@ -345,6 +405,35 @@ export function describeLadderInEnglish(
     .join(", then ");
 }
 
+/*
+ * What the model is told of the ways that go to a number not verified yet
+ * (#12627): this server pages it all the same, How to Reach Me marks it
+ * Unverified, and its owner verifies it in Notification Methods. Nothing
+ * when no way does - always, on OneUptime Cloud.
+ */
+export function describeUnverifiedWaysForModel(
+  channels: ReadonlyArray<OnCallPageChannel>,
+): string {
+  if (channels.length === 0) {
+    return "";
+  }
+
+  const names: Array<string> = channels.map(
+    (channel: OnCallPageChannel): string => {
+      return getOnCallPageChannelName(channel);
+    },
+  );
+  const ways: string =
+    names.length === 1
+      ? names.join("")
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+  // "Its": the ladder the sentence before it says was saved.
+  return names.length === 1
+    ? ` Its ${ways} goes to a number an admin added that the person has not verified yet: this server pages it before it is verified, and How to Reach Me marks it Unverified. Say so, never call it verified, and suggest they verify it in Notification Methods.`
+    : ` Its ${ways} go to numbers an admin added that the person has not verified yet: this server pages them before they are verified, and How to Reach Me marks them Unverified. Say so, never call them verified, and suggest they verify them in Notification Methods.`;
+}
+
 const NOTHING_ASKED: string =
   "Nothing proposed: say how to reach the person, a step at a time - by sms, call, push, email, whatsapp, telegram, slack, microsoft_teams, mattermost or webhook, each with afterMinutes (0 for at once) - and propose it again.";
 
@@ -375,7 +464,7 @@ const HOW_TO_REACH_ME_PAGE: AIChatCitationTarget = {
 export const SetHowToReachMeTool: ObservabilityTool = {
   name: "set_how_to_reach_me",
   description:
-    "Set how pages reach the person asking - 'text me, then call me after five minutes' - as their How to Reach Me ladder: each step a way to be reached and a wait, for every incident and alert at every severity. Each way is mapped to the person's own verified methods of it; a way they have not verified is left out, and the card says where to add it: never ask for or add a phone number or the app. Only the person's own ladder. Propose it beside set_up_paging when the person says how they want to be reached. It always shows the person an approval card, in every mode.",
+    "Set how pages reach the person asking - 'text me, then call me after five minutes' - as their How to Reach Me ladder: each step a way to be reached and a wait, for every incident and alert at every severity. Each way is mapped to the person's own methods of it that a page reaches: the ones they have verified and, only on a self-hosted server set to page them before they are verified (never on OneUptime Cloud), an SMS or call number an admin added for them that they have not verified yet - the result names any way that goes to one, so never say they are all verified. A way with no such method is left out, and the card says where to add it: never ask for or add a phone number or the app. Only the person's own ladder. Propose it beside set_up_paging when the person says how they want to be reached. It always shows the person an approval card, in every mode.",
   inputSchema: {
     type: "object",
     properties: {
@@ -413,8 +502,8 @@ export const SetHowToReachMeTool: ObservabilityTool = {
   },
   /*
    * The steps written out as they run, and what the card says: the ladder
-   * the person's verified methods make of them, what is left out, and
-   * that it replaces how pages reach them now.
+   * the person's methods a page reaches make of them, what is left out,
+   * and that it replaces how pages reach them now.
    */
   prepareMutation: async (
     args: JSONObject,
@@ -520,7 +609,9 @@ export const SetHowToReachMeTool: ObservabilityTool = {
     );
 
     return {
-      dataForLlm: `Saved how pages reach the person, as their How to Reach Me ladder: ${describeLadderInEnglish(applied)}, for every incident and alert at every severity (${saved.createdCount} rules added, ${saved.updatedCount} changed, ${saved.deletedCount} removed).${
+      dataForLlm: `Saved how pages reach the person, as their How to Reach Me ladder: ${describeLadderInEnglish(applied)}, for every incident and alert at every severity (${saved.createdCount} rules added, ${saved.updatedCount} changed, ${saved.deletedCount} removed).${describeUnverifiedWaysForModel(
+        plan.unverifiedChannels,
+      )}${
         leftOut.length > 0
           ? ` Left out, because the person has no verified method of it yet: ${leftOut
               .map((channel: OnCallPageChannel): string => {

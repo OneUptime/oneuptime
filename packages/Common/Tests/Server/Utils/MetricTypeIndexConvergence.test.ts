@@ -1,4 +1,7 @@
-import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
+import GlobalCache, {
+  CacheStringEntry,
+} from "../../../Server/Infrastructure/GlobalCache";
+import InMemoryTTLCache from "../../../Server/Infrastructure/InMemoryTTLCache";
 import MetricTypeService from "../../../Server/Services/MetricTypeService";
 import TelemetryUtil from "../../../Server/Utils/Telemetry/Telemetry";
 import MetricType from "../../../Models/DatabaseModels/MetricType";
@@ -121,6 +124,7 @@ beforeEach(() => {
       async (
         namespace: string,
         entries: Array<{ key: string; value: string }>,
+        options: { expiresInSeconds: number },
       ) => {
         if (entries.length === 1) {
           const only: { key: string; value: string } = entries[0]!;
@@ -129,6 +133,7 @@ beforeEach(() => {
               namespace,
               only.key,
               only.value,
+              options,
             ),
           ];
         }
@@ -674,6 +679,73 @@ describe("pipelined batch fencing for multi-metric batches", () => {
 
     expect(setStringsSpy).toHaveBeenCalledTimes(1);
     expect(scalarUpdates).toHaveLength(10);
+  });
+
+  /*
+   * Entries of one TTL expire in the order they are written, so the memo's
+   * sweep stops at the first one still live instead of reading every one
+   * of up to 50,000 each second (InMemoryTTLCache, #12179). The fences keep
+   * their jitter: it stops every worker's from expiring together.
+   */
+  test("writes the memo in front of the fences with one TTL, though each fence's is jittered (#12179)", async () => {
+    TelemetryUtil.clearMetricTypeFenceL1CacheForTests();
+    let jitter: number = 0;
+    jest
+      .spyOn(GlobalCache, "withJitter")
+      .mockImplementation((expiresInSeconds: number): number => {
+        jitter++;
+        return expiresInSeconds + jitter;
+      });
+    const setStringsSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      GlobalCache,
+      "setStringsIfChanged",
+    );
+    const memoWrites: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      InMemoryTTLCache.prototype,
+      "set",
+    );
+
+    const metricsBatch: Dictionary<MetricType> = {};
+    for (let i: number = 0; i < 20; i++) {
+      metricsBatch[`memo.metric.${i}`] = incoming({
+        description: `Metric ${i}`,
+      });
+    }
+
+    await TelemetryUtil.indexMetricNameServiceNameMap({
+      projectId: PROJECT_ID,
+      metricNameServiceNameMap: metricsBatch,
+    });
+
+    const fences: Array<CacheStringEntry> = setStringsSpy.mock
+      .calls[0]![1] as Array<CacheStringEntry>;
+    const fenceKeys: Set<string> = new Set<string>(
+      fences.map((fence: CacheStringEntry): string => {
+        return fence.key;
+      }),
+    );
+    const fenceTtlsInMs: Array<number> = fences.map(
+      (fence: CacheStringEntry): number => {
+        return fence.expiresInSeconds! * 1000;
+      },
+    );
+
+    // Twenty fences, each with its own TTL.
+    expect(fences).toHaveLength(20);
+    expect(new Set<number>(fenceTtlsInMs).size).toBe(20);
+
+    const memoTtlsInMs: Array<number> = memoWrites.mock.calls
+      .filter((call: Array<unknown>): boolean => {
+        return fenceKeys.has(call[0] as string);
+      })
+      .map((call: Array<unknown>): number => {
+        return call[2] as number;
+      });
+
+    // The memo: one TTL for all twenty, no longer than any fence's.
+    expect(memoTtlsInMs).toHaveLength(20);
+    expect(new Set<number>(memoTtlsInMs).size).toBe(1);
+    expect(memoTtlsInMs[0]).toBeLessThanOrEqual(Math.min(...fenceTtlsInMs));
   });
 
   test("releases failed fences in a single deleteKeys call", async () => {

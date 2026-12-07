@@ -170,7 +170,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -328,7 +327,6 @@ export default class OnCallDutyPolicy extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -402,8 +400,7 @@ export default class OnCallDutyPolicy extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -566,8 +563,7 @@ export default class OnCallDutyPolicy extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })

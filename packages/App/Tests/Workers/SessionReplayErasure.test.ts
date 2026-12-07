@@ -954,7 +954,11 @@ describe("Rum:FinalizeSessions does not resurrect erased sessions", () => {
     chunkService.executeQuery = async (
       statement: Statement,
     ): Promise<unknown> => {
-      if (statement.query.includes("toString(startTime) AS startTimeText")) {
+      if (
+        statement.query.includes(
+          "toString(min(startTime) OVER ()) AS startTimeText",
+        )
+      ) {
         await writeErasureTombstones({
           projectId: projectId.toString(),
           sessionIds: [sessionId],

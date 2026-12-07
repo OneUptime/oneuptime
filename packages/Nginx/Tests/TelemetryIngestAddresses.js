@@ -89,10 +89,15 @@ const TELEMETRY_INGEST_ADDRESSES = [
               file: "packages/App/FeatureSet/Docs/Content/en/telemetry/open-telemetry.md",
               contains: `https://oneuptime.com/otlp/v1/${signal}`,
             },
+            // A host's collector: its exporter sends to the URL plus this path.
+            {
+              file: "packages/Common/Types/HostCollector/HostCollector.ts",
+              contains: 'HOST_COLLECTOR_OTLP_PATH: string = "/otlp"',
+            },
             {
               file: "packages/Common/Types/HostCollector/HostCollector.ts",
               contains:
-                "HOST_COLLECTOR_EXPORTER_ENDPOINT: string = `${HOST_COLLECTOR_URL_REFERENCE}/otlp`",
+                "HOST_COLLECTOR_EXPORTER_ENDPOINT: string = `${HOST_COLLECTOR_URL_REFERENCE}${HOST_COLLECTOR_OTLP_PATH}`",
             },
             // An SDK exporter given its signal's URL in code.
             {
@@ -751,7 +756,7 @@ const TELEMETRY_INGEST_ADDRESSES = [
           {
             file: "packages/App/FeatureSet/Docs/Content/en/rum/mobile-setup.md",
             contains:
-              'curl --fail -X POST "https://oneuptime.com/dsyms/v1/upload"',
+              'curl --fail --retry 5 -X POST "https://oneuptime.com/dsyms/v1/upload"',
           },
           {
             file: "packages/CLI/Commands/DsymCommands.ts",

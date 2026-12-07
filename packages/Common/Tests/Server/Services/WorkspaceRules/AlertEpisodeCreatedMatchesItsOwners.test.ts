@@ -176,15 +176,20 @@ describe("Alert Episode Owner is any of Platform, posting to an existing channel
     expect(existingChannelPosts()).toEqual([]);
   });
 
-  test("Episode Created comes before the episode's pages", async () => {
+  test("REGRESSION (#12324): the episode is paged before Slack is asked anything, so a slow Slack holds up no page", async () => {
     await world.createAlertEpisode({
       ownersPicked: { teams: [PLATFORM_TEAM] },
     });
 
-    const lastPost: number = world.events.lastIndexOf("slack:chat.postMessage");
+    const firstSlackCall: number = world.events.findIndex(
+      (event: string): boolean => {
+        return event.startsWith("slack:");
+      },
+    );
 
     expect(world.events).toContain("paging");
-    expect(world.events.indexOf("paging")).toBeGreaterThan(lastPost);
+    expect(firstSlackCall).toBeGreaterThanOrEqual(0);
+    expect(world.events.indexOf("paging")).toBeLessThan(firstSlackCall);
   });
 });
 

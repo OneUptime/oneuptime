@@ -375,6 +375,40 @@ const BULK_TABLES: Array<{ file: string; model: string; states: string }> = [
   },
 ];
 
+// The helper an event's page draws its states with, which a table may share (#12706).
+interface StatesToDraw {
+  call: string;
+  util: string;
+  method: string;
+}
+
+const STATES_TO_DRAW: Record<string, StatesToDraw> = {
+  IncidentState: {
+    call: "IncidentStateUtil.getIncidentStatesToDraw",
+    util: "Utils/IncidentState.ts",
+    method: "getIncidentStatesToDraw",
+  },
+  AlertState: {
+    call: "AlertStateUtil.getAlertStatesToDraw",
+    util: "Utils/AlertState.ts",
+    method: "getAlertStatesToDraw",
+  },
+};
+
+// The helper's own method, from its name to the next method or the class's end.
+function statesToDrawSource(drawnBy: StatesToDraw): string {
+  const source: string = readDashboardSource(drawnBy.util);
+  const start: number = source.indexOf(
+    `public static async ${drawnBy.method}(`,
+  );
+
+  expect(start).toBeGreaterThan(-1);
+
+  const next: number = source.indexOf("public static", start + 1);
+
+  return source.slice(start, next === -1 ? source.length : next);
+}
+
 /*
  * The tables' state changes - a row's Acknowledge, Resolve or Change State,
  * and the bulk ones - are drawn by one engine, which opens the shared bulk
@@ -436,10 +470,21 @@ describe("3. the bulk Change State dialogs show each state's colour", () => {
   test.each(BULK_TABLES)(
     "$file fetches its $model rows with their colour",
     (table: { file: string; model: string }) => {
-      const selects: Array<string> = listSelectsFor(
-        readDashboardSource(table.file),
-        table.model,
-      );
+      const source: string = readDashboardSource(table.file);
+      const selects: Array<string> = listSelectsFor(source, table.model);
+
+      /*
+       * Or takes them from the helper an event's page draws its states with
+       * (#12706), through the cache: that helper's own read is held to the
+       * colour too.
+       */
+      const drawnBy: StatesToDraw | undefined = STATES_TO_DRAW[table.model];
+
+      if (drawnBy && source.includes(`${drawnBy.call}(`)) {
+        selects.push(
+          ...listSelectsFor(statesToDrawSource(drawnBy), table.model),
+        );
+      }
 
       expect(selects.length).toBeGreaterThan(0);
 

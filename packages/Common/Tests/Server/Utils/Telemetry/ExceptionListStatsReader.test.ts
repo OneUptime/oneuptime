@@ -20,6 +20,7 @@ import TelemetryException from "../../../../Models/DatabaseModels/TelemetryExcep
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import BadDataException from "../../../../Types/Exception/BadDataException";
+import QueryTimeoutException from "../../../../Types/Exception/QueryTimeoutException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import {
@@ -33,7 +34,8 @@ import {
  * exceptions are read as the caller (one they may not read is not answered
  * for), their occurrences only within the caller's telemetry read scope and
  * only for those exceptions' fingerprints, and each exception gets its
- * distinct users and a 24-bar trend over the range.
+ * distinct users and a 24-bar trend over the range - both from one read
+ * (#12273), or the trend alone where the table has no userId column yet.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -81,13 +83,86 @@ let readable: Array<TelemetryException>;
 // The exceptions merged into the ones read (TelemetryExceptionMerge).
 let members: Array<TelemetryException>;
 let statements: Array<Statement>;
+/*
+ * What ClickHouse holds, as the trend alone reads it (one row per exception
+ * and slice) and as the users were counted (one row per exception). The one
+ * read answers both from these, in its own shape (statsRowsOf).
+ */
 let trendRows: Array<JSONObject>;
-let userRows: Array<JSONObject> | Error;
+let userRows: Array<JSONObject>;
+// What the one read and the trend read alone fail with, if anything.
+let statsError: unknown;
+let trendError: unknown;
 let serviceFilterCalls: Array<Record<string, unknown>>;
 
 function queryText(statement: Statement): string {
   return statement.query.replace(/\s+/g, " ").trim();
 }
+
+function isStatsRead(statement: Statement): boolean {
+  return statement.query.includes("sumMap(");
+}
+
+/*
+ * The one read's rows as ClickHouse answers them: one per exception, its
+ * trend sumMap's [slices, occurrences], its users counted beside it - 0 for
+ * an exception none of whose occurrences names a user.
+ */
+function statsRowsOf(
+  trend: Array<JSONObject>,
+  users: Array<JSONObject>,
+): Array<JSONObject> {
+  const groups: Array<string> = [];
+
+  for (const row of [...trend, ...users]) {
+    if (!groups.includes(String(row["grp"]))) {
+      groups.push(String(row["grp"]));
+    }
+  }
+
+  return groups.map((group: string): JSONObject => {
+    const slices: Array<JSONObject> = trend.filter((row: JSONObject) => {
+      return String(row["grp"]) === group;
+    });
+    const counted: JSONObject | undefined = users.find((row: JSONObject) => {
+      return String(row["grp"]) === group;
+    });
+
+    // Arrays of arrays, which JSONObject does not type.
+    return {
+      ...(counted || { users: 0, hiddenUsers: 0, hiddenUserOccurrences: 0 }),
+      grp: group,
+      trend: [
+        slices.map((row: JSONObject) => {
+          return row["bucket"];
+        }),
+        slices.map((row: JSONObject) => {
+          return row["cnt"];
+        }),
+      ],
+    } as unknown as JSONObject;
+  });
+}
+
+// How the ClickHouse client refuses a read naming a column the table lacks.
+function missingColumnError(message: string): Error {
+  const error: Error & { code?: string; type?: string } = new Error(message);
+  error.code = "47";
+  error.type = "UNKNOWN_IDENTIFIER";
+  return error;
+}
+
+// As each analyzer words a missing userId column (ClickHouse 26.7).
+const USER_ID_MISSING: Array<[string, string]> = [
+  [
+    "the analyzer",
+    "Unknown expression or function identifier `userId` in scope SELECT transform(fingerprint, ['fp-1'], ['e1'], '') AS grp, sumMap([intDiv(toInt64(toUnixTimestamp(time)) - 1, 3600)], [toUInt64(1)]) AS trend, uniqIf(userId, userId != '') AS users FROM ExceptionItemV3 GROUP BY grp. Maybe you meant: ['users']. ",
+  ],
+  [
+    "the older analyzer",
+    "Missing columns: 'userId' while processing: 'SELECT transform(fingerprint, ['fp-1'], ['e1'], '') AS grp, uniqIf(userId, userId != '') AS users FROM ExceptionItemV3 GROUP BY grp', required columns: 'fingerprint' 'userId', maybe you meant: 'fingerprint'. ",
+  ],
+];
 
 function paramValues(statement: Statement): Array<unknown> {
   return Object.values(statement.query_params);
@@ -145,6 +220,8 @@ beforeEach(() => {
   members = [];
   trendRows = [];
   userRows = [];
+  statsError = undefined;
+  trendError = undefined;
 
   jest.spyOn(TelemetryExceptionService, "findBy").mockImplementation((async (
     args: FindCall,
@@ -164,15 +241,18 @@ beforeEach(() => {
     .spyOn(ExceptionInstanceService, "executeQuery")
     .mockImplementation((async (statement: Statement) => {
       statements.push(statement);
-      const isUsers: boolean = statement.query.includes(" AS users");
+      const isStats: boolean = isStatsRead(statement);
+      const error: unknown = isStats ? statsError : trendError;
 
-      if (isUsers && userRows instanceof Error) {
-        throw userRows;
+      if (error) {
+        throw error;
       }
 
       return {
         json: async () => {
-          return { data: isUsers ? userRows : trendRows };
+          return {
+            data: isStats ? statsRowsOf(trendRows, userRows) : trendRows,
+          };
         },
       };
     }) as never);
@@ -288,7 +368,7 @@ describe("what is read, and as whom", () => {
   });
 });
 
-describe("the two ClickHouse reads", () => {
+describe("the ClickHouse read", () => {
   const query: ExceptionListStatsQuery = {
     projectId: PROJECT_ID,
     fingerprints: ["fp-1", "fp-2"],
@@ -299,19 +379,20 @@ describe("the two ClickHouse reads", () => {
     serviceFilter: { serviceIds: [SERVICE_ID] },
   };
 
-  test("the trend counts occurrences per fingerprint and slice, slices counted from the range's start", () => {
+  test("one read answers both: per exception, its occurrences in each slice and its distinct users, slices counted from the range's start", () => {
     const statement: Statement =
-      ExceptionListStatsReader.buildTrendStatement(query);
+      ExceptionListStatsReader.buildStatsStatement(query);
     const text: string = queryText(statement);
 
     expect(text).toContain(
-      "SELECT transform(fingerprint, {p0:Array(String)}, {p1:Array(String)}, '') AS grp, intDiv(toInt64(toUnixTimestamp(time)) - {p2:Int64}, {p3:Int32}) AS bucket, count() AS cnt FROM {p4:Identifier}",
+      "SELECT transform(fingerprint, {p0:Array(String)}, {p1:Array(String)}, '') AS grp, sumMap([intDiv(toInt64(toUnixTimestamp(time)) - {p2:Int64}, {p3:Int32})], [toUInt64(1)]) AS trend, uniqIf(userId, userId != '' AND NOT (",
     );
-    expect(text).toContain("GROUP BY grp, bucket");
-    expect(paramValues(statement).slice(2, 5)).toEqual([
+    // One row per exception, not per exception and slice.
+    expect(text).toContain(" GROUP BY grp SETTINGS ");
+    expect(text).not.toContain("GROUP BY grp, bucket");
+    expect(paramValues(statement).slice(2, 4)).toEqual([
       Math.floor(START.getTime() / 1000),
       3600,
-      AnalyticsTableName.ExceptionInstance,
     ]);
     // Each fingerprint counts for its exception.
     expect(groupParams(statement)).toEqual({
@@ -320,16 +401,17 @@ describe("the two ClickHouse reads", () => {
     });
   });
 
-  test("users are counted distinct, and an occurrence naming nobody is left out", () => {
+  test("every occurrence counts in the trend; only those that name a user count users", () => {
     const text: string = queryText(
-      ExceptionListStatsReader.buildAffectedUsersStatement(query),
+      ExceptionListStatsReader.buildStatsStatement(query),
     );
 
-    expect(text).toContain(
-      "SELECT transform(fingerprint, {p0:Array(String)}, {p1:Array(String)}, '') AS grp, uniqIf(userId, NOT (",
-    );
-    expect(text).toContain("AND userId != ''");
-    expect(text).toContain("GROUP BY grp");
+    // The read keeps every occurrence of the range...
+    expect(text.slice(text.indexOf(" WHERE "))).not.toContain("userId");
+    // ...the trend counts each once, and each users count asks for a user.
+    expect(text).toContain("], [toUInt64(1)]) AS trend,");
+    expect(text.match(/uniqIf\(userId, userId != '' AND /g)).toHaveLength(2);
+    expect(text).toContain("countIf(userId != '' AND (");
   });
 
   /*
@@ -340,12 +422,12 @@ describe("the two ClickHouse reads", () => {
    */
   test("a user id a scrub rule hid is never counted as a user", () => {
     const statement: Statement =
-      ExceptionListStatsReader.buildAffectedUsersStatement(query);
+      ExceptionListStatsReader.buildStatsStatement(query);
 
     expect(queryText(statement)).toContain(
-      "uniqIf(userId, NOT ((position(userId, {p2:String}) > 0 OR position(userId, {p3:String}) > 0) OR match(userId, {p4:String}))) AS users, uniqIf(userId, (match(userId, {p5:String}) AND NOT (position(userId, {p6:String}) > 0 OR position(userId, {p7:String}) > 0))) AS hiddenUsers, countIf((position(userId, {p8:String}) > 0 OR position(userId, {p9:String}) > 0)) AS hiddenUserOccurrences FROM",
+      "uniqIf(userId, userId != '' AND NOT ((position(userId, {p4:String}) > 0 OR position(userId, {p5:String}) > 0) OR match(userId, {p6:String}))) AS users, uniqIf(userId, userId != '' AND (match(userId, {p7:String}) AND NOT (position(userId, {p8:String}) > 0 OR position(userId, {p9:String}) > 0))) AS hiddenUsers, countIf(userId != '' AND (position(userId, {p10:String}) > 0 OR position(userId, {p11:String}) > 0)) AS hiddenUserOccurrences FROM {p12:Identifier}",
     );
-    expect(paramValues(statement).slice(2, 10)).toEqual([
+    expect(paramValues(statement).slice(4, 13)).toEqual([
       "[REDACTED]",
       "***",
       SCRUB_HASH_TOKEN_SQL_PATTERN,
@@ -354,12 +436,34 @@ describe("the two ClickHouse reads", () => {
       "***",
       "[REDACTED]",
       "***",
+      AnalyticsTableName.ExceptionInstance,
     ]);
   });
 
+  test("the trend read alone counts occurrences per fingerprint and slice, and reads no user", () => {
+    const statement: Statement =
+      ExceptionListStatsReader.buildTrendStatement(query);
+    const text: string = queryText(statement);
+
+    expect(text).toContain(
+      "SELECT transform(fingerprint, {p0:Array(String)}, {p1:Array(String)}, '') AS grp, intDiv(toInt64(toUnixTimestamp(time)) - {p2:Int64}, {p3:Int32}) AS bucket, count() AS cnt FROM {p4:Identifier}",
+    );
+    expect(text).toContain("GROUP BY grp, bucket");
+    expect(text).not.toContain("userId");
+    expect(paramValues(statement).slice(2, 5)).toEqual([
+      Math.floor(START.getTime() / 1000),
+      3600,
+      AnalyticsTableName.ExceptionInstance,
+    ]);
+    expect(groupParams(statement)).toEqual({
+      fingerprints: ["fp-1", "fp-2"],
+      groups: [E1, E2],
+    });
+  });
+
   test.each([
+    ["one", ExceptionListStatsReader.buildStatsStatement],
     ["trend", ExceptionListStatsReader.buildTrendStatement],
-    ["users", ExceptionListStatsReader.buildAffectedUsersStatement],
   ])(
     "the %s read keeps to the project, the range, the fingerprints, the retention and the scope, with a time limit",
     (_name: string, build: (query: ExceptionListStatsQuery) => Statement) => {
@@ -478,18 +582,80 @@ describe("the answer", () => {
     expect(stats.items[1]!.hiddenUserOccurrences).toBe(0);
   });
 
-  test("users that cannot be counted leave the trends standing, and read as unknown", async () => {
-    trendRows = [{ grp: E1, bucket: 2, cnt: 1 }];
-    userRows = new Error("Missing columns: 'userId'");
+  test("the trend and the users are one read (#12273)", async () => {
+    trendRows = [
+      { grp: E1, bucket: 0, cnt: 3 },
+      { grp: E2, bucket: 4, cnt: 1 },
+    ];
+    userRows = [{ grp: E1, users: 2 }];
 
-    const stats: ExceptionListStats = await read([E1]);
+    const stats: ExceptionListStats = await read();
 
-    expect(stats.items[0]!.trend[2]).toBe(1);
-    expect(stats.items[0]!.affectedUsers).toBeNull();
-    expect(logger.warn).toHaveBeenCalled();
+    expect(statements).toHaveLength(1);
+    expect(isStatsRead(statements[0]!)).toBe(true);
+    expect(stats.items[0]!.affectedUsers).toBe(2);
+    expect(stats.items[0]!.trend[0]).toBe(3);
+    // Occurrences, none naming a user: nobody, not unknown.
+    expect(stats.items[1]!.affectedUsers).toBe(0);
+    expect(stats.items[1]!.trend[4]).toBe(1);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  test("a failing trend read fails the answer", async () => {
+  test.each(USER_ID_MISSING)(
+    "a table that has no userId column yet (%s): the trend is read alone, and the users read as unknown",
+    async (_analyzer: string, message: string) => {
+      trendRows = [
+        { grp: E1, bucket: 2, cnt: 1 },
+        { grp: E1, bucket: 24, cnt: "2" },
+      ];
+      statsError = missingColumnError(message);
+
+      const stats: ExceptionListStats = await read([E1]);
+
+      // The one read, refused; then the trend alone, which names no user.
+      expect(statements).toHaveLength(2);
+      expect(isStatsRead(statements[0]!)).toBe(true);
+      expect(isStatsRead(statements[1]!)).toBe(false);
+      expect(queryText(statements[1]!)).toContain("GROUP BY grp, bucket");
+      expect(queryText(statements[1]!)).not.toContain("userId");
+
+      expect(stats.items[0]!.trend[2]).toBe(1);
+      expect(stats.items[0]!.trend[23]).toBe(2);
+      expect(stats.items[0]!.affectedUsers).toBeNull();
+      expect(stats.items[0]!.hiddenUsers).toBe(0);
+      expect(stats.items[0]!.hiddenUserOccurrences).toBe(0);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("a table without the userId column whose trend read fails as well: that failure is the answer's", async () => {
+    statsError = missingColumnError(USER_ID_MISSING[0]![1]);
+    trendError = new Error("ClickHouse is down");
+
+    await expect(read([E1])).rejects.toThrow("ClickHouse is down");
+    expect(statements).toHaveLength(2);
+  });
+
+  test("a read stopped at its time limit fails the answer, and is not sent again", async () => {
+    statsError = new QueryTimeoutException(
+      "This query took longer than 45 seconds and was stopped before it finished.",
+    );
+
+    await expect(read([E1])).rejects.toBeInstanceOf(QueryTimeoutException);
+    expect(statements).toHaveLength(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  test("a refusal of another column fails the answer, and is not sent again", async () => {
+    statsError = missingColumnError(
+      "Missing columns: 'duplicateOf' while processing query",
+    );
+
+    await expect(read([E1])).rejects.toThrow("duplicateOf");
+    expect(statements).toHaveLength(1);
+  });
+
+  test("a failing read fails the answer", async () => {
     (
       ExceptionInstanceService.executeQuery as unknown as jest.Mock
     ).mockImplementation(async () => {
@@ -553,6 +719,143 @@ describe("an exception others were merged into", () => {
     for (const statement of statements) {
       expect(fingerprintParam(statement)).toEqual(["fp-1", "fp-2"]);
     }
+  });
+});
+
+describe("the trend the one read's rows hold", () => {
+  // sumMap's answer as JSON: arrays of arrays, which JSONObject does not type.
+  function rows(...values: Array<Record<string, unknown>>): Array<JSONObject> {
+    return values as unknown as Array<JSONObject>;
+  }
+
+  test("each row's slices and their occurrences, in order, as numbers or quoted", () => {
+    expect(
+      ExceptionListStatsReader.toStatsTrendRows(
+        rows(
+          {
+            grp: E1.toUpperCase(),
+            trend: [
+              [0, "5", 24],
+              ["3", 1, 2],
+            ],
+          },
+          { grp: E2, trend: [[-1], [9]] },
+        ),
+      ),
+    ).toEqual([
+      { groupId: E1, bucket: 0, count: 3 },
+      { groupId: E1, bucket: 5, count: 1 },
+      // Clamped into the last bar, or dropped before the first, by read().
+      { groupId: E1, bucket: 24, count: 2 },
+      { groupId: E2, bucket: -1, count: 9 },
+    ]);
+  });
+
+  test("a row holding anything else holds no trend", () => {
+    expect(
+      ExceptionListStatsReader.toStatsTrendRows(
+        rows(
+          { grp: E1 },
+          { grp: E1, trend: null },
+          { grp: E1, trend: "[[0],[1]]" },
+          { grp: E1, trend: { "0": 1 } },
+          { grp: E1, trend: [[0, 1]] },
+          { grp: E1, trend: [[0], "1"] },
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  test("a slice without a count, no occurrences and nonsense are left out", () => {
+    expect(
+      ExceptionListStatsReader.toStatsTrendRows(
+        rows({
+          grp: E1,
+          trend: [
+            [0, 1, 2, "x"],
+            [4, 0, "lots", 1, 7],
+          ],
+        }),
+      ),
+    ).toEqual([{ groupId: E1, bucket: 0, count: 4 }]);
+  });
+});
+
+describe("a table that has no userId column yet", () => {
+  test.each(USER_ID_MISSING)(
+    "is told by ClickHouse's refusal (%s)",
+    (_analyzer: string, message: string) => {
+      expect(
+        ExceptionListStatsReader.isUserIdColumnMissing(
+          missingColumnError(message),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  test("is told by the refusal's code or kind, or the kind its message ends with", () => {
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing({
+        code: "16",
+        message: "There is no column 'userId' in table",
+      }),
+    ).toBe(true);
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing({
+        code: "10",
+        message: "Not found column userId in block",
+      }),
+    ).toBe(true);
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing({
+        type: "NOT_FOUND_COLUMN_IN_BLOCK",
+        message: "Not found column userId in block",
+      }),
+    ).toBe(true);
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing(
+        new Error(
+          "Code: 47. DB::Exception: Missing columns: 'userId' while processing query (UNKNOWN_IDENTIFIER) (version 26.7.13.12 (official build))",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("is not told by anything else", () => {
+    // A stop at the time limit, ClickHouse's or the API's.
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing({
+        code: "159",
+        type: "TIMEOUT_EXCEEDED",
+        message: "Timeout exceeded: elapsed 45.2 seconds reading userId",
+      }),
+    ).toBe(false);
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing(
+        new QueryTimeoutException("took longer than 45 seconds"),
+      ),
+    ).toBe(false);
+    // A refusal of another column; a failure that only mentions userId.
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing(
+        missingColumnError("Missing columns: 'duplicateOf'"),
+      ),
+    ).toBe(false);
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing(
+        new Error("socket hang up while counting userId"),
+      ),
+    ).toBe(false);
+    // Nothing an error is.
+    expect(ExceptionListStatsReader.isUserIdColumnMissing(undefined)).toBe(
+      false,
+    );
+    expect(ExceptionListStatsReader.isUserIdColumnMissing(null)).toBe(false);
+    expect(
+      ExceptionListStatsReader.isUserIdColumnMissing(
+        "Missing columns: 'userId' (UNKNOWN_IDENTIFIER)",
+      ),
+    ).toBe(false);
   });
 });
 

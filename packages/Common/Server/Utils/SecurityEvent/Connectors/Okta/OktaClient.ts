@@ -31,9 +31,9 @@ import { withoutTrailingSlashes } from "../../../../../Utils/TrailingRuns";
  *    the last page carries no `next` link. The guide also warns that for
  *    a bounded request "Not all events for the specified time range may
  *    be present. Some events may be delayed." The poller therefore starts
- *    each Okta window 15 minutes before its cursor (the catalog's
- *    cursorOverlapInMinutes) and the connector's uuid dedupe drops what
- *    the overlap re-reads. A polling request (no `until`) returns every
+ *    each Okta window 5 minutes before its cursor (the catalog's
+ *    cursorOverlapInMinutes, #12570) and the connector's uuid dedupe drops
+ *    what the overlap re-reads. A polling request (no `until`) returns every
  *    event but in persistence order, out of order by `published`, with an
  *    endless next link, so it cannot report a resume point per window.
  *  - `limit` is 0..1000 (default 100). `sortOrder` is ASCENDING or

@@ -145,34 +145,28 @@
     <% if(typeof isSearchEngineIndexingEnabled !== 'undefined' && isSearchEngineIndexingEnabled === false){ %>
     <meta name="robots" content="noindex, nofollow">
     <% } %>
+    <%#
+      The app's environment, written here by the server that renders the
+      page so that the page waits on no request for it (#12396), and the
+      page this address is, for the app to start from rather than ask the
+      API which one it is (Common/Types/StatusPage/StatusPageBootstrap.ts).
+      Where the server writes neither - a standalone status page server -
+      the page loads env.js and the app asks, as they always did.
+    -%>
+    <% if (typeof frontendEnvironmentScript !== 'undefined' && frontendEnvironmentScript) { %>
+    <script><%- frontendEnvironmentScript %></script>
+    <% } else { %>
     <script src="/status-page/env.js"></script>
-    <link rel="icon" type="image/png" href="<%= typeof faviconUrl !== 'undefined' ? faviconUrl : '/status-page/assets/images/favicon.png' %>">
+    <% } %>
+    <% if (typeof statusPageBootstrapJson !== 'undefined' && statusPageBootstrapJson) { %>
+    <script>window.__ONEUPTIME_STATUS_PAGE__ = <%- statusPageBootstrapJson %>;</script>
+    <% } %>
+    <link rel="icon" type="image/png" href="<%= typeof faviconUrl !== 'undefined' ? faviconUrl : '/status-page/assets/img/favicons/favicon-32x32.png' %>">
     <link rel="alternate" type="application/rss+xml" title="Status Page RSS" href="<%= typeof rssFeedPath !== 'undefined' && rssFeedPath ? rssFeedPath : '/rss' %>">
-    <link rel="preload" href="/status-page/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+    <%- include('../../../../Common/Server/Views/Partials/InterFontPreload') -%>
     <style>
-      @font-face {
-        font-family: 'Inter';
-        font-style: normal;
-        font-weight: 100 900;
-        font-display: swap;
-        src: url('/status-page/assets/fonts/InterVariable.woff2') format('woff2') tech('variations'),
-             url('/status-page/assets/fonts/InterVariable.woff2') format('woff2-variations');
-      }
-      /*
-       * Arabic and Persian letters, which Inter does not have, in Vazirmatn
-       * (SIL Open Font License 1.1). The same family name, so every font
-       * list that names Inter draws them; the unicode-range means a page
-       * downloads the file only when it shows one of those letters.
-       */
-      @font-face {
-        font-family: 'Inter';
-        font-style: normal;
-        font-weight: 100 900;
-        font-display: swap;
-        src: url('/status-page/assets/fonts/VazirmatnArabicVariable.woff2') format('woff2') tech('variations'),
-             url('/status-page/assets/fonts/VazirmatnArabicVariable.woff2') format('woff2-variations');
-        unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200D, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
-      }
+      <%- include('../../../../Common/Server/Views/Partials/InterFontFaces') -%>
+      <%- include('../../../../Common/Server/Views/Partials/ArabicScriptFontFace') -%>
       * {
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
       }
@@ -189,10 +183,24 @@
         color: #f8fafc;
       }
       </style>
+    <%#
+      The stylesheet this frontend's build compiled (#12407), linked last in
+      <head> (Partials/TailwindStylesheet.ejs). Where the partial has none
+      to link - npm run dev before the first build - it draws nothing, and
+      the page loads Tailwind's runtime, as before.
+    -%>
+    <%
+      var tailwindStylesheet = include('../../../../Common/Server/Views/Partials/TailwindStylesheet', {
+        href: typeof tailwindStylesheetHref === 'string' ? tailwindStylesheetHref : '',
+        runtimeDirectory: '/status-page/assets/js/'
+      }).trim();
+    -%>
+    <% if (!tailwindStylesheet) { -%>
     <link rel="preload" href="/status-page/assets/js/tailwind-3.4.5.js" as="script">
     <script src="/status-page/assets/js/tailwind-3.4.5.js"></script>
     <%# Left and right follow the reading direction (Common/UI/Styles/TailwindReadingDirection.js) -%>
     <script src="/status-page/assets/js/tailwind-reading-direction.js"></script>
+    <% } -%>
     <title><%= typeof title !== 'undefined' ? title : 'Status Page' %></title>
 
     <%#
@@ -202,6 +210,7 @@
       who wants analytics adds their own tag with the page's custom JavaScript.
     -%>
     <%- include('../../../../Common/Server/Views/Partials/NoProductAnalytics') -%>
+    <%- tailwindStylesheet %>
   </head>
   <body class="h-full bg-gray-50">
     <noscript>You need to enable JavaScript to run this app.</noscript>
@@ -212,13 +221,14 @@
       languageChoiceKey: 'statusPageLangUserChoice',
       usesPageLanguage: true
     }) -%>
-    <script type="module" src="/status-page/dist/Index.js"></script>
+    <%# The entry its build named (entryScriptSrc, Common/Server/Utils/FrontendEntryScript.ts): a production build's Index-<HASH>.js, kept a year, or Index.js. -%>
+    <script type="module" src="<%= typeof entryScriptSrc === 'string' && entryScriptSrc ? entryScriptSrc : '/status-page/dist/Index.js' %>"></script>
     <%#
       Tailwind's runtime is missing when the connection dropped before it
       arrived: there is nothing to configure, and the card the page draws then
       (Partials/EntryLoadFailure.ejs) brings its own styles.
     -%>
-    <script>
+    <script id="oneuptime-tailwind-config">
       if (window.tailwind) tailwind.config = {
         theme: {
           extend:

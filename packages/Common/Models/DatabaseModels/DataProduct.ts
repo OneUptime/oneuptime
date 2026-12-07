@@ -177,7 +177,6 @@ export default class DataProduct extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -407,6 +406,7 @@ export default class DataProduct extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     computed: true,
@@ -465,6 +465,7 @@ export default class DataProduct extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -597,8 +598,7 @@ export default class DataProduct extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

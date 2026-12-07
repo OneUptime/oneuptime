@@ -280,7 +280,6 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -1462,6 +1461,7 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Alert Created At",
@@ -1486,6 +1486,7 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Alert Resolved At",
@@ -1510,6 +1511,7 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Incident Declared At",
@@ -1534,6 +1536,7 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Incident Resolved At",
@@ -1578,8 +1581,7 @@ export default class ServiceLevelObjectiveErrorBudgetPolicyTier extends BaseMode
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

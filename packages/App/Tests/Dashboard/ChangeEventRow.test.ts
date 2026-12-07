@@ -19,6 +19,7 @@ import {
 } from "../../../Common/Server/Utils/Telemetry/ChangeEventRow";
 import ChangeEvent from "../../../Common/Models/AnalyticsModels/ChangeEvent";
 import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "Common/Types/AnalyticsDatabase/RetentionTtl";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "5a1b6b0e-0000-4000-8000-0000000000cc",
@@ -216,7 +217,9 @@ describe("ChangeEvent model + registries", () => {
     const model: ChangeEvent = new ChangeEvent();
     expect(model.tableName).toBe(AnalyticsTableName.ChangeEvent);
     expect(model.crudApiPath?.toString()).toBe("/change-events");
-    expect(model.ttlExpression).toBe("retentionDate DELETE");
+    // Rounded up to the day, a row at a time (#12219): see RetentionTtl.
+    expect(model.ttlExpression).toBe(RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY);
+    expect(model.tableSettings).not.toContain("ttl_only_drop_parts");
     expect(model.sortKeys).toEqual(["projectId", "time"]);
     const columnKeys: Array<string> = model.tableColumns.map(
       (column: { key: string }) => {

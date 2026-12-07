@@ -205,7 +205,7 @@ Chaque rapport contient le nom d'hôte du serveur et :
 | Charge | Charges moyennes sur 1, 5 et 15 minutes |
 | Réseau | Pour chaque interface : octets et paquets envoyés et reçus, erreurs et pertes en entrée et en sortie ; plus les connexions établies et en écoute |
 | Hôte | Système d'exploitation, plateforme et version, version et architecture du noyau, durée de fonctionnement, heure de démarrage, virtualisation et nombre de processus |
-| Processus | Chaque processus en cours : nom, PID, commande, CPU en %, mémoire, statut, threads, utilisateur et heure de démarrage ; un processus dont la ligne de commande ne peut pas être lue, comme un processus Windows protégé, sans sa commande |
+| Processus | Jusqu'à 100 processus, ceux qui utilisent le plus de CPU, puis de mémoire, et tout autre processus que nomment les filtres de processus du moniteur : nom, PID, commande, CPU en %, mémoire, statut, threads, utilisateur et heure de démarrage ; un processus dont la ligne de commande ne peut pas être lue, comme un processus Windows protégé, sans sa commande |
 
 Les valeurs que le système d'exploitation ne fournit pas sont omises, et un critère portant sur une valeur absente du rapport n'est pas rempli : une valeur manquante ne vaut pas 0. L'onglet **Métriques** du moniteur trace la disponibilité, le CPU, la mémoire, l'utilisation et les E/S des disques, les charges moyennes, le swap, le trafic et les erreurs réseau, les connexions, la durée de fonctionnement et le nombre de processus.
 
@@ -229,6 +229,8 @@ Les critères décident quand le moniteur est en ligne, dégradé ou hors ligne,
 | PID du processus serveur | Si un processus avec ce PID est en cours d'exécution | En cours d'exécution, Pas en cours d'exécution |
 
 **Chemin du disque** accepte un point de montage ou un périphérique, comme `/`, `/mnt/data`, `C:\` ou `/dev/sda1` ; laissé vide, il vaut `/`. Saisissez `*` pour vérifier chaque disque que l'agent remonte : chaque disque qui dépasse le seuil reçoit sa propre alerte, si bien qu'un deuxième disque qui se remplit n'est pas caché derrière l'alerte ouverte du premier. La casse et un `/` ou un `\` final n'ont pas d'importance, et un périphérique désigne le disque monté à partir de lui. Un chemin qui ne désigne aucun disque remonté par l'agent ne correspond pas. Quand l'agent ne peut pas lire les processus du serveur, son rapport n'a pas de liste de processus, et aucun filtre de processus ne correspond, qu'il vérifie qu'un processus s'exécute ou qu'il ne s'exécute pas.
+
+Un filtre de processus vérifie chaque processus du serveur, pas seulement les 100 qu'un rapport liste. Au démarrage, puis toutes les 5 minutes, l'agent demande à OneUptime les noms, lignes de commande et PID que nomment les filtres de processus du moniteur, et chaque rapport ajoute un processus pour chacun d'eux qu'il trouve parmi les autres. Un filtre ajouté ou modifié depuis la dernière demande de l'agent ne vérifie que les processus que le rapport liste jusqu'à la demande suivante : un processus parmi eux s'exécute, et pour un processus en dehors, on ne sait pas s'il s'exécute ou non, si bien qu'aucune des deux conditions n'est remplie. Un agent en version 18.3.0 ou antérieure ne demande pas, et un processus en dehors des 100 qu'il liste compte comme ne s'exécutant pas : mettez-le à jour pour que chaque processus soit vérifié.
 
 ### Évaluer sur une période
 

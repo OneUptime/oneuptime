@@ -17,15 +17,15 @@ const TRANSLATION: SetupGuideTranslation = {
     "Fel kluster? Byt med `kubectl config use-context <context-name>`.",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "Ersätt `my-cluster` med ett namn på det här klustret, till exempel `prod-us-east-1`. Det är så klustret visas i OneUptime, så håll det stabilt: ett nytt namn registrerar ett nytt kluster.",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` slår på **AI-utredningar**, som chartet gör som standard: OneUptime AI utreder incidenter och larm på det här klustret med skrivskyddad kubectl, via Kubernetes-AI-agenten.",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` slår på **AI-utredningar**: OneUptime AI utreder incidenter och larm på det här klustret med skrivskyddad kubectl, via Kubernetes-AI-agenten, som chartet lämnar avstängd utan den här inställningen.",
   "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
     "Välj en intagningsnyckel i steg 1 för att fylla i `<YOUR_INGESTION_KEY>`.",
   "You should see:": "Du bör se:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "Insamlaren och Kubernetes-AI-agenten, plus en `-logs`- och en `-ebpf`-pod på varje nod. När de är `Running` visas klustret automatiskt i avsnittet **Kubernetes**, oftast inom en eller ett par minuter.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes-AI-agent (på som standard, skrivskyddad).** Podden `kubernetes-agent-ai-agent` låter OneUptime AI utreda incidenter och larm på det här klustret med skrivskyddad kubectl (`get`, `describe`, `logs`, `events`, `top`) med samma intagningsnyckel, och den kan inte ändra något om du inte senare ger den skrivbehörighet. Öppna klustret och gå till **AI → Agent** för att se den. Vill du inte ha den? Installera med `--set aiAgent.enabled=false` i stället för `--set aiAgent.enabled=true`.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "Insamlaren och Kubernetes-AI-agenten, plus en `-logs`-pod på varje nod. När de är `Running` visas klustret automatiskt i avsnittet **Kubernetes**, oftast inom en eller ett par minuter.",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes-AI-agent (skrivskyddad).** Podden `kubernetes-agent-ai-agent` låter OneUptime AI utreda incidenter och larm på det här klustret med skrivskyddad kubectl (`get`, `describe`, `logs`, `events`, `top`) med samma intagningsnyckel, och den kan inte ändra något om du inte senare ger den skrivbehörighet. Öppna klustret och gå till **AI → Agent** för att se den. Vill du inte ha den? Installera med `--set aiAgent.enabled=false` i stället för `--set aiAgent.enabled=true`.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "Namespace-regler avgör vad agenten samlar in från varje namespace. För att samla in poddloggar och eBPF-data bara från `default`, `production` och `staging`:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -44,8 +44,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Skicka bara viktiga rader.** Kasta poddloggrader under en allvarlighetsnivå innan de lämnar klustret:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     'Godtar `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` och `FATAL`: `WARN` behåller varningar, fel och fatala rader. Allvarlighetsnivån läses från själva loggraden (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes-händelser kastas aldrig av detta.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Stäng av poddloggar.** Mätvärden påverkas inte: nodinsamlaren fortsätter köra för kubelet- och cAdvisor-mätvärden och slutar bara läsa poddloggar:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Stäng av poddloggar.** Mätvärden påverkas inte: nodinsamlaren fortsätter köra för kubelet-mätvärden och slutar bara läsa poddloggar:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**Ändra hur loggar läses.** Presetet väljer det åt dig; ett uttryckligt `logs.mode` vinner alltid:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -62,12 +62,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** levererar sina mätvärden över vanlig HTTP på kubeadms `--listen-metrics-urls` (port 2381, bunden till `127.0.0.1` tills du lägger till nodens adress), som ovan. Eller läs av dess HTTPS-klientport, 2379, med det klientcertifikat den begär: lägg `ca.crt`, `tls.crt` och `tls.key` i en Secret i `oneuptime-agent` och ange den i `controlPlane.etcd.clientCertSecret`.",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "Bara för självhanterade kluster: hanterade tjänster (EKS, GKE, AKS) exponerar inte mätvärden från sitt control plane.",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "Kostnadsövervakning är på som standard: agenten har med sig open source-motorn OpenCost (plus den lilla Prometheus den behöver), prissätter dina noder och volymer efter molnleverantörens offentliga listpriser, utan inloggningsuppgifter, och skickar vad varje namespace och workload kostar. De första data visas på klustrets översikt och sida Kostnader efter den första hela timmen.",
-  "On an agent installed before it was on by default, upgrade it:":
-    "Uppgradera en agent som installerades innan det var på som standard:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **Stäng av det:** lägg till `--set cost.enabled=false` i samma uppgradering.",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "Kostnadsövervakning är avstängd som standard. Slå på den med en uppgradering:",
   "Cost monitoring is off by default on this platform: it bills every pod by what it requests, so the three cost pods would add to your bill, and OpenCost prices nodes rather than pods. To turn it on anyway:":
     "Kostnadsövervakning är avstängd som standard på den här plattformen: den debiterar varje podd efter vad den begär, så de tre kostnadspoddarna skulle öka din räkning, och OpenCost prissätter noder snarare än poddar. Så här slår du på den ändå:",
   "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
@@ -78,12 +74,12 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **Lokalt eller bare metal?** Ange en prislista med `--set cost.opencost.customPricing.enabled=true` (USD per resurstimme; se chartets `values.yaml`).",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "Fullständig guide: [Kostnadsövervakning för Kubernetes](/docs/telemetry/kubernetes-cost).",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "Agenten kör [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på varje nod. Den fångar HTTP/HTTPS-, gRPC- och SQL/Redis-trafik från tjänster i Go, .NET, Java, Node.js, Python, Ruby och Rust, utan SDK och utan sidecar, och skickar spår, förfrågningsmätvärden (RED) och data för tjänstegrafen via insamlaren.",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "Med eBPF påslaget kör agenten [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) på varje nod. Den fångar HTTP/HTTPS-, gRPC- och SQL/Redis-trafik från tjänster i Go, .NET, Java, Node.js, Python, Ruby och Rust, utan SDK och utan sidecar, och skickar spår, förfrågningsmätvärden (RED) och data för tjänstegrafen via insamlaren.",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**Krav:** Linux-kärna **5.8+** med BTF (standard på Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). eBPF-poddarna körs **privilegierade**, vilket de behöver för att läsa in eBPF-program.",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "**Stäng av det** om dina noder kör en äldre kärna, om privilegierade poddar inte är tillåtna, eller om dina tjänster redan skickar spår med OpenTelemetry-SDK:er och du inte vill ha dubbletter:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "**Slå på det**, utom när dina noder kör en äldre kärna, när privilegierade poddar inte är tillåtna eller när dina tjänster redan skickar spår med OpenTelemetry-SDK:er och du inte vill ha dubbletter:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**Välj signalerna.** Varje familj slås på eller av med `--set ebpf.features.<name>=false` (eller `=true`):",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -123,16 +119,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **Kubernetes-händelser** | Varningar, fel och schemaläggningshändelser |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **Poddloggar** | stdout/stderr för varje container, lästa på varje nod |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **Applikationsspår** *(eBPF)* | HTTP-, gRPC- och SQL/Redis-spans från varje podd, utan SDK eller kodändringar |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **Förfrågningsmätvärden och tjänstegraf** *(eBPF)* | Förfrågningsfrekvens, fel och latens per tjänst, och kanter från anropare → anropad för tjänstekartan |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **Nätverksflöden** *(eBPF)* | Räknare för TCP/UDP-byte och -paket från podd till podd |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **Applikationsspår** *(valfritt, `ebpf.enabled=true`)* | HTTP-, gRPC- och SQL/Redis-spans från varje podd, utan SDK eller kodändringar |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **Förfrågningsmätvärden och tjänstegraf** *(valfritt, `ebpf.enabled=true`)* | Förfrågningsfrekvens, fel och latens per tjänst, och kanter från anropare → anropad för tjänstekartan |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **Nätverksflöden** *(valfritt, `ebpf.enabled=true`)* | Räknare för TCP/UDP-byte och -paket från podd till podd |",
   "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency |":
     "| **Workloadkostnader** *(valfritt, `cost.enabled=true`)* | Kostnad per namespace, workload och podd, med outnyttjad kapacitet och effektivitet |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **Workloadkostnader** *(på som standard)* | Kostnad per namespace, workload och podd, med outnyttjad kapacitet och effektivitet, även som mätvärden att larma på |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **Workloadkostnader** *(valfritt, `cost.enabled=true`)* | Kostnad per namespace, workload och podd, med outnyttjad kapacitet och effektivitet, även som mätvärden att larma på |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "Ditt kluster blockerar `hostPath`-volymer eller privilegierade poddar. Det är normalt på **GKE Autopilot** och **EKS Fargate**: välj den plattformen högst upp i den här guiden och följ dess steg. På **OpenShift** lyckas installationen däremot, men agentens nodpoddar startar aldrig: välj **Red Hat OpenShift**.",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":
@@ -183,16 +179,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "OpenShift 4.11 eller senare och OpenShift CLI (`oc`) inloggad med cluster-admin-behörighet: installationen skapar security context constraints",
   "The web console gives the exact command, token included: **Copy login command**, under your user name. Log in as a cluster admin: the install creates security context constraints.":
     "Webbkonsolen ger det exakta kommandot, med token: **Copy login command** under ditt användarnamn. Logga in som klusteradministratör: installationen skapar security context constraints.",
-  "`preset=openshift` creates two security context constraints (SCCs), one for the node collector and one for the eBPF pods, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
-    "`preset=openshift` skapar två security context constraints (SCC:er), en för nodinsamlaren och en för eBPF-poddarna, som var och en bara används av sitt eget tjänstkonto. Alla andra poddar körs under OpenShifts standard `restricted-v2`, med det användar-ID som OpenShift tilldelar.",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. The `-logs` and `-ebpf` pods run under the SCCs the chart created for them: `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` lists both. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "Insamlaren och Kubernetes-AI-agenten, plus en `-logs`- och en `-ebpf`-pod på varje nod. `-logs`- och `-ebpf`-poddarna körs under de SCC:er som chartet skapade åt dem: `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` visar båda. När de är `Running` visas klustret automatiskt i avsnittet **Kubernetes**, oftast inom en eller ett par minuter.",
+  "`preset=openshift` creates a security context constraint (SCC) for the node collector, and one for the eBPF pods once eBPF is on, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
+    "`preset=openshift` skapar en security context constraint (SCC) för nodinsamlaren, och en för eBPF-poddarna när eBPF är påslaget, som var och en bara används av sitt eget tjänstkonto. Alla andra poddar körs under OpenShifts standard `restricted-v2`, med det användar-ID som OpenShift tilldelar.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. The `-logs` pods run under the SCC the chart created for them: `kubectl get scc kubernetes-agent-node-collector` lists it. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "Insamlaren och Kubernetes-AI-agenten, plus en `-logs`-pod på varje nod. `-logs`-poddarna körs under den SCC som chartet skapade åt dem: `kubectl get scc kubernetes-agent-node-collector` visar den. När de är `Running` visas klustret automatiskt i avsnittet **Kubernetes**, oftast inom en eller ett par minuter.",
   "OpenShift admits a pod only under a security context constraint (SCC) its service account may use, and the release installs either way, so a refused pod simply never appears. Look for the refusal:":
     "OpenShift tillåter bara en podd under en security context constraint (SCC) som dess tjänstkonto får använda, och releasen installeras ändå, så en nekad podd dyker helt enkelt aldrig upp. Leta efter nekandet:",
   "- **`unable to validate against any security context constraint`:** the release was installed without the openshift preset, so the chart created no SCCs. `helm get values kubernetes-agent --namespace oneuptime-agent` shows the values it was given. Add the preset:":
     "- **`unable to validate against any security context constraint`:** releasen installerades utan openshift-presetet, så chartet skapade inga SCC:er. `helm get values kubernetes-agent --namespace oneuptime-agent` visar de värden den fick. Lägg till presetet:",
-  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf`. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
-    "- **SCC:erna saknas:** kontrollera med `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf`. Att skapa dem kräver cluster-admin-behörighet, så en installation som görs av någon annan misslyckas när den kommer dit.",
+  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector`, and `kubectl get scc kubernetes-agent-ebpf` once eBPF is on. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
+    "- **SCC:erna saknas:** kontrollera med `kubectl get scc kubernetes-agent-node-collector`, och med `kubectl get scc kubernetes-agent-ebpf` när eBPF är påslaget. Att skapa dem kräver cluster-admin-behörighet, så en installation som görs av någon annan misslyckas när den kommer dit.",
   "- **`violates PodSecurity`:** the namespace's Pod Security level is stricter than the eBPF pods, which run privileged, need. Label it `pod-security.kubernetes.io/enforce=privileged`, or turn eBPF off with `--set ebpf.enabled=false`.":
     "- **`violates PodSecurity`:** namespacets Pod Security-nivå är striktare än vad eBPF-poddarna, som körs privilegierade, behöver. Ge det etiketten `pod-security.kubernetes.io/enforce=privileged`, eller stäng av eBPF med `--set ebpf.enabled=false`.",
   "- **Your cluster admin will not add SCCs:** use the `openshift-restricted` preset. The chart then creates no SCC and every pod runs under `restricted-v2`, so pod logs come through the Kubernetes API, and there are no host metrics, eBPF traces or profiles:":
@@ -201,14 +197,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "`preset=gke-autopilot` samlar in poddloggar via Kubernetes-API:t i stället för att läsa dem på varje nod, och utelämnar eBPF-spårning och profilering, som kräver privilegierade poddar som GKE Autopilot inte tillåter.",
   "The collector, the Kubernetes AI agent and the pod log reader, plus one node collector per node for kubelet metrics. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "Insamlaren, Kubernetes-AI-agenten och poddloggläsaren, plus en nodinsamlare per nod för kubelet-mätvärden. När de är `Running` visas klustret automatiskt i avsnittet **Kubernetes**, oftast inom en eller ett par minuter.",
-  "On other clusters the agent runs [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
-    "På andra kluster kör agenten [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) på varje nod för att fånga HTTP-, gRPC- och SQL-spår utan kodändringar. Att läsa in eBPF-program kräver privilegierade poddar, som den här plattformen inte tillåter, så plattformens preset utelämnar det, och den kontinuerliga profileraren med det.",
+  "On other clusters the agent can run [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
+    "På andra kluster kan agenten köra [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) på varje nod för att fånga HTTP-, gRPC- och SQL-spår utan kodändringar. Att läsa in eBPF-program kräver privilegierade poddar, som den här plattformen inte tillåter, så plattformens preset utelämnar det, och den kontinuerliga profileraren med det.",
   "To get traces here, instrument your services with an [OpenTelemetry SDK](/docs/telemetry/open-telemetry) and send them to OneUptime directly.":
     "För att få spår här instrumenterar du dina tjänster med ett [OpenTelemetry-SDK](/docs/telemetry/open-telemetry) och skickar dem direkt till OneUptime.",
   "| **Pod logs** | stdout/stderr of every container, read through the Kubernetes API |":
     "| **Poddloggar** | stdout/stderr för varje container, lästa via Kubernetes-API:t |",
-  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet and cAdvisor metrics are.":
-    "Autopilot blockerar hostPath, så nodmätvärden som läser värdens `/proc` och `/sys` (disk-I/O, inoder, NIC-fel) samlas inte in; det gör däremot kubelet- och cAdvisor-mätvärden.",
+  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet metrics are.":
+    "Autopilot blockerar hostPath, så nodmätvärden som läser värdens `/proc` och `/sys` (disk-I/O, inoder, NIC-fel) samlas inte in; det gör däremot kubelet-mätvärden.",
   "Pod logs are read through the Kubernetes API on this platform.":
     "På den här plattformen läses poddloggar via Kubernetes-API:t.",
   "1. Check that the log reader is ready: `kubectl get pods -n oneuptime-agent -l component=log-collector`":

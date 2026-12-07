@@ -104,7 +104,6 @@ export default class DataAssetLineage extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -263,6 +262,7 @@ export default class DataAssetLineage extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: true,
     title: "Last Seen At",
@@ -337,8 +337,7 @@ export default class DataAssetLineage extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -34,6 +34,7 @@ export enum OpAmpAgentCapability {
   ReportsStatus = 0x00000001,
   AcceptsRemoteConfig = 0x00000002,
   ReportsEffectiveConfig = 0x00000004,
+  AcceptsOpAMPConnectionSettings = 0x00000100,
   ReportsHealth = 0x00000800,
   ReportsRemoteConfig = 0x00001000,
   ReportsHeartbeat = 0x00002000,
@@ -44,18 +45,22 @@ export enum OpAmpServerCapability {
   AcceptsStatus = 0x00000001,
   OffersRemoteConfig = 0x00000002,
   AcceptsEffectiveConfig = 0x00000004,
+  OffersConnectionSettings = 0x00000020,
 }
 
 /*
- * What OneUptime does: status reports and remote config. Not the effective
- * config: a host's version and hash say which config it runs, and the
- * config a collector reports has its ${env:...} values filled in
+ * What OneUptime does: status reports, remote config, and connection
+ * settings, which carry only how often a supervisor asks
+ * (getOpAmpConnectionSettings in OpAmpExchange). Not the effective config:
+ * a host's version and hash say which config it runs, and the config a
+ * collector reports has its ${env:...} values filled in
  * (HOST_COLLECTOR_OPAMP_SETTINGS_YAML in OpAmpExchange), so OneUptime drops
  * it from every message as it reads it (decodeAgentToServer).
  */
 export const ONEUPTIME_OPAMP_SERVER_CAPABILITIES: number =
   OpAmpServerCapability.AcceptsStatus |
-  OpAmpServerCapability.OffersRemoteConfig;
+  OpAmpServerCapability.OffersRemoteConfig |
+  OpAmpServerCapability.OffersConnectionSettings;
 
 export enum OpAmpServerToAgentFlag {
   ReportFullState = 0x00000001,
@@ -127,6 +132,19 @@ export interface OpAmpAgentRemoteConfig {
   configHash: Uint8Array;
 }
 
+/*
+ * Connection settings OneUptime offers a supervisor: only how often it asks
+ * (OpAMPConnectionSettings.heartbeat_interval_seconds), with no endpoint,
+ * headers or certificate. hash names the settings: a supervisor acts on an
+ * offer once, and again only when the hash changes.
+ */
+export interface OpAmpConnectionSettingsOffers {
+  hash: Uint8Array;
+  opamp: {
+    heartbeatIntervalSeconds: number;
+  };
+}
+
 export interface OpAmpServerToAgent {
   instanceUid: Uint8Array;
   errorResponse?:
@@ -136,6 +154,7 @@ export interface OpAmpServerToAgent {
       }
     | undefined;
   remoteConfig?: OpAmpAgentRemoteConfig | undefined;
+  connectionSettings?: OpAmpConnectionSettingsOffers | undefined;
   flags?: number | undefined;
   capabilities?: number | undefined;
 }
@@ -178,6 +197,19 @@ export default class OpAmpCodec {
     return ServerToAgentType.encode(
       ServerToAgentType.fromObject(message),
     ).finish();
+  }
+
+  /*
+   * Whether a supervisor says it has a capability. Every message carries its
+   * capabilities, a uint64 decoded as its decimal digits.
+   */
+  public static hasAgentCapability(
+    message: OpAmpAgentToServer,
+    capability: OpAmpAgentCapability,
+  ): boolean {
+    return (
+      (BigInt(message.capabilities || "0") & BigInt(capability)) !== BigInt(0)
+    );
   }
 
   // The supervisor's side, for tests and the local harness.

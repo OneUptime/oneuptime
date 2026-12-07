@@ -360,6 +360,9 @@
   "/dashboard/:projectId/on-call-duty/user-overrides": [
     "on-call"
   ],
+  "/dashboard/:projectId/on-call-duty/holiday-calendars": [
+    "on-call"
+  ],
   "/dashboard/:projectId/on-call-duty/calendar-feeds": [
     "on-call"
   ],

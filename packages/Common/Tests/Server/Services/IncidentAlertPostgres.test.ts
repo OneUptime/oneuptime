@@ -6,7 +6,9 @@ import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
-import AlertFeedService from "../../../Server/Services/AlertFeedService";
+import AlertFeedService, {
+  AlertStateChangeFeedItem,
+} from "../../../Server/Services/AlertFeedService";
 import AlertMeasurementValueService from "../../../Server/Services/AlertMeasurementValueService";
 import AlertService from "../../../Server/Services/AlertService";
 import AlertStateTimelineService from "../../../Server/Services/AlertStateTimelineService";
@@ -196,6 +198,10 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       .mockResolvedValue(URL.fromString("https://oneuptime.example/alert"));
     jest
       .spyOn(AlertFeedService, "createAlertFeedItem")
+      .mockResolvedValue(undefined);
+    // The feed entries of alerts moved together (AlertStatesChange, #12329).
+    jest
+      .spyOn(AlertFeedService, "createStateChangeFeedItems")
       .mockResolvedValue(undefined);
     incidentFeed = jest
       .spyOn(IncidentFeedService, "createIncidentFeedItem")
@@ -396,9 +402,11 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
           ];
         }),
       ).toEqual([
-        // confdeltype: c = CASCADE, n = SET NULL
+        /*
+         * confdeltype: c = CASCADE, n = SET NULL. Who linked it keeps no
+         * key: the link keeps naming them (#12212).
+         */
         ["alertId", "Alert", "c"],
-        ["createdByUserId", "User", "n"],
         ["incidentId", "Incident", "c"],
         ["projectId", "Project", "c"],
       ]);
@@ -528,7 +536,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       expect(await linkCount()).toBe(0);
     });
 
-    test("deleting the user who linked it keeps the link and forgets the user", async () => {
+    test("deleting the user who linked it keeps the link, and who linked it (#12212)", async () => {
       const userId: ObjectID = await seedUser();
       const linkId: ObjectID = await insertLink(
         await seedIncident(),
@@ -543,7 +551,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       ]);
 
       expect(await linkRows()).toEqual([
-        { _id: linkId.toString(), createdByUserId: null },
+        { _id: linkId.toString(), createdByUserId: userId.toString() },
       ]);
     });
 
@@ -1062,6 +1070,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
     const ownSpies: Array<jest.SpyInstance> = [];
 
     let alertFeed: jest.SpyInstance;
+    let alertStateChangeFeed: jest.SpyInstance;
     let acknowledge: jest.SpyInstance;
     let linksWhenAcknowledging: Array<number> = [];
 
@@ -1231,6 +1240,11 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
 
       // The stub set up for the whole suite: the alerts' feed entries.
       alertFeed = jest.spyOn(AlertFeedService, "createAlertFeedItem");
+      // And those of alerts moved together: the linked-alert sync's (#12329).
+      alertStateChangeFeed = jest.spyOn(
+        AlertFeedService,
+        "createStateChangeFeedItems",
+      );
 
       /*
        * The real acknowledgement, recording how many links the table held
@@ -1264,6 +1278,7 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       );
 
       alertFeed.mockClear();
+      alertStateChangeFeed.mockClear();
       acknowledge.mockClear();
       linksWhenAcknowledging = [];
 
@@ -1485,9 +1500,13 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
       });
     }
 
-    // The alert feed entries of state changes (links write their own).
+    /*
+     * The alert feed entries of state changes (links write their own): an
+     * alert's own move's, and since #12329 each of those the alerts moved
+     * together write in one INSERT, as the linked-alert sync moves them.
+     */
     function stateChangeFeedItems(): Array<AlertFeedItem> {
-      return alertFeed.mock.calls
+      const movedOnItsOwn: Array<AlertFeedItem> = alertFeed.mock.calls
         .map((call: Array<unknown>): AlertFeedItem => {
           return call[0] as AlertFeedItem;
         })
@@ -1496,6 +1515,22 @@ describePostgres("IncidentAlert against a migrated Postgres", () => {
             item.alertFeedEventType === AlertFeedEventType.AlertStateChanged
           );
         });
+
+      const movedTogether: Array<AlertFeedItem> =
+        alertStateChangeFeed.mock.calls.flatMap(
+          (call: Array<unknown>): Array<AlertFeedItem> => {
+            return (call[0] as Array<AlertStateChangeFeedItem>).map(
+              (item: AlertStateChangeFeedItem): AlertFeedItem => {
+                return {
+                  ...item,
+                  alertFeedEventType: AlertFeedEventType.AlertStateChanged,
+                };
+              },
+            );
+          },
+        );
+
+      return [...movedOnItsOwn, ...movedTogether];
     }
 
     function newIncident(

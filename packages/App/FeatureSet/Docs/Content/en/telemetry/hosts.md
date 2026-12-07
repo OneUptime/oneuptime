@@ -1,6 +1,6 @@
 # Hosts
 
-Add a Linux, Windows or macOS machine to OneUptime with one command. The command installs the OpenTelemetry Collector on the host, and OneUptime sends the collector its config and keeps it up to date: there is no `config.yaml` to write, copy to each host or keep in step. To change what your hosts collect, edit a Collector Config once, and every host it applies to gets the change within a minute.
+Add a Linux, Windows or macOS machine to OneUptime with one command. The command installs the OpenTelemetry Collector on the host, and OneUptime sends the collector its config and keeps it up to date: there is no `config.yaml` to write, copy to each host or keep in step. To change what your hosts collect, edit a Collector Config once, and every host it applies to gets the change within two minutes.
 
 :::cards
 - [Add a host](#add-a-host): One command on Linux, Windows or macOS.
@@ -17,13 +17,13 @@ The command installs two programs from the OpenTelemetry Collector releases, eac
 ```mermaid title="One command, then OneUptime keeps the host configured"
 flowchart TB
     command["The install command<br/>on the host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"asks for its config<br/>every 30 seconds"| oneuptime["OneUptime"]
+    supervisor -->|"asks for its config<br/>every 2 minutes"| oneuptime["OneUptime"]
     oneuptime -->|"the config<br/>the host runs"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-The supervisor asks OneUptime for the host's config about every 30 seconds, with your ingestion key, and reports which config the host runs and whether it started. The host registers under **Hosts** when the supervisor first connects, named after its hostname, and its pages fill in as its metrics and logs arrive.
+The supervisor asks OneUptime for the host's config about every 2 minutes, with your ingestion key, and reports which config the host runs and whether it started. The host registers under **Hosts** when the supervisor first connects, named after its hostname, and its pages fill in as its metrics and logs arrive.
 
 Each host runs one config, chosen in this order:
 
@@ -76,7 +76,7 @@ Every OneUptime serves its own installers, so a self-hosted OneUptime hands out 
 
 ### Wait for the host
 
-The dialog's last step says when the host connects, with a link to it. In the list it shows as **Starting** until its first metrics arrive, usually within a minute, then with its health, **Healthy** when nothing on it needs a look, and its collector **Running**. The host's **Topology** page draws what runs on it, what calls it and what it calls as one map: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
+The dialog's last step follows the host: it says when the host connects and when its first data arrives, usually within a minute, with a link to the host. If the host's collector reports a problem, such as a config that did not start, the step says what it is, with a link to the host's **Collector** page. If the host has not connected or sent data after a few minutes, the step says what to check, with the command that reads the collector's log on the host. In the list it shows as **Starting** until its first metrics arrive, then with its health, **Healthy** when nothing on it needs a look, and its collector **Running**. The host's **Topology** page draws what runs on it, what calls it and what it calls as one map: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
 :::
 
 ## What counts as a host
@@ -144,10 +144,12 @@ On the config's page, select **Edit config**, change the YAML and save. OneUptim
 
 ### Watch it reach the hosts
 
-Every saved change is a new version, and the hosts it applies to get it within a minute. The config's **Hosts** tab shows each host, its collector's state and the version it runs.
+Every saved change is a new version, and the hosts it applies to get it within two minutes. The config's **Hosts** tab shows each host, its collector's state and the version it runs.
 :::
 
 A host runs the first config in the list that applies to it: drag the rows on **Collector Configs** to change the order. Put the narrowest configs first, such as one for `env:production` web servers, and broad ones, such as one for every Linux host, after them. Each row says how many hosts run the config, and on how many it failed. The **OneUptime defaults** card under the list shows what a host runs when no config applies, and how many hosts run it. To change that for a system, select **View config** on its default, then **Create a config from it**.
+
+OneUptime's default for Windows reads from the Security event log only the events [Security Events](/docs/telemetry/security-events) reads: sign-ins, processes started, changes to accounts, groups, services, scheduled tasks and the audit policy, and the log cleared. Network and service logons, logoffs and Kerberos tickets, most of a domain controller's or a file server's log, stay on the host. To send the whole log, create a config from the Windows default and, in its `windows_event_log/security` receiver, put `channel: Security` in place of the `query`: the receiver takes one or the other, not both.
 
 ### Versions and Put back
 
@@ -218,6 +220,7 @@ Run the command again to change any of these, or to move to a newer release: it 
 | `--version VERSION` | `-Version VERSION` | The collector release to install, 0.165.0 by default. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloads the releases from a mirror with the same folder layout as GitHub's. |
 | `--proxy URL` | `-Proxy URL` | Sends the downloads and all of the collector's traffic through an HTTP proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | The most memory the collector may use, in MiB: 1024 by default, at least 512, or 0 for no limit. On Linux the collector is restarted if it uses more. |
 | `--replace-existing` | `-ReplaceExisting` | Stops and disables a collector installed by hand. |
 | `--uninstall` | `-Uninstall` | Removes the collector and everything the command installed. |
 
@@ -252,6 +255,10 @@ HTTP `404`: the address the collector asks for its config, your OneUptime URL fo
 
 :::details The host does not appear
 Check that the host can reach your OneUptime URL over HTTPS, then read the collector's log with the command for its system in [Check on a host's collector](#check-on-a-hosts-collector).
+:::
+
+:::details The host connects, but no data arrives
+The collector connects at your OneUptime URL followed by `/telemetry/opamp/v1`, but sends its data to your OneUptime URL followed by `/otlp`. If a proxy, firewall or load balancer sits between the host and OneUptime, have it let `/otlp` through too. The collector's log says what it could not send: see [Check on a host's collector](#check-on-a-hosts-collector).
 :::
 
 :::details The host says its config failed

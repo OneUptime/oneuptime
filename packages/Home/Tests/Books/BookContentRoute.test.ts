@@ -306,15 +306,16 @@ describe("Routes.ts wiring for the reader", () => {
     expect(routesSource).toContain(
       'import { DefaultBookStore } from "./Utils/Books/BookStore";',
     );
-    expect(routesSource).toContain(
-      'import { getBookPageAssets } from "./Utils/StaticAssets";',
+    // Beside what the Static mount and the pages' scripts read of the module (#12711).
+    expect(routesSource).toMatch(
+      /import \{[^}]*\bgetBookPageAssets\b[^}]*\} from "\.\/Utils\/StaticAssets";/,
     );
   });
 
   test("the content route comes before the static files and the catch-all 404", () => {
     const route: number = routesSource.indexOf(CONTENT_ROUTE);
     const staticFiles: number = routesSource.indexOf(
-      "ExpressStatic(StaticPath",
+      "PrecompressedFiles.getStaticFilesHandler({",
     );
     const catchAll: number = routesSource.indexOf('app.get("/*"');
 

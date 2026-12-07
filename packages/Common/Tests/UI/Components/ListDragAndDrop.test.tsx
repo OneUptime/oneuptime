@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -17,6 +18,7 @@ import {
 import React from "react";
 import List, { ComponentProps } from "../../../UI/Components/List/List";
 import { DRAG_HANDLE_USAGE_INSTRUCTIONS } from "../../../UI/Components/Table/Table";
+import { loadDragAndDrop } from "../../../UI/Components/DragAndDrop/DragAndDropLoader";
 import FieldType from "../../../UI/Components/Types/FieldType";
 
 /*
@@ -127,6 +129,15 @@ const moveUp: (from: number, steps: number) => Promise<void> = async (
   await press(grip, SPACE);
   await wait(400);
 };
+
+/*
+ * The list loads the library as its first reorderable list is drawn
+ * (DragAndDropLoader, #12416); ListDragAndDropLoading.test.tsx pins the
+ * frames before it arrives. Every list here drags, so it is there first.
+ */
+beforeAll(async () => {
+  await loadDragAndDrop();
+});
 
 beforeEach(() => {
   onDragDrop = jest.fn();

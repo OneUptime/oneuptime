@@ -21,13 +21,19 @@ import Select from "../../Types/Database/Select";
 import OneUptimeDate from "../../../Types/Date";
 import {
   DataObservabilityCollector,
+  DataObservabilityDataverseTables,
   DataObservabilityStoreConnection,
   DataObservabilityStoreRefusal,
   DataObservabilityStoreSettings as StoreSettings,
   DataObservabilityStoreUses,
 } from "../../../Types/DataObservability/DataObservabilityApiTypes";
+import {
+  normalizeWatchedDataverseTables,
+  readWatchedDataverseTables,
+} from "../../../Types/DataObservability/DataverseWatchedTables";
 import { OBJECT_STORE_KINDS } from "../../../Types/DataObservability/StoragePaths";
 import {
+  DataStoreKind,
   DataStoreKindInfo,
   DataStoreProvider,
   getDataStoreKindInfo,
@@ -55,6 +61,8 @@ import DataObservabilityDatabaseAgents, {
 import { DATA_OBSERVABILITY_KINDS } from "./DataObservabilityEngines";
 import { DATA_OBSERVABILITY_CONNECT_PERMISSIONS } from "./DataObservabilityPermissions";
 import { queueTableHealthCollection } from "./DataObservabilityJobs";
+import { readDataverseConnection } from "./DataverseApi";
+import ProjectCatalogs from "./ProjectCatalogCache";
 
 /*
  * A DATABASE'S WHOLE LIFE IN DATA OBSERVABILITY (#11147).
@@ -132,7 +140,51 @@ const STORE_SELECT: Select<DataStore> = {
   retention: true,
   legalBasis: true,
   dataSubjects: true,
+  watchedTables: true,
 };
+
+/*
+ * A Dataverse environment's tables named to watch (#12552): on the
+ * Settings page, and in the connection string OneUptime's workers read it
+ * with - only the names, never anything else of it. Null for any other
+ * database, whose tables are all watched.
+ */
+export function readDataverseTablesOfStore(
+  store: Pick<
+    DataStore,
+    | "kind"
+    | "watchedTables"
+    | "connectionString"
+    | "scanProbeId"
+    | "tableHealthDatabaseServerId"
+  >,
+): DataObservabilityDataverseTables | null {
+  if (store.kind !== DataStoreKind.Dataverse) {
+    return null;
+  }
+
+  let namedInConnection: Array<string> = [];
+
+  if (
+    store.connectionString &&
+    getDataObservabilityCollector(store) ===
+      DataObservabilityCollector.OneUptime
+  ) {
+    try {
+      namedInConnection = readDataverseConnection(
+        store.connectionString,
+      ).tables;
+    } catch {
+      // A connection that cannot be read fails its collection, which says why.
+      namedInConnection = [];
+    }
+  }
+
+  return {
+    watched: readWatchedDataverseTables(store.watchedTables),
+    namedInConnection,
+  };
+}
 
 /*
  * Who reads a database for Data Observability: a Database Agent when one is
@@ -311,13 +363,15 @@ export default class DataObservabilityStoreSettings {
         : !mayDeleteRelied
           ? DataObservabilityStoreRefusal.DataSecurityReliesOnIt
           : null,
+      dataverseTables: readDataverseTablesOfStore(store),
     };
   }
 
   /*
-   * A new name, a new way in, or both. Data Observability's own columns
-   * are written as OneUptime; the connection Data Security samples with,
-   * while it does, only through Data Security's path, as the caller.
+   * A new name, a new way in, a Dataverse environment's tables to watch, or
+   * more than one. Data Observability's own columns are written as
+   * OneUptime; the connection Data Security samples with, while it does,
+   * only through Data Security's path, as the caller.
    */
   public static async update(data: {
     projectId: ObjectID;
@@ -335,10 +389,15 @@ export default class DataObservabilityStoreSettings {
     );
     const nameValue: unknown = data.body["name"];
     const connectionValue: unknown = data.body["connection"];
+    const watchedTablesValue: unknown = data.body["watchedTables"];
 
-    if (nameValue === undefined && connectionValue === undefined) {
+    if (
+      nameValue === undefined &&
+      connectionValue === undefined &&
+      watchedTablesValue === undefined
+    ) {
       throw new BadDataException(
-        "Give the database a new name, or a new way to reach it.",
+        "Give the database a new name, a new way to reach it, or the tables to watch.",
       );
     }
 
@@ -359,6 +418,23 @@ export default class DataObservabilityStoreSettings {
       }
 
       ownChanges["name"] = name;
+    }
+
+    // Collected again at once, so a table named is watched now, and one no longer named forgotten.
+    let isCollectedAgain: boolean = false;
+
+    if (watchedTablesValue !== undefined) {
+      if (store.kind !== DataStoreKind.Dataverse) {
+        throw new BadDataException(
+          "Only a Dataverse environment's tables are named to watch: every table of any other database is watched.",
+        );
+      }
+
+      ownChanges["watchedTables"] =
+        normalizeWatchedDataverseTables(watchedTablesValue);
+      ownChanges["nextTableHealthCollectionAt"] =
+        OneUptimeDate.getCurrentDate();
+      isCollectedAgain = true;
     }
 
     let sharedChanges: JSONObject = {};
@@ -411,7 +487,7 @@ export default class DataObservabilityStoreSettings {
       data: written as never,
     });
 
-    // Written round the hooks, so recorded here: who renamed it, or changed how it is reached.
+    // Written round the hooks, so recorded here: who renamed it, changed how it is reached, or named its tables.
     await AuditLogService.recordUpdate({
       model: new DataStore(),
       before: store,
@@ -422,7 +498,9 @@ export default class DataObservabilityStoreSettings {
 
     // OneUptime's workers read it now; a probe or a Database Agent at its next poll.
     if (
-      collector === DataObservabilityCollector.OneUptime &&
+      (collector ??
+        (isCollectedAgain ? getDataObservabilityCollector(store) : null)) ===
+        DataObservabilityCollector.OneUptime &&
       store.isTableHealthEnabled !== false
     ) {
       await queueTableHealthCollection({
@@ -479,12 +557,22 @@ export default class DataObservabilityStoreSettings {
     });
 
     // Its tables take their checks, history, lineage and alerts' causes with them.
-    await DataAssetService.deleteBy({
-      query,
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: { isRoot: true },
-    });
+    try {
+      await DataAssetService.deleteBy({
+        query,
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: { isRoot: true },
+      });
+    } finally {
+      /*
+       * The store, stopped, and the tables gone are matched against no
+       * more, on any server (ProjectCatalogCache) - even when a delete
+       * failed part way.
+       */
+      await ProjectCatalogs.forgetProjects([data.projectId]);
+    }
+
     await DataAlertService.deleteBy({
       query,
       limit: LIMIT_MAX,

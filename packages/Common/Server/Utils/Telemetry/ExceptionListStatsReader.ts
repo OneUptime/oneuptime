@@ -52,17 +52,32 @@ import TelemetryReadScopeUtil, {
  * Read as the person asking: the exceptions through their permissions (one
  * they may not read is not answered for), then the occurrences in ClickHouse
  * with their telemetry read scope applied, and only for those exceptions'
- * fingerprints - never the whole project's. Two small GROUP BY reads, over
- * the same narrow slice the list's chart reads, in parallel.
+ * fingerprints - never the whole project's. One GROUP BY read over the same
+ * narrow slice the list's chart reads answers both numbers (#12273).
  */
 
 const TABLE_NAME: string = AnalyticsTableName.ExceptionInstance;
+
+/*
+ * How ClickHouse refuses a read that names a column its table lacks:
+ * UNKNOWN_IDENTIFIER from either analyzer, NO_SUCH_COLUMN_IN_TABLE and
+ * NOT_FOUND_COLUMN_IN_BLOCK where a table's parts or a shard's answer lack
+ * it (as MonitorStepColumnReads reads them). Read from the client's error,
+ * which names the code as a string.
+ */
+const MISSING_COLUMN_ERROR_CODES: Set<string> = new Set(["47", "16", "10"]);
+
+const MISSING_COLUMN_ERROR_TYPES: Array<string> = [
+  "UNKNOWN_IDENTIFIER",
+  "NO_SUCH_COLUMN_IN_TABLE",
+  "NOT_FOUND_COLUMN_IN_BLOCK",
+];
 
 export interface ExceptionListStatsQuery {
   projectId: ObjectID;
   /*
    * The fingerprints read, and beside each the exception it counts for: its
-   * own, or the one it was merged into. Both reads group by that exception,
+   * own, or the one it was merged into. The read groups by that exception,
    * so a user who met two merged exceptions counts once.
    */
   fingerprints: Array<string>;
@@ -84,6 +99,12 @@ interface AffectedUsersRow {
   users: number;
   hiddenUsers: number;
   hiddenUserOccurrences: number;
+}
+
+// What the read answers: the trend, and the users - null when unknown.
+interface StatsRows {
+  trend: Array<TrendRow>;
+  users: Array<AffectedUsersRow> | null;
 }
 
 function toNumber(value: unknown): number {
@@ -117,7 +138,7 @@ export default class ExceptionListStatsReader {
     }
   }
 
-  // Shared by both reads: the project, the range, the fingerprints, the scope.
+  // Shared by every read: the project, the range, the fingerprints, the scope.
   private static appendWhere(
     statement: Statement,
     query: ExceptionListStatsQuery,
@@ -139,9 +160,9 @@ export default class ExceptionListStatsReader {
     );
 
     /*
-     * Rows past their retention stay in their part until the whole part
-     * drops (ttl_only_drop_parts): the chart above the list leaves them out
-     * the same way.
+     * Rows past their retention stay on disk until the midnight after it
+     * (RetentionTtl): the chart above the list leaves them out the same
+     * way.
      */
     statement.append(" AND retentionDate >= now()");
 
@@ -163,37 +184,35 @@ export default class ExceptionListStatsReader {
   }
 
   /*
-   * Occurrences per exception and slice. The slice is counted from the
-   * range's own start, so slice 0 is its first EXCEPTION_TREND_BUCKET_COUNT-th.
+   * The slice an occurrence falls in, counted from the range's own start, so
+   * slice 0 is its first EXCEPTION_TREND_BUCKET_COUNT-th.
    */
-  public static buildTrendStatement(query: ExceptionListStatsQuery): Statement {
-    const statement: Statement = SQL`SELECT `;
-    statement.append(ExceptionListStatsReader.groupColumn(query));
-    statement.append(
-      SQL`, intDiv(toInt64(toUnixTimestamp(time)) - ${{
-        type: TableColumnType.BigNumber,
-        value: Math.floor(query.startTime.getTime() / 1000),
-      }}, ${{
-        type: TableColumnType.Number,
-        value: query.bucketSizeInSeconds,
-      }}) AS bucket, count() AS cnt FROM ${TABLE_NAME}`,
-    );
-
-    ExceptionListStatsReader.appendWhere(statement, query);
-
-    statement.append(" GROUP BY grp, bucket");
-    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
-
-    return statement;
+  private static bucketColumn(query: ExceptionListStatsQuery): Statement {
+    return SQL`intDiv(toInt64(toUnixTimestamp(time)) - ${{
+      type: TableColumnType.BigNumber,
+      value: Math.floor(query.startTime.getTime() / 1000),
+    }}, ${{
+      type: TableColumnType.Number,
+      value: query.bucketSizeInSeconds,
+    }})`;
   }
 
   /*
-   * Distinct users per exception. Occurrences that name no user are left
-   * out, so an exception none of whose occurrences names one counts nobody
-   * rather than one "empty" user.
+   * THE READ: per exception, its occurrences in each slice and its distinct
+   * users, from one pass over its occurrences (#12273). The two were read
+   * apart before, each pass reading every row of the range again, since no
+   * index narrows a page's fingerprints to fewer.
    *
-   * The user id is read as stored, after the project's scrub rules, so it
-   * may be what a rule left (#10435). That is never counted as a user:
+   * trend is sumMap's answer: the slices that hold occurrences and, in the
+   * same order, how many each holds - every occurrence, whether it names a
+   * user or not.
+   *
+   * The users are counted from the occurrences that name one: an exception
+   * none of whose occurrences names one counts nobody rather than one
+   * "empty" user. That is each count's own condition, not the read's, as
+   * the trend counts the others. The user id is read as stored, after the
+   * project's scrub rules, so it may be what a rule left (#10435). That is
+   * never counted as a user:
    *
    *   - users: the ids no rule touched;
    *   - hiddenUsers: the ids a Hash rule left - one token per user, so each
@@ -206,26 +225,116 @@ export default class ExceptionListStatsReader {
    * Asked of each stored id, so the occurrences stored before this are read
    * the same.
    */
-  public static buildAffectedUsersStatement(
-    query: ExceptionListStatsQuery,
-  ): Statement {
+  public static buildStatsStatement(query: ExceptionListStatsQuery): Statement {
     const statement: Statement = SQL`SELECT `;
     statement.append(ExceptionListStatsReader.groupColumn(query));
-    statement.append(", uniqIf(userId, NOT ");
+    statement.append(", sumMap([");
+    statement.append(ExceptionListStatsReader.bucketColumn(query));
+    statement.append(
+      "], [toUInt64(1)]) AS trend, uniqIf(userId, userId != '' AND NOT ",
+    );
     statement.append(buildHoldsScrubPlaceholderSql("userId"));
-    statement.append(") AS users, uniqIf(userId, ");
+    statement.append(") AS users, uniqIf(userId, userId != '' AND ");
     statement.append(buildIsScrubPseudonymSql("userId"));
-    statement.append(") AS hiddenUsers, countIf(");
+    statement.append(") AS hiddenUsers, countIf(userId != '' AND ");
     statement.append(buildHoldsSharedScrubPlaceholderSql("userId"));
     statement.append(SQL`) AS hiddenUserOccurrences FROM ${TABLE_NAME}`);
 
     ExceptionListStatsReader.appendWhere(statement, query);
 
-    statement.append(" AND userId != ''");
     statement.append(" GROUP BY grp");
     statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
 
     return statement;
+  }
+
+  /*
+   * The trend alone, one row per exception and slice: what is read when the
+   * table cannot count users (readStats).
+   */
+  public static buildTrendStatement(query: ExceptionListStatsQuery): Statement {
+    const statement: Statement = SQL`SELECT `;
+    statement.append(ExceptionListStatsReader.groupColumn(query));
+    statement.append(", ");
+    statement.append(ExceptionListStatsReader.bucketColumn(query));
+    statement.append(SQL` AS bucket, count() AS cnt FROM ${TABLE_NAME}`);
+
+    ExceptionListStatsReader.appendWhere(statement, query);
+
+    statement.append(" GROUP BY grp, bucket");
+    statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+
+    return statement;
+  }
+
+  /*
+   * Whether ClickHouse refused a read because the table has no userId
+   * column yet. Only that: a stop at the time limit, or a refusal of
+   * anything else, is the read's own failure.
+   */
+  public static isUserIdColumnMissing(error: unknown): boolean {
+    if (!error || typeof error !== "object") {
+      return false;
+    }
+
+    const code: string = String((error as { code?: unknown }).code ?? "");
+    const type: string = String((error as { type?: unknown }).type ?? "");
+    const message: string = String(
+      (error as { message?: unknown }).message ?? "",
+    );
+
+    const refusesAColumn: boolean =
+      MISSING_COLUMN_ERROR_CODES.has(code) ||
+      MISSING_COLUMN_ERROR_TYPES.includes(type) ||
+      MISSING_COLUMN_ERROR_TYPES.some((errorType: string): boolean => {
+        return message.includes(`(${errorType})`);
+      });
+
+    return refusesAColumn && message.includes("userId");
+  }
+
+  /*
+   * The trend and the users, from the one read. A table that has not
+   * gained the userId column yet refuses it - the column comes with a
+   * schema sync, and a new release's pods can read before the sync ran - so
+   * the trend is read alone then and the users are unknown: the list keeps
+   * its charts. Any other failure fails the answer, as a failing trend read
+   * always did; a read stopped at its time limit is not sent again.
+   */
+  private static async readStats(
+    query: ExceptionListStatsQuery,
+  ): Promise<StatsRows> {
+    let rows: Array<JSONObject>;
+
+    try {
+      rows = await ExceptionListStatsReader.readRows(
+        ExceptionListStatsReader.buildStatsStatement(query),
+      );
+    } catch (error) {
+      if (!ExceptionListStatsReader.isUserIdColumnMissing(error)) {
+        throw error;
+      }
+
+      logger.warn(
+        `Could not count the affected users of the exceptions list, so its trends were read alone: ${
+          error instanceof Error ? error.message : String(error)
+        }`.slice(0, 2000),
+      );
+
+      return {
+        trend: ExceptionListStatsReader.toTrendRows(
+          await ExceptionListStatsReader.readRows(
+            ExceptionListStatsReader.buildTrendStatement(query),
+          ),
+        ),
+        users: null,
+      };
+    }
+
+    return {
+      trend: ExceptionListStatsReader.toStatsTrendRows(rows),
+      users: ExceptionListStatsReader.toAffectedUsersRows(rows),
+    };
   }
 
   private static async readRows(
@@ -240,22 +349,82 @@ export default class ExceptionListStatsReader {
     return response.data || [];
   }
 
+  // One exception's occurrences in one slice; null for anything else.
+  private static toTrendRow(
+    group: unknown,
+    bucket: unknown,
+    count: unknown,
+  ): TrendRow | null {
+    const slice: number = toNumber(bucket);
+    const occurrences: number = toNumber(count);
+
+    if (Number.isNaN(slice) || Number.isNaN(occurrences) || occurrences <= 0) {
+      return null;
+    }
+
+    return {
+      groupId: String(group || "").toLowerCase(),
+      bucket: slice,
+      count: Math.floor(occurrences),
+    };
+  }
+
+  // The trend read's rows: one per exception and slice.
   public static toTrendRows(rows: Array<JSONObject>): Array<TrendRow> {
     const out: Array<TrendRow> = [];
 
     for (const row of rows) {
-      const bucket: number = toNumber(row["bucket"]);
-      const count: number = toNumber(row["cnt"]);
+      const trendRow: TrendRow | null = ExceptionListStatsReader.toTrendRow(
+        row["grp"],
+        row["bucket"],
+        row["cnt"],
+      );
 
-      if (Number.isNaN(bucket) || Number.isNaN(count) || count <= 0) {
+      if (trendRow) {
+        out.push(trendRow);
+      }
+    }
+
+    return out;
+  }
+
+  /*
+   * The trend the one read's rows hold: each row's sumMap answer, its slices
+   * and their occurrences in the same order ([[0, 5], [3, 1]]: three in
+   * slice 0, one in slice 5). A row holding anything else holds no trend.
+   */
+  public static toStatsTrendRows(rows: Array<JSONObject>): Array<TrendRow> {
+    const out: Array<TrendRow> = [];
+
+    for (const row of rows) {
+      const trend: unknown = row["trend"];
+
+      if (
+        !Array.isArray(trend) ||
+        !Array.isArray(trend[0]) ||
+        !Array.isArray(trend[1])
+      ) {
         continue;
       }
 
-      out.push({
-        groupId: String(row["grp"] || "").toLowerCase(),
-        bucket,
-        count: Math.floor(count),
-      });
+      const buckets: Array<unknown> = trend[0];
+      const counts: Array<unknown> = trend[1];
+
+      for (
+        let index: number = 0;
+        index < Math.min(buckets.length, counts.length);
+        index++
+      ) {
+        const trendRow: TrendRow | null = ExceptionListStatsReader.toTrendRow(
+          row["grp"],
+          buckets[index],
+          counts[index],
+        );
+
+        if (trendRow) {
+          out.push(trendRow);
+        }
+      }
     }
 
     return out;
@@ -458,28 +627,10 @@ export default class ExceptionListStatsReader {
       serviceFilter,
     };
 
-    const [trendRows, userRows] = await Promise.all([
-      ExceptionListStatsReader.readRows(
-        ExceptionListStatsReader.buildTrendStatement(query),
-      ),
-      /*
-       * Best effort: the trends still show when users cannot be counted
-       * (an install whose table has not gained the userId column yet).
-       */
-      ExceptionListStatsReader.readRows(
-        ExceptionListStatsReader.buildAffectedUsersStatement(query),
-      ).catch((error: unknown): null => {
-        logger.warn(
-          `Could not count the affected users of the exceptions list: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        return null;
-      }),
-    ]);
+    const stats: StatsRows = await ExceptionListStatsReader.readStats(query);
 
     const trendById: Map<string, Array<number>> = new Map();
-    for (const row of ExceptionListStatsReader.toTrendRows(trendRows)) {
+    for (const row of stats.trend) {
       const bucket: number | null = clampExceptionTrendBucket(row.bucket);
 
       if (bucket === null || !exceptionById.has(row.groupId)) {
@@ -493,13 +644,9 @@ export default class ExceptionListStatsReader {
     }
 
     const usersById: Map<string, AffectedUsersRow> = new Map();
-    if (userRows) {
-      for (const row of ExceptionListStatsReader.toAffectedUsersRows(
-        userRows,
-      )) {
-        if (exceptionById.has(row.groupId)) {
-          usersById.set(row.groupId, row);
-        }
+    for (const row of stats.users || []) {
+      if (exceptionById.has(row.groupId)) {
+        usersById.set(row.groupId, row);
       }
     }
 
@@ -518,7 +665,7 @@ export default class ExceptionListStatsReader {
       const users: AffectedUsersRow | undefined = usersById.get(id);
       const item: ExceptionListStatsItem = {
         telemetryExceptionId: exceptionById.get(id)!.id!.toString(),
-        affectedUsers: userRows ? users?.users || 0 : null,
+        affectedUsers: stats.users ? users?.users || 0 : null,
         hiddenUsers: users?.hiddenUsers || 0,
         hiddenUserOccurrences: users?.hiddenUserOccurrences || 0,
         trend: trendById.get(id) || emptyExceptionTrend(),

@@ -548,4 +548,225 @@ describe("Loader", (): void => {
       expect(injectedScript()).not.toBeNull();
     });
   });
+
+  /*
+   * The browser may keep the policy for a minute when the page names no
+   * visitor (issue #12450). After a OneUptime upgrade in that minute, the
+   * kept policy names a build the server no longer has, and its
+   * content-hashed URL is a 404. The loader then asks for the policy once
+   * more, past the browser's cache, and loads the build that one names.
+   */
+  describe("an artifact a kept policy named that is gone", (): void => {
+    const OLD_BUILD: string = "OldBuild01234567";
+    const NEW_BUILD: string = "NewBuild01234567";
+
+    const injectedScripts: () => Array<HTMLScriptElement> =
+      (): Array<HTMLScriptElement> => {
+        return Array.from(
+          document.querySelectorAll<HTMLScriptElement>(
+            'script[src*="/telemetry/session-replay/"]',
+          ),
+        );
+      };
+
+    const fetchInit: (call: number) => RequestInit = (
+      call: number,
+    ): RequestInit => {
+      return fetchMock.mock.calls[call]?.[1] as RequestInit;
+    };
+
+    const failScript: (script: HTMLScriptElement | undefined) => void = (
+      script: HTMLScriptElement | undefined,
+    ): void => {
+      expect(script?.onerror).toBeInstanceOf(Function);
+      script?.onerror?.(new Event("error"));
+    };
+
+    const loadScript: (script: HTMLScriptElement | undefined) => void = (
+      script: HTMLScriptElement | undefined,
+    ): void => {
+      (globalThis as unknown as Record<string, unknown>)["OneUptimeReplay"] = {
+        bootstrap: (...args: Array<unknown>): void => {
+          bootstrapCalls.push(args);
+        },
+      };
+
+      script?.onload?.(new Event("load"));
+    };
+
+    beforeEach((): void => {
+      delete (globalThis as unknown as Record<string, unknown>)[
+        "OneUptimeReplay"
+      ];
+
+      setConfigResponse({ ...CONFIG_BODY, recorderArtifactHash: OLD_BUILD });
+    });
+
+    it("asks for the policy with the browser's cache on an ordinary page load", async (): Promise<void> => {
+      await runLoader();
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchInit(0).cache).toBe("default");
+    });
+
+    it("asks once more past the cache, and loads the build the answer names", async (): Promise<void> => {
+      await runLoader();
+
+      const [failed] = injectedScripts();
+
+      expect(failed?.getAttribute("src")).toBe(
+        `https://oneuptime.com/telemetry/session-replay/latest/recorder.${OLD_BUILD}.js`,
+      );
+
+      setConfigResponse({ ...CONFIG_BODY, recorderArtifactHash: NEW_BUILD });
+      failScript(failed);
+      await tick();
+      await tick();
+
+      /* Revalidated: the answer replaces the kept one for the next page. */
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchInit(1).cache).toBe("no-cache");
+      expect(fetchInit(1).credentials).toBe("omit");
+
+      /* The tag that failed is gone; the new build's is the only one. */
+      const scripts: Array<HTMLScriptElement> = injectedScripts();
+
+      expect(scripts).toHaveLength(1);
+      expect(scripts[0]?.getAttribute("src")).toBe(
+        `https://oneuptime.com/telemetry/session-replay/latest/recorder.${NEW_BUILD}.js`,
+      );
+      expect(scripts[0]?.integrity).toBe("sha384-testhash");
+
+      loadScript(scripts[0]);
+
+      expect(bootstrapCalls).toHaveLength(1);
+      expect(
+        (bootstrapCalls[0] as Array<Record<string, unknown>>)[1]?.[
+          "recorderArtifactHash"
+        ],
+      ).toBe(NEW_BUILD);
+    });
+
+    /*
+     * The same build again: the server has it, so the cause was something
+     * else - most often a CSP that does not allow the OneUptime origin.
+     * Injecting it again would fail the same way, and file a second CSP
+     * report on the customer's report endpoint.
+     */
+    it("stops when the answer names the same build", async (): Promise<void> => {
+      await runLoader();
+
+      failScript(injectedScripts()[0]);
+      await tick();
+      await tick();
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(injectedScripts()).toHaveLength(0);
+      expect(bootstrapCalls).toHaveLength(0);
+    });
+
+    it("tries once: a second failure is the last", async (): Promise<void> => {
+      await runLoader();
+
+      setConfigResponse({ ...CONFIG_BODY, recorderArtifactHash: NEW_BUILD });
+      failScript(injectedScripts()[0]);
+      await tick();
+      await tick();
+
+      setConfigResponse({
+        ...CONFIG_BODY,
+        recorderArtifactHash: "ThirdBuild012345",
+      });
+      failScript(injectedScripts()[0]);
+      await tick();
+      await tick();
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(injectedScripts()).toHaveLength(1);
+      expect(bootstrapCalls).toHaveLength(0);
+    });
+
+    /*
+     * The fresh answer goes through every gate the first one did: an
+     * application switched off since, or a stop, records nothing.
+     */
+    it("records nothing when the fresh answer says stop", async (): Promise<void> => {
+      await runLoader();
+
+      setConfigResponse({
+        ...CONFIG_BODY,
+        recorderArtifactHash: NEW_BUILD,
+        directive: "stop",
+      });
+      failScript(injectedScripts()[0]);
+      await tick();
+      await tick();
+
+      expect(injectedScripts()).toHaveLength(0);
+      expect(bootstrapCalls).toHaveLength(0);
+    });
+
+    it("records nothing when the fresh answer cannot be had", async (): Promise<void> => {
+      await runLoader();
+
+      fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+      failScript(injectedScripts()[0]);
+      await tick();
+      await tick();
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(injectedScripts()).toHaveLength(0);
+      expect(bootstrapCalls).toHaveLength(0);
+    });
+
+    /*
+     * The mutable latest/recorder.js is never kept by anyone, and its policy
+     * never is either: a failure there is not a kept policy's, so it is not
+     * asked about again.
+     */
+    it("does not ask again for the mutable latest artifact", async (): Promise<void> => {
+      setConfigResponse(CONFIG_BODY);
+
+      await runLoader();
+
+      failScript(injectedScripts()[0]);
+      await tick();
+      await tick();
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * Errors the page threw while the artifact was being fetched, and
+     * fetched again, still reach the recorder that finally starts.
+     */
+    it("hands the errors buffered meanwhile to the build that loads", async (): Promise<void> => {
+      await runLoader();
+
+      setConfigResponse({ ...CONFIG_BODY, recorderArtifactHash: NEW_BUILD });
+      failScript(injectedScripts()[0]);
+
+      window.dispatchEvent(
+        new ErrorEvent("error", {
+          message: "boom while the recorder was on its way",
+          filename: "https://shop.example.com/app.js",
+        }),
+      );
+
+      await tick();
+      await tick();
+
+      loadScript(injectedScripts()[0]);
+
+      expect(bootstrapCalls).toHaveLength(1);
+
+      const handedOver: Array<unknown> = (
+        bootstrapCalls[0] as Array<unknown>
+      )[2] as Array<unknown>;
+
+      expect(JSON.stringify(handedOver)).toContain(
+        "boom while the recorder was on its way",
+      );
+    });
+  });
 });

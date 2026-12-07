@@ -149,6 +149,8 @@ describe("TelegramUpdatePolling", () => {
         lastFailureLoggedAt: Map<string, number>;
       }
     ).lastFailureLoggedAt.clear();
+    // Each test reads the settings it sets: nothing is kept from the last.
+    TelegramUpdatePolling.forgetPollingSettings();
     globalConfigService.findOneBy.mockResolvedValue({
       telegramBotToken: ` ${BOT_TOKEN} `,
       telegramPollForUpdates: true,

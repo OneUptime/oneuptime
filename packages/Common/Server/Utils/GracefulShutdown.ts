@@ -16,11 +16,16 @@ import logger from "./Logger";
  * in ascending priority order (lower first) so we stop accepting new work
  * before tearing down the resources that work depends on:
  *
- *   HttpServer (10) -> stop accepting new HTTP requests
- *   Workers    (20) -> stop pulling new queue jobs, finish in-flight jobs
- *   Buffers    (30) -> flush in-memory write buffers to their datastore
- *   DataStores (40) -> drain Postgres / Redis / Clickhouse pools
- *   Telemetry  (50) -> flush traces / metrics / logs / profiles last
+ *   HttpServer     (10) -> stop accepting new HTTP requests
+ *   Workers        (20) -> stop pulling new queue jobs, finish in-flight jobs
+ *   BackgroundWork (25) -> finish what those requests and jobs set off and
+ *                          did not wait for: a new incident's, alert's or
+ *                          episode's create chain, its pages among it
+ *                          (CreateChainsInFlight), bounded well inside the
+ *                          pods' termination grace period
+ *   Buffers        (30) -> flush in-memory write buffers to their datastore
+ *   DataStores     (40) -> drain Postgres / Redis / Clickhouse pools
+ *   Telemetry      (50) -> flush traces / metrics / logs / profiles last
  *
  * Handlers in the same tier run concurrently. Each handler is bounded by a
  * per-handler timeout, and the whole sequence by an overall deadline, so a
@@ -29,6 +34,12 @@ import logger from "./Logger";
 export enum ShutdownPriority {
   HttpServer = 10,
   Workers = 20,
+  /*
+   * After Workers, so the jobs that finished there have started every chain
+   * they set off; before Buffers and DataStores, which those chains write
+   * through.
+   */
+  BackgroundWork = 25,
   Buffers = 30,
   DataStores = 40,
   Telemetry = 50,
@@ -275,21 +286,21 @@ export default class GracefulShutdown {
     // Don't let this timer keep the event loop alive on its own.
     forceExitTimer.unref();
 
-    // Run handlers tier by tier; lower priority tiers complete before the next.
-    const tiers: Array<number> = Array.from(
-      new Set(
-        this.handlers.map((handler: RegisteredShutdownHandler) => {
-          return handler.priority;
-        }),
-      ),
-    ).sort((a: number, b: number) => {
-      return a - b;
-    });
+    /*
+     * Run handlers tier by tier; lower priority tiers complete before the
+     * next. The next tier is read once the one before has finished, so a
+     * handler registered while an earlier tier drains still runs in its own
+     * tier: a queue job finishing in the Workers tier may set off this
+     * process's first incident create chain, which registers the
+     * BackgroundWork handler that waits for it (CreateChainsInFlight).
+     */
+    let tier: number | undefined = this.getNextTier(undefined);
 
-    for (const tier of tiers) {
+    while (tier !== undefined) {
+      const currentTier: number = tier;
       const handlersInTier: Array<RegisteredShutdownHandler> =
         this.handlers.filter((handler: RegisteredShutdownHandler) => {
-          return handler.priority === tier;
+          return handler.priority === currentTier;
         });
 
       // Handlers within a tier are independent, so run them concurrently.
@@ -298,11 +309,35 @@ export default class GracefulShutdown {
           return this.runHandlerWithTimeout(handler);
         }),
       );
+
+      tier = this.getNextTier(currentTier);
     }
 
     clearTimeout(forceExitTimer);
     logger.info("GracefulShutdown: all handlers complete. Exiting cleanly.");
     return process.exit(0);
+  }
+
+  /*
+   * The lowest priority of the handlers registered now that comes after
+   * `afterTier` (every tier when it is undefined); undefined when none does.
+   */
+  private static getNextTier(
+    afterTier: number | undefined,
+  ): number | undefined {
+    let next: number | undefined = undefined;
+
+    for (const handler of this.handlers) {
+      if (afterTier !== undefined && handler.priority <= afterTier) {
+        continue;
+      }
+
+      if (next === undefined || handler.priority < next) {
+        next = handler.priority;
+      }
+    }
+
+    return next;
   }
 
   private static async runHandlerWithTimeout(

@@ -9,7 +9,18 @@ const fs = require("fs");
 const crypto = require("crypto");
 const dotenv = require("dotenv");
 const { createMermaidSourcePlugin } = require("./esbuild-mermaid");
+const {
+  planLocaleAreas,
+  getLocaleShardFiles,
+  describeLocaleAreaPlan,
+} = require("./esbuild-locale-areas");
 const { createSingleCopyPlugin } = require("./esbuild-single-copy");
+const { createTimezoneDataPlugin } = require("./esbuild-timezone-data");
+const {
+  buildTailwindStylesheet,
+  createTailwindWatchPlugin,
+} = require("./esbuild-tailwind");
+const { precompressBuild } = require("./esbuild-precompress");
 
 function createRefractorCompatibilityPlugin() {
   const candidateRoots = [
@@ -228,46 +239,96 @@ function createCSSPlugin(options = {}) {
   };
 }
 
-// File loader plugin for assets
-function createFileLoaderPlugin() {
+/*
+ * The files a module imports for their address: images and fonts. The
+ * import is a URL to put in an <img>, a srcset or a stylesheet.
+ */
+const ASSET_MIME_TYPES = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".eot": "application/vnd.ms-fontobject",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+};
+
+// Their extensions, without the dot.
+const ASSET_EXTENSIONS = Object.keys(ASSET_MIME_TYPES).map((extension) => {
+  return extension.slice(1);
+});
+
+/*
+ * The paths of those files, as the plugin asks esbuild for them. Written
+ * out, as a pattern is: EsbuildAssetFiles.test.ts holds it to exactly the
+ * extensions above.
+ */
+const ASSET_FILTER = /\.(png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$/;
+
+/*
+ * Where a production build writes an imported file that is not inlined:
+ * dist/assets/, named for its content as the chunks are. The App
+ * (FrontendStaticFiles.ts), the ingress (the nginx template's hashed-file
+ * locations) and the Dashboard's service worker keep it for a year. A
+ * deploy that leaves the file unchanged leaves its address unchanged too,
+ * so a browser keeps its copy.
+ */
+const CONTENT_HASHED_ASSET_NAMES = "assets/[name]-[hash]";
+
+/*
+ * An imported file smaller than this (1 KiB) stays in the bundle as a
+ * data: URL, where a request of its own would cost about what it saves:
+ * blank-profile.svg is 622 bytes. Above it, base64 adds a third to the
+ * file and is hard for brotli to compress, and the bytes are downloaded
+ * again with every deploy, inside a chunk named for its content.
+ * OneUptime's wordmark (20,773 bytes) was 7,317 bytes of brotli in every
+ * sign-in page's and header's bundle. As a file it is 4,893, and a repeat
+ * visit loads it from the browser's cache (#12421).
+ */
+const INLINE_ASSET_LIMIT = 1024;
+
+/*
+ * Each imported image or font, as its address. A data: URL in the bundle
+ * when the file is smaller than options.inlineLimit (INLINE_ASSET_LIMIT)
+ * or when options.emitFiles is off. Otherwise a file of its own, written
+ * where the build's assetNames says (CONTENT_HASHED_ASSET_NAMES), and the
+ * import is publicPath plus that name.
+ *
+ * createConfig turns emitFiles on for production builds only. A
+ * development build keeps data: URLs: the E2E fixtures build in
+ * development mode, and their servers answer every file under /dist/ as a
+ * script.
+ */
+function createFileLoaderPlugin(options = {}) {
+  const emitFiles = options.emitFiles === true;
+  const inlineLimit =
+    typeof options.inlineLimit === "number"
+      ? options.inlineLimit
+      : INLINE_ASSET_LIMIT;
+
   return {
     name: "file-loader",
     setup(build) {
-      build.onLoad(
-        { filter: /\.(png|jpe?g|gif|svg|woff|woff2|eot|ttf|otf)$/ },
-        async (args) => {
-          const fs = require("fs");
-          const path = require("path");
+      build.onLoad({ filter: ASSET_FILTER }, async (args) => {
+        const contents = await fs.promises.readFile(args.path);
 
-          const contents = fs.readFileSync(args.path);
-          const filename = path.basename(args.path);
-          const ext = path.extname(filename);
+        if (emitFiles && contents.length >= inlineLimit) {
+          return { contents: contents, loader: "file" };
+        }
 
-          // For development, we'll use data URLs for simplicity
-          // In production, you might want to copy files to the output directory
-          const mimeTypes = {
-            ".png": "image/png",
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".gif": "image/gif",
-            ".svg": "image/svg+xml",
-            ".woff": "font/woff",
-            ".woff2": "font/woff2",
-            ".eot": "application/vnd.ms-fontobject",
-            ".ttf": "font/ttf",
-            ".otf": "font/otf",
-          };
+        const mimeType =
+          ASSET_MIME_TYPES[path.extname(args.path).toLowerCase()] ||
+          "application/octet-stream";
+        const dataUrl = `data:${mimeType};base64,${contents.toString("base64")}`;
 
-          const mimeType =
-            mimeTypes[ext.toLowerCase()] || "application/octet-stream";
-          const dataUrl = `data:${mimeType};base64,${contents.toString("base64")}`;
-
-          return {
-            contents: `export default ${JSON.stringify(dataUrl)};`,
-            loader: "js",
-          };
-        },
-      );
+        return {
+          contents: `export default ${JSON.stringify(dataUrl)};`,
+          loader: "js",
+        };
+      });
     },
   };
 }
@@ -290,6 +351,15 @@ const TAILWIND_FILENAME = "tailwind-3.4.5.js";
 // Left and right follow the reading direction (Styles/TailwindReadingDirection.js):
 // every index.ejs loads it right after the runtime and hands it its config.
 const TAILWIND_READING_DIRECTION_FILENAME = "tailwind-reading-direction.js";
+
+// Where copyTailwindAsset puts its files, for a build in `outdir`.
+function tailwindAssetPaths(outdir) {
+  return [TAILWIND_FILENAME, TAILWIND_READING_DIRECTION_FILENAME].map(
+    (fileName) => {
+      return path.resolve(path.dirname(outdir), "assets/js", fileName);
+    },
+  );
+}
 
 function copyTailwindAsset(outdir) {
   const source = path.resolve(
@@ -382,7 +452,14 @@ function applyBuildIdentity(config, buildId) {
   return config;
 }
 
-function writeBuildManifest(outdir, buildId, environment) {
+/*
+ * build.json: the build's id, its version and commit, and - where build()
+ * wrote it - the name of its entry file (`entry`, getEntryFileName), which
+ * the server reads to name the entry in the frontend's pages
+ * (Common/Server/Utils/FrontendEntryScript.ts). watch() names none: it
+ * writes this before its first build, and its entry is Index.js.
+ */
+function writeBuildManifest(outdir, buildId, environment, entry) {
   const env = environment || process.env;
 
   fs.mkdirSync(outdir, { recursive: true });
@@ -393,11 +470,62 @@ function writeBuildManifest(outdir, buildId, environment) {
         buildId: buildId,
         version: env.APP_VERSION || "",
         gitSha: env.GIT_SHA || "",
+        ...(entry ? { entry: entry } : {}),
       },
       null,
       2,
     )}\n`,
   );
+}
+
+/*
+ * A production build names its entry for its content, as esbuild names every
+ * chunk: Index-<HASH>.js (#12411). Index.js, the same name in every build,
+ * could never be kept - a browser kept running the build it had - so the
+ * ingress sent it with no-store, and every page load downloaded it in full:
+ * 174 KiB of brotli for the Dashboard and 316 KiB for the Admin Dashboard.
+ * Named for its content, it is kept for a year like every chunk, by the App
+ * (IMMUTABLE_DIST_CHUNK_PATTERN, App/FeatureSet/Frontend/
+ * FrontendStaticFiles.ts), by Nginx and by the Dashboard's service worker.
+ * The page that loads it is never kept, and names the entry build.json
+ * names (writeBuildManifest), so a deploy's pages load its new entry.
+ *
+ * A development build keeps Index.js, which is asked for again on every
+ * load: watch() rewrites it on every save, in a folder it never empties.
+ */
+const CONTENT_HASHED_ENTRY_NAMES = "[dir]/[name]-[hash]";
+
+/*
+ * The name of the file esbuild wrote for the build's one entry point, from
+ * its metafile, or null. Every chunk a page loads lazily has an entry point
+ * of its own there too, so it is told by the entry point's path, as the
+ * metafile writes it: relative to the build's working directory.
+ */
+function getEntryFileName(metafile, config) {
+  const entryPoints = Array.isArray(config.entryPoints)
+    ? config.entryPoints
+    : [];
+
+  if (
+    !metafile ||
+    entryPoints.length !== 1 ||
+    typeof entryPoints[0] !== "string"
+  ) {
+    return null;
+  }
+
+  const workingDirectory = config.absWorkingDir || process.cwd();
+  const entryPoint = path
+    .relative(workingDirectory, path.resolve(workingDirectory, entryPoints[0]))
+    .split(path.sep)
+    .join("/");
+  const output = Object.keys(metafile.outputs).find((name) => {
+    return (
+      metafile.outputs[name].entryPoint === entryPoint && name.endsWith(".js")
+    );
+  });
+
+  return output ? path.basename(output) : null;
 }
 
 // Read environment variables from .env file
@@ -517,7 +645,19 @@ function createConfig(options) {
     outdir,
     format: "esm",
     platform: "browser",
-    target: "es2017",
+    /*
+     * ES2020, as the source writes it (#12418): optional chaining, ??,
+     * object spread and rest, async generators and a catch without a
+     * binding stay as written. For ES2017 esbuild rewrote each into
+     * temporaries, conditionals and calls of its helpers, in every chunk.
+     * ES2020 runs in Chrome and Edge from 80, Firefox from 74 and Safari
+     * from 13.1, all from early 2020, and every first load already needed
+     * Firefox 78 and Safari 16.4: it builds a regular expression with a
+     * lookbehind as it starts (Common/Types/ReadingDirection.ts). A class
+     * field is ES2022's, so one is set as before, by assignment, as
+     * Common's and each frontend's tsconfig says. EsbuildTarget.test.ts.
+     */
+    target: "es2020",
     sourcemap: isDev ? "inline" : false,
     /*
      * Production bundles ship minified; development builds do not. The five
@@ -553,6 +693,8 @@ function createConfig(options) {
     treeShaking: true,
     splitting: true,
     publicPath,
+    // An imported image or font a production build writes as a file of its own.
+    assetNames: CONTENT_HASHED_ASSET_NAMES,
     define: {
       "process.env.NODE_ENV": JSON.stringify(
         isDev ? "development" : "production",
@@ -597,6 +739,14 @@ function createConfig(options) {
       createMermaidSourcePlugin(),
       createRefractorCompatibilityPlugin(),
       /*
+       * moment-timezone's time zone database from 1970 on, not its whole
+       * history (see esbuild-timezone-data.js, #12417). Before the
+       * single-copy plugin, which would otherwise answer a frontend's own
+       * import of the package first; the install it picks is the one this
+       * plugin loads the core and the data from.
+       */
+      createTimezoneDataPlugin(),
+      /*
        * One copy of each package Common installs: a frontend's own import of
        * one (recharts, reactflow, ...) takes Common's copy when it can stand
        * in, rather than bundling a second (see esbuild-single-copy.js).
@@ -608,7 +758,11 @@ function createConfig(options) {
        * development build keeps them, as it keeps the code readable.
        */
       createCSSPlugin({ removeComments: !isDev }),
-      createFileLoaderPlugin(),
+      /*
+       * An image or font: a production build writes one of 1 KiB or more as
+       * a file named for its content, a development build inlines it.
+       */
+      createFileLoaderPlugin({ emitFiles: !isDev }),
       ...additionalPlugins,
     ],
     loader: {
@@ -623,13 +777,30 @@ function createConfig(options) {
   };
 }
 
+/*
+ * The Tailwind stylesheet a frontend's pages link (esbuild-tailwind.js),
+ * when its esbuild.config.js asks build() or watch() for one:
+ *
+ *   build(config, "Dashboard", {
+ *     tailwind: { config: require("./tailwind.config.js"), views: [...] },
+ *   });
+ *
+ * It is compiled from the bundle's inputs, so the build keeps esbuild's
+ * metafile whether or not it is analysed.
+ */
+function getTailwindOptions(options) {
+  return options && options.tailwind ? options.tailwind : null;
+}
+
 /**
  * Build function that handles the build process
  * @param {Object} config - esbuild configuration
  * @param {string} serviceName - Name of the service for logging
+ * @param {Object} [options] - { tailwind: { config, views } } for the frontend's stylesheet
  */
-async function build(config, serviceName) {
+async function build(config, serviceName, options) {
   const isAnalyze = process.env.analyze === "true";
+  const tailwind = getTailwindOptions(options);
   let buildId;
 
   try {
@@ -647,15 +818,76 @@ async function build(config, serviceName) {
     console.log(`🧹 Cleaned output directory: ${config.outdir}`);
   }
 
+  // A production build's entry, named for its content (CONTENT_HASHED_ENTRY_NAMES).
+  if (process.env.NODE_ENV === "production" && !config.entryNames) {
+    config.entryNames = CONTENT_HASHED_ENTRY_NAMES;
+  }
+
+  // Which file the entry went to, for build.json, and what the stylesheet is compiled from.
+  config.metafile = true;
+
   try {
+    /*
+     * A production build ships a language in parts, by the areas its code
+     * loads lazily, where its locales plugin asks (the Dashboard's): read
+     * from a first build of the same bundle, which writes nothing
+     * (esbuild-locale-areas.js). A development build ships it whole.
+     */
+    const plan = config.minify ? await planLocaleAreas(esbuild, config) : null;
+
+    if (plan) {
+      console.log(
+        `🌐 ${serviceName} languages: ${describeLocaleAreaPlan(plan)}`,
+      );
+      // Which files the shards went to: the metafile names them.
+      config.metafile = true;
+    }
+
     const result = await esbuild.build(config);
 
     copyTailwindAsset(config.outdir);
     console.log(`📦 Copied Tailwind for ${serviceName}`);
 
+    if (tailwind) {
+      const stylesheet = await buildTailwindStylesheet({
+        metafile: result.metafile,
+        workingDirectory: config.absWorkingDir || process.cwd(),
+        outdir: config.outdir,
+        tailwind: tailwind,
+      });
+      console.log(`🎨 ${serviceName} stylesheet ${stylesheet.describe()}`);
+    }
+
+    /*
+     * A production build's files, and Tailwind's runtime beside them, each
+     * compressed once here - brotli and gzip - rather than by the ingress for
+     * every visitor (esbuild-precompress.js, #12392).
+     */
+    if (process.env.NODE_ENV === "production") {
+      const precompressed = await precompressBuild({
+        outdir: config.outdir,
+        alsoFiles: tailwindAssetPaths(config.outdir),
+        /*
+         * A language's shards, compressed as it was whole (#12408): the
+         * core a page waits for as hard as brotli can.
+         */
+        largeFileParts: plan
+          ? getLocaleShardFiles(
+              result.metafile,
+              config.absWorkingDir || process.cwd(),
+            )
+          : [],
+      });
+      console.log(`🗜️  ${serviceName} ${precompressed.describe()}`);
+    }
+
     // Last, so a server never names a build whose files are not all there.
-    writeBuildManifest(config.outdir, buildId);
-    console.log(`🏷️  ${serviceName} build ${buildId}`);
+    const entry = getEntryFileName(result.metafile, config);
+
+    writeBuildManifest(config.outdir, buildId, undefined, entry);
+    console.log(
+      `🏷️  ${serviceName} build ${buildId}${entry ? `, entry ${entry}` : ""}`,
+    );
 
     if (isAnalyze && result.metafile) {
       const analyzeText = await esbuild.analyzeMetafile(result.metafile);
@@ -679,14 +911,31 @@ async function build(config, serviceName) {
  * Watch function that handles the watch process
  * @param {Object} config - esbuild configuration
  * @param {string} serviceName - Name of the service for logging
+ * @param {Object} [options] - { tailwind: { config, views } } for the frontend's stylesheet
  */
-async function watch(config, serviceName) {
+async function watch(config, serviceName, options) {
+  const tailwind = getTailwindOptions(options);
+
   try {
     // One id for the whole watch: a rebuild on save is not a new version.
     const buildId = createBuildId();
 
     applyBuildIdentity(config, buildId);
     writeBuildManifest(config.outdir, buildId);
+
+    // The stylesheet again after each build, from the files it changed.
+    if (tailwind) {
+      config.metafile = true;
+      config.plugins = [
+        ...(config.plugins || []),
+        createTailwindWatchPlugin({
+          serviceName: serviceName,
+          workingDirectory: config.absWorkingDir || process.cwd(),
+          outdir: config.outdir,
+          tailwind: tailwind,
+        }),
+      ];
+    }
 
     const context = await esbuild.context(config);
 
@@ -712,9 +961,15 @@ module.exports = {
   // Exported so Common/Tests can run it on stylesheets of their own.
   removeCSSComments,
   createFileLoaderPlugin,
+  // Exported so the App's tests can hold the caching rules to every one of them.
+  ASSET_EXTENSIONS,
+  ASSET_FILTER,
+  CONTENT_HASHED_ASSET_NAMES,
+  INLINE_ASSET_LIMIT,
   readEnvFile,
   // Exported so Common/Tests can run it, rather than assert on its source.
   copyTailwindAsset,
+  tailwindAssetPaths,
   TAILWIND_FILENAME,
   TAILWIND_READING_DIRECTION_FILENAME,
   createBuildId,
@@ -723,4 +978,6 @@ module.exports = {
   BUILD_MANIFEST_FILENAME,
   BUILD_ID_DEFINE,
   BUILD_MANIFEST_URL_DEFINE,
+  CONTENT_HASHED_ENTRY_NAMES,
+  getEntryFileName,
 };

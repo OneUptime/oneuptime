@@ -77,7 +77,7 @@ Sett taggen på hver side, med nøkkelen din og applikasjonens identifikator:
 Åpne en av sidene dine, og klikk rundt i noen sekunder. Innen omtrent et minutt vises økten på applikasjonens side **Øktavspilling**, merket som **Tar opp nå**. Gjør den ikke det, sier applikasjonens side **Helse** hvorfor: se [Opptaksstatus](#opptaksstatus).
 :::
 
-Skriptet på `/v1/recorder.js` er en liten loader. Den sjekker Do Not Track, henter applikasjonens policy og laster først deretter inn `/latest/recorder.js`. Policyen og opptakeren leveres med `no-store`, så en endring i en av dem når neste sideinnlasting uten å vente på at en nettleserbuffer utløper.
+Skriptet på `/v1/recorder.js` er en liten loader. Den sjekker Do Not Track, henter applikasjonens policy og laster først deretter inn den versjonen av opptakeren som policyen angir; hver versjon har sin egen adresse, som nettleseren tar vare på. Når siden din ikke angir den besøkende (ingen `data-oneuptime-user-ref` eller `userRef`), tar nettleseren også vare på policyen i opptil ett minutt, så en endring i den når nye sideinnlastinger innen to minutter. En side som angir den besøkende, henter policyen ved hver innlasting, og en side som allerede tar opp, beholder policyen den startet med.
 
 ### Skript-taggens attributter
 

@@ -188,6 +188,7 @@ import IncidentPostmortemTemplate from "./IncidentPostmortemTemplate";
 import IncidentPostmortemStatus from "./IncidentPostmortemStatus";
 import IncidentPostmortemActionItem from "./IncidentPostmortemActionItem";
 import IncidentPostmortemDocument from "./IncidentPostmortemDocument";
+import IncidentPostmortemDocumentEdit from "./IncidentPostmortemDocumentEdit";
 import IncidentPostmortemComment from "./IncidentPostmortemComment";
 import IncidentPostmortemVersion from "./IncidentPostmortemVersion";
 import IncidentOwnerTeam from "./IncidentOwnerTeam";
@@ -293,6 +294,7 @@ import SecurityProtectedEntity from "./SecurityProtectedEntity";
 import SecurityUserErasureRequest from "./SecurityUserErasureRequest";
 import SecurityBlock from "./SecurityBlock";
 import SecurityBlockEnforcement from "./SecurityBlockEnforcement";
+import SecurityBlockDestinationConfirmation from "./SecurityBlockDestinationConfirmation";
 import SecurityBlockCloudWaf from "./SecurityBlockCloudWaf";
 import SecurityBlocklistFeed from "./SecurityBlocklistFeed";
 import SecurityBlocklistFeedFetch from "./SecurityBlocklistFeedFetch";
@@ -354,6 +356,9 @@ import OnCallDutyPolicyFeed from "./OnCallDutyPolicyFeed";
 import OnCallDutyPolicySchedule from "./OnCallDutyPolicySchedule";
 import OnCallDutyPolicyScheduleLayer from "./OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "./OnCallDutyPolicyScheduleLayerUser";
+// The days a schedule layer is off on, and an on-call rule leaves out of its working hours
+import HolidayCalendar from "./HolidayCalendar";
+import Holiday from "./Holiday";
 import OnCallDutyPolicyScheduleOwnerTeam from "./OnCallDutyPolicyScheduleOwnerTeam";
 import OnCallDutyPolicyScheduleOwnerUser from "./OnCallDutyPolicyScheduleOwnerUser";
 // On-call calendar feeds and shift reminders
@@ -549,6 +554,7 @@ import TelemetryIngestionTeamLabelBudget from "./TelemetryIngestionTeamLabelBudg
 import TelemetryException from "./TelemetryException";
 import TelemetryExceptionActivity from "./TelemetryExceptionActivity";
 import TelemetrySourceMap from "./TelemetrySourceMap";
+import TelemetrySourceMapContent from "./TelemetrySourceMapContent";
 import TelemetryDsym from "./TelemetryDsym";
 import InventoryItem from "./InventoryItem";
 import InventoryItemCustomField from "./InventoryItemCustomField";
@@ -839,6 +845,7 @@ const AllModelTypes: Array<{
   SecurityUserErasureRequest,
   SecurityBlock,
   SecurityBlockEnforcement,
+  SecurityBlockDestinationConfirmation,
   SecurityBlockCloudWaf,
   SecurityBlocklistFeed,
   SecurityBlocklistFeedFetch,
@@ -912,6 +919,7 @@ const AllModelTypes: Array<{
   IncidentPostmortemStatus,
   IncidentPostmortemActionItem,
   IncidentPostmortemDocument,
+  IncidentPostmortemDocumentEdit,
   IncidentPostmortemComment,
   IncidentPostmortemVersion,
   Form,
@@ -1194,6 +1202,8 @@ const AllModelTypes: Array<{
   OnCallDutyPolicySchedule,
   OnCallDutyPolicyScheduleLayer,
   OnCallDutyPolicyScheduleLayerUser,
+  HolidayCalendar,
+  Holiday,
   OnCallDutyPolicyScheduleOwnerTeam,
   OnCallDutyPolicyScheduleOwnerUser,
   OnCallDutyPolicyScheduleCalendarFeed,
@@ -1269,6 +1279,7 @@ const AllModelTypes: Array<{
   TelemetryException,
   TelemetryExceptionActivity,
   TelemetrySourceMap,
+  TelemetrySourceMapContent,
   TelemetryDsym,
   InventoryItem,
   InventoryItemCustomField,

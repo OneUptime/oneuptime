@@ -35,6 +35,9 @@ export interface LinksNotMadeBySignInCleanupResult {
 }
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   // How many links removeLinksNotMadeBySignIn reads at a time.
   public static readonly CLEANUP_BATCH_SIZE: number = 100;
 

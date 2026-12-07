@@ -16,7 +16,9 @@ import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import API from "Common/UI/Utils/API/API";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelListCache from "Common/UI/Utils/ModelListCache";
+import ProjectUtil from "Common/UI/Utils/Project";
 import RecordsById from "Common/UI/Utils/RecordsById";
 import ObjectID from "Common/Types/ObjectID";
 import { CriteriaAlert } from "Common/Types/Monitor/CriteriaAlert";
@@ -145,8 +147,43 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
     setIsLoading(true);
 
     try {
-      const monitorStatusList: ListResult<MonitorStatus> =
-        await ModelAPI.getList({
+      /*
+       * The project's statuses, severities and incident roles, every one -
+       * the criteria may name one archived since - through ModelListCache
+       * (#12706): opening one monitor's criteria after another reads each
+       * list once a minute, not once a monitor. Each one's settings page
+       * drops it when it changes one.
+       *
+       * The on-call policies, labels, teams and people the criteria hold,
+       * read by their ids (#10646): the page read the project's first
+       * 10,000 of each, unsorted, and a criteria's policy, label or owner
+       * past them was left off what the criteria do.
+       *
+       * All read together, not one after another.
+       */
+      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+      const held: CriteriaHeldIds = getCriteriaHeldIds(props.monitorSteps);
+
+      const [
+        monitorStatusList,
+        incidentSeverityList,
+        alertSeverityList,
+        incidentRoleList,
+        policies,
+        labels,
+        teams,
+        users,
+      ]: [
+        ListResult<MonitorStatus>,
+        ListResult<IncidentSeverity>,
+        ListResult<AlertSeverity>,
+        ListResult<IncidentRole>,
+        Array<OnCallDutyPolicy>,
+        Array<Label>,
+        Array<Team>,
+        Array<User>,
+      ] = await Promise.all([
+        ModelListCache.getList<MonitorStatus>({
           modelType: MonitorStatus,
           query: {},
           limit: LIMIT_PER_PROJECT,
@@ -160,19 +197,9 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
           sort: {
             priority: SortOrder.Ascending,
           },
-        });
-
-      if (monitorStatusList.data) {
-        setMonitorStatusOptions(monitorStatusList.data);
-        setDefaultMonitorStatus(
-          monitorStatusList.data.find((status: MonitorStatus) => {
-            return status?.isOperationalState;
-          }),
-        );
-      }
-
-      const incidentSeverityList: ListResult<IncidentSeverity> =
-        await ModelAPI.getList({
+          projectId: projectId,
+        }),
+        ModelListCache.getList<IncidentSeverity>({
           modelType: IncidentSeverity,
           query: {},
           limit: LIMIT_PER_PROJECT,
@@ -185,10 +212,9 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
           sort: {
             order: SortOrder.Ascending,
           },
-        });
-
-      const alertSeverityList: ListResult<AlertSeverity> =
-        await ModelAPI.getList({
+          projectId: projectId,
+        }),
+        ModelListCache.getList<AlertSeverity>({
           modelType: AlertSeverity,
           query: {},
           limit: LIMIT_PER_PROJECT,
@@ -201,32 +227,21 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
           sort: {
             order: SortOrder.Ascending,
           },
-        });
-
-      if (incidentSeverityList.data) {
-        setIncidentSeverityOptions(
-          incidentSeverityList.data as Array<IncidentSeverity>,
-        );
-      }
-
-      if (alertSeverityList.data) {
-        setAlertSeverityOptions(alertSeverityList.data as Array<AlertSeverity>);
-      }
-
-      /*
-       * The on-call policies, labels, teams and people the criteria hold,
-       * read by their ids (#10646): the page read the project's first
-       * 10,000 of each, unsorted, and a criteria's policy, label or owner
-       * past them was left off what the criteria do.
-       */
-      const held: CriteriaHeldIds = getCriteriaHeldIds(props.monitorSteps);
-
-      const [policies, labels, teams, users]: [
-        Array<OnCallDutyPolicy>,
-        Array<Label>,
-        Array<Team>,
-        Array<User>,
-      ] = await Promise.all([
+          projectId: projectId,
+        }),
+        ModelListCache.getList<IncidentRole>({
+          modelType: IncidentRole,
+          query: {},
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            name: true,
+            color: true,
+            canAssignMultipleUsers: true,
+          },
+          sort: {},
+          projectId: projectId,
+        }),
         RecordsById.read<OnCallDutyPolicy>({
           modelType: OnCallDutyPolicy,
           ids: held.onCallPolicyIds,
@@ -249,25 +264,29 @@ const MonitorStepsElement: FunctionComponent<ComponentProps> = (
         }),
       ]);
 
+      if (monitorStatusList.data) {
+        setMonitorStatusOptions(monitorStatusList.data);
+        setDefaultMonitorStatus(
+          monitorStatusList.data.find((status: MonitorStatus) => {
+            return status?.isOperationalState;
+          }),
+        );
+      }
+
+      if (incidentSeverityList.data) {
+        setIncidentSeverityOptions(
+          incidentSeverityList.data as Array<IncidentSeverity>,
+        );
+      }
+
+      if (alertSeverityList.data) {
+        setAlertSeverityOptions(alertSeverityList.data as Array<AlertSeverity>);
+      }
+
       setOnCallPolicyOptions(policies);
       setLabelOptions(labels);
       setTeamOptions(teams);
       setUserOptions(users);
-
-      const incidentRoleList: ListResult<IncidentRole> = await ModelAPI.getList(
-        {
-          modelType: IncidentRole,
-          query: {},
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-          select: {
-            name: true,
-            color: true,
-            canAssignMultipleUsers: true,
-          },
-          sort: {},
-        },
-      );
 
       if (incidentRoleList.data) {
         setIncidentRoleOptions(incidentRoleList.data as Array<IncidentRole>);

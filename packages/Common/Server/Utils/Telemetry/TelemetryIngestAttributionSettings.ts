@@ -5,6 +5,7 @@ import type { OwnerTablePair } from "../../Types/Database/Permissions/OwnerTable
 import QueryHelper from "../../Types/Database/QueryHelper";
 import logger from "../Logger";
 import TelemetryReadScopeUtil from "./TelemetryReadScope";
+import ProjectSet from "./ProjectSet";
 import Project from "../../../Models/DatabaseModels/Project";
 import TelemetryIngestionTeamLabelBudget from "../../../Models/DatabaseModels/TelemetryIngestionTeamLabelBudget";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
@@ -120,90 +121,6 @@ interface Load<T> {
   promise: Promise<T>;
 }
 
-/*
- * A set of every project, read with one query: what was read last while
- * the next read runs, the first read waited for, and a read that fails
- * keeps what was read last.
- */
-class ProjectSet {
-  private cached: { value: Set<string>; expiresAt: number } | null = null;
-  // What was read last, kept through forget(): a failed read falls back on it.
-  private lastRead: Set<string> | null = null;
-  private load: Load<Set<string>> | null = null;
-
-  public constructor(
-    private readonly what: string,
-    private readonly read: () => Promise<Set<string>>,
-    private readonly logFailedRead: (what: string, err: unknown) => void,
-  ) {}
-
-  public get(): Promise<Set<string>> {
-    if (this.cached) {
-      if (this.cached.expiresAt <= Date.now() && !this.load) {
-        void this.start().promise;
-      }
-
-      return Promise.resolve(this.cached.value);
-    }
-
-    return (this.load || this.start()).promise;
-  }
-
-  // The next get() waits for a read, and a read in flight stores nothing.
-  public forget(): void {
-    this.cached = null;
-    this.load = null;
-  }
-
-  // Forget everything: for tests.
-  public clear(): void {
-    this.forget();
-    this.lastRead = null;
-  }
-
-  private start(): Load<Set<string>> {
-    const load: Load<Set<string>> = {
-      promise: Promise.resolve(new Set<string>()),
-    };
-
-    this.load = load;
-
-    load.promise = (async (): Promise<Set<string>> => {
-      let value: Set<string>;
-      let isRead: boolean = true;
-
-      try {
-        value = await this.read();
-      } catch (err) {
-        this.logFailedRead(this.what, err);
-        value = this.lastRead || new Set<string>();
-        isRead = false;
-      }
-
-      // Forgotten meanwhile: what this read found is not stored.
-      if (this.load === load) {
-        this.load = null;
-        this.cached = {
-          value: value,
-          expiresAt:
-            Date.now() +
-            (isRead
-              ? TELEMETRY_INGEST_ATTRIBUTION_SETTINGS_TTL_MS
-              : FAILED_READ_TTL_MS),
-        };
-
-        if (isRead) {
-          this.lastRead = value;
-        }
-      }
-
-      return value;
-    })();
-
-    return load;
-  }
-}
-
 const BUDGET_SELECT: Record<string, boolean> = Object.fromEntries([
   ["_id", true],
   ["teamId", true],
@@ -238,6 +155,8 @@ export default class TelemetryIngestAttributionSettings {
     (what: string, err: unknown): void => {
       TelemetryIngestAttributionSettings.logFailedRead(what, err);
     },
+    TELEMETRY_INGEST_ATTRIBUTION_SETTINGS_TTL_MS,
+    FAILED_READ_TTL_MS,
   );
 
   private static budgetProjects: ProjectSet = new ProjectSet(
@@ -261,6 +180,8 @@ export default class TelemetryIngestAttributionSettings {
     (what: string, err: unknown): void => {
       TelemetryIngestAttributionSettings.logFailedRead(what, err);
     },
+    TELEMETRY_INGEST_ATTRIBUTION_SETTINGS_TTL_MS,
+    FAILED_READ_TTL_MS,
   );
 
   private static projects: InMemoryTTLCache<CachedProject> =

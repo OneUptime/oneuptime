@@ -401,6 +401,7 @@ export default class Runner extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Alive",
@@ -434,6 +435,7 @@ export default class Runner extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(RunnerConnectionStatus),
@@ -805,8 +807,7 @@ export default class Runner extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -3,6 +3,7 @@ import User from "../../../../Models/DatabaseModels/User";
 import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import { AddDiscoveryScanRunRequested1809187450000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187450000-AddDiscoveryScanRunRequested";
 import { AddDiscoveryScanRunRequestedByUserKey1809187450010 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187450010-AddDiscoveryScanRunRequestedByUserKey";
+import { WHO_DID_IT_KEYS } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import ColumnType from "../../../../Types/Database/ColumnType";
 import Permission from "../../../../Types/Permission";
@@ -25,7 +26,8 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
  * foreign key to "User", named as TypeORM names it so the schema drift check
  * finds nothing to change, added online in a migration of its own outside a
  * transaction - "User" is written at every sign-in. A deleted user leaves
- * the scan, with nobody named (ON DELETE SET NULL).
+ * the scan, with nobody named (ON DELETE SET NULL). DropWhoDidItKeysToUser
+ * drops the key again (#12212): the scan keeps naming who ran it.
  *
  * Pure SQL-contract assertions against a fake QueryRunner; OnlineDdl's own
  * steps are recorded as "online: <statement>".
@@ -203,7 +205,7 @@ describe("the scan model says the same", () => {
     });
   });
 
-  test("who is a user, and a deleted user leaves the scan with nobody named", () => {
+  test("who is a user, and the scan keeps naming them: no key to User since #12212", () => {
     const relation: RelationMetadataArgs | undefined = getMetadataArgsStorage()
       .relations.filter((args: RelationMetadataArgs) => {
         return (
@@ -213,10 +215,19 @@ describe("the scan model says the same", () => {
       })
       .pop();
 
+    /*
+     * Who ran a scan again is a record of who did it: since #12212 the
+     * relation keeps no key, and DropWhoDidItKeysToUser drops the one
+     * AddDiscoveryScanRunRequestedByUserKey added.
+     */
     expect(relation?.relationType).toBe("many-to-one");
-    expect(relation?.options.onDelete).toBe("SET NULL");
+    expect(relation?.options.createForeignKeyConstraints).toBe(false);
+    expect(relation?.options.onDelete).toBeUndefined();
     expect(relation?.options.nullable).toBe(true);
     expect((relation?.type as () => unknown)()).toBe(User);
+    expect(
+      WHO_DID_IT_KEYS["NetworkDeviceDiscoveryScan"]?.["runRequestedByUserId"],
+    ).toBe(FOREIGN_KEY);
   });
 
   test("only the server writes them, and whoever reads the scan reads them", () => {

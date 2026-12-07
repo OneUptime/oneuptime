@@ -16,8 +16,10 @@ import DocsSitemap from "./Utils/Sitemap";
 import DocsSearch, { DocsSearchAnswer } from "./Utils/DocsSearch";
 import DocsFeedback, {
   DocsFeedbackAnswer,
+  DocsFeedbackMode,
   DocsPageFeedback,
 } from "./Utils/DocsFeedback";
+import DocsPageCache, { KeptDocsPage } from "./Utils/DocsPageCache";
 import DocsSearchReport, {
   DocsSearchFoundNothing,
 } from "./Utils/DocsSearchReport";
@@ -46,10 +48,10 @@ import Express, {
   ExpressRequest,
   ExpressJson,
   ExpressResponse,
-  ExpressStatic,
   NextFunction,
   RequestHandler,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import RequestBodyParser from "Common/Server/Middleware/RequestBodyParser";
 import { DOCS_REPORT_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import DocsPlaceholders from "./Utils/Placeholders";
@@ -69,6 +71,8 @@ import {
   getDocsTailwindSite,
 } from "../../Utils/DocsTailwind";
 import { mountTailwindStylesheet } from "../../Utils/TailwindStylesheet";
+import { docsStaticUrl, setDocsStaticHeaders } from "./Utils/DocsStaticAssets";
+import { renderView } from "../../Utils/DocsSitePageCache";
 
 interface DocsContent {
   markdown: string;
@@ -176,6 +180,18 @@ function pickLanguage(req: ExpressRequest): string {
 }
 
 /*
+ * The docs' views are drawn without their indentation, which was a third of
+ * a page: EJS leaves out each template line's leading and trailing
+ * whitespace as it compiles them (#12600). The article is the page's
+ * content, not a template, so its code blocks and diagrams keep their
+ * layout; a view that means a code line's own indentation writes it as
+ * &#32;. EJS keeps a compiled template by its file, so a partial the docs
+ * share with another page (the fonts', the consent's) is kept as whichever
+ * page compiled it first: either draws the same.
+ */
+const DOCS_VIEW_OPTIONS: { rmWhitespace: boolean } = { rmWhitespace: true };
+
+/*
  * The docs' own 404 page, in the given language: a 404 status, with the
  * sidebar and the search box, so the reader can find the page they were
  * after. Its header follows this server's Help and Support settings, as
@@ -192,6 +208,7 @@ async function renderNotFound(
 
   res.status(404);
   return res.render(`${ViewsPath}/NotFound`, {
+    ...DOCS_VIEW_OPTIONS,
     nav: getLocalizedNav(lang),
     t: makeT(lang),
     lang: lang,
@@ -203,6 +220,8 @@ async function renderNotFound(
     // A search that finds nothing is reported where analytics is set up (#7207).
     searchReport: DocsSearchReport.isReported(),
     helpLinks: helpLinks,
+    // Its own files, by their content (Utils/DocsStaticAssets.ts, #12398).
+    docsStaticUrl: docsStaticUrl,
   });
 }
 
@@ -917,12 +936,45 @@ const DocsFeatureSet: FeatureSet = {
           }
 
           const lang: string = langParam;
-          const t: TranslateFn = makeT(lang);
-          const localizedNav: ReturnType<typeof getLocalizedNav> =
-            getLocalizedNav(lang);
 
           const fullPath: string =
             `${req.params["categorypath"]}/${req.params["pagepath"]}`.toLowerCase();
+
+          /*
+           * Where this server sends its people for help (Admin Dashboard >
+           * Settings > Help and Support, #10940): the header's GitHub,
+           * "Edit on GitHub" and a no's "Tell us on GitHub" go with
+           * OneUptime's GitHub links. Where the answer to "Was this page
+           * helpful?" would go nowhere - nothing posted, and no GitHub to
+           * tell - the page does not ask.
+           */
+          const helpLinks: DocsSiteLinks | null =
+            await DocsSiteLinksStore.getLinks(req);
+          const feedbackMode: DocsFeedbackMode = await DocsFeedback.getMode();
+          // A search that finds nothing is reported where analytics is set up (#7207).
+          const isSearchReported: boolean = DocsSearchReport.isReported();
+
+          /*
+           * The page as this process rendered it for the same links, the
+           * same feedback and the same search, sent as it was: no file read,
+           * nothing rendered (Utils/DocsPageCache.ts, #12397).
+           */
+          const pageKey: string = DocsPageCache.keyOf({
+            lang: lang,
+            page: fullPath,
+            helpLinks: helpLinks,
+            feedbackMode: feedbackMode,
+            isSearchReported: isSearchReported,
+          });
+          const keptPage: KeptDocsPage | undefined = DocsPageCache.get(pageKey);
+
+          if (keptPage) {
+            return await DocsPageCache.send(req, res, keptPage);
+          }
+
+          const t: TranslateFn = makeT(lang);
+          const localizedNav: ReturnType<typeof getLocalizedNav> =
+            getLocalizedNav(lang);
 
           const content: DocsContent | null = await readContent(fullPath, lang);
 
@@ -1049,26 +1101,17 @@ const DocsFeatureSet: FeatureSet = {
             translatedLanguages: await DocsTranslations.getLanguages(fullPath),
           });
 
-          /*
-           * Where this server sends its people for help (Admin Dashboard >
-           * Settings > Help and Support, #10940): the header's GitHub,
-           * "Edit on GitHub" and a no's "Tell us on GitHub" go with
-           * OneUptime's GitHub links. Where the answer to "Was this page
-           * helpful?" would go nowhere - nothing posted, and no GitHub to
-           * tell - the page does not ask.
-           */
-          const helpLinks: DocsSiteLinks | null =
-            await DocsSiteLinksStore.getLinks(req);
           const feedback: DocsPageFeedback | null =
             DocsFeedback.getPageFeedback({
               page: fullPath,
               title: currentNavLink.title,
               lang: lang,
-              mode: await DocsFeedback.getMode(),
+              mode: feedbackMode,
               isGitHubShown: !helpLinks || helpLinks.isGitHubShown,
             });
 
-          return res.render(`${ViewsPath}/Index`, {
+          const html: string = await renderView(res, `${ViewsPath}/Index`, {
+            ...DOCS_VIEW_OPTIONS,
             nav: localizedNav,
             t: t,
             lang: lang,
@@ -1091,14 +1134,29 @@ const DocsFeatureSet: FeatureSet = {
             feedback: feedback,
             helpLinks: helpLinks,
             enableGoogleTagManager: GoogleTagManagerEnabled,
-            // A search that finds nothing is reported where analytics is set up (#7207).
-            searchReport: DocsSearchReport.isReported(),
+            searchReport: isSearchReported,
             prevLink: prevRaw ? translateFlatLink(prevRaw) : null,
             nextLink: nextRaw ? translateFlatLink(nextRaw) : null,
-            currentPath: req.originalUrl,
+            /*
+             * The page's own address, whatever case or query this request
+             * named it with: the page is kept for every one of them.
+             */
+            currentPath: `/docs/${lang}/${fullPath}`,
             canonicalUrl: seo.canonicalUrl,
             alternateLinks: seo.alternateLinks,
+            // Its own files, by their content (Utils/DocsStaticAssets.ts, #12398).
+            docsStaticUrl: docsStaticUrl,
           });
+
+          return await DocsPageCache.send(
+            req,
+            res,
+            await DocsPageCache.keep({
+              key: pageKey,
+              html: html,
+              helpLinks: helpLinks,
+            }),
+          );
         } catch (err) {
           logger.error(err);
           return next(err);
@@ -1149,20 +1207,18 @@ const DocsFeatureSet: FeatureSet = {
     );
 
     /*
-     * The installers under /docs/static/scripts (the host collector's
-     * install.sh and install.ps1, the infrastructure agent's install.sh) are
-     * served as text: Windows PowerShell's Invoke-RestMethod hands a .ps1
-     * back as a string only when it is sent as text, which the one-line
-     * Windows install command relies on.
+     * The docs' own files. A file a page links by its content is kept a
+     * year, a picture a day, and the rest - the installers under
+     * /docs/static/scripts among them, which are served as text - as they
+     * always were (Utils/DocsStaticAssets.ts, #12398). Each script,
+     * stylesheet and drawing goes as the image compressed it, to a browser
+     * that takes it (#12519).
      */
     app.use(
       "/docs/static",
-      ExpressStatic(StaticPath, {
-        setHeaders: (res: ExpressResponse, filePath: string): void => {
-          if (filePath.endsWith(".ps1") || filePath.endsWith(".sh")) {
-            res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          }
-        },
+      PrecompressedFiles.getStaticFilesHandler({
+        root: StaticPath,
+        setHeaders: setDocsStaticHeaders,
       }),
     );
   },

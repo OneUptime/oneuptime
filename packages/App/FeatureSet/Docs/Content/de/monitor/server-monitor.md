@@ -205,7 +205,7 @@ Jeder Bericht enthält den Hostnamen des Servers und:
 | Last | Lastdurchschnitte über 1, 5 und 15 Minuten |
 | Netzwerk | Für jede Schnittstelle: gesendete und empfangene Bytes und Pakete, Fehler und verworfene Pakete ein- und ausgehend; dazu bestehende und lauschende Verbindungen |
 | Host | Betriebssystem, Plattform und Version, Kernelversion und Architektur, Betriebszeit, Startzeit, Virtualisierung und Anzahl der Prozesse |
-| Prozesse | Jeder laufende Prozess: Name, PID, Befehl, CPU in %, Arbeitsspeicher, Status, Threads, Benutzer und Startzeit; ein Prozess, dessen Befehlszeile sich nicht lesen lässt, etwa ein geschützter Windows-Prozess, ohne seinen Befehl |
+| Prozesse | Bis zu 100 Prozesse, die am meisten CPU und danach Arbeitsspeicher belegen, und jeder weitere Prozess, den die Prozessfilter des Monitors nennen: Name, PID, Befehl, CPU in %, Arbeitsspeicher, Status, Threads, Benutzer und Startzeit; ein Prozess, dessen Befehlszeile sich nicht lesen lässt, etwa ein geschützter Windows-Prozess, ohne seinen Befehl |
 
 Werte, die das Betriebssystem nicht liefert, werden weggelassen, und ein Kriterium für einen Wert, den der Bericht nicht enthält, ist nicht erfüllt: Ein fehlender Wert ist nicht 0. Der Tab **Metriken** des Monitors stellt Verfügbarkeit, CPU, Arbeitsspeicher, Festplattenauslastung und I/O, Lastdurchschnitte, Swap, Netzwerkverkehr und -fehler, Verbindungen, Betriebszeit und die Anzahl der Prozesse in Diagrammen dar.
 
@@ -229,6 +229,8 @@ Kriterien entscheiden, wann der Monitor online, beeinträchtigt oder offline ist
 | PID des Serverprozesses | Ob ein Prozess mit dieser PID läuft | Wird ausgeführt, Wird nicht ausgeführt |
 
 **Festplattenpfad** nimmt einen Einhängepunkt oder ein Gerät an, etwa `/`, `/mnt/data`, `C:\` oder `/dev/sda1`; leer gelassen ist er `/`. Geben Sie `*` ein, um jede Festplatte zu prüfen, die der Agent meldet: Jede Festplatte, die den Schwellenwert überschreitet, erhält eine eigene Warnung, sodass eine zweite volllaufende Festplatte nicht hinter der offenen Warnung der ersten verborgen bleibt. Groß-/Kleinschreibung und ein abschließendes `/` oder `\` spielen keine Rolle, und ein Gerät steht für die Festplatte, die von ihm eingehängt ist. Ein Pfad, der keine vom Agent gemeldete Festplatte bezeichnet, trifft nicht zu. Kann der Agent die Prozesse des Servers nicht lesen, enthält sein Bericht keine Prozessliste, und kein Prozessfilter trifft zu, ob er prüft, dass ein Prozess läuft oder dass er nicht läuft.
+
+Ein Prozessfilter prüft jeden Prozess auf dem Server, nicht nur die 100, die ein Bericht auflistet. Beim Start und danach alle 5 Minuten fragt der Agent OneUptime nach den Namen, Befehlszeilen und PIDs, die die Prozessfilter des Monitors nennen, und jeder Bericht enthält zusätzlich einen Prozess für jeden davon, den er unter den übrigen findet. Ein Filter, der hinzugefügt oder geändert wurde, seit der Agent zuletzt gefragt hat, prüft bis zur nächsten Frage nur die Prozesse, die der Bericht auflistet: Ein Prozess unter ihnen läuft, und von einem Prozess außerhalb davon ist nicht bekannt, ob er läuft, sodass keine der beiden Bedingungen erfüllt ist. Ein Agent der Version 18.3.0 oder älter fragt nicht, und ein Prozess außerhalb der 100, die er auflistet, gilt als nicht ausgeführt: Aktualisieren Sie ihn, damit jeder Prozess geprüft wird.
 
 ### Über einen Zeitraum auswerten
 

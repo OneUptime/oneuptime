@@ -9,9 +9,11 @@ import {
   ARCHIVABLE_VALUES,
   ArchivableValueType,
 } from "../../Utils/ArchivableValues";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import { STATE_LISTS, StateListType } from "../../Utils/StateOrder";
 import Model from "../../Models/DatabaseModels/MonitorStatus";
@@ -25,6 +27,76 @@ import logger from "../Utils/Logger";
  * TypeScript module target rejects it (TS1323).
  */
 import MonitorService from "./MonitorService";
+// The same holds for NetworkSiteService, which reads the statuses back.
+import NetworkSiteService from "./NetworkSiteService";
+
+/*
+ * What a network site's rollup reads of each status: which status a site
+ * rolls up to follows these (NetworkSiteService.recomputeRollupForSite).
+ * An edit to any of them marks the project's sites due (#12649).
+ */
+type ColumnASiteRollupReads =
+  | "priority"
+  | "isOperationalState"
+  | "isOfflineState";
+
+const COLUMNS_A_SITE_ROLLUP_READS: Array<ColumnASiteRollupReads> = [
+  "priority",
+  "isOperationalState",
+  "isOfflineState",
+];
+
+// The statuses an update or a delete writes, as they were before it.
+interface StatusesBeforeWrite {
+  statuses: Array<Model>;
+}
+
+// Whether an update's data gives this status another value a site's rollup reads.
+function changesWhatSiteRollupsRead(data: {
+  status: Model;
+  data: JSONObject;
+}): boolean {
+  const was: Record<ColumnASiteRollupReads, unknown> = {
+    priority: data.status.priority,
+    isOperationalState: data.status.isOperationalState,
+    isOfflineState: data.status.isOfflineState,
+  };
+
+  return COLUMNS_A_SITE_ROLLUP_READS.some(
+    (column: ColumnASiteRollupReads): boolean => {
+      const value: unknown = data.data[column];
+
+      if (value === undefined) {
+        return false;
+      }
+
+      // The rollup reads a priority as a number, and a flag as true or not.
+      return column === "priority"
+        ? Number(value) !== Number(was[column])
+        : Boolean(value) !== Boolean(was[column]);
+    },
+  );
+}
+
+// The projects of the statuses of `statuses` among `ids`.
+function projectsOfStatuses(
+  statuses: Array<Model>,
+  ids: Array<ObjectID>,
+): Array<ObjectID | undefined> {
+  const written: Set<string> = new Set<string>(
+    ids.map((id: ObjectID): string => {
+      return id.toString();
+    }),
+  );
+
+  return statuses
+    .filter((status: Model): boolean => {
+      return Boolean(status.id && written.has(status.id.toString()));
+    })
+    .map((status: Model): ObjectID | undefined => {
+      return status.projectId;
+    });
+}
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -62,8 +134,26 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * A status added: the network sites of its project may now roll up to it,
+   * so they are marked due for the stale-rollup sweep (#12649).
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    _onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    await NetworkSiteService.markSitesOfProjectsDue([createdItem.projectId]);
+
+    return createdItem;
+  }
+
+  /*
    * Archiving retires a value without touching the records that have it
    * (Common/Utils/ArchivableValues). The operational and offline statuses are never archived.
+   *
+   * An update that writes what a site's rollup reads also reads the
+   * statuses as they were, so that onUpdateSuccess can tell whether it
+   * changed any of it (#12649).
    */
   @CaptureSpan()
   protected override async onBeforeUpdate(
@@ -75,7 +165,68 @@ export class Service extends DatabaseService<Model> {
       updateBy: updateBy,
     });
 
-    return { updateBy, carryForward: null };
+    const data: JSONObject = updateBy.data as JSONObject;
+    const writesWhatSiteRollupsRead: boolean = COLUMNS_A_SITE_ROLLUP_READS.some(
+      (column: ColumnASiteRollupReads): boolean => {
+        return data[column] !== undefined;
+      },
+    );
+
+    const carryForward: StatusesBeforeWrite = {
+      statuses: writesWhatSiteRollupsRead
+        ? await this.findRowsAndHoldUpdateToThem(updateBy, {
+            _id: true,
+            projectId: true,
+            priority: true,
+            isOperationalState: true,
+            isOfflineState: true,
+          })
+        : [],
+    };
+
+    return { updateBy, carryForward };
+  }
+
+  /*
+   * A status given another priority, or made or no longer made the
+   * operational or the offline one: every network site of its project may
+   * now roll up to another status while no device changes. They are marked
+   * due for the stale-rollup sweep (#12649). A new name or color, or a write
+   * of the values a status already has, marks nothing.
+   */
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    const before: Array<Model> =
+      (onUpdate.carryForward as StatusesBeforeWrite | null)?.statuses || [];
+    const data: JSONObject = onUpdate.updateBy.data as JSONObject;
+
+    await NetworkSiteService.markSitesOfProjectsDue(
+      projectsOfStatuses(
+        before.filter((status: Model): boolean => {
+          return changesWhatSiteRollupsRead({ status, data });
+        }),
+        updatedItemIds,
+      ),
+    );
+
+    return onUpdate;
+  }
+
+  /*
+   * A status moved in its project's list: its priority changed, and so did
+   * those of the statuses it moved past. The project's network sites are
+   * marked due, as after an update of a priority (#12649).
+   */
+  @CaptureSpan()
+  protected override async onMoveInListSuccess(data: {
+    row: Model;
+    changedRows: Array<{ id: string; order: number }>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    await NetworkSiteService.markSitesOfProjectsDue([data.row.projectId]);
   }
 
   @CaptureSpan()
@@ -108,12 +259,34 @@ export class Service extends DatabaseService<Model> {
      * "Monitor records still reference it" failure. Live monitors are left
      * untouched (see repointDeletedMonitorsAwayFromStatuses).
      */
-    await this.clearDeletedMonitorReferences(deleteBy);
+    const carryForward: StatusesBeforeWrite = {
+      statuses: await this.clearDeletedMonitorReferences(deleteBy),
+    };
 
     return {
       deleteBy,
-      carryForward: null,
+      carryForward,
     };
+  }
+
+  /*
+   * A status deleted: a network site of its project may have rolled up to
+   * it, and now holds no status (ON DELETE SET NULL), or rolls up to
+   * another. The project's sites are marked due (#12649).
+   */
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    await NetworkSiteService.markSitesOfProjectsDue(
+      projectsOfStatuses(
+        (onDelete.carryForward as StatusesBeforeWrite | null)?.statuses || [],
+        itemIdsBeforeDelete,
+      ),
+    );
+
+    return onDelete;
   }
 
   /**
@@ -121,11 +294,12 @@ export class Service extends DatabaseService<Model> {
    * by `query` to each project's default (lowest-priority) operational status,
    * falling back to any other remaining status when no operational status
    * survives. This keeps the Monitor.currentMonitorStatusId foreign key from
-   * blocking a monitor-status delete on dead rows.
+   * blocking a monitor-status delete on dead rows. Returns the statuses the
+   * delete removes, with their projects.
    */
   private async clearDeletedMonitorReferences(
     deleteBy: DeleteBy<Model>,
-  ): Promise<void> {
+  ): Promise<Array<Model>> {
     // The statuses the delete removes, and the delete held to them.
     const statusesBeingDeleted: Array<Model> =
       await this.findRowsAndHoldDeleteToThem(deleteBy, {
@@ -154,7 +328,7 @@ export class Service extends DatabaseService<Model> {
     }
 
     if (byProject.size === 0) {
-      return;
+      return statusesBeingDeleted;
     }
 
     for (const { projectId, statusIds } of byProject.values()) {
@@ -178,6 +352,8 @@ export class Service extends DatabaseService<Model> {
         projectId: projectId,
       });
     }
+
+    return statusesBeingDeleted;
   }
 
   /**

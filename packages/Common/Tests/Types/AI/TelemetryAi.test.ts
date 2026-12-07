@@ -54,7 +54,6 @@ import {
   getTelemetryAiLaneOfTrigger,
   getTelemetryAiNextSteps,
   isTelemetryAiLane,
-  isTelemetryAiLaneScanTick,
   isTelemetryAiWorkToDo,
 } from "../../../Types/AI/TelemetryAi";
 import AutoRemediationExecutionMode from "../../../Types/AutoRemediation/AutoRemediationExecutionMode";
@@ -68,7 +67,6 @@ import {
   EVERY_EXTERNAL_MCP_SERVER,
   NO_EXTERNAL_MCP_SERVER,
 } from "../../../Types/AI/ExternalMcpServer/ExternalMcpServerAllowance";
-import { isProfileInsightScanTick } from "../../../Utils/Profiles/ProfileInsight";
 import { describe, expect, test } from "@jest/globals";
 
 const REPO_A: string = "11111111-1111-4111-8111-111111111111";
@@ -245,14 +243,9 @@ describe("the Trace lane", () => {
   test("it looks once an hour, as the profiles lane, and its wait starts on one look", () => {
     expect(getStillFoundMinutes(TelemetryAiLane.Trace)).toBe(120);
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Trace)).toBe(60);
-
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Trace, now)).toBe(
-        minute < INSIGHT_SCAN_EVERY_MINUTES,
-      );
-    }
+    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Trace].scanEveryMinutes).toBe(
+      TELEMETRY_AI_LANES[TelemetryAiLane.Profile].scanEveryMinutes,
+    );
   });
 
   /*
@@ -376,17 +369,12 @@ describe("the Metric lane", () => {
     expect(isTelemetryAiLane("metric")).toBe(false);
   });
 
-  test("it looks once an hour, on the hour's first look, as Traces does", () => {
+  test("it looks once an hour, as Traces does", () => {
     expect(getStillFoundMinutes(TelemetryAiLane.Metric)).toBe(120);
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Metric)).toBe(60);
-
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Metric, now)).toBe(
-        isTelemetryAiLaneScanTick(TelemetryAiLane.Trace, now),
-      );
-    }
+    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Metric].scanEveryMinutes).toBe(
+      TELEMETRY_AI_LANES[TelemetryAiLane.Trace].scanEveryMinutes,
+    );
   });
 
   /*
@@ -485,16 +473,6 @@ describe("the Exception lane", () => {
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Exception)).toBe(
       15,
     );
-
-    for (let minute: number = 0; minute < 24 * 60; minute += 7) {
-      const now: Date = new Date(
-        Date.UTC(2026, 9, 24, Math.floor(minute / 60), minute % 60, 30),
-      );
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Exception, now)).toBe(
-        true,
-      );
-    }
   });
 
   test("a new or rising exception's pull request waits for the verdict; missing stack traces do not", () => {
@@ -751,14 +729,7 @@ describe("the Log lane", () => {
   test("it looks once an hour, as the other lanes, and its wait starts on one look", () => {
     expect(getStillFoundMinutes(TelemetryAiLane.Log)).toBe(120);
     expect(getTelemetryAiDefaultWaitMinutes(TelemetryAiLane.Log)).toBe(60);
-
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Log, now)).toBe(
-        minute < INSIGHT_SCAN_EVERY_MINUTES,
-      );
-    }
+    expect(TELEMETRY_AI_LANES[TelemetryAiLane.Log].scanEveryMinutes).toBe(60);
   });
 
   /*
@@ -866,28 +837,6 @@ describe("the limits that keep it quiet", () => {
     for (const lane of TELEMETRY_AI_LANE_LIST) {
       expect(getTelemetryAiDefaultWaitMinutes(lane)).toBe(
         TELEMETRY_AI_LANES[lane].scanEveryMinutes,
-      );
-    }
-  });
-});
-
-describe("isTelemetryAiLaneScanTick", () => {
-  test("Profiles looks on the scanner's first look of each hour (UTC)", () => {
-    for (let minute: number = 0; minute < 60; minute++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 7, minute, 30));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Profile, now)).toBe(
-        minute < INSIGHT_SCAN_EVERY_MINUTES,
-      );
-    }
-  });
-
-  test("agrees with the profile detector's own tick, every minute of a day", () => {
-    for (let minuteOfDay: number = 0; minuteOfDay < 24 * 60; minuteOfDay++) {
-      const now: Date = new Date(Date.UTC(2026, 9, 24, 0, minuteOfDay, 0));
-
-      expect(isTelemetryAiLaneScanTick(TelemetryAiLane.Profile, now)).toBe(
-        isProfileInsightScanTick(now),
       );
     }
   });

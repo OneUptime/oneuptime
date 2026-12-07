@@ -8,7 +8,11 @@ import OcsfSeverity, {
   OcsfSeverityId,
 } from "../../Types/SecurityEvent/OcsfSeverity";
 import { MAX_RESOURCE_ID_LENGTH } from "../SecurityCase/SecurityConnectionMatch";
-import { buildObservables, contentHashEventUid } from "./NormalizerHelpers";
+import {
+  buildObservables,
+  contentHashEventUid,
+  sourceTimeOrNow,
+} from "./NormalizerHelpers";
 import { readEventAddress } from "./ScrubbedAddress";
 
 /*
@@ -30,8 +34,9 @@ export interface SecurityRecordReading {
   eventUid: string;
   /*
    * Ids the same record may have been stored under before (an Azure
-   * Activity Log record's eventDataId, #10032): looked up beside its id so
-   * it is stored once (SecurityEventStoreOnce), never stored themselves.
+   * Activity Log record's eventDataId, #10032; a risky user's id, #12484):
+   * looked up beside its id so it is stored once (SecurityEventStoreOnce),
+   * never stored themselves.
    */
   eventUidAliases?: Array<string> | undefined;
   classUid: number;
@@ -133,7 +138,7 @@ export function toNormalizedSecurityEvent(data: {
   );
 
   return {
-    time: reading.time || new Date(),
+    ...sourceTimeOrNow(reading.time),
     eventUid: reading.eventUid || contentHashEventUid(data.raw),
     categoryUid: category.categoryUid,
     categoryName: category.categoryName,

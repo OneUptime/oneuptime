@@ -168,9 +168,10 @@ describe("each kind, counted from what it keeps", () => {
 
     expect(late!["projectId"]).toEqual(PROJECT);
     expect(late!["isDropped"]).toBe(false);
+    // A whole second past when they are late, as Issues lists them (#12739).
     expect(rawOf(late!["lateAt"])).toEqual({
       sql: "(c <= :p)",
-      values: [NOW],
+      values: [new Date(NOW.getTime() - 1000)],
     });
   });
 

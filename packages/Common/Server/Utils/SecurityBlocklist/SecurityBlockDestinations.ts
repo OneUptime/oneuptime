@@ -50,12 +50,18 @@ export interface SecurityBlockDestinationSource {
 
   /*
    * The projects whose destinations of this kind have work beyond their
-   * blocks - a setup asked for or due a check, a destination turned off
-   * with what OneUptime set up still to take away - at most `limit`. The
-   * every-minute pass reconciles them too, so a project with no block yet
-   * still has its destination set up. Absent: only blocks give work.
+   * blocks now - a setup asked for or due a check, a destination turned off
+   * with what OneUptime set up still to take away: a page of them, the
+   * first `limit` ids after `after` (null: from the first), in id order.
+   * The every-minute pass reconciles them too, reading every page, so a
+   * project with no block yet still has its destination set up. Absent:
+   * only blocks give work.
    */
-  findProjectIdsWithWork?(limit: number): Promise<Array<ObjectID>>;
+  findProjectIdsWithWork?(data: {
+    after: ObjectID | null;
+    limit: number;
+    now: Date;
+  }): Promise<Array<ObjectID>>;
 
   /*
    * Work beside the project's destinations, once a pass, after them:
@@ -237,11 +243,17 @@ export default class SecurityBlockDestinations {
   /*
    * The projects whose destinations have work of their own, of every kind
    * that says (SecurityBlockDestinationSource.findProjectIdsWithWork), each
-   * once. A kind that cannot be read is logged and left out for this pass.
+   * once: a page of them, the first `limit` ids after `after` in id order,
+   * so reading page after page reaches them all (#12379). Each kind's page
+   * holds its first ids after `after`, so the first `limit` of them all
+   * leave none out before the last. A kind that cannot be read is logged
+   * and left out for this pass.
    */
-  public static async findProjectIdsWithWork(
-    limit: number,
-  ): Promise<Array<ObjectID>> {
+  public static async findProjectIdsWithWork(data: {
+    after: ObjectID | null;
+    limit: number;
+    now: Date;
+  }): Promise<Array<ObjectID>> {
     const found: Map<string, ObjectID> = new Map();
 
     for (const source of this.getSources()) {
@@ -250,8 +262,8 @@ export default class SecurityBlockDestinations {
       }
 
       try {
-        for (const projectId of await source.findProjectIdsWithWork(limit)) {
-          found.set(projectId.toString(), projectId);
+        for (const projectId of await source.findProjectIdsWithWork(data)) {
+          found.set(projectId.toString().toLowerCase(), projectId);
         }
       } catch (error) {
         logger.warn(
@@ -260,7 +272,14 @@ export default class SecurityBlockDestinations {
       }
     }
 
-    return Array.from(found.values()).slice(0, limit);
+    return Array.from(found.entries())
+      .sort((left: [string, ObjectID], right: [string, ObjectID]): number => {
+        return left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0;
+      })
+      .slice(0, data.limit)
+      .map((entry: [string, ObjectID]): ObjectID => {
+        return entry[1];
+      });
   }
 
   // Each kind's work beside its destinations (SecurityBlockDestinationSource.settle). Never throws.

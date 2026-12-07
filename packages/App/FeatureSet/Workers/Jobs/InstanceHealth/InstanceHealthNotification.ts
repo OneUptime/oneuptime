@@ -14,7 +14,6 @@ import UserService from "Common/Server/Services/UserService";
 import logger from "Common/Server/Utils/Logger";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import Dictionary from "Common/Types/Dictionary";
@@ -152,35 +151,6 @@ export function getAdminDashboardHealthLink(healthRoute: string): string {
   return URL.fromString(AdminDashboardClientURL.toString())
     .addRoute(new Route(healthRoute))
     .toString();
-}
-
-export async function getLatestInstanceHealthLog(
-  eventType: InstanceHealthLogEventType,
-): Promise<InstanceHealthLog | null> {
-  return await InstanceHealthLogService.findOneBy({
-    query: {
-      eventType,
-    },
-    select: {
-      _id: true,
-      eventType: true,
-      status: true,
-      message: true,
-      createdAt: true,
-      completedAt: true,
-      nextCheckAt: true,
-      capacityBeforePercent: true,
-      capacityAfterPercent: true,
-      thresholdPercent: true,
-      metadata: true,
-    },
-    sort: {
-      createdAt: SortOrder.Descending,
-    },
-    props: {
-      isRoot: true,
-    },
-  });
 }
 
 export async function createInstanceHealthLog(data: {

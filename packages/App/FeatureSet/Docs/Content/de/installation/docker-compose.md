@@ -52,7 +52,7 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | Der mitgelieferte globale Runner, der die JavaScript-Schritte von Runbooks und die Codekorrekturen von OneUptime AI für jedes Projekt ausführt. |
 | `postgres` | `postgres:15` | Konfiguration und Zustand: Monitore, Vorfälle, Benutzer. Gespeichert im Volume `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetrie: Logs, Metriken, Traces und Exceptions. Gespeichert im Volume `clickhouse`. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Cache und Warteschlangen. Er speichert nichts auf der Festplatte. |
+| `valkey` | `valkey/valkey:9.1-alpine` | Cache und Warteschlangen. Er speichert nichts auf der Festplatte, außer Sie setzen `VALKEY_APPEND_ONLY=yes`: Dann behält er wartende Jobs und angenommene Telemetrie über einen Neustart hinweg im Volume `valkey`. |
 
 > [!NOTE]
 > Der Dienst `valkey` betreibt [Valkey](https://valkey.io), den BSD-lizenzierten Fork von Redis 7.2, konfiguriert über die Einstellungen `VALKEY_*` in `config.env`. Jeder Server mit Redis-Protokoll funktioniert — richten Sie `VALKEY_HOST` auf ein verwaltetes Redis, wenn Sie das bevorzugen. Bis 13.0.0 hießen diese Einstellungen `REDIS_*`; die alten Namen werden weiterhin gelesen, der Container antwortet weiterhin auf den Hostnamen `redis`, und `npm run update` schreibt sie nicht um, sodass eine ältere `config.env` keine Änderungen braucht.
@@ -491,31 +491,51 @@ MQTT_INGEST_ENABLED=false
 | Einstellung | Was sie tut |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | Jedes Projekt bietet Monitore, Vorfälle, Bereitschaft, Statusseiten und Geplante Wartung an. |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime behält keine der Logs, Metriken, Traces oder Profile, die ihm gesendet werden. Protokolle, Metriken, Traces, Leistungsprofile und Ausnahmen werden als ausgeschaltet angezeigt. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime behält keine der Logs, Metriken, Traces oder Profile, die ihm gesendet werden. Auch die SNMP-Traps, die Sonden weiterleiten, werden nicht als Logs behalten, lösen aber über die Monitore, die auf sie achten, weiterhin Vorfälle und Warnungen aus. Protokolle, Metriken, Traces, Leistungsprofile und Ausnahmen werden als ausgeschaltet angezeigt. |
 | `GLOBAL_RUNNER_REPLICAS=0` | Der Dienst `global-runner` startet nicht. Nur Runbooks und die Codekorrekturen von OneUptime AI nutzen ihn. |
 | `MQTT_INGEST_ENABLED=false` | Die MQTT-Listener, an die IoT-Geräte senden, sind ausgeschaltet. |
 
 Sechs Dienste laufen weiterhin: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse` und `valkey`. ClickHouse bleibt, weil Monitore ihre Ergebnisse und Logs darin speichern. Auf Kubernetes setzen Sie `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` und `globalRunner.enabled: false` in Ihren Helm-Values.
 
-**Was es braucht.** Gemessen mit Release 15.0.0 unter Docker Compose, jeder Dienst auf dieselben 4 CPU-Kerne beschränkt, wie auf einem Server mit 4 Kernen. Speicher ist, was `docker stats` meldet, der Mittelwert aus fünf Messungen im Abstand von 30 Sekunden:
+**Was es braucht.** Gemessen mit Release 18.3.0 unter Docker Compose, jeder Dienst auf dieselben 4 CPU-Kerne beschränkt, wie auf einem Server mit 4 Kernen. Speicher ist, was `docker stats` meldet, der Mittelwert aus fünf Messungen im Abstand von 30 Sekunden:
 
 | Dienst | Im Ruhezustand | Mit 100 Monitoren |
 | --- | --- | --- |
-| `ingress` | 304 MiB | 302 MiB |
-| `app` | 782 MiB | 849 MiB |
-| `probe-1` | 286 MiB | 231 MiB |
-| `postgres` | 228 MiB | 269 MiB |
-| `clickhouse` | 661 MiB | 818 MiB |
-| `valkey` | 13 MiB | 17 MiB |
-| Gesamt | 2.274 MiB | 2.486 MiB |
+| `ingress` | 397 MiB | 389 MiB |
+| `app` | 623 MiB | 659 MiB |
+| `probe-1` | 196 MiB | 173 MiB |
+| `postgres` | 186 MiB | 198 MiB |
+| `clickhouse` | 550 MiB | 574 MiB |
+| `valkey` | 12 MiB | 13 MiB |
+| Gesamt | 1.964 MiB | 2.006 MiB |
 
-Im Ruhezustand heißt: 10 Minuten, nachdem OneUptime bereit ist, ohne Monitore. Mit 100 Monitoren heißt: 30 Minuten, nachdem 100 Website-Monitore, die jede Minute prüfen, und eine öffentliche Statusseite, die sie zeigt, angelegt wurden. Während OneUptime startet, brauchen die Dienste ein bis zwei Minuten lang mehr: zusammen bis zu 3.584 MiB. Im Ruhezustand nutzte keiner mehr als ein Zehntel eines CPU-Kerns.
+Im Ruhezustand heißt: 10 Minuten, nachdem OneUptime bereit ist, ohne Monitore. Mit 100 Monitoren heißt: 30 Minuten, nachdem 100 Website-Monitore, die jede Minute prüfen, und eine öffentliche Statusseite, die sie zeigt, angelegt wurden. Während OneUptime startet, brauchen die Dienste ein bis zwei Minuten lang mehr: zusammen bis zu 3.639 MiB. Im Ruhezustand nutzte keiner mehr als ein Zehntel eines CPU-Kerns.
 
-Nach diesen 30 Minuten belegten die Daten von PostgreSQL 163 MiB und die von ClickHouse 452 MiB, fast alles davon ClickHouses eigene Protokolle: Die Prüfungen der Monitore belegten weniger als 2 MiB.
+Nach diesen 30 Minuten belegten die Daten von PostgreSQL 189 MiB und die von ClickHouse 322 MiB, fast alles davon ClickHouses eigene Protokolle: Die Prüfungen der Monitore belegten weniger als 2 MiB.
 
-Dieses Profil läuft also auf einem Server mit 4 CPU-Kernen und 6 GB Arbeitsspeicher, mit Platz für das System, Docker und ein Update. nginx in `ingress` startet einen Worker pro Kern, auf einem Server mit mehr Kernen braucht es also mehr: etwa 510 MiB bei 32 Kernen.
+Dieses Profil läuft also auf einem Server mit 4 CPU-Kernen und 6 GB Arbeitsspeicher, mit Platz für das System, Docker und ein Update. nginx in `ingress` startet einen Worker pro Kern, auf einem Server mit mehr Kernen braucht es also mehr: etwa 655 MiB bei 32 Kernen.
 
-Eine Sonde prüft mit ihren Standardeinstellungen bis zu 50 Monitore gleichzeitig: 5 Worker (`GLOBAL_PROBE_1_MONITORING_WORKERS`) mit je 10 Monitoren (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Sie fragt nach weiteren, sobald sie Platz hat, und ist so nicht auf 50 Monitore pro Minute begrenzt: Gemessen mit 252 Website-, API- und Port-Monitoren, die jede Minute prüfen, prüfte sie jeden davon jede Minute. Die Sonde von Release 15.0.0 fragte nur einmal pro Minute und prüfte daher höchstens 50 Monitore pro Minute: Damit die 100 Monitore jede Minute geprüft werden, setzte die Messung oben `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`. Eine Sonde, die in Rückstand gerät, zeigt das unter OneUptime-Zustand im Admin-Dashboard: Erhöhen Sie eine der beiden Einstellungen in `config.env`, damit sie mehr gleichzeitig prüft.
+Eine Sonde prüft mit ihren Standardeinstellungen bis zu 50 Monitore gleichzeitig: 5 Worker (`GLOBAL_PROBE_1_MONITORING_WORKERS`) mit je 10 Monitoren (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Sie fragt nach weiteren, sobald sie Platz hat, und ist so nicht auf 50 Monitore pro Minute begrenzt: Gemessen mit 252 Website-, API- und Port-Monitoren, die jede Minute prüfen, prüfte sie jeden davon jede Minute. Die Messung oben behielt diese Standardeinstellungen bei: Die Sonde prüfte jeden der 100 Monitore jede Minute. Eine Sonde, die in Rückstand gerät, zeigt das unter OneUptime-Zustand im Admin-Dashboard: Erhöhen Sie eine der beiden Einstellungen in `config.env`, damit sie mehr gleichzeitig prüft.
+
+## Speicherlimits
+
+Auf einem Server, auf dem Docker weniger als 16 GB Arbeitsspeicher hat, gibt `npm start` jedem Dienst ein eigenes Speicherlimit und schreibt es in `config.env`. Eine Lastspitze lässt dann einen Dienst innerhalb seines eigenen Limits arbeiten, statt dem ganzen Server den Speicher zu nehmen. Mit den Shared Buffers von PostgreSQL kommen die Limits zusammen auf etwa vier Fünftel des Speichers, und `npm start` gibt aus, was es gesetzt hat.
+
+| Einstellung | Was sie begrenzt | Anteil am Speicher | Mindestens |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `app`, in MB | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in Bytes | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `probe-1`, in MB | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Den ganzen `probe-1`: seinen Node.js-Prozess und die Browser seiner synthetischen Läufe | — | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `ingress`, in MB | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `global-runner`, in MB | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` beträgt auf jedem Server, auf dem es gesetzt wird, 2048 MB: Platz für die Sonde und einen synthetischen Lauf von bis zu 1,5 GiB, sodass `probe-1` seine synthetischen Läufe einen nach dem anderen ausführt, was sein Log beim Start meldet. Es zählt nicht zu den vier Fünfteln, denn der Browser eines Laufs, meist 600 bis 900 MiB, belegt seinen Speicher nur, solange der Lauf dauert. Solange `config.env` `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` oder `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` setzt, gibt `npm start` `probe-1` kein Limit und meldet das bei jedem Start: Eine `config.env` aus Release 18.3.0 oder früher setzt sie auf `4` und `1610612736`, also vier Läufe gleichzeitig mit je bis zu 1,5 GiB, die 2048 MB nicht fassen. Leeren Sie beide, damit das Limit gesetzt wird.
+
+`npm start` füllt nur eine Einstellung, die leer ist oder fehlt: Ein Wert, den Sie setzen, bleibt, und eine Einstellung, die Sie leeren, wird beim nächsten Start neu bemessen. Mit 16 GB oder mehr setzt es keine, und jeder Dienst behält seinen eigenen Standard. Auch mit dem Low-RAM-Overlay setzt es keine, denn das Overlay begrenzt jeden Container selbst. Eine Installation von vor diesen Einstellungen hat `VALKEY_MAX_MEMORY=2gb` in `config.env`, was `npm start` beibehält: Meldet es, dass die Limits zusammen einen zu großen Teil des Speichers ausmachen, leeren Sie diese Einstellung.
+
+Ein Node.js-Dienst, der mehr als sein Limit braucht, hält mit `JavaScript heap out of memory` in seinen Logs an und startet neu. Startet er immer wieder neu, nennt `npm run doctor` die Einstellung, die Sie erhöhen sollten. ClickHouse lehnt eine Abfrage ab, die es über sein Limit brächte, und ein volles Valkey lehnt Schreibvorgänge ab, die die Absender der Telemetrie wiederholen. Die Dienste `worker` und `telemetry-writer` des Scale-Overlays sowie `probe-2` lesen `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` und `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, die `npm start` Ihnen überlässt.
 
 ## Profile für wenig RAM und Skalierung
 
@@ -528,6 +548,8 @@ Schichten Sie `docker-compose.low-ram.yml` darüber, um den Container-Speicher z
 ```bash
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
+
+Das Overlay begrenzt `ingress` auf 512 MiB und nginx darin auf zwei Worker statt einem pro Kern, sodass es auf einem Server mit mehr Kernen nicht mehr Speicher braucht. Für eine andere Anzahl setzen Sie `NGINX_WORKER_PROCESSES` in `config.env` und führen den Befehl oben erneut aus: Jeder Worker braucht etwa 7 MiB, und mit vier Workern brauchte `ingress` unter Release 18.3.0 insgesamt 359 MiB.
 
 ### Scale-Overlay und optionale Profile (Server mit 16+ GB)
 
@@ -544,6 +566,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | Dedizierte BullMQ-Queue-Worker (`WORKER_REPLICAS`, Standard `2`). | Setzen Sie `DISABLE_QUEUE_WORKERS=true`, damit `app` nur API/UI/Ingest bedient. |
 | `telemetry-writer` | ClickHouse-Fan-in-Schreibschicht fester Größe (`TELEMETRY_WRITER_REPLICAS`, Standard `2`). | Setzen Sie `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | PgBouncer-Transaktions-Verbindungspooler auf dem internen Port `6432`. | Setzen Sie `DATABASE_HOST=pgbouncer` und `DATABASE_PORT=6432`. |
+
+Die `worker`-Container starten nur die Queue-Worker (`APP_ROLE=worker`) und die `telemetry-writer`-Container nur die Telemetrie-Endpunkte (`APP_ROLE=telemetry-writer`): Keiner von beiden bedient die API, die UI oder die Dokumentation oder lauscht auf OTLP über gRPC oder auf MQTT. Damit einer davon auch API, UI und Dokumentation startet, setzen Sie `WORKER_APP_ROLE=all` oder `TELEMETRY_WRITER_APP_ROLE=all` in `config.env`.
 
 Sie können die Datenspeicher-Limits auch direkt in `config.env` über `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` und `VALKEY_MAX_MEMORY` feinabstimmen.
 

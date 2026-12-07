@@ -30,6 +30,7 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -49,14 +50,6 @@ const tailwind = path.join(
 const readingDirection = path.join(
   common,
   "UI/Styles/TailwindReadingDirection.js",
-);
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
-);
-const arabicScriptFont = path.join(
-  common,
-  "Server/Static/Vendor/fonts/VazirmatnArabicVariable.woff2",
 );
 const logo = path.join(__dirname, "logo.svg");
 const darkLogo = path.join(__dirname, "logo-dark.svg");
@@ -241,15 +234,11 @@ async function main() {
       return;
     }
 
-    if (url.pathname === "/status-page/assets/fonts/InterVariable.woff2") {
-      send(response, inter, "font/woff2");
-      return;
-    }
-
-    if (
-      url.pathname === "/status-page/assets/fonts/VazirmatnArabicVariable.woff2"
-    ) {
-      send(response, arabicScriptFont, "font/woff2");
+    /*
+     * Inter, split by script, and Vazirmatn, where the template's partials
+     * name them (#12399, #12653).
+     */
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 

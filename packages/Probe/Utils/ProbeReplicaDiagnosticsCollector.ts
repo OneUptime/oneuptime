@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import {
   HOSTNAME,
+  PROBE_CONFIG_ENV_PREFIX,
   PROBE_MONITORING_WORKERS,
   PROBE_MONITOR_FETCH_LIMIT,
   isInvertedMonitorBatching,
@@ -71,6 +72,10 @@ export function collectProbeReplicaDiagnostics(
       monitoringWorkers: PROBE_MONITORING_WORKERS,
       monitorFetchLimit: PROBE_MONITOR_FETCH_LIMIT,
     }),
+    // Whose settings in config.env it is set by, when Docker Compose runs it.
+    ...(PROBE_CONFIG_ENV_PREFIX
+      ? { configEnvPrefix: PROBE_CONFIG_ENV_PREFIX }
+      : {}),
     monitorSlotsUsed: monitorSlots.getInUse(),
     monitorSlotsTotal: monitorSlots.getCapacity(),
     syntheticSlotsUsed: syntheticSlots.getInUse(),

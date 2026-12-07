@@ -543,8 +543,11 @@ export default class SecurityBlocklistFeedServe {
         entryCount: servedValues.length,
       });
 
+      // What is due: the feed's rows, read from what it served; not every destination of the project (#12162).
       if (isHeldSetChanged) {
-        await SecurityBlocklistJobs.queueReconcile(feed.projectId!);
+        await SecurityBlocklistJobs.queueReconcile(feed.projectId!, {
+          onlyDue: true,
+        });
       }
     } catch (error) {
       logger.error(

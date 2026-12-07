@@ -1,4 +1,7 @@
-import { Service as NetworkDeviceServiceType } from "../../../Server/Services/NetworkDeviceService";
+import {
+  POLL_SCHEDULE_LEAD_MS,
+  Service as NetworkDeviceServiceType,
+} from "../../../Server/Services/NetworkDeviceService";
 import { SET_ASIDE_PER_CLAIM } from "../../../Server/Utils/Probe/ClaimSetAside";
 import SubscriptionStatus, {
   SubscriptionStatusUtil,
@@ -246,7 +249,7 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
   });
 
   describe("the statement itself", () => {
-    test("binds probeId, now, limit, the active statuses, the minute the next polls count from, and the set-aside cap, in that order", async () => {
+    test("binds probeId, now, limit, the active statuses, the moment the next polls count from, and the set-aside cap, in that order", async () => {
       const { select } = await captureClaim([], 7);
 
       expect(select.parameters).toHaveLength(6);
@@ -256,13 +259,16 @@ describe("NetworkDeviceService.claimDevicesForPolling keeps past_due projects po
       expect(select.parameters[3]).toEqual(
         SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
       );
-      // The whole minute nearest the claim (OneUptime issue #9499).
+      // Half a minute before the claim (OneUptime issues #9499 and #12300).
       expect(select.parameters[4]).toEqual(
         NetworkDeviceServiceType.getPollScheduleStart(
           select.parameters[1] as Date,
         ),
       );
-      expect((select.parameters[4] as Date).getTime() % 60000).toBe(0);
+      expect(
+        (select.parameters[1] as Date).getTime() -
+          (select.parameters[4] as Date).getTime(),
+      ).toBe(POLL_SCHEDULE_LEAD_MS);
       expect(select.parameters[5]).toBe(SET_ASIDE_PER_CLAIM);
     });
 

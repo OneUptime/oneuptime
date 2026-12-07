@@ -582,6 +582,24 @@
     "kind": "action"
   },
   {
+    "title": "Call Message",
+    "where": [
+      "Project Settings",
+      "Notifications",
+      "Notification Channels"
+    ],
+    "keywords": [
+      "call script",
+      "what calls say",
+      "phone call message",
+      "voice message",
+      "spoken message",
+      "call template"
+    ],
+    "path": "/dashboard/:projectId/settings/notification-settings#call-message",
+    "kind": "action"
+  },
+  {
     "title": "Custom SMTP Configs",
     "where": [
       "Project Settings",
@@ -3206,6 +3224,23 @@
       "swap shift"
     ],
     "path": "/dashboard/:projectId/on-call-duty/user-overrides",
+    "kind": "page"
+  },
+  {
+    "title": "Holiday Calendars",
+    "where": [
+      "On-Call",
+      "Schedules"
+    ],
+    "keywords": [
+      "holidays",
+      "public holidays",
+      "bank holidays",
+      "christmas",
+      "days off",
+      "ics"
+    ],
+    "path": "/dashboard/:projectId/on-call-duty/holiday-calendars",
     "kind": "page"
   },
   {

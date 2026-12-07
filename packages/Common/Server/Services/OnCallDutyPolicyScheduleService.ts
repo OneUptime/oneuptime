@@ -4,6 +4,8 @@ import OnCallDutyPolicyScheduleLayerService from "./OnCallDutyPolicyScheduleLaye
 import OnCallDutyPolicyScheduleLayerUserService from "./OnCallDutyPolicyScheduleLayerUserService";
 import WorkspaceUserGroupService from "./WorkspaceUserGroupService";
 import OnCallDutyPolicyUserOverrideService from "./OnCallDutyPolicyUserOverrideService";
+import HolidayService from "./HolidayService";
+import { HolidayDates } from "../../Types/OnCallDutyPolicy/HolidayCalendar";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import CalendarEvent from "../../Types/Calendar/CalendarEvent";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
@@ -314,6 +316,8 @@ interface ScheduleResolutionInputs {
   layers: Array<OnCallDutyPolicyScheduleLayer>;
   layerUsers: Array<OnCallDutyPolicyScheduleLayerUser>;
   attachments: Array<OnCallDutyPolicyEscalationRuleSchedule>;
+  // The holidays of the calendars its layers are off on, by calendar id (#12639).
+  holidays: Map<string, Array<HolidayDates>>;
 }
 
 // A schedule moved from one time zone to another (onBeforeUpdate).
@@ -2440,6 +2444,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       layers: entry.layers,
       layerUsers: entry.layerUsers,
       scheduleTimezone: entry.schedule.timezone?.toString() || undefined,
+      holidays: await this.readHolidaysOfLayers(entry.layers),
     });
 
     const projectId: ObjectID | null = entry.layers[0]?.projectId || null;
@@ -2472,6 +2477,114 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
   }
 
   /*
+   * THE HOLIDAYS THE LAYERS ARE OFF ON (#12639): the holidays of every
+   * calendar one of them names, by calendar id, read once. Nothing is read
+   * when none names one - most schedules. A read that fails reads as no
+   * holidays: who is on call is then worked out as it was before the layer
+   * was off on any, rather than not at all.
+   */
+  private async readHolidaysOfLayers(
+    layers: Array<OnCallDutyPolicyScheduleLayer>,
+  ): Promise<Map<string, Array<HolidayDates>>> {
+    const calendarIds: Array<ObjectID> = layers
+      .map((layer: OnCallDutyPolicyScheduleLayer): ObjectID | undefined => {
+        return layer.holidayCalendarId;
+      })
+      .filter((id: ObjectID | undefined): id is ObjectID => {
+        return Boolean(id);
+      });
+
+    if (calendarIds.length === 0) {
+      return new Map<string, Array<HolidayDates>>();
+    }
+
+    try {
+      return await HolidayService.getHolidaysOfCalendars(calendarIds);
+    } catch (err) {
+      logger.error(
+        "Error reading the holidays of the calendars a schedule's layers are off on.",
+      );
+      logger.error(err);
+      return new Map<string, Array<HolidayDates>>();
+    }
+  }
+
+  // The schedules with a layer off on one of these holiday calendars (#12639).
+  @CaptureSpan()
+  public async getScheduleIdsOffOnHolidayCalendars(
+    holidayCalendarIds: Array<ObjectID>,
+  ): Promise<Array<ObjectID>> {
+    if (holidayCalendarIds.length === 0) {
+      return [];
+    }
+
+    const layers: Array<OnCallDutyPolicyScheduleLayer> =
+      await OnCallDutyPolicyScheduleLayerService.findBy({
+        query: {
+          holidayCalendarId: QueryHelper.any(holidayCalendarIds),
+        },
+        select: {
+          _id: true,
+          onCallDutyPolicyScheduleId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    return OnCallShiftChangeListeners.dedupe(
+      layers
+        .map((layer: OnCallDutyPolicyScheduleLayer) => {
+          return layer.onCallDutyPolicyScheduleId;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    );
+  }
+
+  /*
+   * HOLIDAYS CHANGED (#12639): a holiday was added, changed or deleted, a
+   * calendar's link gave other holidays, or a calendar was deleted. Who is
+   * on call in each schedule off on it is worked out again - which tells
+   * the people it reaches, as a layer change does - and its calendar feeds
+   * and reminders hear of it once. Best-effort, as every hook after a
+   * write is: never throws.
+   */
+  @CaptureSpan()
+  public async tellHolidaysChanged(data: {
+    scheduleIds: Array<ObjectID>;
+    projectId: ObjectID | null;
+  }): Promise<void> {
+    const scheduleIds: Array<ObjectID> = OnCallShiftChangeListeners.dedupe(
+      data.scheduleIds,
+    );
+
+    if (scheduleIds.length === 0) {
+      return;
+    }
+
+    for (const scheduleId of scheduleIds) {
+      try {
+        await this.refreshCurrentUserIdAndHandoffTimeInSchedule(scheduleId);
+      } catch (err) {
+        logger.error(
+          `Error refreshing the roster of schedule ${scheduleId.toString()} after its holidays changed.`,
+        );
+        logger.error(err);
+      }
+    }
+
+    await this.propagateShiftConfigChange({
+      scheduleIds: scheduleIds,
+      projectId: data.projectId,
+      reason: OnCallShiftChangeReason.HolidaysChanged,
+    });
+  }
+
+  /*
    * Compose LayerProps from persisted layer + layer-user rows. Shared by the
    * single-schedule loader the paging/roster path uses and the batched loader
    * the calendar feeds use, so both feed the engine byte-identical input.
@@ -2485,6 +2598,8 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
     layers: Array<OnCallDutyPolicyScheduleLayer>;
     layerUsers: Array<OnCallDutyPolicyScheduleLayerUser>;
     scheduleTimezone: string | undefined;
+    // The holidays of the layers' calendars, by calendar id (readHolidaysOfLayers).
+    holidays: Map<string, Array<HolidayDates>>;
   }): { layerProps: Array<LayerProps>; scheduleUserIds: Array<ObjectID> } {
     const layerProps: Array<LayerProps> = [];
     const scheduleUserIds: Array<ObjectID> = [];
@@ -2529,6 +2644,14 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
 
       if (typeof layer.name === "string" && layer.name) {
         props.layerName = layer.name;
+      }
+
+      // Off on the holidays of its calendar: nobody in it is on call on them (#12639).
+      const holidayCalendarId: string | undefined = layer.holidayCalendarId
+        ?.toString()
+        .toLowerCase();
+      if (holidayCalendarId) {
+        props.holidays = data.holidays.get(holidayCalendarId) || [];
       }
 
       layerProps.push(props);
@@ -2646,6 +2769,7 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
         layers: inputs.layers,
         layerUsers: inputs.layerUsers,
         scheduleTimezone: inputs.schedule.timezone?.toString() || undefined,
+        holidays: inputs.holidays,
       });
 
       const expansionStart: Date =
@@ -2779,12 +2903,27 @@ export class Service extends ProjectReferencesService<OnCallDutyPolicySchedule> 
       ScheduleResolutionInputs
     >();
 
+    // The holidays of every calendar a layer of these schedules is off on, read once.
+    const holidays: Map<
+      string,
+      Array<HolidayDates>
+    > = await this.readHolidaysOfLayers(
+      Array.from(snapshot.values()).flatMap(
+        (
+          entry: ScheduleLayersSnapshotEntry,
+        ): Array<OnCallDutyPolicyScheduleLayer> => {
+          return entry.layers;
+        },
+      ),
+    );
+
     for (const [scheduleId, entry] of snapshot) {
       byId.set(scheduleId, {
         schedule: entry.schedule,
         layers: entry.layers,
         layerUsers: entry.layerUsers,
         attachments: [],
+        holidays: holidays,
       });
     }
 

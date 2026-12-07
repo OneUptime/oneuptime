@@ -2,6 +2,7 @@ import Entities from "../../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ShortLink from "../../../../Models/DatabaseModels/ShortLink";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
+import { WHO_DID_IT_KEYS } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189200000-DropWhoDidItKeysToUser";
 import DatabaseService from "../../../../Server/Services/DatabaseService";
 import UserSessionService from "../../../../Server/Services/UserSessionService";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
@@ -355,14 +356,16 @@ describePostgres("the purge by age, on Postgres", () => {
       );
 
     /*
-     * A session goes with its user; a user names who invited them
-     * (createdByUserId). A short link names nobody: its only key to "User",
-     * who deleted it, went with that column (#10469).
+     * A session goes with its user. A user still names who invited them
+     * (createdByUserId), but since #12212 a column saying who did something
+     * keeps no key to "User": DropWhoDidItKeysToUser drops that one. A
+     * short link names nobody: its only key to "User", who deleted it, went
+     * with that column (#10469).
      */
-    expect(copied).toEqual([
-      { table: "User", referencedTable: "User" },
-      { table: "UserSession", referencedTable: "User" },
-    ]);
+    expect(copied).toEqual([{ table: "UserSession", referencedTable: "User" }]);
+    expect(WHO_DID_IT_KEYS["User"]?.["createdByUserId"]).toBe(
+      "FK_cd94f8dd722e4d9e890b68ea262",
+    );
   });
 
   test("the sessions are kept 30 days past the expiry of their refresh token, on every installation", () => {

@@ -6,6 +6,7 @@ import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
 import AlertEpisodeOnCallRuleService from "./AlertEpisodeOnCallRuleService";
 import AlertEpisodeService from "./AlertEpisodeService";
+import HolidayService from "./HolidayService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import { AlertEpisodeFeedEventType } from "../../Models/DatabaseModels/AlertEpisodeFeed";
 import { Indigo500 } from "../../Types/BrandColors";
@@ -24,6 +25,7 @@ import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
 import OnCallRulePagingHoldUtil, {
   ON_CALL_RULE_WHEN_TO_PAGE_SELECT,
+  OnCallRuleHolidays,
   OnCallRulePagingHolds,
 } from "../Utils/OnCall/OnCallRulePagingHold";
 import {
@@ -67,16 +69,19 @@ class AlertEpisodeOnCallRuleEngineServiceClass {
 
       const matchedPolicies: Map<string, OnCallDutyPolicy> = new Map();
       const matchedRules: Array<AlertEpisodeOnCallRule> = [];
-      // When each matched rule lets its policies page: right away wins.
-      const pagingHolds: OnCallRulePagingHolds = new OnCallRulePagingHolds();
+      /*
+       * When each matched rule lets its policies page: right away wins. A
+       * working-hours rule leaves out the holidays of its calendar (#12639).
+       */
+      const pagingHolds: OnCallRulePagingHolds = new OnCallRulePagingHolds(
+        undefined,
+        await HolidayService.getHolidaysOfRules(rules),
+      );
       // What each matched rule pages its policies as: responders win.
       const pageRoles: OnCallRulePageRoles = new OnCallRulePageRoles();
 
-      for (const rule of rules) {
-        if (!this.doesEpisodeMatchRule(episode, rule)) {
-          continue;
-        }
-
+      // The rules it matches, as getMatchingRules reads them.
+      for (const rule of this.matchRules(episode, rules)) {
         pagingHolds.addRule(
           rule,
           (rule.onCallDutyPolicies || []).map(
@@ -223,11 +228,20 @@ class AlertEpisodeOnCallRuleEngineServiceClass {
       return pagingNow;
     }
 
-    for (const rule of await this.findEnabledRules(episode.projectId)) {
+    const rules: Array<AlertEpisodeOnCallRule> = await this.findEnabledRules(
+      episode.projectId,
+    );
+
+    // The holidays the rules' working hours leave out (#12639).
+    const holidays: OnCallRuleHolidays =
+      await HolidayService.getHolidaysOfRules(rules);
+
+    for (const rule of rules) {
       if (
         !rule.onCallDutyPolicies ||
         rule.onCallDutyPolicies.length === 0 ||
-        OnCallRulePagingHoldUtil.getHold(rule, now) !== null
+        OnCallRulePagingHoldUtil.getHold(rule, now, undefined, holidays) !==
+          null
       ) {
         continue;
       }
@@ -251,6 +265,44 @@ class AlertEpisodeOnCallRuleEngineServiceClass {
     }
 
     return pagingNow;
+  }
+
+  /*
+   * WHAT A NEW EPISODE'S ON-CALL RULES PAGE, READ ONLY (#12124). An alert
+   * that pages nobody itself is still paged through the episode a grouping
+   * rule opens for it, when the episode's rules page a policy: "When this
+   * goes down" and Setup health (WhoIsToldService) ask which of the
+   * project's enabled rules match the episode it would open - by the very
+   * matching applyRulesToEpisode runs - and keep the rules that page a
+   * policy. Nothing is added to any episode.
+   */
+  @CaptureSpan()
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<AlertEpisodeOnCallRule>> {
+    return await this.findEnabledRules(projectId);
+  }
+
+  @RuleEvaluation()
+  public getMatchingRules(data: {
+    episode: AlertEpisode;
+    rules: ReadonlyArray<AlertEpisodeOnCallRule>;
+  }): Array<AlertEpisodeOnCallRule> {
+    return this.matchRules(data.episode, data.rules).filter(
+      (rule: AlertEpisodeOnCallRule): boolean => {
+        return (rule.onCallDutyPolicies || []).length > 0;
+      },
+    );
+  }
+
+  // The rules an episode matches, in the order they were read.
+  private matchRules(
+    episode: AlertEpisode,
+    rules: ReadonlyArray<AlertEpisodeOnCallRule>,
+  ): Array<AlertEpisodeOnCallRule> {
+    return rules.filter((rule: AlertEpisodeOnCallRule): boolean => {
+      return this.doesEpisodeMatchRule(episode, rule);
+    });
   }
 
   // The project's enabled rules of this kind, with what matching them needs.

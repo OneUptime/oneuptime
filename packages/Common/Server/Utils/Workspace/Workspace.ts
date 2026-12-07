@@ -6,6 +6,7 @@ import WorkspaceBase, {
   WorkspaceSendMessageResponse,
 } from "./WorkspaceBase";
 import SlackWorkspace from "./Slack/Slack";
+import SlackUserNames from "./Slack/SlackUserNames";
 import MicrosoftTeamsUtil from "./MicrosoftTeams/MicrosoftTeams";
 import MattermostUtil from "./Mattermost/Mattermost";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -76,8 +77,22 @@ export default class WorkspaceUtil {
     mentionsByWorkspaceType?:
       | Partial<Record<WorkspaceType, Array<WorkspacePayloadMention>>>
       | undefined;
+    /*
+     * The workspaces the message is said for - those it is posted in - in
+     * the order of every workspace. Left out, every workspace. The
+     * author's name is looked up in each one said for: who they are there,
+     * or their OneUptime name.
+     */
+    workspaceTypes?: Array<WorkspaceType> | undefined;
   }): Promise<Array<MessageBlocksByWorkspaceType>> {
-    const workspaceTypes: Array<WorkspaceType> = this.getAllWorkspaceTypes();
+    const workspaceTypes: Array<WorkspaceType> =
+      this.getAllWorkspaceTypes().filter(
+        (workspaceType: WorkspaceType): boolean => {
+          return (
+            !data.workspaceTypes || data.workspaceTypes.includes(workspaceType)
+          );
+        },
+      );
 
     const messageBlocksByWorkspaceType: Array<MessageBlocksByWorkspaceType> =
       [];
@@ -241,22 +256,40 @@ export default class WorkspaceUtil {
       }
     }
 
-    const projectAuthToken: WorkspaceProjectAuthToken | null =
-      await WorkspaceProjectAuthTokenService.getProjectAuth({
-        projectId: data.projectId,
-        workspaceType: data.workspaceType,
-      });
+    const askWorkspace: () => Promise<string | null> = async (): Promise<
+      string | null
+    > => {
+      const projectAuthToken: WorkspaceProjectAuthToken | null =
+        await WorkspaceProjectAuthTokenService.getProjectAuth({
+          projectId: data.projectId,
+          workspaceType: data.workspaceType,
+        });
 
-    if (!projectAuthToken || !projectAuthToken.authToken) {
-      return null;
+      if (!projectAuthToken || !projectAuthToken.authToken) {
+        return null;
+      }
+
+      return await this.getUserNameFromWorkspace({
+        userId: data.workspaceUserToken.workspaceUserId!,
+        workspaceType: data.workspaceType,
+        authToken: projectAuthToken.authToken,
+        projectId: data.projectId,
+      });
+    };
+
+    /*
+     * Slack: the name Slack gave the account, asked of Slack once in a
+     * while rather than before every message (SlackUserNames, #12477).
+     */
+    if (data.workspaceType === WorkspaceType.Slack) {
+      return await SlackUserNames.get({
+        projectId: data.projectId,
+        slackUserId: data.workspaceUserToken.workspaceUserId!,
+        lookUp: askWorkspace,
+      });
     }
 
-    return await this.getUserNameFromWorkspace({
-      userId: data.workspaceUserToken.workspaceUserId!,
-      workspaceType: data.workspaceType,
-      authToken: projectAuthToken.authToken,
-      projectId: data.projectId,
-    });
+    return await askWorkspace();
   }
 
   @CaptureSpan()

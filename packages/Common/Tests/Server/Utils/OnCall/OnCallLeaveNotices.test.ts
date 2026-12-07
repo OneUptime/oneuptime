@@ -36,6 +36,7 @@ import ReachWorld, {
   RULE_ID,
   WorldMembership,
 } from "./EscalationRuleReachWorld";
+import PassesSeen, { idsAsSeen } from "../../TestingUtils/PassesSeen";
 import {
   afterEach,
   beforeEach,
@@ -911,5 +912,121 @@ describe("getNotices: each policy once, its rules in order and its teams by name
     ).toEqual(["Level 1", "Level 2"]);
     expect(notices[0]!.teamNames).toEqual(["Platform", "No name provided"]);
     expect(notices[0]!.policyName).toBe("Payments");
+  });
+});
+
+/*
+ * EVERYBODY ONE DELETE TAKES OUT OF TEAMS IS TOLD IN ONE PASS THAT NAMES
+ * THEM (#12689).
+ *
+ * Each leaver's messages read their setting for the event and each
+ * channel's verified methods, leaver by leaver: SCIM taking twenty people
+ * out of a team read them twenty times. The leavers still in the project
+ * are now told in one pass that names them (SharedReads), so each of those
+ * reads is one for all of them. Here every message is seen from inside the
+ * call that sends it (PassesSeen). Who is told, and what, is as it was.
+ */
+describe("everybody one delete takes out of teams, in one pass that names them (#12689)", () => {
+  let seen: PassesSeen;
+
+  beforeEach(() => {
+    seen = new PassesSeen();
+
+    const record: (data: unknown) => Promise<void> = jest
+      .mocked(UserNotificationSettingService.sendUserNotification)
+      .getMockImplementation() as never;
+
+    jest
+      .mocked(UserNotificationSettingService.sendUserNotification)
+      .mockImplementation((async (data: { userId: ObjectID }) => {
+        await seen.see("removed", data.userId);
+        await record(data);
+      }) as never);
+  });
+
+  test("REGRESSION: SCIM removing several people from a team tells them in one pass that names every one of them still in the project", async () => {
+    inProject(ANA);
+    inProject(CY);
+    // Bo's only team: he leaves the project with it.
+    const platform: Array<WorldMembership> = [ANA, BO, CY].map(
+      (userId: ObjectID): WorldMembership => {
+        return world.addMember(userId, PLATFORM, true);
+      },
+    );
+    world.nameTeam(PLATFORM);
+
+    await removed(...platform);
+
+    expect(seen.people("removed")).toEqual(idsAsSeen([ANA, CY]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, CY]));
+  });
+
+  test("one of them still paged by something else is named with the others, and told nothing, as before", async () => {
+    const platform: Array<WorldMembership> = [];
+
+    for (const userId of [ANA, BO, CY]) {
+      inProject(userId);
+      platform.push(world.addMember(userId, PLATFORM, true));
+    }
+
+    world.nameTeam(PLATFORM);
+    world.namePerson(BO, OTHER_RULE_ID);
+
+    await removed(...platform);
+
+    expect(seen.people("removed")).toEqual(idsAsSeen([ANA, CY]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    // What still pages each is read in their turn: the pass names all three.
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, BO, CY]));
+  });
+
+  test("a team on rules of two policies: each leaver's two messages, everybody's, in the one pass", async () => {
+    inProject(ANA);
+    inProject(BO);
+    const platform: Array<WorldMembership> = [ANA, BO].map(
+      (userId: ObjectID): WorldMembership => {
+        return world.addMember(userId, PLATFORM, true);
+      },
+    );
+    world.nameTeam(PLATFORM);
+    world.nameTeam(PLATFORM, OTHER_POLICY_RULE_ID);
+
+    await removed(...platform);
+
+    expect(sent).toHaveLength(4);
+    expect(seen.calls).toHaveLength(4);
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ANA, BO]));
+  });
+
+  test("a message that cannot be sent keeps nobody else in the pass from being told", async () => {
+    const platform: Array<WorldMembership> = [];
+
+    for (const userId of [ANA, BO, CY]) {
+      inProject(userId);
+      platform.push(world.addMember(userId, PLATFORM, true));
+    }
+
+    world.nameTeam(PLATFORM);
+
+    const record: (data: unknown) => Promise<void> = jest
+      .mocked(UserNotificationSettingService.sendUserNotification)
+      .getMockImplementation() as never;
+
+    jest
+      .mocked(UserNotificationSettingService.sendUserNotification)
+      .mockImplementation((async (data: { userId: ObjectID }) => {
+        if (data.userId.toString() === BO.toString()) {
+          throw new Error("Bo's message could not be sent.");
+        }
+
+        await record(data);
+      }) as never);
+
+    await removed(...platform);
+
+    expect(seen.people("removed")).toEqual(idsAsSeen([ANA, CY]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
   });
 });

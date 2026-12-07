@@ -25,13 +25,17 @@ import ServiceService from "../../Services/ServiceService";
 import SpanService from "../../Services/SpanService";
 import { Results } from "../../Services/AnalyticsDatabaseService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import GlobalCache from "../../Infrastructure/GlobalCache";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
+import { granulesWithAnyAttributeKey } from "../AnalyticsDatabase/AttributeKeyPrefilter";
 import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../AnalyticsDatabase/QuerySettingsHelper";
+import { DATABASE_SYSTEM_ATTRIBUTES } from "../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 import { getClickhouseDatabaseName } from "../AnalyticsDatabase/ClusterConfig";
 import logger from "../Logger";
+import { primaryEntityTypeIs } from "../Telemetry/PrimaryEntityTypeCondition";
 import { readTableHealthTarget, TableHealthTarget } from "./TableHealthTarget";
 import { DATA_OBSERVABILITY_KINDS } from "./DataObservabilityEngines";
 import {
@@ -46,16 +50,132 @@ import { ResponseJSON } from "@clickhouse/client";
 /*
  * WHICH SERVICES READ AND WRITE EACH TABLE, FROM THEIR DATABASE SPANS.
  *
- * Every ten minutes, for each project whose databases Data Observability
+ * Every fifteen minutes, for each project whose databases Data Observability
  * reads, the last hour of client spans to a database is grouped by service,
- * database, table and operation (one ClickHouse read), each group is tied to
- * a table (TableUsageMatching), and the result is kept as DataAssetUsage
- * rows: one per table, service and way. A row not seen for
- * USAGE_RETENTION_IN_DAYS days is dropped.
+ * database, table and operation, each group is tied to a table
+ * (TableUsageMatching), and the result is kept as DataAssetUsage rows: one
+ * per table, service and way. A row not seen for USAGE_RETENTION_IN_DAYS
+ * days is dropped.
+ *
+ * The hour is read a quarter at a time, each quarter once (#12348): a run
+ * reads the quarter that ended last, and takes the three before it as the
+ * runs before kept them (readSpanRows). Reading the whole hour on every run
+ * read each span four times. And only the granules holding a span that
+ * names a database system are read: the index over the spans' attribute
+ * keys skips the rest (granulesWithAnyAttributeKey), whose attribute maps
+ * are never decoded.
+ *
+ * The rows are written USAGE_WRITE_BATCH_SIZE a statement, and a row a run
+ * finds as it was is not written again (#12364, USAGE_UPSERT_SQL): a run of
+ * 20,000 usages is ten statements, where it was 20,000.
  */
 
 export const TABLE_USAGE_WINDOW_IN_MINUTES: number = 60;
 export const USAGE_RETENTION_IN_DAYS: number = 30;
+
+// The part of the hour one read covers: the cron's interval.
+export const TABLE_USAGE_SLICE_IN_MINUTES: number = 15;
+
+/*
+ * How long after a quarter ends it is read. A span is written when it ends,
+ * through the ingest queue, and a quarter is read once: its spans must have
+ * come in by then.
+ */
+export const TABLE_USAGE_SLICE_LAG_IN_MINUTES: number = 5;
+
+/*
+ * Where a quarter's span groups are kept, and for how long. A quarter is
+ * first read by a run at least TABLE_USAGE_SLICE_LAG_IN_MINUTES after it
+ * ends, and counts in no run's hour 80 minutes after it starts: at most an
+ * hour after it was read. The rest is room for a late run.
+ */
+const SLICE_CACHE_NAMESPACE: string = "table-usage-slice";
+export const TABLE_USAGE_SLICE_KEPT_FOR_SECONDS: number = 75 * 60;
+
+/*
+ * The most a kept quarter may take, as text: about 4,000 span groups. The
+ * cache refuses writes once full (noeviction), and holds the queues: a
+ * project with more groups than this reads its quarters every run, as it
+ * read the hour.
+ */
+export const MAX_KEPT_SLICE_LENGTH: number = 1024 * 1024;
+
+// The server span's attribute that names the endpoint (buildTableUsageEndpointsStatement).
+const ENDPOINT_ROUTE_ATTRIBUTE: string = "http.route";
+
+// One quarter of the hour: [since, until).
+export interface TableUsageSlice {
+  since: Date;
+  until: Date;
+}
+
+// The hour a run's counts cover, as the quarters it is read in.
+export interface TableUsageWindow {
+  since: Date;
+  until: Date;
+  slices: Array<TableUsageSlice>;
+}
+
+/*
+ * The hour a run at `now` counts: the four quarters, on the clock's quarter
+ * hours, that ended at least TABLE_USAGE_SLICE_LAG_IN_MINUTES ago. Every run
+ * in one quarter hour counts the same hour, so a quarter is read by the
+ * first run that counts it and kept for the three after.
+ */
+export function getTableUsageWindow(now: Date): TableUsageWindow {
+  const sliceInMs: number = TABLE_USAGE_SLICE_IN_MINUTES * 60 * 1000;
+  const untilInMs: number =
+    Math.floor(
+      (now.getTime() - TABLE_USAGE_SLICE_LAG_IN_MINUTES * 60 * 1000) /
+        sliceInMs,
+    ) * sliceInMs;
+  const sliceCount: number =
+    TABLE_USAGE_WINDOW_IN_MINUTES / TABLE_USAGE_SLICE_IN_MINUTES;
+  const slices: Array<TableUsageSlice> = [];
+
+  for (let index: number = sliceCount; index > 0; index--) {
+    slices.push({
+      since: new Date(untilInMs - index * sliceInMs),
+      until: new Date(untilInMs - (index - 1) * sliceInMs),
+    });
+  }
+
+  return {
+    since: slices[0]!.since,
+    until: new Date(untilInMs),
+    slices,
+  };
+}
+
+// Whether a run counting this hour also reads the endpoints and the services calling a model.
+export function isEndpointsRun(window: TableUsageWindow): boolean {
+  return window.until.getUTCMinutes() === 0;
+}
+
+// Where one project's groups of one quarter are kept.
+export function getTableUsageSliceKey(
+  projectId: ObjectID,
+  slice: TableUsageSlice,
+): string {
+  return `${projectId.toString()}-${slice.since.toISOString()}`;
+}
+
+// A quarter's groups as they were kept: null when they were not, or cannot be read.
+export function readKeptTableUsageSlice(
+  kept: string | null | undefined,
+): Array<JSONObject> | null {
+  if (!kept) {
+    return null;
+  }
+
+  try {
+    const rows: unknown = JSON.parse(kept);
+
+    return Array.isArray(rows) ? (rows as Array<JSONObject>) : null;
+  } catch {
+    return null;
+  }
+}
 
 // The most span groups one project's read hands back.
 export const MAX_USAGE_ROWS_PER_PROJECT: number = 10_000;
@@ -66,6 +186,9 @@ const MAX_ENDPOINT_LENGTH: number = 200;
 
 // The most usage rows one project keeps.
 export const MAX_USAGES_PER_PROJECT: number = 20_000;
+
+// The most usage rows one statement writes (USAGE_UPSERT_SQL).
+export const USAGE_WRITE_BATCH_SIZE: number = 2_000;
 
 const MAX_ASSETS_PER_PROJECT: number = 50_000;
 const MAX_SERVICE_NAME_LENGTH: number = 100;
@@ -95,6 +218,157 @@ export function getUsageKey(data: {
   accessKind: DataAssetAccessKind;
 }): string {
   return `${data.serviceId}:${data.accessKind}`;
+}
+
+// One usage row as a run writes it (USAGE_UPSERT_SQL).
+export interface UsageRowWrite {
+  dataAssetId: string;
+  dataStoreId: string;
+  serviceId: string;
+  serviceName: string;
+  accessKind: DataAssetAccessKind;
+  usageKey: string;
+  // The operations, as JSON.
+  operations: string;
+  callCount: number;
+  errorCount: number;
+  lastSeenAt: Date;
+  isAiApp: boolean;
+  // The busiest endpoints as JSON, or null when the run did not read them.
+  endpoints: string | null;
+}
+
+/*
+ * A run's usage rows, a batch in one statement (#12364). It wrote them one
+ * statement a row: up to 20,000 round trips a run, every row written again
+ * whether or not it changed.
+ *
+ * A usage the project does not keep yet is inserted, first seen when it was
+ * last seen. One it keeps is updated only when something it shows changed:
+ * the service's name, the operations, the hour's calls and errors, when it
+ * was last seen, its endpoints and whether the service calls a model. A row
+ * a run finds as it was is left as it was: no new row version, its
+ * updatedAt kept. As each row's write did before:
+ *
+ *   - the endpoints are written by the run that read them (once an hour,
+ *     isEndpointsRun); a run that did not sends none, and the row keeps its
+ *     own;
+ *   - a service seen calling a model stays one: a run only ever sets it;
+ *   - updatedAt moves with a change, and version does not
+ *     (updateColumnsByIdWithoutHooks).
+ *
+ * The usage's table belongs to the project, so the row it conflicts with
+ * does too; the project is checked all the same.
+ */
+export const USAGE_UPSERT_SQL: string = `INSERT INTO "DataAssetUsage" AS "usage" ("projectId", "dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "usageKey", "operations", "callCount", "errorCount", "firstSeenAt", "lastSeenAt", "isAiApp", "endpoints", "version")
+SELECT $1::uuid, "draft"."dataAssetId", "draft"."dataStoreId", "draft"."serviceId", "draft"."serviceName", "draft"."accessKind", "draft"."usageKey", "draft"."operations"::jsonb, "draft"."callCount", "draft"."errorCount", "draft"."lastSeenAt", "draft"."lastSeenAt", "draft"."isAiApp", "draft"."endpoints"::jsonb, 1
+FROM unnest($2::uuid[], $3::uuid[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::integer[], $10::integer[], $11::timestamptz[], $12::boolean[], $13::text[])
+  AS "draft"("dataAssetId", "dataStoreId", "serviceId", "serviceName", "accessKind", "usageKey", "operations", "callCount", "errorCount", "lastSeenAt", "isAiApp", "endpoints")
+ON CONFLICT ("dataAssetId", "usageKey") DO UPDATE SET
+  "serviceName" = excluded."serviceName",
+  "operations" = excluded."operations",
+  "callCount" = excluded."callCount",
+  "errorCount" = excluded."errorCount",
+  "lastSeenAt" = excluded."lastSeenAt",
+  "endpoints" = COALESCE(excluded."endpoints", "usage"."endpoints"),
+  "isAiApp" = "usage"."isAiApp" OR excluded."isAiApp",
+  "updatedAt" = now()
+WHERE "usage"."projectId" = excluded."projectId"
+  AND ("usage"."serviceName", "usage"."operations", "usage"."callCount", "usage"."errorCount", "usage"."lastSeenAt", "usage"."endpoints", "usage"."isAiApp")
+    IS DISTINCT FROM (excluded."serviceName", excluded."operations", excluded."callCount", excluded."errorCount", excluded."lastSeenAt", COALESCE(excluded."endpoints", "usage"."endpoints"), "usage"."isAiApp" OR excluded."isAiApp")`;
+
+// USAGE_UPSERT_SQL's parameters for these rows: the project, then a list a column.
+export function getUsageUpsertParameters(
+  projectId: ObjectID,
+  rows: Array<UsageRowWrite>,
+): Array<unknown> {
+  return [
+    projectId.toString(),
+    rows.map((row: UsageRowWrite): string => {
+      return row.dataAssetId;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.dataStoreId;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.serviceId;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.serviceName;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.accessKind;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.usageKey;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.operations;
+    }),
+    rows.map((row: UsageRowWrite): number => {
+      return row.callCount;
+    }),
+    rows.map((row: UsageRowWrite): number => {
+      return row.errorCount;
+    }),
+    rows.map((row: UsageRowWrite): string => {
+      return row.lastSeenAt.toISOString();
+    }),
+    rows.map((row: UsageRowWrite): boolean => {
+      return row.isAiApp;
+    }),
+    rows.map((row: UsageRowWrite): string | null => {
+      return row.endpoints;
+    }),
+  ];
+}
+
+// The most tables a run's read notes read, and write, in one statement (NOTE_READS_SQL).
+export const NOTE_READS_PAGE_SIZE: number = 500;
+
+// One table's last read as a run notes it: what noteObservedRead worked out.
+export interface NotedRead {
+  dataAssetId: string;
+  lastReadAt: Date | null;
+  unreadSince: Date | null;
+}
+
+/*
+ * The last reads a run saw of a page of tables, written in one statement
+ * (#12578). Each table's lastReadAt and unreadSince are as noteObservedRead
+ * worked them out, and only the tables whose values it changed are sent.
+ * One UPDATE a table made the run that noted 2,000 tables' reads, once an
+ * hour, 2,000 statements; this makes it four. As each table's write did
+ * (updateColumnsByIdWithoutHooks), updatedAt moves and version does not.
+ * The tables belong to the project; it is checked all the same.
+ */
+export const NOTE_READS_SQL: string = `UPDATE "DataAsset" AS "asset"
+SET "lastReadAt" = "noted"."lastReadAt",
+  "unreadSince" = "noted"."unreadSince",
+  "updatedAt" = CURRENT_TIMESTAMP
+FROM unnest($2::uuid[], $3::timestamptz[], $4::timestamptz[])
+  AS "noted"("dataAssetId", "lastReadAt", "unreadSince")
+WHERE "asset"."_id" = "noted"."dataAssetId"
+  AND "asset"."projectId" = $1
+  AND "asset"."deletedAt" IS NULL`;
+
+// NOTE_READS_SQL's parameters for these reads: the project, then a list a column.
+export function getNoteReadsParameters(
+  projectId: ObjectID,
+  reads: Array<NotedRead>,
+): Array<unknown> {
+  return [
+    projectId.toString(),
+    reads.map((read: NotedRead): string => {
+      return read.dataAssetId;
+    }),
+    reads.map((read: NotedRead): string | null => {
+      return read.lastReadAt ? read.lastReadAt.toISOString() : null;
+    }),
+    reads.map((read: NotedRead): string | null => {
+      return read.unreadSince ? read.unreadSince.toISOString() : null;
+    }),
+  ];
 }
 
 // Adds one span group's match to the drafts, one per table, service and way.
@@ -204,12 +478,17 @@ export function readSpanTableUsageRow(
   };
 }
 
-// What a client span says about one call, as the reads below group it.
+/*
+ * What a client span says about one call, as the reads below group it.
+ * The span's name is Nullable(String), and ClickHouse before 26.7 refuses
+ * splitByChar over one (an array cannot be nullable): read as text, the
+ * reads run on every version a self-hosted install may.
+ */
 export function usageColumns(): Statement {
-  return SQL`primaryEntityId AS serviceId, lower(multiIf(attributes['db.system.name'] != '', attributes['db.system.name'], attributes['db.system'])) AS dbSystem, multiIf(attributes['db.namespace'] != '', attributes['db.namespace'], attributes['db.name']) AS dbNamespace, multiIf(attributes['server.address'] != '', attributes['server.address'], attributes['net.peer.name']) AS serverAddress, multiIf(attributes['db.collection.name'] != '', attributes['db.collection.name'], attributes['db.sql.table'] != '', attributes['db.sql.table'], attributes['db.mongodb.collection'] != '', attributes['db.mongodb.collection'], match(name, ${{
+  return SQL`primaryEntityId AS serviceId, lower(multiIf(attributes['db.system.name'] != '', attributes['db.system.name'], attributes['db.system'])) AS dbSystem, multiIf(attributes['db.namespace'] != '', attributes['db.namespace'], attributes['db.name']) AS dbNamespace, multiIf(attributes['server.address'] != '', attributes['server.address'], attributes['net.peer.name']) AS serverAddress, multiIf(attributes['db.collection.name'] != '', attributes['db.collection.name'], attributes['db.sql.table'] != '', attributes['db.sql.table'], attributes['db.mongodb.collection'] != '', attributes['db.mongodb.collection'], match(ifNull(name, ''), ${{
     type: TableColumnType.Text,
     value: NAMED_STATEMENT_PATTERN,
-  }}), splitByChar(' ', name)[2], '') AS collection, multiIf(attributes['db.operation.name'] != '', attributes['db.operation.name'], attributes['db.operation'] != '', attributes['db.operation'], splitByChar(' ', name)[1]) AS operation`;
+  }}), splitByChar(' ', ifNull(name, ''))[2], '') AS collection, multiIf(attributes['db.operation.name'] != '', attributes['db.operation.name'], attributes['db.operation'] != '', attributes['db.operation'], splitByChar(' ', ifNull(name, ''))[1]) AS operation`;
 }
 
 // The read: a project's client spans to a database in the window, grouped.
@@ -228,10 +507,12 @@ export function buildTableUsageStatement(data: {
     SQL` WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: data.projectId,
-    }} AND primaryEntityType = ${{
-      type: TableColumnType.Text,
-      value: ServiceType.OpenTelemetry,
-    }} AND kind = ${{
+    }} AND `,
+  );
+  // Written so idx_service_type skips the granules of other types (#12641).
+  statement.append(primaryEntityTypeIs(ServiceType.OpenTelemetry));
+  statement.append(
+    SQL` AND kind = ${{
       type: TableColumnType.Text,
       value: SpanKind.Client,
     }} AND startTime >= ${{
@@ -240,7 +521,12 @@ export function buildTableUsageStatement(data: {
     }} AND startTime < ${{
       type: TableColumnType.Date,
       value: data.until,
-    }}) WHERE dbSystem != '' AND collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation ORDER BY callCount DESC LIMIT ${{
+    }} AND `,
+  );
+  // A span that names no database system is no call to a database (dbSystem).
+  statement.append(granulesWithAnyAttributeKey(DATABASE_SYSTEM_ATTRIBUTES));
+  statement.append(
+    SQL`) WHERE dbSystem != '' AND collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation ORDER BY callCount DESC LIMIT ${{
       type: TableColumnType.Number,
       value: MAX_USAGE_ROWS_PER_PROJECT,
     }}`,
@@ -278,7 +564,11 @@ export function buildTableUsageEndpointsStatement(data: {
     }} AND startTime < ${{
       type: TableColumnType.Date,
       value: data.until,
-    }}) c ANY INNER JOIN (SELECT traceId, primaryEntityId AS serviceId, any(attributes['http.route']) AS route FROM `,
+    }} AND `,
+  );
+  statement.append(granulesWithAnyAttributeKey(DATABASE_SYSTEM_ATTRIBUTES));
+  statement.append(
+    `) c ANY INNER JOIN (SELECT traceId, primaryEntityId AS serviceId, any(attributes['http.route']) AS route FROM `,
   );
   statement.append(table);
   statement.append(
@@ -294,7 +584,12 @@ export function buildTableUsageEndpointsStatement(data: {
     }} AND startTime < ${{
       type: TableColumnType.Date,
       value: data.until,
-    }} AND attributes['http.route'] != '' GROUP BY traceId, serviceId) s ON c.traceId = s.traceId AND c.serviceId = s.serviceId WHERE c.dbSystem != '' AND c.collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation, route ORDER BY callCount DESC LIMIT ${{
+    }} AND `,
+  );
+  // Only a server span with a route says which endpoint made the call.
+  statement.append(granulesWithAnyAttributeKey([ENDPOINT_ROUTE_ATTRIBUTE]));
+  statement.append(
+    SQL` AND attributes['http.route'] != '' GROUP BY traceId, serviceId) s ON c.traceId = s.traceId AND c.serviceId = s.serviceId WHERE c.dbSystem != '' AND c.collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation, route ORDER BY callCount DESC LIMIT ${{
       type: TableColumnType.Number,
       value: MAX_USAGE_ROWS_PER_PROJECT,
     }}`,
@@ -376,14 +671,11 @@ export default class TableUsageDiscovery {
     }
 
     const assets: Array<UsageAsset> = await this.readAssets(data.projectId);
-    const rows: Array<SpanTableUsageRow> = await this.readSpanRows({
-      projectId: data.projectId,
-      since: OneUptimeDate.addRemoveMinutes(
-        data.now,
-        -TABLE_USAGE_WINDOW_IN_MINUTES,
-      ),
-      until: data.now,
-    });
+    const window: TableUsageWindow = getTableUsageWindow(data.now);
+    const rows: Array<SpanTableUsageRow> = await this.readSpanRows(
+      data.projectId,
+      window,
+    );
     const drafts: Map<string, UsageDraft> = new Map();
 
     for (const row of rows) {
@@ -398,17 +690,20 @@ export default class TableUsageDiscovery {
       }
     }
 
-    // The endpoints are extra, and read at the first run of each hour.
-    if (data.now.getUTCMinutes() < 10) {
+    /*
+     * The endpoints are extra, and read once an hour: by the run whose hour
+     * ends on the hour (isEndpointsRun). "A run in the first ten minutes of
+     * the hour" missed the hour whenever the run started late: the cron's
+     * start is staggered into the quarter hour (staggerCronSchedule), to :08
+     * for this one.
+     */
+    if (isEndpointsRun(window)) {
       try {
         const aiServices: Results = await SpanService.executeQuery(
           buildAiServicesStatement({
             projectId: data.projectId,
-            since: OneUptimeDate.addRemoveMinutes(
-              data.now,
-              -TABLE_USAGE_WINDOW_IN_MINUTES,
-            ),
-            until: data.now,
+            since: window.since,
+            until: window.until,
           }),
         );
         const answer: ResponseJSON<JSONObject> =
@@ -437,11 +732,8 @@ export default class TableUsageDiscovery {
         const result: Results = await SpanService.executeQuery(
           buildTableUsageEndpointsStatement({
             projectId: data.projectId,
-            since: OneUptimeDate.addRemoveMinutes(
-              data.now,
-              -TABLE_USAGE_WINDOW_IN_MINUTES,
-            ),
-            until: data.now,
+            since: window.since,
+            until: window.until,
           }),
         );
         const response: ResponseJSON<JSONObject> =
@@ -536,26 +828,107 @@ export default class TableUsageDiscovery {
       });
   }
 
-  private static async readSpanRows(data: {
-    projectId: ObjectID;
-    since: Date;
-    until: Date;
-  }): Promise<Array<SpanTableUsageRow>> {
-    const result: Results = await SpanService.executeQuery(
-      buildTableUsageStatement(data),
+  /*
+   * The hour's span groups, a quarter at a time (#12348). A quarter a run
+   * before read is taken as that run kept it; the rest are read, and kept
+   * for the runs after. In the steady state a run reads one quarter, so
+   * each span is read once; with nothing kept (the first run, or the cache
+   * gone) it reads all four, as the whole hour was read before.
+   *
+   * The groups of the four quarters are the hour's groups split by when
+   * they ran: each one's calls and errors add up to the hour's, and its
+   * last call is the latest of them (addUsageMatch). A quarter that cannot
+   * be kept is read again by the next run; one that cannot be read fails
+   * the run, as the hour's read did.
+   */
+  private static async readSpanRows(
+    projectId: ObjectID,
+    window: TableUsageWindow,
+  ): Promise<Array<SpanTableUsageRow>> {
+    const keys: Array<string> = window.slices.map(
+      (slice: TableUsageSlice): string => {
+        return getTableUsageSliceKey(projectId, slice);
+      },
     );
-    const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
+    const kept: Array<string | null> = await this.readKeptSlices(keys);
     const rows: Array<SpanTableUsageRow> = [];
 
-    for (const row of (response.data || []) as Array<JSONObject>) {
-      const usage: SpanTableUsageRow | null = readSpanTableUsageRow(row);
+    for (const [index, slice] of window.slices.entries()) {
+      let groups: Array<JSONObject> | null = readKeptTableUsageSlice(
+        kept[index],
+      );
 
-      if (usage) {
-        rows.push(usage);
+      if (!groups) {
+        groups = await this.readSlice(projectId, slice);
+        await this.keepSlice(keys[index]!, groups);
+      }
+
+      for (const group of groups) {
+        const usage: SpanTableUsageRow | null = readSpanTableUsageRow(group);
+
+        if (usage) {
+          rows.push(usage);
+        }
       }
     }
 
     return rows;
+  }
+
+  // One quarter's span groups, as ClickHouse hands them back.
+  private static async readSlice(
+    projectId: ObjectID,
+    slice: TableUsageSlice,
+  ): Promise<Array<JSONObject>> {
+    const result: Results = await SpanService.executeQuery(
+      buildTableUsageStatement({
+        projectId,
+        since: slice.since,
+        until: slice.until,
+      }),
+    );
+    const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
+
+    return (response.data || []) as Array<JSONObject>;
+  }
+
+  // What the runs before kept of these quarters: nothing, if the cache cannot be read.
+  private static async readKeptSlices(
+    keys: Array<string>,
+  ): Promise<Array<string | null>> {
+    try {
+      return await GlobalCache.getStrings(SLICE_CACHE_NAMESPACE, keys);
+    } catch (error) {
+      logger.debug(
+        `Data Observability: the table usage kept from earlier runs could not be read; the hour is read again. ${error}`,
+      );
+
+      return keys.map((): null => {
+        return null;
+      });
+    }
+  }
+
+  // A quarter's groups, kept for the runs after: best effort, as they can be read again.
+  private static async keepSlice(
+    key: string,
+    groups: Array<JSONObject>,
+  ): Promise<void> {
+    const kept: string = JSON.stringify(groups);
+
+    if (kept.length > MAX_KEPT_SLICE_LENGTH) {
+      return;
+    }
+
+    try {
+      await GlobalCache.setString(SLICE_CACHE_NAMESPACE, key, kept, {
+        expiresInSeconds: TABLE_USAGE_SLICE_KEPT_FOR_SECONDS,
+      });
+    } catch (error) {
+      logger.debug(
+        `Data Observability: a quarter of table usage could not be kept; the next run reads it again. ${error}`,
+      );
+    }
   }
 
   private static async readServiceNames(
@@ -599,11 +972,11 @@ export default class TableUsageDiscovery {
       limit: MAX_USAGES_PER_PROJECT,
       props: { isRoot: true },
     });
-    const byKey: Map<string, DataAssetUsage> = new Map();
+    const kept: Set<string> = new Set();
 
     for (const usage of existing) {
       if (usage.dataAssetId && usage.usageKey) {
-        byKey.set(`${usage.dataAssetId.toString()}:${usage.usageKey}`, usage);
+        kept.add(`${usage.dataAssetId.toString()}:${usage.usageKey}`);
       }
     }
 
@@ -618,6 +991,14 @@ export default class TableUsageDiscovery {
       ),
     );
 
+    /*
+     * Every usage the project keeps, and a new one while it keeps fewer than
+     * MAX_USAGES_PER_PROJECT. One row per table, service and way, as the
+     * drafts are.
+     */
+    const rows: Map<string, UsageRowWrite> = new Map();
+    let keptCount: number = kept.size;
+
     for (const draft of data.drafts) {
       const serviceName: string | undefined = names.get(draft.serviceId);
 
@@ -626,68 +1007,35 @@ export default class TableUsageDiscovery {
       }
 
       const usageKey: string = getUsageKey(draft);
-      const known: DataAssetUsage | undefined = byKey.get(
-        `${draft.dataAssetId}:${usageKey}`,
-      );
+      const key: string = `${draft.dataAssetId}:${usageKey}`;
 
-      try {
-        if (known?.id) {
-          await DataAssetUsageService.updateColumnsByIdWithoutHooks({
-            id: known.id,
-            data: {
-              serviceName: serviceName || "Service",
-              operations: draft.operations,
-              callCount: draft.callCount,
-              errorCount: draft.errorCount,
-              lastSeenAt: draft.lastSeenAt,
-              ...(draft.endpointCalls
-                ? { endpoints: getTopEndpoints(draft.endpointCalls) }
-                : {}),
-              ...(draft.isAiApp ? { isAiApp: true } : {}),
-            } as never,
-          });
+      if (!kept.has(key) && !rows.has(key)) {
+        if (keptCount >= MAX_USAGES_PER_PROJECT) {
           continue;
         }
 
-        if (byKey.size >= MAX_USAGES_PER_PROJECT) {
-          continue;
-        }
-
-        const usage: DataAssetUsage = new DataAssetUsage();
-        usage.projectId = data.projectId;
-        usage.dataAssetId = new ObjectID(draft.dataAssetId);
-        usage.dataStoreId = new ObjectID(draft.dataStoreId);
-        usage.serviceId = new ObjectID(draft.serviceId);
-        usage.serviceName = serviceName || "Service";
-        usage.accessKind = draft.accessKind;
-        usage.usageKey = usageKey;
-        usage.operations = draft.operations;
-        usage.callCount = draft.callCount;
-        usage.errorCount = draft.errorCount;
-        usage.firstSeenAt = draft.lastSeenAt;
-        usage.lastSeenAt = draft.lastSeenAt;
-
-        if (draft.isAiApp) {
-          usage.isAiApp = true;
-        }
-
-        if (draft.endpointCalls) {
-          usage.endpoints = getTopEndpoints(draft.endpointCalls);
-        }
-
-        const created: DataAssetUsage = await DataAssetUsageService.create({
-          data: usage,
-          props: { isRoot: true },
-        });
-
-        byKey.set(`${draft.dataAssetId}:${usageKey}`, created);
-      } catch (error) {
-        logger.error(
-          `Data Observability: could not record a table usage in project ${data.projectId.toString()}`,
-        );
-        logger.error(error);
+        keptCount++;
       }
+
+      rows.set(key, {
+        dataAssetId: draft.dataAssetId,
+        dataStoreId: draft.dataStoreId,
+        serviceId: draft.serviceId,
+        serviceName: serviceName || "Service",
+        accessKind: draft.accessKind,
+        usageKey,
+        operations: JSON.stringify(draft.operations),
+        callCount: draft.callCount,
+        errorCount: draft.errorCount,
+        lastSeenAt: draft.lastSeenAt,
+        isAiApp: Boolean(draft.isAiApp),
+        endpoints: draft.endpointCalls
+          ? JSON.stringify(getTopEndpoints(draft.endpointCalls))
+          : null,
+      });
     }
+
+    await this.writeUsageRows(data.projectId, Array.from(rows.values()));
 
     await this.noteReads(data.projectId, data.drafts);
 
@@ -708,8 +1056,64 @@ export default class TableUsageDiscovery {
   }
 
   /*
+   * The rows, USAGE_WRITE_BATCH_SIZE a statement. A statement fails whole,
+   * so one row Postgres cannot take - its table, store or service deleted
+   * since the run read them - would take every row of its batch with it: a
+   * batch that fails is written again a row at a time, and only the row
+   * that cannot be written is lost, as when each row was written alone.
+   */
+  private static async writeUsageRows(
+    projectId: ObjectID,
+    rows: Array<UsageRowWrite>,
+  ): Promise<void> {
+    for (
+      let start: number = 0;
+      start < rows.length;
+      start += USAGE_WRITE_BATCH_SIZE
+    ) {
+      const batch: Array<UsageRowWrite> = rows.slice(
+        start,
+        start + USAGE_WRITE_BATCH_SIZE,
+      );
+
+      try {
+        await this.upsertUsageRows(projectId, batch);
+        continue;
+      } catch (error) {
+        logger.error(
+          `Data Observability: could not write ${batch.length} table usage(s) of project ${projectId.toString()} at once; writing them one at a time.`,
+        );
+        logger.error(error);
+      }
+
+      for (const row of batch) {
+        try {
+          await this.upsertUsageRows(projectId, [row]);
+        } catch (error) {
+          logger.error(
+            `Data Observability: could not record a table usage in project ${projectId.toString()}`,
+          );
+          logger.error(error);
+        }
+      }
+    }
+  }
+
+  private static async upsertUsageRows(
+    projectId: ObjectID,
+    rows: Array<UsageRowWrite>,
+  ): Promise<void> {
+    await DataAssetUsageService.getRepository().manager.query(
+      USAGE_UPSERT_SQL,
+      getUsageUpsertParameters(projectId, rows),
+    );
+  }
+
+  /*
    * A table a service was seen reading was read then: its last read moves
    * up, so a table only spans read is never called unused (DataAssetReads).
+   * A page of tables is read, and the ones whose last read moved are
+   * written, in one statement each (NOTE_READS_SQL).
    */
   private static async noteReads(
     projectId: ObjectID,
@@ -731,17 +1135,23 @@ export default class TableUsageDiscovery {
 
     const ids: Array<string> = Array.from(lastReads.keys());
 
-    for (let start: number = 0; start < ids.length; start += 500) {
+    for (
+      let start: number = 0;
+      start < ids.length;
+      start += NOTE_READS_PAGE_SIZE
+    ) {
       const assets: Array<DataAsset> = await DataAssetService.findBy({
         query: {
           projectId,
-          _id: QueryHelper.any(ids.slice(start, start + 500)),
+          _id: QueryHelper.any(ids.slice(start, start + NOTE_READS_PAGE_SIZE)),
         },
         select: { _id: true, lastReadAt: true, unreadSince: true },
-        limit: 500,
+        limit: NOTE_READS_PAGE_SIZE,
         skip: 0,
         props: { isRoot: true },
       });
+
+      const noted: Array<NotedRead> = [];
 
       for (const asset of assets) {
         const tracking: DataAssetReadTracking = noteObservedRead(
@@ -758,14 +1168,19 @@ export default class TableUsageDiscovery {
         );
 
         if (tracking.isChanged) {
-          await DataAssetService.updateColumnsByIdWithoutHooks({
-            id: asset.id!,
-            data: {
-              lastReadAt: tracking.state.lastReadAt,
-              unreadSince: tracking.state.unreadSince,
-            } as never,
+          noted.push({
+            dataAssetId: asset.id!.toString(),
+            lastReadAt: tracking.state.lastReadAt,
+            unreadSince: tracking.state.unreadSince,
           });
         }
+      }
+
+      if (noted.length > 0) {
+        await DataAssetService.getRepository().manager.query(
+          NOTE_READS_SQL,
+          getNoteReadsParameters(projectId, noted),
+        );
       }
     }
   }

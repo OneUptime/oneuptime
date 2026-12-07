@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { FindOperator } from "typeorm";
 import DeviceManagementConnection from "../../../../Models/DatabaseModels/DeviceManagementConnection";
+import ManagedDevice from "../../../../Models/DatabaseModels/ManagedDevice";
+import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
+import { DataSourceHttpRequest } from "../../../../Server/Utils/DataSource/HttpFetch";
+import ManagedDeviceInventory, {
+  MANAGED_DEVICE_INVENTORY_SELECT,
+  ManagedDeviceInventoryOutcome,
+  ManagedDeviceInventoryRecordInput,
+} from "../../../../Server/Utils/DeviceManagement/ManagedDeviceInventory";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
+import { getManagedDeviceCheckInReadings } from "../../../../Types/DeviceManagement/ManagedDeviceCheckIn";
 import DeviceManagementReadRunner, {
   APPS_NOT_READ_WARNING,
   BATTERIES_NOT_READ_WARNING,
@@ -18,6 +29,7 @@ import DeviceManagementReadRunner, {
   getCheckInWindowStart,
 } from "../../../../Server/Utils/DeviceManagement/DeviceManagementReadRunner";
 import DeviceManagementConnectorRegistry from "../../../../Server/Utils/DeviceManagement/DeviceManagementConnectorRegistry";
+import ManagedDeviceService from "../../../../Server/Services/ManagedDeviceService";
 import {
   DeviceManagementConnector,
   DeviceManagementFleetRead,
@@ -26,6 +38,7 @@ import {
   DeviceManagementSettings,
 } from "../../../../Server/Utils/DeviceManagement/DeviceManagementTypes";
 import {
+  MANAGED_DEVICE_CHECK_IN_SELECT,
   ManagedDeviceCheckInOutcome,
   ManagedDeviceCheckInRecordInput,
 } from "../../../../Server/Utils/DeviceManagement/ManagedDeviceCheckInMetrics";
@@ -862,6 +875,502 @@ describe("keeping it current", () => {
         .toISOString()
         .replace(/\.\d{3}Z$/, "Z"),
     );
+  });
+});
+
+/*
+ * A read wrote each new device with a create of its own and each changed
+ * one with an update of its own (a read of the row, then its UPDATE), one
+ * after the other (#12359). Now the new devices go in as one bulk insert
+ * and the changed ones as one batched write, each device with only what
+ * changed on it: ManagedDeviceService's tests pin the statements.
+ */
+describe("how a read writes its devices", () => {
+  // The columns of each device a read's batched write named, by service ID.
+  function writtenColumns(): Array<Record<string, Array<string>>> {
+    return jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mock.calls.map(
+        (
+          call: Parameters<
+            typeof ManagedDeviceService.updateColumnsOfDevicesWithoutHooks
+          >,
+        ): Record<string, Array<string>> => {
+          const byDevice: Record<string, Array<string>> = {};
+
+          for (const write of call[0].writes) {
+            const row: JSONObject | undefined = db.devices.get(write.id);
+            byDevice[String(row?.["providerDeviceId"])] = Object.keys(
+              write.columns,
+            ).sort();
+          }
+
+          return byDevice;
+        },
+      );
+  }
+
+  test("the first read inserts its new devices all at once, created by OneUptime", async () => {
+    await run();
+
+    expect(ManagedDeviceService.create).not.toHaveBeenCalled();
+    expect(ManagedDeviceService.createMany).toHaveBeenCalledTimes(1);
+    expect(
+      jest.mocked(ManagedDeviceService.createMany).mock.calls[0]![0],
+    ).toMatchObject({ props: { isRoot: true } });
+    expect(
+      jest
+        .mocked(ManagedDeviceService.createMany)
+        .mock.calls[0]![0].items.map(
+          (device: { providerDeviceId?: string }): string | undefined => {
+            return device.providerDeviceId;
+          },
+        )
+        .sort(),
+    ).toEqual([KIOSK_A, KIOSK_B].sort());
+    expect(deviceRow(KIOSK_A)["createdByActorType"]).toBe("System");
+    expect(deviceRow(KIOSK_B)["createdByActorType"]).toBe("System");
+  });
+
+  test("a later read writes every device that changed in one batched write, each with only what changed", async () => {
+    await run();
+
+    // KIOSK_A checks in again with its battery down; KIOSK_B is as it was.
+    api.state.heartbeats[KIOSK_A] = new Date(START.getTime() + 14 * MINUTE);
+    (api.state.devices[0]!["battery_stats"] as JSONObject)["battery_level"] =
+      61;
+    clock.advance(15 * MINUTE);
+
+    jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mockClear();
+    jest.mocked(ManagedDeviceService.updateOneById).mockClear();
+
+    await run();
+
+    expect(
+      ManagedDeviceService.updateColumnsOfDevicesWithoutHooks,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      jest.mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks).mock
+        .calls[0]![0],
+    ).toMatchObject({ projectId: PROJECT, connectionId: CONNECTION });
+    expect(writtenColumns()).toEqual([
+      { [KIOSK_A]: ["batteryLevel", "lastCheckInAt"] },
+    ]);
+    expect(deviceRow(KIOSK_A)["batteryLevel"]).toBe(61);
+    expect(new Date(deviceRow(KIOSK_A)["lastCheckInAt"] as string)).toEqual(
+      new Date(START.getTime() + 14 * MINUTE),
+    );
+
+    // None of what the read says of a device is written one device at a time.
+    for (const call of jest.mocked(ManagedDeviceService.updateOneById).mock
+      .calls) {
+      const columns: Array<string> = Object.keys(
+        (call[0] as { data: JSONObject }).data,
+      );
+
+      expect(columns).not.toContain("lastCheckInAt");
+      expect(columns).not.toContain("batteryLevel");
+    }
+  });
+
+  test("a read where nothing changed writes no device", async () => {
+    await run();
+    clock.advance(MINUTE);
+
+    jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mockClear();
+    jest.mocked(ManagedDeviceService.createMany).mockClear();
+
+    await run();
+
+    expect(
+      ManagedDeviceService.updateColumnsOfDevicesWithoutHooks,
+    ).not.toHaveBeenCalled();
+    expect(ManagedDeviceService.createMany).not.toHaveBeenCalled();
+  });
+
+  test("a device back on the list is written in the same batch, no longer removed", async () => {
+    await run();
+
+    api.state.devices = api.state.devices.filter((device: JSONObject) => {
+      return device["id"] !== KIOSK_B;
+    });
+    clock.advance(15 * MINUTE);
+    await run();
+    expect(deviceRow(KIOSK_B)["removedAt"]).toBeTruthy();
+
+    api.state.devices.push(devices()[1]!);
+    clock.advance(15 * MINUTE);
+    jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mockClear();
+    await run();
+
+    expect(writtenColumns()[0]![KIOSK_B]).toContain("removedAt");
+    expect(deviceRow(KIOSK_B)["removedAt"]).toBeNull();
+  });
+});
+
+/*
+ * #12378: a read reads its connection's devices once - a page at a time
+ * along the connection's unique index ("connectionId", "providerDeviceId"),
+ * never by OFFSET - and hands them on as it wrote them: its apps, its hosts
+ * in Inventory and its check-in readings read none of them again.
+ */
+describe("one read of the fleet a read", () => {
+  interface DeviceRead {
+    query: Record<string, unknown>;
+    select: JSONObject;
+    sort: JSONObject;
+    skip: number;
+    limit: number;
+  }
+
+  // Every read of the devices, in order.
+  function deviceReads(): Array<DeviceRead> {
+    return jest
+      .mocked(ManagedDeviceService.findBy)
+      .mock.calls.map((call: Array<unknown>): DeviceRead => {
+        return call[0] as DeviceRead;
+      });
+  }
+
+  // The reads that walk the connection's fleet, rather than ask for a few devices by their hosts.
+  function fleetReads(): Array<DeviceRead> {
+    return deviceReads().filter((read: DeviceRead): boolean => {
+      return read.query["connectionId"] !== undefined;
+    });
+  }
+
+  // The key a fleet read reads past: the parameter of its "providerDeviceId > :p".
+  function readPast(read: DeviceRead): string | undefined {
+    const condition: unknown = read.query["providerDeviceId"];
+
+    if (!(condition instanceof FindOperator)) {
+      return undefined;
+    }
+
+    expect(condition.getSql!("x")).toMatch(/^\(x > :[a-z]+\)$/);
+
+    return String(
+      Object.values(
+        condition.objectLiteralParameters as Record<string, unknown>,
+      )[0],
+    );
+  }
+
+  /*
+   * Devices of the connection that left Esper `daysAgo` days ago: stored,
+   * no longer listed, and gone for good once 30 days have passed.
+   */
+  function addGoneDevices(count: number, daysAgo: number = 2): void {
+    for (let index: number = 0; index < count; index++) {
+      const id: string = `cccccccc-${String(daysAgo).padStart(4, "0")}-4000-8000-${String(index).padStart(12, "0")}`;
+
+      db.devices.set(id, {
+        _id: id,
+        projectId: PROJECT.toString(),
+        connectionId: CONNECTION.toString(),
+        providerDeviceId: `gone-${daysAgo}-${String(index).padStart(5, "0")}`,
+        platform: ManagedDevicePlatform.Android,
+        deviceName: `ESP-ID-G${daysAgo}X${index}`,
+        lastCheckInAt: new Date(
+          START.getTime() - (daysAgo + 1) * DAY,
+        ).toISOString(),
+        removedAt: new Date(START.getTime() - daysAgo * DAY).toISOString(),
+        isInventoryItemArchivedOnRemoval: false,
+      });
+    }
+  }
+
+  // A value as a read of its column compares it: an ID or a time as text.
+  function comparable(value: unknown): unknown {
+    if (value === undefined || value === null) {
+      return null;
+    }
+
+    if (value instanceof Date) {
+      return value.toISOString();
+    }
+
+    if (value instanceof ObjectID) {
+      return value.toString();
+    }
+
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function inIdOrder(ids: Array<string>): Array<string> {
+    return [...ids].sort((left: string, right: string): number => {
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+  }
+
+  test("a read of a 2,347-device connection reads them in 3 pages along the connection's index, none by OFFSET, and never again", async () => {
+    await run();
+
+    addGoneDevices(2345);
+    jest.mocked(ManagedDeviceService.findBy).mockClear();
+    let handed: number = 0;
+
+    clock.advance(15 * MINUTE);
+    const outcome: DeviceManagementReadOutcome = await run({
+      recordCheckIns: async (
+        data: ManagedDeviceCheckInRecordInput,
+      ): Promise<ManagedDeviceCheckInOutcome> => {
+        handed = data.devices.length;
+        checkInRecords.push(data);
+        return {
+          readingCount: 0,
+          hostCount: 0,
+          securityPatchReadingCount: 0,
+          batteryReadingCount: 0,
+          chargingReadingCount: 0,
+          storageReadingCount: 0,
+        };
+      },
+    });
+
+    expect(outcome.status).toBe("success");
+
+    // ceil(2,347 / 1,000): the fleet is read once, a page at a time.
+    const reads: Array<DeviceRead> = fleetReads();
+    expect(reads).toHaveLength(3);
+
+    for (const read of reads) {
+      expect(read.query["projectId"]).toEqual(PROJECT);
+      expect(read.query["connectionId"]).toEqual(CONNECTION);
+      expect(read.query["removedAt"]).toBeUndefined();
+      expect(read.skip).toBe(0);
+      expect(read.limit).toBe(1000);
+      expect(read.sort).toEqual({ providerDeviceId: SortOrder.Ascending });
+    }
+
+    // Each page past the last one's last device, as the index orders them.
+    const ordered: Array<string> = Array.from(db.devices.values())
+      .map((row: JSONObject): string => {
+        return String(row["providerDeviceId"]);
+      })
+      .sort((left: string, right: string): number => {
+        return left < right ? -1 : left > right ? 1 : 0;
+      });
+    expect(reads.map(readPast)).toEqual([
+      undefined,
+      ordered[999],
+      ordered[1999],
+    ]);
+
+    /*
+     * The only other device reads are Inventory's, of which devices hold
+     * the hosts a page of devices could be - never the fleet.
+     */
+    for (const read of deviceReads()) {
+      if (read.query["connectionId"] === undefined) {
+        expect(Object.keys(read.query).sort()).toEqual([
+          "inventoryItemId",
+          "projectId",
+        ]);
+      }
+    }
+
+    // Every stage was handed every device: the check-ins as well.
+    expect(handed).toBe(2347);
+  });
+
+  test("the fleet read loads what each stage after the plan reads", async () => {
+    await run();
+
+    const select: JSONObject = fleetReads()[0]!.select;
+
+    for (const column of [
+      ...Object.keys(MANAGED_DEVICE_INVENTORY_SELECT),
+      ...Object.keys(MANAGED_DEVICE_CHECK_IN_SELECT),
+      // The apps: which are due, and of what.
+      "appsReadAt",
+      "platform",
+      "providerDeviceId",
+    ]) {
+      expect({ column, selected: select[column] }).toEqual({
+        column,
+        selected: true,
+      });
+    }
+  });
+
+  test("each stage is handed the devices as the database holds them after the read's writes: created, changed, removed and purged, in _id order", async () => {
+    await run();
+
+    // KIOSK_A checks in again with its battery down, KIOSK_B leaves Esper, an iPad joins, and a device gone 31 days is purged.
+    api.state.heartbeats[KIOSK_A] = new Date(START.getTime() + 14 * MINUTE);
+    (api.state.devices[0]!["battery_stats"] as JSONObject)["battery_level"] =
+      61;
+    api.state.devices = api.state.devices.filter((device: JSONObject) => {
+      return device["id"] !== KIOSK_B;
+    });
+    api.state.devices.push(ipad());
+    addGoneDevices(1, 31);
+    clock.advance(15 * MINUTE);
+
+    let handedToInventory: Array<ManagedDevice> = [];
+    let heldThen: Array<JSONObject> = [];
+    let handedToCheckIns: Array<ManagedDevice> = [];
+    let readThen: Array<ManagedDevice> = [];
+
+    await run({
+      recordInventory: async (
+        data: ManagedDeviceInventoryRecordInput,
+      ): Promise<ManagedDeviceInventoryOutcome> => {
+        handedToInventory = [...data.devices];
+        heldThen = Array.from(db.devices.values()).map(
+          (row: JSONObject): JSONObject => {
+            return { ...row };
+          },
+        );
+        return await ManagedDeviceInventory.record(data);
+      },
+      recordCheckIns: async (
+        data: ManagedDeviceCheckInRecordInput,
+      ): Promise<ManagedDeviceCheckInOutcome> => {
+        handedToCheckIns = [...data.devices];
+        // What a read of the database would give the readings, for comparison.
+        readThen = await ManagedDeviceService.findBy({
+          query: {
+            projectId: PROJECT,
+            connectionId: CONNECTION,
+            removedAt: QueryHelper.isNull(),
+          },
+          select: MANAGED_DEVICE_CHECK_IN_SELECT,
+          skip: 0,
+          limit: 1000,
+          props: { isRoot: true },
+        });
+        checkInRecords.push(data);
+        return {
+          readingCount: 0,
+          hostCount: 0,
+          securityPatchReadingCount: 0,
+          batteryReadingCount: 0,
+          chargingReadingCount: 0,
+          storageReadingCount: 0,
+        };
+      },
+    });
+
+    // The same devices as the database holds, in _id order: the purged one gone, the new one there.
+    const heldIds: Array<string> = heldThen.map((row: JSONObject): string => {
+      return String(row["_id"]);
+    });
+    expect(
+      handedToInventory.map((device: ManagedDevice): string => {
+        return String(device._id);
+      }),
+    ).toEqual(inIdOrder(heldIds));
+    expect(heldIds).toHaveLength(3);
+    expect(
+      handedToInventory.map((device: ManagedDevice): string => {
+        return String(device.providerDeviceId);
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        KIOSK_A,
+        KIOSK_B,
+        IPAD,
+      ]) as unknown as Array<string>,
+    );
+
+    /*
+     * Each column the stages read as the database holds it. Not when the
+     * apps were read, which the apps stage writes and no stage after it
+     * reads.
+     */
+    const columns: Array<string> = Object.keys(fleetReads()[0]!.select).filter(
+      (column: string): boolean => {
+        return column !== "appsReadAt";
+      },
+    );
+
+    for (const device of handedToInventory) {
+      const row: JSONObject = heldThen.find(
+        (candidate: JSONObject): boolean => {
+          return candidate["_id"] === String(device._id);
+        },
+      )!;
+
+      for (const column of columns) {
+        expect({
+          device: device.providerDeviceId,
+          column,
+          value: comparable(
+            (device as unknown as Record<string, unknown>)[column],
+          ),
+        }).toEqual({
+          device: device.providerDeviceId,
+          column,
+          value: comparable(row[column]),
+        });
+      }
+    }
+
+    // What changed, as written.
+    const kiosk: ManagedDevice = handedToInventory.find(
+      (device: ManagedDevice): boolean => {
+        return device.providerDeviceId === KIOSK_A;
+      },
+    )!;
+    expect(kiosk.batteryLevel).toBe(61);
+    expect(kiosk.lastCheckInAt).toEqual(
+      new Date(START.getTime() + 14 * MINUTE),
+    );
+    expect(
+      handedToInventory.find((device: ManagedDevice): boolean => {
+        return device.providerDeviceId === KIOSK_B;
+      })!.removedAt,
+    ).toBeInstanceOf(Date);
+
+    // The check-in readings are what a read of the database would give them.
+    const asOf: Date = clock.now();
+    expect(readThen).toHaveLength(2);
+    expect(
+      getManagedDeviceCheckInReadings({
+        devices: handedToCheckIns.filter((device: ManagedDevice): boolean => {
+          return !device.removedAt;
+        }),
+        hostNames: new Set<string>(),
+        asOf,
+        provider: DeviceManagementProvider.Esper,
+      }),
+    ).toEqual(
+      getManagedDeviceCheckInReadings({
+        devices: readThen,
+        hostNames: new Set<string>(),
+        asOf,
+        provider: DeviceManagementProvider.Esper,
+      }),
+    );
+  });
+
+  test("a connection deleted while its read runs gives none of its devices a host", async () => {
+    const outcome: DeviceManagementReadOutcome = await run({
+      transport: async (request: DataSourceHttpRequest) => {
+        // Deleted while the read reads the devices' apps, after it wrote them.
+        if (new URL(request.url).pathname.endsWith("/app/")) {
+          db.connection = null as unknown as DeviceManagementConnection;
+        }
+
+        return await api.transport(request);
+      },
+    });
+
+    expect(outcome.status).toBe("success");
+    expect(db.devices.size).toBe(2);
+    expect(db.items.size).toBe(0);
+    expect(db.itemWrites).toEqual([]);
+    expect(
+      (outcome.summary as DeviceManagementReadSummary).matchedHostCount,
+    ).toBe(0);
   });
 });
 

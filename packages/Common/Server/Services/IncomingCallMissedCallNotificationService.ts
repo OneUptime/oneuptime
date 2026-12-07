@@ -5,6 +5,7 @@ import IncomingCallLogService from "./IncomingCallLogService";
 import IncomingCallPolicyService from "./IncomingCallPolicyService";
 import ProjectService from "./ProjectService";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import SharedReads from "../Utils/SharedReads";
 import MissedCallNotification, {
   MissedCall,
   MissedCallAttempt,
@@ -167,55 +168,68 @@ export class IncomingCallMissedCallNotificationService extends BaseService {
 
     const seenUserIds: Set<string> = new Set<string>();
 
-    for (const user of recipients) {
-      const userId: ObjectID | null | undefined = user.id;
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: recipients.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const user of recipients) {
+        const userId: ObjectID | null | undefined = user.id;
 
-      if (!userId || seenUserIds.has(userId.toString())) {
-        continue;
-      }
+        if (!userId || seenUserIds.has(userId.toString())) {
+          continue;
+        }
 
-      seenUserIds.add(userId.toString());
-
-      /*
-       * Per-recipient isolation: one person with a broken notification
-       * setup must not cost the others their notification.
-       */
-      try {
-        const content: MissedCallNotificationContent =
-          MissedCallNotification.buildContent({
-            call: call,
-            isOwner: isOwner,
-            timezone: user.timezone,
-            clockFormat: user.clockFormat,
-          });
+        seenUserIds.add(userId.toString());
 
         /*
-         * sendUserNotification sends nothing without a setting row. Members
-         * who joined before this event existed get the default (email on)
-         * here; a row the user already switched off is left alone.
+         * Per-recipient isolation: one person with a broken notification
+         * setup must not cost the others their notification.
          */
-        await UserNotificationSettingService.ensureSettingExistsForUser({
-          userId: userId,
-          projectId: projectId,
-          eventType: MissedCallNotification.EVENT_TYPE,
-        });
+        try {
+          const content: MissedCallNotificationContent =
+            MissedCallNotification.buildContent({
+              call: call,
+              isOwner: isOwner,
+              timezone: user.timezone,
+              clockFormat: user.clockFormat,
+            });
 
-        await UserNotificationSettingService.sendUserNotification({
-          userId: userId,
-          projectId: projectId,
-          eventType: MissedCallNotification.EVENT_TYPE,
-          emailEnvelope: content.emailEnvelope,
-          smsMessage: content.smsMessage,
-          callRequestMessage: content.callRequestMessage,
-          pushNotificationMessage: content.pushNotificationMessage,
-        });
-      } catch (err: unknown) {
-        logger.error(
-          `IncomingCallMissedCallNotificationService: failed to notify user ${userId.toString()} about missed call ${incomingCallLogId.toString()}: ${err}`,
-          logAttributes,
-        );
+          /*
+           * sendUserNotification sends nothing without a setting row. Members
+           * who joined before this event existed get the default (email on)
+           * here; a row the user already switched off is left alone.
+           */
+          await UserNotificationSettingService.ensureSettingExistsForUser({
+            userId: userId,
+            projectId: projectId,
+            eventType: MissedCallNotification.EVENT_TYPE,
+          });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: userId,
+            projectId: projectId,
+            eventType: MissedCallNotification.EVENT_TYPE,
+            emailEnvelope: content.emailEnvelope,
+            smsMessage: content.smsMessage,
+            callRequestMessage: content.callRequestMessage,
+            pushNotificationMessage: content.pushNotificationMessage,
+          });
+        } catch (err: unknown) {
+          logger.error(
+            `IncomingCallMissedCallNotificationService: failed to notify user ${userId.toString()} about missed call ${incomingCallLogId.toString()}: ${err}`,
+            logAttributes,
+          );
+        }
       }
-    }
+    });
   }
 
   // Every dial attempt of the call, in the order it was made.

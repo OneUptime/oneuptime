@@ -16,7 +16,9 @@ import {
   Repository,
   SelectQueryBuilder,
 } from "typeorm";
+import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
 import { JoinAttribute } from "typeorm/query-builder/JoinAttribute";
+import { RawSqlResultsToEntityTransformer } from "typeorm/query-builder/transformer/RawSqlResultsToEntityTransformer";
 
 /*
  * THE TYPEORM CODE ONEUPTIME'S QUERY PATCHES WERE WRITTEN AGAINST.
@@ -35,7 +37,10 @@ import { JoinAttribute } from "typeorm/query-builder/JoinAttribute";
  *    a read whose to-many joins are only selected, reads the page's ids
  *    from the table itself and then runs TypeORM's own second query - the
  *    read with the ids appended as extraAppendedAndWhereCondition, which
- *    createWhereExpression appends;
+ *    createWhereExpression appends; and reads two or more selected lists
+ *    apart from their records (#12185), giving each record each list as
+ *    transformJoins and RelationMetadata.setEntityValue give a joined one -
+ *    an empty array where the join finds no row;
  *  - CappedCount counts what TypeORM's count counts (computeCountExpression,
  *    executeCountQuery, on the builder EntityManager.count builds), in a
  *    subquery with a LIMIT;
@@ -182,6 +187,24 @@ describe("the TypeORM functions OneUptime's query patches rely on", () => {
         )?.get;
       },
       "485bab8d8bffdecd10fb652538ab1b87059fc1f0046c73dd0a12002cfc563959",
+    ],
+    [
+      "RawSqlResultsToEntityTransformer.transformJoins (PagedFind gives a list it reads apart an empty array where the join finds no row, as this does)",
+      (): unknown => {
+        return (
+          RawSqlResultsToEntityTransformer.prototype as unknown as Prototype
+        )["transformJoins"];
+      },
+      "2a3ce0fbc617f459aa24b7a0e392279a6689486c18f690b60a90de3d35ccd593",
+    ],
+    [
+      "RelationMetadata.setEntityValue (PagedFind gives each record a list it reads apart, as TypeORM gives a joined one)",
+      (): unknown => {
+        return (RelationMetadata.prototype as unknown as Prototype)[
+          "setEntityValue"
+        ];
+      },
+      "877d73fc0a150f716ce681c433fdbbae1fe5b7335cfe7c5dcd722f64d0a6eeed",
     ],
     [
       "SelectQueryBuilder.buildOrder (PendingInviteeProfiles reads an order through a relation as '<join alias>.<column>')",

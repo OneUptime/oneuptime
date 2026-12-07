@@ -354,8 +354,7 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -513,6 +512,12 @@ export default class OnCallDutyPolicyScheduleLayerUser extends BaseModel {
       Permission.EditOnCallDutyPolicyScheduleLayer,
     ],
   })
+  /*
+   * Deleting a user deletes their turns (ON DELETE CASCADE), and the
+   * database finds them by this: without an index it read every layer's
+   * people, inside the delete (#12212).
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -640,23 +640,25 @@ describe("OnCallDutyPolicyScheduleCalendarFeed (shared schedule feed) specifics"
     ).toBe(OnCallDutyPolicySchedule);
   });
 
-  test("keeps the creator informationally, without cascading", () => {
+  test("keeps the creator informationally: no key, so deleting them neither deletes nor clears it (#12212)", () => {
     const relation: RelationMetadataArgs = typeormRelation(
       OnCallDutyPolicyScheduleCalendarFeed,
       "createdByUser",
     );
 
-    expect(relation.options.onDelete).toBe("SET NULL");
+    expect(relation.options.createForeignKeyConstraints).toBe(false);
+    expect(relation.options.onDelete).toBeUndefined();
   });
 });
 
 describe("ProjectOnCallCalendarFeed (project-wide feed) specifics", () => {
-  test("keeps the creator informationally, without cascading", () => {
+  test("keeps the creator informationally: no key, so deleting them neither deletes nor clears it (#12212)", () => {
     const relation: RelationMetadataArgs = typeormRelation(
       ProjectOnCallCalendarFeed,
       "createdByUser",
     );
 
-    expect(relation.options.onDelete).toBe("SET NULL");
+    expect(relation.options.createForeignKeyConstraints).toBe(false);
+    expect(relation.options.onDelete).toBeUndefined();
   });
 });

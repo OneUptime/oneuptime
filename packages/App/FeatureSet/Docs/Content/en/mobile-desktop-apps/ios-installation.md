@@ -4,7 +4,7 @@ Install **OneUptime On-Call** on an iPhone or iPad from the App Store, connect i
 
 :::cards
 - [Install the app](#install-the-app): From the App Store.
-- [Sign in](#sign-in): Your OneUptime's address, then your account.
+- [Sign in](#sign-in): OneUptime Cloud or your own OneUptime, then your account.
 - [Check that pages reach the device](#check-that-pages-reach-the-device): Find it in the dashboard and test it.
 - [Ring through silent mode](#ring-through-silent-mode): Critical alerts, the alarm sound and its volume.
 - [Troubleshooting](#troubleshooting): Sign-in, notification and critical alert problems.
@@ -28,24 +28,25 @@ The App Store keeps the app up to date while **App Updates** is on, under **Sett
 
 ```mermaid title="What the app does when you sign in"
 flowchart TB
-    Address["You enter your<br/>OneUptime's address"]
-    Check["The app checks that<br/>your OneUptime answers"]
-    SignIn["You sign in: password,<br/>passkey or SSO"]
+    Cloud["The app opens on<br/>OneUptime Cloud's<br/>sign-in screen"]
+    Server["Self-hosted: you<br/>change the server, and<br/>the app checks that<br/>your OneUptime answers"]
+    SignIn["You sign in: password,<br/>Google, Microsoft,<br/>passkey or SSO"]
     Allow["You allow notifications"]
     Register["The app registers<br/>the device in each<br/>of your projects"]
     Rules["Each project adds<br/>the device to your<br/>How to Reach Me"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Enter your OneUptime's address
-Open the app. On **Connect your workspace**, keep `https://oneuptime.com` for OneUptime Cloud, or enter your own OneUptime's address, and tap **Connect**. The app goes on once `https://<your-oneuptime>/api/status` answers.
+### Connect to your OneUptime
+Open the app. It opens on **Welcome back**, the sign-in screen for OneUptime Cloud, `https://oneuptime.com`: on OneUptime Cloud there is nothing to change. On a self-hosted OneUptime, tap **Using self-hosted? Change server** at the bottom, enter your OneUptime's address on **Connect your workspace**, and tap **Connect**. The app goes on once `https://<your-oneuptime>/api/status` answers. The sign-in screen then shows your OneUptime under **Connected server**.
 
 ### Sign in to your account
 Use whichever way your account signs in:
 
 - Your email and password, then **Sign In**. **Forgot password?** emails you a link to set a new one.
 - **Sign in with SSO**, if your organization uses single sign-on. Choose your provider, or enter your work email and tap **Continue**. A secure browser opens, and you are back in the app once you have signed in.
+- **Continue with Google** or **Sign in with Microsoft**, when your OneUptime offers them, as OneUptime Cloud does. A secure browser opens, and you are back in the app once you have signed in.
 - **Sign in with a passkey**, once you have added one in the dashboard: see [Add a passkey](/docs/introduction/your-account#add-a-passkey). A browser sheet opens to confirm it, then brings you back.
 
 With two-factor authentication on, enter the six-digit code from your authenticator app, or one of your backup codes. A security key cannot be used in the app. If your administrator requires two-factor authentication and you have not set it up yet, the app sets up an authenticator app with you first.

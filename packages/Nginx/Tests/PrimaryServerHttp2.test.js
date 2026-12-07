@@ -53,6 +53,7 @@ const {
   readTemplate,
   stripComments,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 
 const { after, before, describe } = test;
@@ -348,6 +349,7 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
       overrides.SERVER_INGEST_HOSTNAME || containerEnv.SERVER_APP_HOSTNAME,
     INGEST_PORT: overrides.INGEST_PORT || containerEnv.APP_PORT,
     BACKEND_APP_TARGET: "$backend_app",
+    BACKEND_APP_REALTIME_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
     BACKEND_INGEST_TARGET: "$backend_ingest",
     BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
@@ -479,8 +481,8 @@ function nginxTest(defaultConf) {
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
     fs.writeFileSync(
       path.join(prefix, "conf.d", "default.conf"),
-      // The template's own access_log lines name the image's log folder too.
-      defaultConf.replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`),
+      // The template's own access_log and cache lines name the image's folders too.
+      defaultConfInPrefix(defaultConf, prefix),
     );
 
     const result = spawnSync(
@@ -668,8 +670,8 @@ test(
   "turned off, the config differs from the default in the primary's http2 directive alone, in both upstream modes",
   { skip: scriptSkipReason },
   () => {
-    // Per-request upstreams (Docker Compose), and the keepalive pools the
-    // Helm chart turns on.
+    // Per-request upstreams (NGINX_UPSTREAM_KEEPALIVE=false), and the
+    // keepalive pools Docker Compose and the Helm chart turn on.
     for (const upstream of [{}, { NGINX_UPSTREAM_KEEPALIVE: "true" }]) {
       const on = runScript(template, withSetting(undefined, upstream));
       const off = runScript(template, withSetting("off", upstream));
@@ -931,25 +933,27 @@ async function startIngress(setting) {
   );
   const [httpPort, tlsPort] = await reservePorts(2);
 
-  const rendered = renderModelled(setting, {
-    certificate: primary.certificate,
-    key: primary.key,
-    overrides: {
-      APP_PORT: String(app.port),
-      HOME_PORT: String(app.port),
-      NGINX_LISTEN_ADDRESS: "127.0.0.1:",
-      NGINX_RESOLVER: "127.0.0.1",
-      SERVER_APP_HOSTNAME: "127.0.0.1",
-      SERVER_HOME_HOSTNAME: "127.0.0.1",
-    },
-  })
-    .replace(/\b127\.0\.0\.1:7849\b/g, `127.0.0.1:${httpPort}`)
-    .replace(/\b127\.0\.0\.1:7850\b/g, `127.0.0.1:${tlsPort}`)
-    .replace(
-      /\/etc\/nginx\/certs\/StatusPageCerts\//g,
-      `${statusPageCertificates}/`,
-    )
-    .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+  const rendered = defaultConfInPrefix(
+    renderModelled(setting, {
+      certificate: primary.certificate,
+      key: primary.key,
+      overrides: {
+        APP_PORT: String(app.port),
+        HOME_PORT: String(app.port),
+        NGINX_LISTEN_ADDRESS: "127.0.0.1:",
+        NGINX_RESOLVER: "127.0.0.1",
+        SERVER_APP_HOSTNAME: "127.0.0.1",
+        SERVER_HOME_HOSTNAME: "127.0.0.1",
+      },
+    })
+      .replace(/\b127\.0\.0\.1:7849\b/g, `127.0.0.1:${httpPort}`)
+      .replace(/\b127\.0\.0\.1:7850\b/g, `127.0.0.1:${tlsPort}`)
+      .replace(
+        /\/etc\/nginx\/certs\/StatusPageCerts\//g,
+        `${statusPageCertificates}/`,
+      ),
+    prefix,
+  );
 
   fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
   fs.writeFileSync(path.join(prefix, "conf.d", "default.conf"), rendered);

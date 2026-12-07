@@ -19,6 +19,7 @@ import {
   getBackupManifestKey,
   getBackupPostgresKey,
 } from "../../../Server/Backup/BackupLayout";
+import { CACHES_NOT_CLEARED_MESSAGE } from "../../../Server/Backup/BackupCaches";
 import RestoreRunner, {
   readRestoreRunnerState,
   RestoreRunnerState,
@@ -84,6 +85,8 @@ describe("RestoreRunner", () => {
   let migrations: Array<string>;
   let reconciled: number;
   let clearedCaches: number;
+  // What clearing the cached permissions answers: how many went, or null with Valkey not connected.
+  let cacheClearResult: number | null;
   let backup: BackupRun;
 
   beforeEach(async () => {
@@ -98,6 +101,7 @@ describe("RestoreRunner", () => {
     migrations = [];
     reconciled = 0;
     clearedCaches = 0;
+    cacheClearResult = 4;
 
     backupRunner = new BackupRunner({
       postgres: postgres.asEngine(),
@@ -124,9 +128,9 @@ describe("RestoreRunner", () => {
           live.views = 3;
         }
       },
-      clearCaches: async (): Promise<number> => {
+      clearCaches: async (): Promise<number | null> => {
         clearedCaches++;
-        return 4;
+        return cacheClearResult;
       },
       now: (): Date => {
         return NOW;
@@ -273,6 +277,23 @@ describe("RestoreRunner", () => {
       expect(clearedCaches).toBe(1);
       expect(reconciled).toBe(1);
       expect(clickhouse.databases.get("oneuptime")!.views).toBe(3);
+    });
+
+    test("with Valkey not connected, the step says the cached permissions were not cleared, and what clears them, not that it cleared none", async () => {
+      cacheClearResult = null;
+      const restore: BackupRun = queueRestore();
+
+      await restoreRunner.run({ run: restore });
+
+      expect(
+        stepOf(tables.runs.get(restore.id!), BackupStepKey.UpgradeRestoredData)
+          ?.message,
+      ).toBe(
+        `PostgreSQL was up to date. ${CACHES_NOT_CLEARED_MESSAGE} ClickHouse's tables and views are up to date.`,
+      );
+      expect(tables.runs.get(restore.id!)?.["status"]).toBe(
+        BackupRunStatus.Succeeded,
+      );
     });
 
     test("drops the materialized views of what it sets aside at once, so they never write twice", async () => {

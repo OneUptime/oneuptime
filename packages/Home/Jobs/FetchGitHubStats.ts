@@ -6,12 +6,17 @@ import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import URL from "Common/Types/API/URL";
 import API from "Common/Utils/API";
 import { commitCountFromLinkHeader } from "../Utils/GitHubCommitCount";
+import {
+  fetchGitHubContributors,
+  GitHubContributorsWalk,
+} from "../Utils/GitHubContributors";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
-import { JSONObject } from "Common/Types/JSON";
+import { JSONObject, JSONValue } from "Common/Types/JSON";
 
 const GITHUB_STATS_NAMESPACE: string = "home";
 const GITHUB_CONTRIBUTORS_CACHE_KEY: string = "githubContributors";
+const GITHUB_CONTRIBUTOR_LIST_CACHE_KEY: string = "githubContributorList";
 const GITHUB_COMMITS_CACHE_KEY: string = "githubCommits";
 
 /*
@@ -65,59 +70,83 @@ export const formatCount: (count: number) => string = (
   return `${count}+`;
 };
 
+/*
+ * The contributors the about page shows: the list this job last read from
+ * GitHub, kept between runs. The page reads it and asks GitHub nothing
+ * (#12402). It is empty until a run has read one - after a deploy, or while
+ * GitHub has refused every run since - and the page then links to GitHub's
+ * own list instead.
+ */
+export const getGitHubContributors: () => Array<JSONObject> =
+  (): Array<JSONObject> => {
+    const kept: JSONValue = LocalCache.getJSON(
+      GITHUB_STATS_NAMESPACE,
+      GITHUB_CONTRIBUTOR_LIST_CACHE_KEY,
+    );
+
+    return Array.isArray(kept) ? (kept as Array<JSONObject>) : [];
+  };
+
+/*
+ * Keeps what a walk read, and the home page's count with it, when it is
+ * GitHub's whole list, or more than is kept: a walk GitHub refused keeps the
+ * last list, and one it cut short never replaces a longer one.
+ */
+export const keepGitHubContributors: (walk: GitHubContributorsWalk) => void = (
+  walk: GitHubContributorsWalk,
+): void => {
+  if (walk.contributors.length === 0) {
+    return;
+  }
+
+  if (
+    !walk.complete &&
+    walk.contributors.length <= getGitHubContributors().length
+  ) {
+    return;
+  }
+
+  LocalCache.setJSON(
+    GITHUB_STATS_NAMESPACE,
+    GITHUB_CONTRIBUTOR_LIST_CACHE_KEY,
+    walk.contributors,
+  );
+  LocalCache.setNumber(
+    GITHUB_STATS_NAMESPACE,
+    GITHUB_CONTRIBUTORS_CACHE_KEY,
+    walk.contributors.length,
+  );
+};
+
+let contributorsRefresh: Promise<void> | null = null;
+
+/*
+ * Reads GitHub's contributors and keeps them. One walk at a time: a run that
+ * starts while another is still walking waits for it rather than asking
+ * GitHub for the same pages again.
+ */
+export const refreshGitHubContributors: () => Promise<void> =
+  (): Promise<void> => {
+    if (!contributorsRefresh) {
+      contributorsRefresh = (async (): Promise<void> => {
+        try {
+          keepGitHubContributors(await fetchGitHubContributors());
+        } finally {
+          contributorsRefresh = null;
+        }
+      })();
+    }
+
+    return contributorsRefresh;
+  };
+
 const fetchGitHubStats: () => Promise<void> = async (): Promise<void> => {
   try {
-    // Fetch contributors count
-    let contributorsCount: number = 0;
-    let hasMoreContributors: boolean = true;
-    let pageNumber: number = 1;
-
-    while (hasMoreContributors) {
-      const response: HTTPResponse<Array<JSONObject>> | HTTPErrorResponse =
-        await API.get<Array<JSONObject>>({
-          url: URL.fromString(
-            `https://api.github.com/repos/oneuptime/oneuptime/contributors?per_page=100&page=${pageNumber}`,
-          ),
-          headers: {
-            Accept: "application/vnd.github.v3+json",
-            "User-Agent": "OneUptime-Home",
-          },
-        });
-
-      if (response instanceof HTTPErrorResponse) {
-        logger.error("FetchGitHubStats: Failed to fetch contributors", {
-          service: "home",
-          job: "FetchGitHubStats",
-        });
-        break;
-      }
-
-      const contributors: Array<JSONObject> =
-        response.data as Array<JSONObject>;
-      contributorsCount += contributors.length;
-
-      if (contributors.length < 100) {
-        hasMoreContributors = false;
-      }
-      pageNumber++;
-
-      // Safety limit to prevent infinite loops
-      if (pageNumber > 50) {
-        hasMoreContributors = false;
-      }
-    }
-
-    if (contributorsCount > 0) {
-      LocalCache.setNumber(
-        GITHUB_STATS_NAMESPACE,
-        GITHUB_CONTRIBUTORS_CACHE_KEY,
-        contributorsCount,
-      );
-      logger.debug(
-        `FetchGitHubStats: Updated contributors count to ${contributorsCount}`,
-        { service: "home", job: "FetchGitHubStats" },
-      );
-    }
+    /*
+     * The contributors, for the about page, and their count, for the home
+     * page: one walk of GitHub's pages for both. Never throws.
+     */
+    await refreshGitHubContributors();
 
     // Fetch commits count using pagination header
     const commitsResponse: HTTPResponse<Array<JSONObject>> | HTTPErrorResponse =

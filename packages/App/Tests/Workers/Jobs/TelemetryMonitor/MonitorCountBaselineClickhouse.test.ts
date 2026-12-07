@@ -16,6 +16,7 @@ import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/Clic
 import ClickhouseDatabase, {
   ClickhouseClient,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import LogCountBaselineService from "Common/Server/Services/LogCountBaselineService";
 import { MetricBaselineService } from "Common/Server/Services/MetricBaselineService";
 import SpanCountBaselineService from "Common/Server/Services/SpanCountBaselineService";
@@ -30,7 +31,9 @@ import CountWindowBaseline, {
 } from "Common/Server/Utils/Monitor/CountWindowBaseline";
 import {
   afterAll,
+  afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   jest,
@@ -760,6 +763,169 @@ integration("A log or span count's baseline against ClickHouse", () => {
       }
     });
   });
+
+  /*
+   * A monitor is checked every minute, and what a statement read is kept for
+   * the hour (#12275). Each check here runs twice, through GlobalCache on a
+   * Redis kept here and as a read of its own, against the rows the views
+   * wrote, and the two must answer alike every minute.
+   */
+  describe.each(TELEMETRIES)(
+    "$name, kept for the hour",
+    (telemetry: Telemetry) => {
+      // Yesterday from 09:17:23 UTC: two hours and ten minutes of checks.
+      const checksStart: number =
+        Math.floor(Date.now() / DAY) * DAY -
+        DAY +
+        9 * HOUR +
+        17 * MINUTE +
+        23 * 1000;
+      const project: ObjectID = newProject();
+
+      interface Entry {
+        value: string;
+        expiresAt: number;
+      }
+
+      const entries: Map<string, Entry> = new Map<string, Entry>();
+      let now: number = checksStart;
+      let cacheIsUp: boolean = true;
+      let reads: Array<string> = [];
+
+      beforeAll(async (): Promise<void> => {
+        // Every minute of the weeks read, from 16 days before the checks to 5.
+        const rows: Array<JSONObject> = [];
+
+        for (
+          let time: number = checksStart - 16 * DAY;
+          time < checksStart - 5 * DAY;
+          time += MINUTE
+        ) {
+          const count: number = 1 + ((time / MINUTE) % 13);
+
+          for (let index: number = 0; index < count; index++) {
+            rows.push({
+              projectId: project.toString(),
+              primaryEntityId: checkoutId.toString(),
+              [telemetry.timeColumn]: OneUptimeDate.toClickhouseDateTime64(
+                new Date(time + index * 1000),
+              ),
+              ...telemetry.rowOf({ project, matching: true }),
+            });
+          }
+        }
+
+        await client.insert({
+          table: `${database}.${telemetry.source}`,
+          format: "JSONEachRow",
+          values: rows,
+        });
+      });
+
+      beforeEach(() => {
+        entries.clear();
+        reads = [];
+
+        // Redis under GlobalCache, whose own JSON a check reads back.
+        jest.spyOn(GlobalCache, "getString").mockImplementation((async (
+          namespace: string,
+          key: string,
+        ): Promise<string | null> => {
+          if (!cacheIsUp) {
+            throw new Error("Cache is not connected");
+          }
+
+          const entry: Entry | undefined = entries.get(`${namespace}-${key}`);
+
+          return entry && entry.expiresAt > now ? entry.value : null;
+        }) as never);
+
+        jest.spyOn(GlobalCache, "setString").mockImplementation((async (
+          namespace: string,
+          key: string,
+          value: string,
+          options: { expiresInSeconds: number },
+        ): Promise<void> => {
+          if (!cacheIsUp) {
+            throw new Error("Cache is not connected");
+          }
+
+          entries.set(`${namespace}-${key}`, {
+            value,
+            expiresAt: now + options.expiresInSeconds * 1000,
+          });
+        }) as never);
+
+        // The reads made through the cache, counted on their way to the server.
+        const service: {
+          executeQuery: (...args: Array<unknown>) => Promise<unknown>;
+        } = telemetry.service as unknown as {
+          executeQuery: (...args: Array<unknown>) => Promise<unknown>;
+        };
+        const executeQuery: (...args: Array<unknown>) => Promise<unknown> =
+          service.executeQuery.bind(service);
+
+        jest.spyOn(service, "executeQuery").mockImplementation((async (
+          ...args: Array<unknown>
+        ): Promise<unknown> => {
+          if (cacheIsUp) {
+            reads.push(String(args[0]));
+          }
+
+          return executeQuery(...args);
+        }) as never);
+      });
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+      });
+
+      test.each([
+        ["a minute", 60, 3],
+        ["15 minutes", 900, 3],
+        ["a day", 86400, 1],
+      ])(
+        "a window of %s checked every minute for two hours judges as a read of its own would, from one read an hour",
+        async (_: string, windowSeconds: number, statements: number) => {
+          const answers: Set<string> = new Set<string>();
+
+          for (let minute: number = 0; minute < 130; minute++) {
+            now = checksStart + minute * MINUTE;
+
+            const check: ReadFilters = {
+              project,
+              windowEnd: new Date(now),
+              windowSeconds,
+            };
+
+            const kept: CountBaselineSummary | null =
+              await telemetry.read(check);
+
+            cacheIsUp = false;
+
+            try {
+              expect(kept).toEqual(await telemetry.read(check));
+            } finally {
+              cacheIsUp = true;
+            }
+
+            expect(kept?.isReliable).toBe(true);
+            answers.add(JSON.stringify(kept));
+          }
+
+          // The windows move on with the checks, and the answers with them.
+          expect(answers.size).toBeGreaterThan(statements > 1 ? 1 : 0);
+          // 130 checks, and a read an hour of what they asked then.
+          expect(reads).toHaveLength(3);
+          expect(new Set<string>(reads).size).toBe(statements);
+
+          for (const sql of reads) {
+            expect(sql).toContain("max_execution_time = 45");
+          }
+        },
+      );
+    },
+  );
 
   describe("a Logs monitor's criteria, end to end", () => {
     const logs: Telemetry = TELEMETRIES[0]!;

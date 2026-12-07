@@ -5,6 +5,7 @@ import MonitorProbe from "../../../Models/DatabaseModels/MonitorProbe";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import MonitorProbeService, {
   ClaimedMonitorProbe,
+  MonitorsDueAfterClaim,
 } from "../../../Server/Services/MonitorProbeService";
 import {
   SET_ASIDE_FOR_MINUTES,
@@ -14,9 +15,17 @@ import {
 } from "../../../Server/Utils/Probe/ClaimSetAside";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import logger from "../../../Server/Utils/Logger";
+import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
+import ClaimedMonitor, {
+  PROBE_MONITOR_STEPS_VERSION,
+} from "../../../Server/Utils/Probe/ClaimedMonitor";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import ProbeMonitorsDue, {
+  PROBE_MONITORS_DUE_IN_HEADER,
+} from "../../../Types/Probe/ProbeMonitorsDue";
+import { ProbePendingWorkFeature } from "../../../Types/Probe/ProbePendingWork";
 import {
   afterAll,
   afterEach,
@@ -28,6 +37,7 @@ import {
   test,
 } from "@jest/globals";
 import { DataSource, QueryRunner } from "typeorm";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * MonitorProbeService.claimMonitorProbesForProbing EXECUTED on Postgres
@@ -65,7 +75,9 @@ import { DataSource, QueryRunner } from "typeorm";
  *     another writer holds; moves no more than SET_ASIDE_PER_CLAIM a round
  *     and SET_ASIDE_ROUNDS_PER_CLAIM rounds a claim;
  *     and makeDueNowForMonitors brings one back, even while a set-aside of
- *     it is in flight.
+ *     it is in flight;
+ *   - after a claim that handed out every monitor that was due, answers
+ *     when the probe's next one comes due, by the claim's own rule (#12311).
  *
  * Opt in with RUN_POSTGRES_MONITOR_PROBE_CLAIM_TESTS=true against a Postgres
  * migrated to the current head - the Postgres Schema Drift workflow's
@@ -217,6 +229,8 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
     projectId?: ObjectID;
     isEnabled?: boolean;
     deletedAt?: Date;
+    // Website unless given.
+    monitorType?: MonitorType;
     monitor?: {
       isArchived?: boolean;
       disableActiveMonitoring?: boolean;
@@ -227,6 +241,7 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
   }): Promise<ObjectID> {
     const monitorId: ObjectID = ObjectID.generate();
     const projectId: ObjectID = data.projectId || PROJECT_ID;
+    const monitorType: MonitorType = data.monitorType || MonitorType.Website;
 
     await database.query(
       `INSERT INTO "${schema}"."Monitor"
@@ -234,7 +249,7 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
           "isArchived", "disableActiveMonitoring",
           "disableActiveMonitoringBecauseOfManualIncident",
           "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "deletedAt")
-       VALUES ($1, $2, 'Website', 'Website', $3, $4, $5, $6, $7, $8)`,
+       VALUES ($1, $2, $9, $9, $3, $4, $5, $6, $7, $8)`,
       [
         monitorId.toString(),
         projectId.toString(),
@@ -247,6 +262,7 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
         data.monitor
           ?.disableActiveMonitoringBecauseOfScheduledMaintenanceEvent || false,
         data.monitor?.deletedAt || null,
+        monitorType,
       ],
     );
 
@@ -1381,7 +1397,10 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
    * the probe is handed it, read by the claim's own statement. The route
    * used to read it again after the claim (MonitorProbeService.findBy by
    * _id, selecting the monitor's steps, type, interval and project): what
-   * the claim hands back must be to the byte what that read handed out.
+   * the claim hands back must be to the byte what that read handed out -
+   * once the route has taken the criteria out of the steps, as it does
+   * before it answers (ClaimedMonitor.stripCriteriaForProbe). The claim now
+   * hands most steps out stripped already, kept so on the monitor (#12302).
    */
   describe("each claimed row's monitor, read by the claim itself", () => {
     // A monitor of `monitorType`, its steps as the Dashboard makes them, on the probe.
@@ -1472,16 +1491,20 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
 
       return new Map(
         read.map((monitorProbe: MonitorProbe): [string, string] => {
-          return [
-            monitorProbe.id!.toString(),
-            JSON.stringify(BaseModel.toJSON(monitorProbe.monitor!, Monitor)),
-          ];
+          return [monitorProbe.id!.toString(), answerOf(monitorProbe.monitor!)];
         }),
       );
     }
 
+    // What the route answers the probe with: the criteria out of the steps.
+    function answerOf(monitor: Monitor): string {
+      ClaimedMonitor.stripCriteriaForProbe(monitor);
+
+      return JSON.stringify(BaseModel.toJSON(monitor, Monitor));
+    }
+
     function sentAs(claimed: ClaimedMonitorProbe): string {
-      return JSON.stringify(BaseModel.toJSON(claimed.monitor, Monitor));
+      return answerOf(claimed.monitor);
     }
 
     test("each monitor is to the byte what the read after the claim used to hand the probe, whatever its type, schedule and steps", async () => {
@@ -1576,28 +1599,85 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
         );
       };
 
-      for (let index: number = 0; index < claimed.length; index++) {
-        const one: ClaimedMonitorProbe = claimed[index]!;
-        const asBefore: string | undefined = before.get(
-          one.monitorProbeId.toString(),
-        );
+      const expectSentAsBefore: (
+        claimedNow: Array<ClaimedMonitorProbe>,
+      ) => void = (claimedNow: Array<ClaimedMonitorProbe>): void => {
+        expect(claimedNow).toHaveLength(rows.length);
 
-        if (index === 5) {
-          expect(withoutIds(sentAs(one))).toBe(withoutIds(asBefore));
-          continue;
+        for (let index: number = 0; index < claimedNow.length; index++) {
+          const one: ClaimedMonitorProbe = claimedNow[index]!;
+          const asBefore: string | undefined = before.get(
+            one.monitorProbeId.toString(),
+          );
+
+          if (index === 5) {
+            expect(withoutIds(sentAs(one))).toBe(withoutIds(asBefore));
+            continue;
+          }
+
+          expect({ index, sent: sentAs(one) }).toEqual({
+            index,
+            sent: asBefore,
+          });
         }
-
-        expect({ index, sent: sentAs(one) }).toEqual({
-          index,
-          sent: asBefore,
-        });
-      }
+      };
 
       // The NULLs reach the probe as NULLs, as they always did.
       const bare: Monitor = claimed[4]!.monitor;
       expect(bare.monitoringInterval).toBeNull();
       expect(bare.monitorSteps).toBeNull();
       expect(bare.monitorType).toBe(MonitorType.Port);
+
+      expectSentAsBefore(claimed);
+
+      /*
+       * The claim kept the steps of each monitor whose steps it could make
+       * them from as the probe is handed them (#12302) - not no steps, not
+       * steps that are not steps...
+       */
+      const kept: Array<{ monitorId: string; version: number | null }> =
+        await database.query(
+          `SELECT "_id" AS "monitorId", "probeMonitorStepsVersion" AS "version"
+           FROM "${schema}"."Monitor" WHERE "_id" = ANY($1::uuid[])`,
+          [
+            rows.map((row: { monitorId: ObjectID }): string => {
+              return row.monitorId.toString();
+            }),
+          ],
+        );
+      const versions: Map<string, number | null> = new Map(
+        kept.map((row: { monitorId: string; version: number | null }) => {
+          return [row.monitorId, row.version];
+        }),
+      );
+
+      expect(
+        rows.map((row: { monitorId: ObjectID }): number | null => {
+          return versions.get(row.monitorId.toString()) ?? null;
+        }),
+      ).toEqual([
+        PROBE_MONITOR_STEPS_VERSION,
+        PROBE_MONITOR_STEPS_VERSION,
+        PROBE_MONITOR_STEPS_VERSION,
+        PROBE_MONITOR_STEPS_VERSION,
+        null,
+        null,
+      ]);
+
+      // ...and the next claim, handing those out as kept, hands the probe the same, to the byte.
+      for (let index: number = 0; index < rows.length; index++) {
+        await database.query(
+          `UPDATE "${schema}"."MonitorProbe" SET "nextPingAt" = $2 WHERE "_id" = $1`,
+          [rows[index]!.id.toString(), minutesAgo(9 - index)],
+        );
+      }
+
+      expectSentAsBefore(
+        await MonitorProbeService.claimMonitorProbesForProbing({
+          probeId: PROBE_ID,
+          limit: 50,
+        }),
+      );
     });
 
     test("a claim made while another holds the oldest rows hands out the next ones, each with its own monitor", async () => {
@@ -1708,6 +1788,713 @@ describePostgres("claiming monitor probes to check, on Postgres", () => {
           limit: 10,
         }),
       ).resolves.toEqual([]);
+    });
+  });
+
+  /*
+   * A CLAIM HELD TO THE SYNTHETIC ROOM THE PROBE SENT (#12299).
+   *
+   * A probe whose synthetic lane has room for fewer synthetic monitors than
+   * it asks for sends that room as syntheticLimit. The claim hands out at
+   * most that many synthetic monitors, fills the rest of its batch with
+   * other monitors in the claim's order, and leaves the synthetic monitors
+   * it did not hand out due, as they were, for the probe's next claim. It
+   * used to hand them out anyway - each moved on to its next check - and
+   * the probe, with no room to run them, skipped them.
+   */
+  describe("a claim held to the synthetic room the probe sent (#12299)", () => {
+    async function claimHeldTo(data: {
+      limit: number;
+      syntheticLimit: number | undefined;
+    }): Promise<Array<ClaimedMonitorProbe>> {
+      return await MonitorProbeService.claimMonitorProbesForProbing({
+        probeId: PROBE_ID,
+        limit: data.limit,
+        syntheticLimit: data.syntheticLimit,
+      });
+    }
+
+    // `count` rows of `monitorType`, the first due `firstMinutesAgo` ago, each a minute after the one before.
+    async function insertDue(data: {
+      count: number;
+      monitorType: MonitorType;
+      firstMinutesAgo: number;
+    }): Promise<Array<ObjectID>> {
+      const ids: Array<ObjectID> = [];
+
+      for (let index: number = 0; index < data.count; index++) {
+        ids.push(
+          await insertMonitorProbe({
+            nextPingAt: minutesAgo(data.firstMinutesAgo - index / 100),
+            monitorType: data.monitorType,
+            monitoringInterval: "* * * * *",
+          }),
+        );
+      }
+
+      return ids;
+    }
+
+    function idsOf(claimed: Array<ClaimedMonitorProbe>): Array<string> {
+      return claimed.map((one: ClaimedMonitorProbe): string => {
+        return one.monitorProbeId.toString();
+      });
+    }
+
+    function stringsOf(ids: Array<ObjectID>): Array<string> {
+      return ids.map((id: ObjectID): string => {
+        return id.toString();
+      });
+    }
+
+    function syntheticOf(
+      claimed: Array<ClaimedMonitorProbe>,
+    ): Array<ClaimedMonitorProbe> {
+      return claimed.filter((one: ClaimedMonitorProbe): boolean => {
+        return one.monitor.monitorType === MonitorType.SyntheticMonitor;
+      });
+    }
+
+    async function nextPingAtsOf(
+      ids: Array<ObjectID>,
+    ): Promise<Array<Date | null>> {
+      const nextPingAts: Array<Date | null> = [];
+      for (const id of ids) {
+        nextPingAts.push((await scheduleOf(id)).nextPingAt);
+      }
+      return nextPingAts;
+    }
+
+    // Each row never handed out, and due when it was before.
+    async function expectStillDueAsItWas(
+      ids: Array<ObjectID>,
+      nextPingAts: Array<Date | null>,
+    ): Promise<void> {
+      for (const [index, id] of ids.entries()) {
+        const { lastPingAt, nextPingAt } = await scheduleOf(id);
+        expect(lastPingAt).toBeNull();
+        expect(nextPingAt?.toISOString()).toBe(
+          nextPingAts[index]?.toISOString(),
+        );
+      }
+    }
+
+    test("with room for 3 synthetic monitors and 10 due, one claim hands out the 3 longest due and fills the rest of its batch with other monitors", async () => {
+      const synthetic: Array<ObjectID> = await insertDue({
+        count: 10,
+        monitorType: MonitorType.SyntheticMonitor,
+        firstMinutesAgo: 30,
+      });
+      const website: Array<ObjectID> = await insertDue({
+        count: 10,
+        monitorType: MonitorType.Website,
+        firstMinutesAgo: 15,
+      });
+      const leftDue: Array<ObjectID> = synthetic.slice(3);
+      const leftDueAt: Array<Date | null> = await nextPingAtsOf(leftDue);
+
+      const claimed: Array<ClaimedMonitorProbe> = await claimHeldTo({
+        limit: 10,
+        syntheticLimit: 3,
+      });
+
+      expect(claimed).toHaveLength(10);
+      expect(syntheticOf(claimed)).toHaveLength(3);
+      // In the claim's order: the three longest-due synthetic, then the seven longest-due others.
+      expect(idsOf(claimed)).toEqual(
+        stringsOf([...synthetic.slice(0, 3), ...website.slice(0, 7)]),
+      );
+
+      // What it did not hand out is due as it was, never handed out.
+      await expectStillDueAsItWas(leftDue, leftDueAt);
+
+      // What it handed out moved on.
+      for (const id of [...synthetic.slice(0, 3), ...website.slice(0, 7)]) {
+        const { lastPingAt, nextPingAt } = await scheduleOf(id);
+        expect(lastPingAt).not.toBeNull();
+        expect(nextPingAt!.getTime()).toBeGreaterThan(Date.now());
+      }
+    });
+
+    test("with no synthetic room, a claim hands out only other monitors, leaves every synthetic one due as it was, and sets none of them aside", async () => {
+      const synthetic: Array<ObjectID> = await insertDue({
+        count: 5,
+        monitorType: MonitorType.SyntheticMonitor,
+        firstMinutesAgo: 20,
+      });
+      const website: Array<ObjectID> = await insertDue({
+        count: 5,
+        monitorType: MonitorType.Website,
+        firstMinutesAgo: 10,
+      });
+      const syntheticDueAt: Array<Date | null> = await nextPingAtsOf(synthetic);
+
+      expect(
+        idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 0 })),
+      ).toEqual(stringsOf(website));
+
+      // Only synthetic monitors are due now: a claim with no room for one hands out nothing...
+      expect(await claimHeldTo({ limit: 10, syntheticLimit: 0 })).toEqual([]);
+      // ...and leaves them due, not set aside: they may be probed, by a lane with room.
+      await expectStillDueAsItWas(synthetic, syntheticDueAt);
+
+      // Once the probe has room, they are handed out, longest due first.
+      expect(
+        idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 10 })),
+      ).toEqual(stringsOf(synthetic));
+    });
+
+    test("a synthetic limit as large as the batch, or none at all, claims as a claim always has: the longest due first, whatever their type", async () => {
+      const synthetic: Array<ObjectID> = await insertDue({
+        count: 4,
+        monitorType: MonitorType.SyntheticMonitor,
+        firstMinutesAgo: 20,
+      });
+      const website: Array<ObjectID> = await insertDue({
+        count: 4,
+        monitorType: MonitorType.Website,
+        firstMinutesAgo: 10,
+      });
+      const more: Array<ObjectID> = await insertDue({
+        count: 4,
+        monitorType: MonitorType.SyntheticMonitor,
+        firstMinutesAgo: 5,
+      });
+
+      expect(idsOf(await claimHeldTo({ limit: 4, syntheticLimit: 4 }))).toEqual(
+        stringsOf(synthetic),
+      );
+      expect(
+        idsOf(await claimHeldTo({ limit: 4, syntheticLimit: undefined })),
+      ).toEqual(stringsOf(website));
+      expect(
+        idsOf(await claimHeldTo({ limit: 4, syntheticLimit: 1000 })),
+      ).toEqual(stringsOf(more));
+    });
+
+    test("a synthetic monitor due after a full batch of others waits its turn, as it would without a limit", async () => {
+      const website: Array<ObjectID> = await insertDue({
+        count: 20,
+        monitorType: MonitorType.Website,
+        firstMinutesAgo: 40,
+      });
+      const synthetic: Array<ObjectID> = await insertDue({
+        count: 2,
+        monitorType: MonitorType.SyntheticMonitor,
+        firstMinutesAgo: 10,
+      });
+
+      expect(
+        idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 5 })),
+      ).toEqual(stringsOf(website.slice(0, 10)));
+      expect(
+        idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 5 })),
+      ).toEqual(stringsOf(website.slice(10)));
+      expect(
+        idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 5 })),
+      ).toEqual(stringsOf(synthetic));
+    });
+
+    test("monitors of both kinds due in turn: a claim takes its synthetic share and the rest in the claim's order", async () => {
+      const synthetic: Array<ObjectID> = [];
+      const website: Array<ObjectID> = [];
+
+      // Alternating, each due a minute after the one before.
+      for (let index: number = 0; index < 12; index++) {
+        const isSynthetic: boolean = index % 2 === 0;
+        const id: ObjectID = await insertMonitorProbe({
+          nextPingAt: minutesAgo(30 - index),
+          monitorType: isSynthetic
+            ? MonitorType.SyntheticMonitor
+            : MonitorType.Website,
+          monitoringInterval: "* * * * *",
+        });
+        (isSynthetic ? synthetic : website).push(id);
+      }
+
+      // The first synthetic, due first, then the first four others.
+      expect(idsOf(await claimHeldTo({ limit: 5, syntheticLimit: 1 }))).toEqual(
+        stringsOf([synthetic[0]!, ...website.slice(0, 4)]),
+      );
+    });
+
+    test("claims made at once, each with its own synthetic room, never hand a row out twice, and hand out no more synthetic monitors than their rooms add up to", async () => {
+      const synthetic: Array<ObjectID> = [];
+      const website: Array<ObjectID> = [];
+
+      for (let index: number = 0; index < 60; index++) {
+        const isSynthetic: boolean = index % 2 === 0;
+        const id: ObjectID = await insertMonitorProbe({
+          nextPingAt: minutesAgo(90 - index),
+          monitorType: isSynthetic
+            ? MonitorType.SyntheticMonitor
+            : MonitorType.Website,
+          monitoringInterval: "* * * * *",
+        });
+        (isSynthetic ? synthetic : website).push(id);
+      }
+
+      const claims: Array<Array<ClaimedMonitorProbe>> = await Promise.all(
+        [0, 1, 2, 3].map(() => {
+          return claimHeldTo({ limit: 10, syntheticLimit: 2 });
+        }),
+      );
+
+      for (const claim of claims) {
+        expect(syntheticOf(claim).length).toBeLessThanOrEqual(2);
+      }
+
+      const handedOut: Array<string> = idsOf(claims.flat());
+
+      expect(new Set<string>(handedOut).size).toBe(handedOut.length);
+      expect(syntheticOf(claims.flat()).length).toBeLessThanOrEqual(8);
+
+      // The rest of the others, with no synthetic room: each once, none twice.
+      for (;;) {
+        const more: Array<ClaimedMonitorProbe> = await claimHeldTo({
+          limit: 10,
+          syntheticLimit: 0,
+        });
+        expect(syntheticOf(more)).toEqual([]);
+        handedOut.push(...idsOf(more));
+
+        if (more.length < 10) {
+          break;
+        }
+      }
+
+      expect(new Set<string>(handedOut).size).toBe(handedOut.length);
+
+      const handedOutSet: Set<string> = new Set<string>(handedOut);
+
+      for (const id of website) {
+        expect(handedOutSet.has(id.toString())).toBe(true);
+      }
+
+      // Every synthetic monitor not handed out is still due, never handed out: none was lost.
+      for (const id of synthetic) {
+        if (handedOutSet.has(id.toString())) {
+          continue;
+        }
+        const { lastPingAt, nextPingAt } = await scheduleOf(id);
+        expect(lastPingAt).toBeNull();
+        expect(nextPingAt!.getTime()).toBeLessThanOrEqual(Date.now());
+      }
+    });
+
+    test("a synthetic row another writer holds is passed over for the next one, and is handed out once it is let go", async () => {
+      const synthetic: Array<ObjectID> = await insertDue({
+        count: 3,
+        monitorType: MonitorType.SyntheticMonitor,
+        firstMinutesAgo: 10,
+      });
+
+      const held: { release: () => Promise<void> } = await holdRow(
+        synthetic[0]!,
+      );
+
+      try {
+        expect(
+          idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 1 })),
+        ).toEqual([synthetic[1]!.toString()]);
+      } finally {
+        await held.release();
+      }
+
+      expect(
+        idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 5 })),
+      ).toEqual(stringsOf([synthetic[0]!, synthetic[2]!]));
+    });
+
+    test("a paused monitor due before a synthetic one the limit leaves due is set aside as before; the synthetic one stays due", async () => {
+      const paused: ObjectID = await insertMonitorProbe({
+        nextPingAt: minutesAgo(5),
+        monitoringInterval: "* * * * *",
+        monitor: { disableActiveMonitoring: true },
+      });
+      const synthetic: ObjectID = await insertMonitorProbe({
+        nextPingAt: minutesAgo(4),
+        monitorType: MonitorType.SyntheticMonitor,
+        monitoringInterval: "* * * * *",
+      });
+      const website: ObjectID = await insertMonitorProbe({
+        nextPingAt: minutesAgo(3),
+        monitoringInterval: "* * * * *",
+      });
+      const syntheticDueAt: Array<Date | null> = await nextPingAtsOf([
+        synthetic,
+      ]);
+      const claimedAt: number = Date.now();
+
+      expect(
+        idsOf(await claimHeldTo({ limit: 10, syntheticLimit: 0 })),
+      ).toEqual([website.toString()]);
+
+      expectSetAside((await scheduleOf(paused)).nextPingAt, claimedAt);
+      await expectStillDueAsItWas([synthetic], syntheticDueAt);
+    });
+
+    /*
+     * A probe with a hundred one-minute synthetic monitors and room for a
+     * few at a time: what each claim hands out is what it had room for, and
+     * every monitor it did not hand out stays due - none is moved on
+     * unchecked, as each one the probe skipped used to be.
+     */
+    test("a hundred due synthetic monitors and room for a few: each claim hands out what it has room for, and every other one stays due", async () => {
+      const synthetic: Array<ObjectID> = await insertDue({
+        count: 100,
+        monitorType: MonitorType.SyntheticMonitor,
+        firstMinutesAgo: 3,
+      });
+      const handedOut: Set<string> = new Set<string>();
+
+      // Room for 4 at a time, then less as the lane fills, as a probe's would give it.
+      for (const room of [4, 3, 0, 2, 1, 0]) {
+        const claimed: Array<ClaimedMonitorProbe> = await claimHeldTo({
+          limit: 10,
+          syntheticLimit: room,
+        });
+
+        expect(claimed).toHaveLength(room);
+
+        for (const id of idsOf(claimed)) {
+          expect(handedOut.has(id)).toBe(false);
+          handedOut.add(id);
+        }
+      }
+
+      expect(handedOut.size).toBe(10);
+      expect(await dueCount()).toBe(90);
+
+      for (const id of synthetic) {
+        if (handedOut.has(id.toString())) {
+          continue;
+        }
+        const { lastPingAt, nextPingAt } = await scheduleOf(id);
+        expect(lastPingAt).toBeNull();
+        expect(nextPingAt!.getTime()).toBeLessThanOrEqual(Date.now());
+      }
+    });
+  });
+
+  /*
+   * WHAT THE ANSWER TO A CLAIM SAYS OF THE MONITORS IT LEFT (#12311).
+   *
+   * Each of a probe's workers asked for its monitors at its moment of
+   * every minute - ten asks a minute from a probe with nothing due. The
+   * answer to a claim that handed out every monitor that was due now says
+   * when the probe's next one comes due, read after the claim by the
+   * claim's own rule, and the probe asks then. On a database: that is the
+   * soonest of the next runs the claim wrote and the probe's upcoming
+   * monitors, never one nothing may probe or another probe's; a claim that
+   * may have left some due says nothing; and a monitor made due while the
+   * claim ran is due at once.
+   */
+  describe("what the answer to a claim says of the monitors it left (#12311)", () => {
+    async function claimAndAnswer(data: {
+      limit: number;
+      syntheticLimit?: number | undefined;
+    }): Promise<{
+      pollStartedAt: Date;
+      claimed: Array<ClaimedMonitorProbe>;
+      answer: MonitorsDueAfterClaim;
+    }> {
+      const pollStartedAt: Date = new Date();
+      const claimed: Array<ClaimedMonitorProbe> =
+        await MonitorProbeService.claimMonitorProbesForProbing({
+          probeId: PROBE_ID,
+          limit: data.limit,
+          syntheticLimit: data.syntheticLimit,
+        });
+
+      return {
+        pollStartedAt,
+        claimed,
+        answer: await MonitorProbeService.getMonitorsDueAfterClaim({
+          probeId: PROBE_ID,
+          pollStartedAt,
+          claimed,
+          limit: data.limit,
+          syntheticLimit: data.syntheticLimit,
+        }),
+      };
+    }
+
+    function idsOf(claimed: Array<ClaimedMonitorProbe>): Array<string> {
+      return claimed
+        .map((one: ClaimedMonitorProbe): string => {
+          return one.monitorProbeId.toString();
+        })
+        .sort();
+    }
+
+    test("everything due handed out: the answer is the soonest next run the claim wrote, or upcoming monitor it may hand out", async () => {
+      const everyMinute: ObjectID = await insertMonitorProbe({
+        nextPingAt: minutesAgo(1),
+        monitoringInterval: "* * * * *",
+      });
+      const everyTen: ObjectID = await insertMonitorProbe({
+        nextPingAt: minutesAgo(2),
+        monitoringInterval: "*/10 * * * *",
+      });
+      const upcomingAt: Date = new Date(Date.now() + 30 * 1000);
+      await insertMonitorProbe({ nextPingAt: upcomingAt });
+
+      // Sooner than all of them, and never the answer: nothing may probe them, or they are not this probe's.
+      const soonAt: Date = new Date(Date.now() + 5 * 1000);
+      const blockedProjectId: ObjectID = ObjectID.generate();
+      await insertProject(blockedProjectId, { isBlocked: true });
+      await insertMonitorProbe({
+        nextPingAt: soonAt,
+        monitor: { disableActiveMonitoring: true },
+      });
+      await insertMonitorProbe({
+        nextPingAt: soonAt,
+        monitor: { isArchived: true },
+      });
+      await insertMonitorProbe({ nextPingAt: soonAt, isEnabled: false });
+      await insertMonitorProbe({ nextPingAt: soonAt, deletedAt: new Date() });
+      await insertMonitorProbe({
+        nextPingAt: soonAt,
+        projectId: blockedProjectId,
+      });
+      await insertMonitorProbe({ nextPingAt: soonAt, probeId: OTHER_PROBE_ID });
+
+      const { pollStartedAt, claimed, answer } = await claimAndAnswer({
+        limit: 10,
+      });
+
+      expect(idsOf(claimed)).toEqual(sorted([everyMinute, everyTen]));
+
+      const soonest: number = Math.min(
+        (await scheduleOf(everyMinute)).nextPingAt!.getTime(),
+        (await scheduleOf(everyTen)).nextPingAt!.getTime(),
+        upcomingAt.getTime(),
+      );
+
+      expect(answer.handedOutEverythingDue).toBe(true);
+      expect(answer.nextDueAt?.toISOString()).toBe(
+        new Date(soonest).toISOString(),
+      );
+      // A one-minute monitor's next run: never more than a minute on.
+      expect(answer.nextDueAt!.getTime()).toBeGreaterThan(
+        pollStartedAt.getTime(),
+      );
+      expect(
+        answer.nextDueAt!.getTime() - pollStartedAt.getTime(),
+      ).toBeLessThanOrEqual(MINUTE_IN_MS);
+    });
+
+    test("monitors every ten minutes: the answer is the next ten-minute mark, the probe's next ask", async () => {
+      await insertMonitorProbe({
+        nextPingAt: minutesAgo(1),
+        monitoringInterval: "*/10 * * * *",
+      });
+      await insertMonitorProbe({
+        nextPingAt: minutesAgo(1),
+        monitoringInterval: "*/10 * * * *",
+      });
+
+      const { pollStartedAt, claimed, answer } = await claimAndAnswer({
+        limit: 10,
+      });
+
+      expect(claimed).toHaveLength(2);
+      expect(answer.handedOutEverythingDue).toBe(true);
+      expect(answer.nextDueAt!.getUTCMinutes() % 10).toBe(0);
+      expect(answer.nextDueAt!.getUTCSeconds()).toBe(0);
+      expect(
+        answer.nextDueAt!.getTime() - pollStartedAt.getTime(),
+      ).toBeLessThanOrEqual(10 * MINUTE_IN_MS);
+
+      // Asked again at once, nothing is due: the same answer.
+      const again: {
+        claimed: Array<ClaimedMonitorProbe>;
+        answer: MonitorsDueAfterClaim;
+      } = await claimAndAnswer({ limit: 10 });
+      expect(again.claimed).toEqual([]);
+      expect(again.answer).toEqual(answer);
+    });
+
+    test("a full batch says nothing: the claim may have left some due; the short batch after it says again", async () => {
+      for (let index: number = 0; index < 3; index++) {
+        await insertMonitorProbe({
+          nextPingAt: minutesAgo(1 + index),
+          monitoringInterval: "* * * * *",
+        });
+      }
+
+      const full: {
+        claimed: Array<ClaimedMonitorProbe>;
+        answer: MonitorsDueAfterClaim;
+      } = await claimAndAnswer({ limit: 2 });
+
+      expect(full.claimed).toHaveLength(2);
+      expect(full.answer).toEqual({
+        handedOutEverythingDue: false,
+        nextDueAt: undefined,
+      });
+
+      const short: {
+        pollStartedAt: Date;
+        claimed: Array<ClaimedMonitorProbe>;
+        answer: MonitorsDueAfterClaim;
+      } = await claimAndAnswer({ limit: 2 });
+
+      expect(short.claimed).toHaveLength(1);
+      expect(short.answer.handedOutEverythingDue).toBe(true);
+      expect(short.answer.nextDueAt!.getTime()).toBeGreaterThan(
+        short.pollStartedAt.getTime(),
+      );
+    });
+
+    test("held to its synthetic room: as many synthetic monitors as it had room for says nothing, fewer says when the next comes due", async () => {
+      await insertMonitorProbe({
+        nextPingAt: minutesAgo(3),
+        monitorType: MonitorType.SyntheticMonitor,
+        monitoringInterval: "* * * * *",
+      });
+      await insertMonitorProbe({
+        nextPingAt: minutesAgo(2),
+        monitorType: MonitorType.SyntheticMonitor,
+        monitoringInterval: "* * * * *",
+      });
+      await insertMonitorProbe({
+        nextPingAt: minutesAgo(1),
+        monitoringInterval: "* * * * *",
+      });
+
+      // Room for one: one synthetic handed out, the other left due.
+      const heldToOne: {
+        claimed: Array<ClaimedMonitorProbe>;
+        answer: MonitorsDueAfterClaim;
+      } = await claimAndAnswer({ limit: 10, syntheticLimit: 1 });
+
+      expect(heldToOne.claimed).toHaveLength(2);
+      expect(heldToOne.answer).toEqual({
+        handedOutEverythingDue: false,
+        nextDueAt: undefined,
+      });
+
+      const roomForFive: {
+        claimed: Array<ClaimedMonitorProbe>;
+        answer: MonitorsDueAfterClaim;
+      } = await claimAndAnswer({ limit: 10, syntheticLimit: 5 });
+
+      expect(roomForFive.claimed).toHaveLength(1);
+      expect(roomForFive.answer.handedOutEverythingDue).toBe(true);
+      expect(roomForFive.answer.nextDueAt).toBeInstanceOf(Date);
+    });
+
+    test("a probe whose every monitor is paused or archived is told none comes due, once its claim has set them aside too", async () => {
+      const paused: ObjectID = await insertMonitorProbe({
+        nextPingAt: minutesAgo(1),
+        monitor: { disableActiveMonitoring: true },
+      });
+      await insertMonitorProbe({
+        nextPingAt: new Date(Date.now() + 2 * MINUTE_IN_MS),
+        monitor: { isArchived: true },
+      });
+
+      const { claimed, answer } = await claimAndAnswer({ limit: 10 });
+
+      expect(claimed).toEqual([]);
+      // Set aside by the claim: due later, and still never the answer.
+      expect((await scheduleOf(paused)).nextPingAt!.getTime()).toBeGreaterThan(
+        Date.now(),
+      );
+      expect(answer).toEqual({ handedOutEverythingDue: true, nextDueAt: null });
+      expect(
+        ProbeMonitorsDue.buildHeader({
+          nextDueAt: answer.nextDueAt,
+          now: new Date(),
+        }),
+      ).toEqual({ [PROBE_MONITORS_DUE_IN_HEADER]: "none" });
+    });
+
+    test("a monitor made due while the claim ran is due at once in the answer, and its probe is marked pending", async () => {
+      const markSpy: SpyInstance<
+        typeof ProbePendingWorkHints.markPendingWithoutWaiting
+      > = jest
+        .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")
+        .mockImplementation(() => {});
+
+      await insertMonitorProbe({
+        nextPingAt: minutesAgo(1),
+        monitoringInterval: "*/10 * * * *",
+      });
+      const later: ObjectID = await insertMonitorProbe({
+        nextPingAt: new Date(Date.now() + 8 * MINUTE_IN_MS),
+      });
+      const thirdProbeId: ObjectID = ObjectID.generate();
+
+      // The same monitor on two more probes: switched off on one of them.
+      for (const other of [
+        { probeId: OTHER_PROBE_ID, isEnabled: false },
+        { probeId: thirdProbeId, isEnabled: true },
+      ]) {
+        await database.query(
+          `INSERT INTO "${schema}"."MonitorProbe"
+             ("_id", "projectId", "probeId", "monitorId", "isEnabled", "nextPingAt",
+              "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, now(), now(), 1)`,
+          [
+            ObjectID.generate().toString(),
+            PROJECT_ID.toString(),
+            other.probeId.toString(),
+            (await monitorIdOf(later)).toString(),
+            other.isEnabled,
+            new Date(Date.now() + 8 * MINUTE_IN_MS),
+          ],
+        );
+      }
+
+      const pollStartedAt: Date = new Date();
+      const claimed: Array<ClaimedMonitorProbe> =
+        await MonitorProbeService.claimMonitorProbesForProbing({
+          probeId: PROBE_ID,
+          limit: 10,
+        });
+      expect(claimed).toHaveLength(1);
+
+      // "Check now" on the monitor, before the answer is read.
+      await MonitorProbeService.makeDueNowForMonitors({
+        monitorIds: [await monitorIdOf(later)],
+      });
+
+      // Each probe it is switched on for, once; not the one it is switched off on.
+      expect(
+        markSpy.mock.calls
+          .map((call: Array<unknown>): string => {
+            return `${String(call[0])} ${String(call[1])}`;
+          })
+          .sort(),
+      ).toEqual(
+        [
+          `${PROBE_ID.toString()} ${ProbePendingWorkFeature.Monitors}`,
+          `${thirdProbeId.toString()} ${ProbePendingWorkFeature.Monitors}`,
+        ].sort(),
+      );
+
+      const answer: MonitorsDueAfterClaim =
+        await MonitorProbeService.getMonitorsDueAfterClaim({
+          probeId: PROBE_ID,
+          pollStartedAt,
+          claimed,
+          limit: 10,
+          syntheticLimit: undefined,
+        });
+
+      expect(answer.nextDueAt?.toISOString()).toBe(
+        (await scheduleOf(later)).nextPingAt!.toISOString(),
+      );
+      expect(answer.nextDueAt!.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(
+        ProbeMonitorsDue.buildHeader({
+          nextDueAt: answer.nextDueAt,
+          now: new Date(),
+        }),
+      ).toEqual({ [PROBE_MONITORS_DUE_IN_HEADER]: "0" });
     });
   });
 });

@@ -55,6 +55,7 @@ jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
   };
 });
 
+const findBy: any = jest.fn();
 const findOneBy: any = jest.fn();
 const create: any = jest.fn();
 
@@ -62,6 +63,9 @@ jest.mock("Common/Server/Services/DataMigrationService", () => {
   return {
     __esModule: true,
     default: {
+      findBy: (...args: Array<unknown>): unknown => {
+        return findBy(...args);
+      },
       findOneBy: (...args: Array<unknown>): unknown => {
         return findOneBy(...args);
       },
@@ -210,9 +214,12 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
   beforeEach(() => {
     dataMigrations.length = 0;
     startupMigrations.length = 0;
+    findBy.mockReset();
     findOneBy.mockReset();
     create.mockReset();
 
+    // Nothing has run: every migration is pending.
+    findBy.mockResolvedValue([]);
     findOneBy.mockResolvedValue(null);
     create.mockResolvedValue(undefined);
 
@@ -256,6 +263,72 @@ describe("migration runners are serialized with Postgres advisory locks", () => 
       expect(pool.releaseCalls).toBe(1);
       expect(migration.migrate).toHaveBeenCalledTimes(1);
       expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    test("a boot with nothing pending reads which migrations ran once, and takes no lock (#12164)", async () => {
+      const one: FakeMigration = buildMigration({ name: "one" });
+      const two: FakeMigration = buildMigration({ name: "two" });
+      dataMigrations.push(one, two);
+      findBy.mockResolvedValue([
+        { name: "one", executed: true },
+        { name: "two", executed: true },
+      ]);
+
+      await RunDatabaseMigrations();
+
+      // One query: the executed names, not one per migration.
+      expect(findBy).toHaveBeenCalledTimes(1);
+      expect(findBy.mock.calls[0]![0]).toMatchObject({
+        query: { executed: true },
+        select: { name: true },
+        skip: 0,
+        props: { isRoot: true },
+      });
+      expect(findOneBy).not.toHaveBeenCalled();
+      // No lock, and no connection held for one.
+      expect(pool.connectCalls).toBe(0);
+      expect(pool.lockCalls).toEqual([]);
+      expect(pool.dataSource.createQueryRunner).not.toHaveBeenCalled();
+      expect(one.migrate).not.toHaveBeenCalled();
+      expect(two.migrate).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    test("runs only the pending migrations, in order, under the lock, asking about each again there (#12164)", async () => {
+      const ran: FakeMigration = buildMigration({ name: "ran" });
+      const first: FakeMigration = buildMigration({ name: "first" });
+      const second: FakeMigration = buildMigration({ name: "second" });
+      dataMigrations.push(first, ran, second);
+      findBy.mockResolvedValue([{ name: "ran", executed: true }]);
+
+      await RunDatabaseMigrations();
+
+      expect(ran.migrate).not.toHaveBeenCalled();
+      expect(first.migrate).toHaveBeenCalledTimes(1);
+      expect(second.migrate).toHaveBeenCalledTimes(1);
+      expect(
+        findOneBy.mock.calls.map((call: Array<unknown>): unknown => {
+          return (call[0] as { query: { name: string } }).query.name;
+        }),
+      ).toEqual(["first", "second"]);
+      expect(pool.lockCalls).toEqual([
+        DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.releaseCalls).toBe(1);
+    });
+
+    test("a failed read of which migrations ran asks about each in turn, as before (#12164)", async () => {
+      const migration: FakeMigration = buildMigration({ name: "one" });
+      dataMigrations.push(migration);
+      findBy.mockRejectedValue(new Error("connection reset"));
+
+      await RunDatabaseMigrations();
+
+      expect(findOneBy).toHaveBeenCalledTimes(1);
+      expect(migration.migrate).toHaveBeenCalledTimes(1);
+      expect(pool.lockCalls).toEqual([
+        DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
     });
 
     test("skips a migration already recorded as executed", async () => {

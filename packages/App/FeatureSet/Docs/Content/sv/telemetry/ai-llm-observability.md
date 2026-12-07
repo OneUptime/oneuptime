@@ -280,7 +280,7 @@ Varje modell prissätts till sitt eget pris, oavsett vilken form dess id har: `g
 
 Tokens som ett span rapporterar som lästa från eller skrivna till leverantörens promptcache prissätts efter leverantörens cachepriser, skrivningar efter 5-minuterspriset, och en modell som tar mer betalt för en lång prompt, som Claude Haiku 5.5 över 100 000 tokens, prissätts efter promptens längd. Uppskattningarna är listpriser: batchrabatter, snabblägen och regionala påslag tillämpas inte.
 
-För att prissätta en modell själv (ett förhandlat pris, en finjusterad modell eller en modell som du driftar själv) lägger du till den på fliken **Priser**, under **Anpassade LLM-priser**: ett **Modellprefix**, ett **Indatapris (USD per 1M tokens)** och ett **Utdatapris (USD per 1M tokens)**. Det längsta matchande prefixet vinner över dina priser och den inbyggda listan; vid lika vinner ditt pris. Ditt pris gäller för varje indatatoken, cachad eller inte. Ett pris gäller för anrop som kommer in ungefär en minut efter att du har sparat det; anrop som redan lagrats behåller sin kostnad.
+För att prissätta en modell själv (ett förhandlat pris, en finjusterad modell eller en modell som du driftar själv) lägger du till den på fliken **Priser**, under **Anpassade LLM-priser**: ett **Modellprefix**, ett **Indatapris (USD per 1M tokens)** och ett **Utdatapris (USD per 1M tokens)**. Det längsta matchande prefixet vinner över dina priser och den inbyggda listan; vid lika vinner ditt pris. Ditt pris gäller för varje indatatoken, cachad eller inte. Ett pris gäller för anrop som kommer in några sekunder efter att du har sparat det; anrop som redan lagrats behåller sin kostnad.
 
 ## Dagliga kostnadsbudgetar
 

@@ -196,8 +196,8 @@ interface KeptOnPurpose {
  */
 const PICTURES_KEPT: ReadonlyArray<KeptOnPurpose> = [
   {
-    file: "packages/Common/UI/Components/ProductLogo/ProductLogo.tsx",
-    why: "OneUptime's own logo: the product's brand, which a licence can replace with its own",
+    file: "packages/Common/UI/Components/ProductLogo/OneUptimeLogoImages.ts",
+    why: "OneUptime's own logo and mark, each with its file for a dark background, which ProductLogo draws: the product's brand, which a licence can replace with its own (#12421)",
   },
   {
     file: "packages/App/FeatureSet/Dashboard/src/Pages/Settings/MobileApps.tsx",

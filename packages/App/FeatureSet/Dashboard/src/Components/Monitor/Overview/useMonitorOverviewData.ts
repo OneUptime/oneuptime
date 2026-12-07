@@ -10,6 +10,7 @@ import OneUptimeDate from "Common/Types/Date";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import { APP_API_URL } from "Common/UI/Config";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import API from "Common/UI/Utils/API/API";
 import AnalyticsModelAPI from "Common/UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -415,12 +416,12 @@ export function isEvaluationCaughtUp(data: {
  *   committed together. The evaluation log follows without the skeleton.
  *   If the newest status row disagrees with the row's current status, the
  *   hook waits for refresh-status and reloads once.
- * - Poll (every minute, skipped while the tab is hidden): the row, the
+ * - Poll (every minute, none while the tab is hidden): the row, the
  *   LIGHT probe rows and the status rows; the full probe rows only when a
  *   probe has claimed a check newer than the newest result held; the
  *   evaluation log only when the newest signal moved, or when the log has
  *   not caught up with it yet. Showing the tab again polls at once only if
- *   a tick was missed or a whole interval has passed, and the next tick is
+ *   a whole interval has passed since the last tick, and the next tick is
  *   then a full interval away.
  * - A tick that falls while any fetch is still out is skipped, and after a
  *   minute the page says it is still waiting (MONITOR_OVERVIEW_SLOW_FETCH_MS).
@@ -1198,111 +1199,58 @@ export const useMonitorOverviewData: (options: {
       // fetchData records its own errors.
     });
 
-    const isTabHidden: () => boolean = (): boolean => {
-      return (
-        typeof document !== "undefined" && document.visibilityState === "hidden"
-      );
-    };
-
-    // A tick fell while the tab was hidden, so the page is a poll behind.
-    let hasMissedTick: boolean = false;
-    let intervalId: ReturnType<typeof setInterval> | null = null;
-
-    const poll: () => void = (): void => {
-      // Polls refresh what is on screen; a first load has its own retry.
-      if (shownMonitorIdRef.current !== monitorIdString) {
-        return;
-      }
-
-      hasMissedTick = false;
-
-      /*
-       * The fetch still out will bring the page up to date when it lands,
-       * so the tick waits for it (see MONITOR_OVERVIEW_SLOW_FETCH_MS).
-       */
-      const lastFetchStartedAt: Date | null = lastFetchStartedAtRef.current;
-
-      if (inFlightGenerationRef.current !== 0 && lastFetchStartedAt) {
-        const inFlightMs: number =
-          OneUptimeDate.getCurrentDate().getTime() -
-          lastFetchStartedAt.getTime();
-
-        if (inFlightMs < MONITOR_OVERVIEW_STALLED_FETCH_MS) {
-          if (inFlightMs >= MONITOR_OVERVIEW_SLOW_FETCH_MS) {
-            setRefreshError(MONITOR_OVERVIEW_SLOW_FETCH_MESSAGE);
-          }
-
-          return;
-        }
-      }
-
-      pollCountRef.current += 1;
-      setPollCount(pollCountRef.current);
-
-      fetchData("poll").catch(() => {
-        // fetchData records its own errors.
-      });
-    };
-
-    const onTick: () => void = (): void => {
-      if (isTabHidden()) {
-        hasMissedTick = true;
-        return;
-      }
-
-      poll();
-    };
-
-    const startTicking: () => void = (): void => {
-      if (intervalId !== null) {
-        clearInterval(intervalId);
-      }
-
-      intervalId = setInterval(onTick, MONITOR_OVERVIEW_REFRESH_INTERVAL_MS);
-    };
-
-    /*
-     * Coming back to the tab polls at once only when the page is behind: a
-     * tick fell while it was hidden, or a whole interval has passed (a
-     * hidden tab's timers are throttled, so a tick can be late rather than
-     * missed). Switching away and back within a minute costs nothing. After
-     * a catch-up the next tick is a full interval away, not a second later.
-     */
-    const onVisibilityChange: () => void = (): void => {
-      if (isTabHidden()) {
-        return;
-      }
-
-      const lastFetchStartedAt: Date | null = lastFetchStartedAtRef.current;
-      const isIntervalElapsed: boolean =
-        !lastFetchStartedAt ||
-        OneUptimeDate.getCurrentDate().getTime() -
-          lastFetchStartedAt.getTime() >=
-          MONITOR_OVERVIEW_REFRESH_INTERVAL_MS;
-
-      if (!hasMissedTick && !isIntervalElapsed) {
-        return;
-      }
-
-      poll();
-      startTicking();
-    };
-
-    startTicking();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
     return () => {
-      if (intervalId !== null) {
-        clearInterval(intervalId);
-      }
-
-      document.removeEventListener("visibilitychange", onVisibilityChange);
       // Orphan anything still in flight for this monitor.
       generationRef.current += 1;
       evaluationGenerationRef.current += 1;
       activeMonitorIdRef.current = "";
     };
   }, [monitorIdString]);
+
+  /*
+   * The poll: every minute while the tab is shown, paused while it is
+   * hidden (#12692). Coming back polls at once only when a whole interval
+   * has passed since the last tick, and the next tick is then a full
+   * interval away: switching away and back within a minute costs nothing.
+   *
+   * The tick does not hand fetchData's promise back. The hook would then
+   * skip every tick while a fetch is out, and the tick is what says so once
+   * a fetch has been out a minute (MONITOR_OVERVIEW_SLOW_FETCH_MS) and what
+   * replaces one presumed lost (MONITOR_OVERVIEW_STALLED_FETCH_MS); it
+   * waits for a fetch still out by itself, below.
+   */
+  useVisibilityAwareInterval((): void => {
+    // Polls refresh what is on screen; a first load has its own retry.
+    if (shownMonitorIdRef.current !== monitorIdString) {
+      return;
+    }
+
+    /*
+     * The fetch still out will bring the page up to date when it lands,
+     * so the tick waits for it (see MONITOR_OVERVIEW_SLOW_FETCH_MS).
+     */
+    const lastFetchStartedAt: Date | null = lastFetchStartedAtRef.current;
+
+    if (inFlightGenerationRef.current !== 0 && lastFetchStartedAt) {
+      const inFlightMs: number =
+        OneUptimeDate.getCurrentDate().getTime() - lastFetchStartedAt.getTime();
+
+      if (inFlightMs < MONITOR_OVERVIEW_STALLED_FETCH_MS) {
+        if (inFlightMs >= MONITOR_OVERVIEW_SLOW_FETCH_MS) {
+          setRefreshError(MONITOR_OVERVIEW_SLOW_FETCH_MESSAGE);
+        }
+
+        return;
+      }
+    }
+
+    pollCountRef.current += 1;
+    setPollCount(pollCountRef.current);
+
+    fetchData("poll").catch(() => {
+      // fetchData records its own errors.
+    });
+  }, MONITOR_OVERVIEW_REFRESH_INTERVAL_MS);
 
   const refresh: (refreshOptions?: MonitorOverviewRefreshOptions) => void =
     useCallback(

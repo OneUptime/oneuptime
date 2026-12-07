@@ -194,6 +194,7 @@ export default class SecurityTelemetrySource extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Scanned At",
@@ -205,6 +206,7 @@ export default class SecurityTelemetrySource extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Event Found At",
@@ -216,6 +218,7 @@ export default class SecurityTelemetrySource extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Last Scan Result",
@@ -231,6 +234,7 @@ export default class SecurityTelemetrySource extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Error",
     required: false,
     type: TableColumnType.VeryLongText,
@@ -263,8 +267,7 @@ export default class SecurityTelemetrySource extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

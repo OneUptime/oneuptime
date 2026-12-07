@@ -29,7 +29,7 @@ flowchart TB
 | ワークロード | 種類 | 役割 | 実行条件 |
 | --- | --- | --- | --- |
 | クラスター Collector | Deployment | Kubernetes API からのクラスターメトリクス、Kubernetes イベント、Pod・ノード・ワークロードの仕様。 | 常に |
-| ノード Collector | DaemonSet | `/var/log/pods` からの Pod のログ、kubelet と cAdvisor のメトリクス、ノードの OS メトリクス。 | EKS Fargate 以外のすべて |
+| ノード Collector | DaemonSet | `/var/log/pods` からの Pod のログ、kubelet のメトリクス、オンにした場合は cAdvisor のメトリクスとノードの OS メトリクス。 | EKS Fargate 以外のすべて |
 | eBPF インストルメンテーション (OBI) | DaemonSet | すべての Pod からの HTTP、gRPC、SQL、Redis のトレースとリクエストメトリクス、およびサービスマップ。 | デフォルトで有効 (GKE Autopilot と EKS Fargate を除く) |
 | Kubernetes AI エージェント | Deployment | OneUptime AI がインシデントやアラートを調査する際の読み取り専用の `kubectl`。 | デフォルトで有効 |
 | ログテーラー | Deployment | ノード Collector が読めない場合に、Kubernetes API 経由で Pod のログを取得。 | `gke-autopilot`、`eks-fargate`、`openshift-restricted` のプリセット |
@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**AI 調査はデフォルトで有効です。** `aiAgent.enabled=true` は Collector の横で [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。このクラスターでインシデントやアラートが発生すると、OneUptime AI は読み取り専用の `kubectl` (`get`、`describe`、`logs`、`events`、`top`) で調査し、何も変更しません。修正は許可するまでオフのままです。これなしでインストールするには、代わりに `--set aiAgent.enabled=false` を使います。
+**どのコマンドも AI 調査を有効にします。** `aiAgent.enabled=true` は Collector の横で [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。このクラスターでインシデントやアラートが発生すると、OneUptime AI は読み取り専用の `kubectl` (`get`、`describe`、`logs`、`events`、`top`) で調査し、何も変更しません。修正は許可するまでオフのままです。チャートは `aiAgent.enabled` が設定されていない限り AI エージェントを無効のままにします。これなしでインストールするには、代わりに `--set aiAgent.enabled=false` を使います。
 
 ### Pod が実行中であることを確認する
 
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-ノード Collector は引き続き実行され、`hostPath` なしで kubelet と cAdvisor のメトリクスを読み取ります。また、ログテーラーの Deployment が Kubernetes API 経由で Pod のログを読み取ります:
+ノード Collector は引き続き実行され、`hostPath` なしで kubelet のメトリクスを読み取ります。また、ログテーラーの Deployment が Kubernetes API 経由で Pod のログを読み取ります:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | 用途 | Pod のログ | ノードのメトリクス |
 | --- | --- | --- | --- |
-| `standard` (既定) | セルフマネージドのクラスター、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | ノード Collector が `hostPath` 経由で `/var/log/pods` を読む (オーバーヘッドが最小) | kubelet、cAdvisor、ノードの OS メトリクス |
-| `gke-autopilot` | **GKE Autopilot** | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet と cAdvisor (`hostPath` なし) |
+| `standard` (既定) | セルフマネージドのクラスター、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | ノード Collector が `hostPath` 経由で `/var/log/pods` を読む (オーバーヘッドが最小) | kubelet のメトリクス、オンにした場合は cAdvisor とノードの OS メトリクス |
+| `gke-autopilot` | **GKE Autopilot** | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet のメトリクス、オンにした場合は cAdvisor (`hostPath` なし) |
 | `eks-fargate` | **EKS Fargate** | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | なし: Fargate は DaemonSet を実行しない |
-| `openshift` | **OpenShift**: OpenShift Container Platform、ROSA、ARO、OKD | ノード Collector が、チャートが作成する Security Context Constraints のもとで `hostPath` 経由で `/var/log/pods` を読む | kubelet、cAdvisor、ノードの OS メトリクス |
-| `openshift-restricted` | **OpenShift** (管理者が SCC を追加しない場合) | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet と cAdvisor (`hostPath` なし) |
+| `openshift` | **OpenShift**: OpenShift Container Platform、ROSA、ARO、OKD | ノード Collector が、チャートが作成する Security Context Constraints のもとで `hostPath` 経由で `/var/log/pods` を読む | kubelet のメトリクス、オンにした場合は cAdvisor とノードの OS メトリクス |
+| `openshift-restricted` | **OpenShift** (管理者が SCC を追加しない場合) | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet のメトリクス、オンにした場合は cAdvisor (`hostPath` なし) |
 
 迷ったら `standard` から始めてください。インストールが `hostPath` を挙げた Pod Security エラーで失敗する場合は、`preset=gke-autopilot` (Fargate では `eks-fargate`) で再インストールします。GKE Autopilot と EKS Fargate は、eBPF とプロファイラーが必要とする特権 Pod も拒否するため、この 2 つのプリセットではどちらも除外されます。OpenShift では `openshift` を使います。管理者が SCC を追加しない場合は `openshift-restricted` を使います。[OpenShift](#openshift) を参照してください。
 
@@ -240,7 +240,7 @@ SCC の作成には cluster-admin 権限が必要です。プリセットなし�
 **管理者が SCC を追加しない場合** は、代わりに `--set preset=openshift-restricted` でインストールします。チャートは SCC を作成せず、すべての Pod が `gke-autopilot` と同じように `restricted-v2` のもとで動作します。クラスターは引き続き OpenShift と表示されます。その代わり、次のものがなくなります。
 
 - ノードからの Pod ログ: ログテーラーが Kubernetes API 経由で読み取り、コンテナーごとに長時間の接続を 1 本使います。
-- ノードの OS メトリクス。ノード、Pod、コンテナーのメトリクスは残ります。ノード Collector が kubelet と cAdvisor をネットワーク経由で読み取ります。
+- ノードの OS メトリクス。ノード、Pod、コンテナーのメトリクスは残ります。ノード Collector が kubelet をネットワーク経由で読み取ります。
 - eBPF トレースとプロファイラー。`ebpf.enabled` と `profiling.enabled` の値にかかわらず除外されます。サービスをトレースするには、OpenTelemetry SDK からトレースを送信してください。
 - 監査ログ。ノードから読み取るものです。
 
@@ -269,13 +269,13 @@ SCC の作成には cluster-admin 権限が必要です。プリセットなし�
 | Kubernetes イベント | すべての Namespace とあらゆる種類のオブジェクトのすべてのイベント (Warning と Normal): [Kubernetes イベント](#kubernetes-イベント) を参照 |
 | Pod のログ | すべてのコンテナの stdout と stderr (標準のクラスターでは `hostPath` 経由、Autopilot と Fargate では Kubernetes API 経由) |
 | OpenShift のオブジェクト (OpenShift プリセット) | ClusterOperator、ClusterVersion、Route、DeploymentConfig、Service: [OpenShift](#openshift) を参照 |
-| RBAC、サービスアカウント、NetworkPolicy | Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy (読み取り専用、`resourceSpecs.interval` ごと)。クラスターのセキュリティ強化のスコア算出に使います: [クラスターのセキュリティ強化](#クラスターのセキュリティ強化) を参照。Secret は一切読み取りません |
-| アプリケーションのトレース (eBPF、デフォルトで有効) | すべての Pod からの HTTP、gRPC、SQL、Redis のスパン (SDK もコードの変更も不要) |
+| RBAC、サービスアカウント、NetworkPolicy | Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy (読み取り専用、変更があるたびにすぐ、さらに `resourceSpecs.watchResyncInterval` ごとにすべて)。クラスターのセキュリティ強化のスコア算出に使います: [クラスターのセキュリティ強化](#クラスターのセキュリティ強化) を参照。Secret は一切読み取りません |
+| アプリケーションのトレース (eBPF、デフォルトで無効) | すべての Pod からの HTTP、gRPC、SQL、Redis のスパン (SDK もコードの変更も不要) |
 | HTTP の RED メトリクス (eBPF) | サービスごとの `http.server.request.duration`、およびリクエストとレスポンスのボディサイズ |
 | サービスグラフ (eBPF) | 呼び出し元から呼び出し先へのリクエストレート、レイテンシ、エラーのエッジ。これがサービスマップを描きます |
 | ネットワークフローのメトリクス (eBPF) | Pod 間の TCP と UDP のバイト数とパケット数のカウンター (Kubernetes のメタデータ付き) |
 | TCP の統計 (eBPF) | ノード単位のラウンドトリップタイム、接続失敗、再送のカウンター |
-| ワークロードのコスト (デフォルトで有効、GKE Autopilot と EKS Fargate を除く) | namespace、ワークロード、Pod ごとの支出 (アイドルと効率を含み、アラートに使えるメトリクスとしても提供)、およびノードとボリュームの時間あたりのコスト: [Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照 |
+| ワークロードのコスト (デフォルトで無効) | namespace、ワークロード、Pod ごとの支出 (アイドルと効率を含み、アラートに使えるメトリクスとしても提供)、およびノードとボリュームの時間あたりのコスト: [Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照 |
 
 ## Kubernetes イベント
 
@@ -379,7 +379,7 @@ kube-bench は、クラスターの Kubernetes バージョンから判断した
 
 ### エージェントが読み取るもの
 
-`resourceSpecs.compliance` (デフォルトで有効) は、Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy を `resourceSpecs.interval` ごとに読み取ります。これらに対する権限は `get`、`list`、`watch` だけで、それ以上はありません。Secret は一切読み取りません。ServiceAccount はトークンの Secret の名前を示すだけで、OneUptime はその名前さえ破棄します。オフにすると (`--set resourceSpecs.compliance=false`)、ベンチマークの RBAC、サービスアカウント、NetworkPolicy のコントロールは *未評価* になり、Pod セキュリティ標準のスコアは引き続き Pod から算出されます。
+`resourceSpecs.compliance` (デフォルトで有効) は、Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy を読み取ります。これらに対する権限は `get`、`list`、`watch` だけで、それ以上はありません。エージェントはこれらを監視するため、変更は起きたときすぐに OneUptime に届き、さらに `resourceSpecs.watchResyncInterval` ごとにすべてを読み直します。`resourceSpecs.watch=false` の場合は、代わりに `resourceSpecs.interval` ごとに読み取ります。Secret は一切読み取りません。ServiceAccount はトークンの Secret の名前を示すだけで、OneUptime はその名前さえ破棄します。オフにすると (`--set resourceSpecs.compliance=false`)、ベンチマークの RBAC、サービスアカウント、NetworkPolicy のコントロールは *未評価* になり、Pod セキュリティ標準のスコアは引き続き Pod から算出されます。
 
 ### エージェント自身の権限
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-メトリクスには影響しません。ノード Collector は kubelet、cAdvisor、ホストのメトリクスのために動き続け、Pod のログの読み取りだけをやめます。止まるのはログベースのアラートだけです。
+メトリクスには影響しません。ノード Collector は メトリクスのために動き続け、Pod のログの読み取りだけをやめます。止まるのはログベースのアラートだけです。
 
 ### 特定のログ収集モードを強制する
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Kubernetes API のログテーラーの Deployment (どのクラスターでも動作)。
 - `logs.mode=disabled`: Pod のログなし。
 
-モードが決めるのは Pod のログの取得元だけです。ノードのメトリクスはどちらの場合も収集されるため、`api` と `disabled` でも kubelet、cAdvisor、ホストのメトリクスは残ります。例外はプラットフォームです。EKS Fargate は DaemonSet をまったくスケジュールできないため、ノード Collector がなく、ノード、Pod、コンテナのメトリクスもありません。GKE Autopilot はノード Collector を実行しますが `hostPath` をブロックするため、kubelet と cAdvisor のメトリクスは収集しても、ホストの `/proc` と `/sys` を読む `hostmetrics` のメトリクス (ディスク I/O、inode、NIC のエラー) は収集しません。
+モードが決めるのは Pod のログの取得元だけです。ノードのメトリクスはどちらの場合も収集されるため、`api` と `disabled` でも kubelet、cAdvisor、ホストのメトリクスは残ります。例外はプラットフォームです。EKS Fargate は DaemonSet をまったくスケジュールできないため、ノード Collector がなく、ノード、Pod、コンテナのメトリクスもありません。GKE Autopilot はノード Collector を実行しますが `hostPath` をブロックするため、kubelet のメトリクスは収集しても、ホストの `/proc` と `/sys` を読む `hostmetrics` のメトリクス (ディスク I/O、inode、NIC のエラー) は収集しません。
 
 Windows のノードプールがあるクラスターでは、すべてのエージェントイメージが Linux 専用のため、`daemonset` モードは Linux ノードだけを対象にします。Windows ノード上の Pod だけを対象に API のログテーラーを並行して実行するには、`--set logs.windowsPods.enabled=true` を追加します。Linux の Pod はノード上でのファイル追跡を続け、両者が同じ行を二重に送ることはありません。これには、チャートと同じかそれより新しい `kubernetes-log-tailer` イメージが必要です。古いイメージはこの制限を無視し、Linux のログを二重に送信します。
 
@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-Istio では各 `istio-proxy` サイドカー (ポート `15090`) の Envoy の統計を、Linkerd では各 `linkerd-proxy` の管理ポートを読み取ります。どちらのメッシュのコントロールプレーンもスクレイプされません。istiod (**Pilot** カード) と Linkerd の identity、destination、proxy-injector の各コンポーネント (**コントロールプレーン** カード) は独自の管理ポートでメトリクスを提供するため、これらのカードはグラフの代わりにそのことを表示します。
+Istio では各 `istio-proxy` サイドカー (ポート `15090`) の Envoy の統計を、Linkerd では各 `linkerd-proxy` の管理ポートを読み取ります。どちらのメッシュのコントロールプレーンもスクレイプされません。istiod (**Pilot** カード) と Linkerd の identity、destination、proxy-injector の各コンポーネント (**コントロールプレーン** カード) は独自の管理ポートでメトリクスを提供するため、これらのカードはグラフの代わりにそのことを表示します。各サイドカーからは、そのページがグラフにするメトリクスと、パーセンタイル用のリクエストレイテンシーのバケットだけを 30 秒ごとに保持します。サイドカーは数百のシリーズを提供し、メッシュ内のすべての Pod にサイドカーがあるためです。さらに保持するには、その名前を `serviceMesh.istio.metricsAllowlist` または `serviceMesh.linkerd.metricsAllowlist` に追加し、すべてを保持するにはリストを `[]` に設定します。
 
 ### エージェントが収集しないメトリクス
 
@@ -740,7 +740,7 @@ Istio では各 `istio-proxy` サイドカー (ポート `15090`) の Envoy の�
 
 ### コストオブザーバビリティを有効にする
 
-コストオブザーバビリティはデフォルトで有効です。クラスターの概要と **コスト** ページに、namespace、ワークロード、Pod ごとのコストが、アイドル容量や各 request の使用率とともに表示され、コストメトリクスはグラフにしたりアラートを設定したりできます。すべての Pod をその request に応じて課金する `gke-autopilot` と `eks-fargate` のプリセットと、デフォルトで有効になる前にインストールしたエージェントでは無効です。その場合は次のように有効にします:
+コストオブザーバビリティはデフォルトで無効です。有効にすると、クラスターの概要と **コスト** ページに、namespace、ワークロード、Pod ごとのコストが、アイドル容量や各 request の使用率とともに表示され、コストメトリクスはグラフにしたりアラートを設定したりできます。`cost.enabled=auto` と `profile=full` でも有効になりますが、すべての Pod をその request に応じて課金する `gke-autopilot` と `eks-fargate` のプリセットは除きます。1 回のアップグレードで有効にします:
 
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
@@ -782,9 +782,9 @@ clusterName: prod
 
 ラベルは大文字と小文字を区別せずに照合されるため、手動で作成した既存の `Production` ラベルは重複して作られずに再利用されます。また、OneUptime で追加したラベルをエージェントが削除することはありません。
 
-## eBPF によるアプリケーションのトレースと HTTP メトリクス (デフォルトで有効)
+## eBPF によるアプリケーションのトレースと HTTP メトリクス (デフォルトで無効)
 
-チャートは、すべてのノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) の DaemonSet を実行します。これはカーネルに eBPF プログラムを読み込み、サポートされるすべてのランタイム (Go、.NET、Java、Node.js、Python、Ruby、Rust) の HTTP と HTTPS、gRPC、SQL、Redis のトラフィックを、SDK もサイドカーもなしで捕捉します。トレースとリクエストメトリクスは、その後クラスター内の Collector を通って OneUptime に送られます。
+`ebpf.enabled=true` (または `profile=full`) にすると、チャートはすべてのノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) の DaemonSet を実行します。これはカーネルに eBPF プログラムを読み込み、サポートされるすべてのランタイム (Go、.NET、Java、Node.js、Python、Ruby、Rust) の HTTP と HTTPS、gRPC、SQL、Redis のトラフィックを、SDK もサイドカーもなしで捕捉します。トレースとリクエストメトリクスは、その後クラスター内の Collector を通って OneUptime に送られます。
 
 BTF 付きの Linux カーネル 5.8 以降が必要で (Debian 11 以降、Ubuntu 20.10 以降、Fedora 34 以降、RHEL と Stream 9 以降では既定)、eBPF プログラムの読み込みに必要なため、その DaemonSet は特権で実行されます。
 
@@ -813,22 +813,19 @@ eBPF が見るのはネットワークの呼び出しであり、コードでは
 
 アプリがすでに OpenTelemetry SDK でトレースをエクスポートしている場合、OBI はそれに気づいてそのアプリの eBPF トレースの送信をやめるため、二重にトレースされることはありません (`ebpf.excludeOtelInstrumentedServices=true`、OBI の既定)。その SDK が別のプロジェクトに報告していて、このプロジェクトでもアプリの eBPF トレースが欲しい場合は、`false` に設定してください。
 
-### eBPF の自動インストルメンテーションを無効にする
+### eBPF の自動インストルメンテーションを有効にする
 
-次の場合は eBPF を無効にしてください:
+eBPF はデフォルトで無効です。次の場合を除き、下のアップグレードで有効にしてください:
 
 - **GKE Autopilot** または **EKS Fargate** にインストールする場合: これらのプラットフォームは特権 Pod を拒否するため、`preset=gke-autopilot` と `preset=eks-fargate` ではすでに eBPF が除外され、プロファイラーも一緒に除外されます。`preset=openshift-restricted` も OpenShift で同じです。
 - ノードが BTF のバックポートのない 5.8 より古いカーネルを実行している場合。
 - すでにすべてのアプリで OpenTelemetry SDK からトレースを送信していて、eBPF のメトリクスも不要な場合 (トレースだけの問題なら無効にする必要はありません。上のとおり、OBI は自身でトレースをエクスポートしているとわかったアプリについては eBPF トレースの送信をやめます)。
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### シグナルファミリーを個別にオンオフする
@@ -852,7 +849,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 このクラスターでインシデントやアラートが発生すると、OneUptime AI がそれを調査します。チャートの **Kubernetes AI エージェント** は AI に端末を与えます。オンコールのエンジニアと同じように読み取り専用の `kubectl` を実行し (失敗している Pod を describe し、そのイベントを読み、クラッシュしているコンテナのログを追い、ノードの容量を確認します)、実行したすべてのコマンドをインシデントのページに示します。
 
-エージェントは **デフォルトで有効** で、**読み取り専用** です。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/kubernetes-ai-agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.7) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
+エージェントは **デフォルトで無効** で、**読み取り専用** です。上のどのインストールコマンドも有効にし (`--set aiAgent.enabled=true`)、`profile=full` でも有効になります。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/kubernetes-ai-agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.7) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
 
 AI エージェントが登場する前にインストールしたエージェントでは、まずチャートのインデックスを更新してからアップグレードしてください (セルフホストの OneUptime では、先に OneUptime をアップグレードします。[エージェントのアップグレード](#エージェントのアップグレード) を参照):
 
@@ -970,13 +967,15 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 
 アップグレードが `namespaces "<name>" not found` で失敗する場合は、`aiAgent.remediation.namespaces` (または古い `aiAccess.remediation.namespaces`) に存在しない (またはもう存在しない) namespace が含まれています。チャートは列挙された各 namespace に RoleBinding を置きますが、namespace 自体は作成しません。その namespace を作成するか、その namespace を除いたリストでアップグレードするか (`--set "aiAgent.remediation.namespaces={web}"`)、`--set-json 'aiAgent.remediation.namespaces=[]'` でクラスター全体へのバインドに戻してください。`--reuse-values` では `--set aiAgent.remediation.namespaces=null` で保存済みのリストはリセットされないため、同じエラーで失敗します。
 
+> **Kubernetes AI エージェント、eBPF の自動インストルメンテーション、コストの監視は、有効にしたときだけ動作するようになりました。** 以前のチャートは 3 つともデフォルトで実行していました (`aiAgent.enabled` と `ebpf.enabled` は `true`、`cost.enabled` は `auto`)。上のアップグレードは、設定していないすべての値に新しいチャートのデフォルトを使うため、エージェントが古いデフォルトのままにしていたものはそれぞれ無効になります。AI エージェントについて古いデフォルトに頼っていたクラスターは `aiAgent.enabled: true` を設定する必要があります。設定しないと、OneUptime AI はクラスター上の `kubectl` を失います。eBPF のトレースには `ebpf.enabled: true`、コストの監視には `cost.enabled: auto` を同様に設定してください。これらをアップグレードに追加する (`--set aiAgent.enabled=true`) か、3 つすべてを有効にする `profile=full` を設定します。
+
 > **CIS Benchmark の RBAC のコントロールには、アップグレードしたエージェントが必要です**。`resourceSpecs.compliance` 導入前のエージェントは RBAC、サービスアカウント、NetworkPolicy を送信しないため、クラスターの **コンプライアンス** ページには、ベンチマークの RBAC、サービスアカウント、NetworkPolicy のコントロールが *未評価* であることと、その解決方法が表示されます。`resourceSpecs.compliance` を有効にして (デフォルトで有効です) エージェントをアップグレードしてください。これには Collector 0.125.0 以降が必要です。また、このアップグレードにより、`nodes/proxy` を必要とするノードがない環境では、その付与も停止します:[エージェント自身の権限](#エージェント自身の権限) を参照してください。
 
 > **eBPF のスパンメトリクスの名前が変わりました**。`ebpf.features.spanMetrics` は、`traces_spanmetrics_calls_total` と `traces_spanmetrics_latency` の代わりに `traces.span.metrics.calls` と `traces.span.metrics.duration` (秒) を送信するようになりました。同じ系列で、OBI が維持する名前になっています (古い名前は OBI で非推奨になりました)。古い名前を使うダッシュボード、グラフ、メトリクスモニターは、アップグレード後にエラーなしで新しいデータを受け取らなくなります。新しい名前に移し、古い名前を指定している `filters.metrics` のエントリも更新してください。
 
 ### Kubernetes AI エージェントへのアップグレード
 
-チャートは現在、既定で [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。これは、以前のバージョンで `aiAccess.enabled=true` がインストールしていたクラスター内 Runner (`component=ai-runner`) を置き換えるものです。アップグレードの前に:
+チャートは、`aiAgent.enabled` が true のとき、または `profile=full` のときに [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。アップグレードに `--set aiAgent.enabled=true` を追加してください。これは、以前のバージョンで `aiAccess.enabled=true` がインストールしていたクラスター内 Runner (`component=ai-runner`) を置き換えるものです。アップグレードの前に:
 
 - **セルフホストの OneUptime: 先に OneUptime サーバーをアップグレードしてください**。AI エージェントには、古いサーバーにはない API が必要です。そのようなサーバーに対しては "This OneUptime server does not have the Kubernetes AI agent API" とログに出して 5 分ごとに再試行しますが、アップグレードによってすでに古いクラスター内 Runner は削除されているため、サーバーをアップグレードするまで OneUptime AI は kubectl にアクセスできません。まだサーバーをアップグレードできない場合は、サーバーに合ったチャートのバージョン (`--version <your OneUptime version>`) をインストールしてください。
 - **アップグレードで `docker.io/oneuptime/kubernetes-ai-agent` をプルする Pod が追加されます**。ノードがミラーやイメージの許可リストを通してプルしていて、`--wait` や `--atomic`、Terraform、Flux (どちらも既定で待機します) でアップグレードする場合は、先にイメージをミラーして `aiAgent.image.repository` (プライベートレジストリでは `aiAgent.imagePullSecrets` も) を設定するか、`--set aiAgent.enabled=false` を渡してください。そうしないと Pod が準備完了にならず、アップグレードがタイムアウトし、`--atomic` が Collector を含むリリース全体をロールバックします。
@@ -1098,15 +1097,16 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (既定 `30s`) は、ノード、Pod、コンテナのメトリクス (`kubeletstats`) とクラスターの状態のメトリクス (`k8s_cluster`) を決め、メトリクスの量の大半を占めます。
-- `hostMetrics.collectionInterval` と `cadvisor.scrapeInterval` は、ノードの OS メトリクスと、スロットリングや OOM のカウンターを対象にします。
-- `resourceSpecs.interval` (既定 `300s`) は、リソースの完全な仕様 (ラベル、アノテーション、ステータス) を読み取る頻度を決めます。仕様の変更をすぐに表示する必要がなければ、長くしてください。
+- `hostMetrics.collectionInterval` と `cadvisor.scrapeInterval` は、ノードの OS メトリクスと、スロットリングや OOM のカウンターを対象にします (どちらも既定で無効です)。
+- `resourceSpecs.interval` (既定 `300s`) は、リソースの完全な仕様 (ラベル、アノテーション、ステータス) を読み取る頻度を決めます。仕様の変更をすぐに表示する必要がなければ、長くしてください。前回の読み取りから変わっていないオブジェクトは、ログレコードとして最大で 1 時間に 1 回しか保存されません。そのため、間隔を長くして減るのは、ログの保存量よりもエージェントの処理と送信トラフィックです。OpenShift の ClusterOperator と ClusterVersion は、アラートのために読み取りのたびに保存されます。
+- `resourceSpecs.watch` (既定 `true`) により、エージェントは代わりに Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy、PersistentVolume を監視します。変更は起きたときすぐに送信され、削除されたオブジェクトは削除の通知が届いた時点でクラスターのページから消え、すべてのオブジェクトが `resourceSpecs.watchResyncInterval` (既定 `1h`) ごとに読み直されます。ほかの種類は `resourceSpecs.interval` のままです。Pod が 5 分間 Pending のままといった、状態の継続時間でヘルスを判定するためです。セルフホストの OneUptime では、エージェントより先にサーバーをアップグレードするか、`resourceSpecs.watch=false` を設定してください。古いサーバーは、監視対象のオブジェクトを 2 回の読み取りの間にクラスターのページから外してしまいます。
 - オプションのスクレイパーには独自の間隔があります: `kubeStateMetrics.scrapeInterval`、`serviceMesh.*.scrapeInterval`、`coreDns.scrapeInterval`、`csi.scrapeInterval`。
 
 ### メトリクスのカーディナリティを抑える
 
 異なる系列の数であるカーディナリティは、頻度と同じくらい重要です。系列はそれぞれ個別に保存され、課金されるためです。
 
-- cAdvisor は意図的に許可リスト方式にしています。cAdvisor レシーバー (既定で有効) は数百のメトリクスを出力できますが、チャートは `cadvisor.metricsAllowlist` にある CPU スロットリングと OOM kill のカウンターだけを、独自のグラフやメトリクスモニターのために転送します。組み込みのテンプレートはこれらを読み取りません。リストは短く保ってください。各エントリはコンテナごとに保持されるため、メトリクスを 1 つ増やすと、クラスターのコンテナ数だけ倍になります。kube-state-metrics は既定でオフです。有効にした場合 (`kubeStateMetrics.enabled=true`)、その `kubeStateMetrics.metricsAllowlist` も同じように機能し、各エントリはメトリクス名全体に一致する必要があります。
+- cAdvisor は意図的に許可リスト方式にしています。cAdvisor レシーバー (既定で無効) は数百のメトリクスを出力できますが、チャートは `cadvisor.metricsAllowlist` にある CPU スロットリングと OOM kill のカウンターだけを、独自のグラフやメトリクスモニターのために転送します。組み込みのテンプレートはこれらを読み取りません。リストは短く保ってください。各エントリはコンテナごとに保持されるため、メトリクスを 1 つ増やすと、クラスターのコンテナ数だけ倍になります。kube-state-metrics は既定でオフです。有効にした場合 (`kubeStateMetrics.enabled=true`)、その `kubeStateMetrics.metricsAllowlist` も同じように機能し、各エントリはメトリクス名全体に一致する必要があります。
 - ボリュームメトリクス (`kubeletstats.volumeMetrics.enabled`、既定で有効) は、各 Pod のデータを保持するボリューム (クレーム、emptyDir、hostPath) ごとに 5 つの系列を出力し、永続ボリュームクレームのページの使用量・空き容量・容量、クラスターの「対応が必要」に表示されるほぼ満杯のクレーム、PVC Almost Full テンプレートを支えます。これらの系列の大半を占めていた Pod の configMap、secret、downwardAPI、サービスアカウントトークンのボリュームは、ノード上で破棄されます。それでも数千の PVC を持つステートフルなワークロード (Kafka、データベース) では大量になります。PVC のディスク容量を監視していない場合は、そこで `--set kubeletstats.volumeMetrics.enabled=false` によりオフにしてください。
 - 飽和度のメトリクス (`kubeletstats.utilizationMetrics.enabled`、既定で有効) は、「request または limit に対する %」の派生ファミリーを 8 つ追加します。追加のスクレイプは不要ですが、limit に対する CPU とメモリのモニターを使わない場合は、`--set kubeletstats.utilizationMetrics.enabled=false` で破棄してください。
 - レシーバーの許可リストでは表現できないものは、すべてのレシーバーに適用される `filters.metrics.exclude` で、名前によってメトリクスを破棄します ([名前によるメトリクスの包含と除外](#名前によるメトリクスの包含と除外) を参照):

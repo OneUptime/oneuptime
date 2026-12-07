@@ -1,11 +1,56 @@
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/NetworkDeviceRole";
 import CreateBy from "../Types/Database/CreateBy";
-import { OnCreate } from "../Types/Database/Hooks";
+import UpdateBy from "../Types/Database/UpdateBy";
+import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
+import {
+  NETWORK_DEVICE_ROLE_ICONS,
+  NetworkDeviceRoleIcon,
+  parseNetworkDeviceRoleIcon,
+} from "../../Types/NetworkDevice/NetworkDeviceRoleIcon";
 import { buildUniqueDeviceRoleKey } from "../../Utils/NetworkDevice/DeviceRoleKeyUtil";
+
+/**
+ * A role's icon as it is stored (#12555): one of the keys the map can draw,
+ * written as the key itself, so an API client's "Kiosk" is stored as "kiosk".
+ * An empty value is no icon. Anything else is refused: stored, it would draw
+ * nothing, and the picker would show no icon chosen for a role that has one.
+ *
+ * Changes `data` in place, and only when the write names the icon at all - an
+ * update that leaves it out leaves it as it was.
+ */
+export function normalizeRoleIconInWrite(data: Record<string, unknown>): void {
+  if (!Object.prototype.hasOwnProperty.call(data, "topologyIcon")) {
+    return;
+  }
+  const value: unknown = data["topologyIcon"];
+
+  if (value === undefined) {
+    return;
+  }
+
+  if (value === null || (typeof value === "string" && value.trim() === "")) {
+    data["topologyIcon"] = null;
+    return;
+  }
+
+  const icon: NetworkDeviceRoleIcon | undefined =
+    parseNetworkDeviceRoleIcon(value);
+
+  if (!icon) {
+    // Said back as sent, cut to a column's length, so the refusal stays a line.
+    const sent: string = String(value);
+    const shown: string = sent.length > 100 ? `${sent.slice(0, 100)}…` : sent;
+    throw new BadDataException(
+      `"${shown}" is not a device role icon. Use one of: ${NETWORK_DEVICE_ROLE_ICONS.join(", ")}.`,
+    );
+  }
+
+  data["topologyIcon"] = icon;
+}
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -31,6 +76,10 @@ export class Service extends DatabaseService<Model> {
   protected override async onBeforeCreate(
     createBy: CreateBy<Model>,
   ): Promise<OnCreate<Model>> {
+    normalizeRoleIconInWrite(
+      createBy.data as unknown as Record<string, unknown>,
+    );
+
     if (!createBy.data.key) {
       const projectId: ObjectID | undefined =
         createBy.data.projectId || createBy.props.tenantId || undefined;
@@ -50,6 +99,20 @@ export class Service extends DatabaseService<Model> {
     return {
       createBy: createBy,
       carryForward: undefined,
+    };
+  }
+
+  // An icon is checked on an edit as on a create (normalizeRoleIconInWrite).
+  protected override async onBeforeUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<OnUpdate<Model>> {
+    normalizeRoleIconInWrite(
+      updateBy.data as unknown as Record<string, unknown>,
+    );
+
+    return {
+      updateBy: updateBy,
+      carryForward: null,
     };
   }
 

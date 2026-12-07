@@ -503,8 +503,7 @@ export default class ScheduledMaintenanceReminderRule extends RelationOnlyRuleBa
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

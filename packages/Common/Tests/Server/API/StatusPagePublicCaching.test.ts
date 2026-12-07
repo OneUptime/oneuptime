@@ -1,6 +1,9 @@
 import File from "../../../Models/DatabaseModels/File";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
-import StatusPageAPI from "../../../Server/API/StatusPageAPI";
+import StatusPageLiveRefreshUtil from "../../../../App/FeatureSet/StatusPage/src/Utils/LiveRefresh";
+import StatusPageAPI, {
+  PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+} from "../../../Server/API/StatusPageAPI";
 import ProjectService from "../../../Server/Services/ProjectService";
 import StatusPageDomainService from "../../../Server/Services/StatusPageDomainService";
 import StatusPageFooterLinkService from "../../../Server/Services/StatusPageFooterLinkService";
@@ -130,14 +133,57 @@ interface PageState {
   customJavaScript: string;
   favicon: Buffer | undefined;
   logo: Buffer | undefined;
+  darkThemeLogo: Buffer | undefined;
+  coverImage: Buffer | undefined;
+  // The file each image is, by the relation the page reads it through.
+  fileIds: Dictionary<string>;
   // What the page's lists show, by list.
   incidents: Array<string>;
 }
+
+// The page's images: the relation each is read through, and its id column.
+const IMAGES: Array<{
+  relation: string;
+  idColumn: string;
+  bytesOf: (page: PageState) => Buffer | undefined;
+}> = [
+  {
+    relation: "faviconFile",
+    idColumn: "faviconFileId",
+    bytesOf: (page: PageState) => {
+      return page.favicon;
+    },
+  },
+  {
+    relation: "logoFile",
+    idColumn: "logoFileId",
+    bytesOf: (page: PageState) => {
+      return page.logo;
+    },
+  },
+  {
+    relation: "darkThemeLogoFile",
+    idColumn: "darkThemeLogoFileId",
+    bytesOf: (page: PageState) => {
+      return page.darkThemeLogo;
+    },
+  },
+  {
+    relation: "coverImageFile",
+    idColumn: "coverImageFileId",
+    bytesOf: (page: PageState) => {
+      return page.coverImage;
+    },
+  },
+];
 
 let pages: Map<string, PageState>;
 
 // Each read of a page's row, by what it was for.
 let rowReads: Array<string>;
+
+// Each image whose bytes a read of a page's row asked Postgres for.
+let imageBytesRead: Array<string>;
 
 // Each build of a page's overview, list or uptime history.
 let builds: Array<string>;
@@ -161,9 +207,16 @@ function addPage(overrides?: Partial<PageState>): PageState {
     customJavaScript: "window.tenantCode = true;",
     favicon: Buffer.from(`favicon of ${id.toString()}`),
     logo: Buffer.from(`logo of ${id.toString()}`),
+    darkThemeLogo: undefined,
+    coverImage: undefined,
+    fileIds: {},
     incidents: ["Website is slow"],
     ...(overrides || {}),
   };
+
+  for (const image of IMAGES) {
+    page.fileIds[image.relation] = ObjectID.generate().toString();
+  }
 
   pages.set(id.toString(), page);
 
@@ -174,17 +227,41 @@ function pageOf(id: unknown): PageState | undefined {
   return pages.get(String(id));
 }
 
-function fileOf(page: PageState, bytes: Buffer | undefined): File | undefined {
+/*
+ * One of a page's images, as a read of its row gets it: with its bytes only
+ * when the read selects them, as Postgres sends them (each such read is
+ * counted in imageBytesRead).
+ */
+function fileOf(
+  page: PageState,
+  relation: string,
+  bytes: Buffer | undefined,
+  select: unknown,
+): File | undefined {
   if (!bytes) {
     return undefined;
   }
 
+  const selected: Dictionary<unknown> =
+    select && typeof select === "object" ? (select as Dictionary<unknown>) : {};
+
   const file: File = new File();
-  file._id = ObjectID.generate().toString();
-  file.file = bytes;
-  file.fileType = "image/png" as never;
-  file.name = "image.png";
+  file._id = page.fileIds[relation]!;
   file.projectId = page.projectId;
+
+  if (selected["file"] === true) {
+    imageBytesRead.push(relation);
+    file.file = bytes;
+  }
+
+  if (selected["fileType"] === true) {
+    file.fileType = "image/png" as never;
+  }
+
+  if (selected["name"] === true) {
+    file.name = "image.png";
+  }
+
   return file;
 }
 
@@ -192,6 +269,25 @@ function fileOf(page: PageState, bytes: Buffer | undefined): File | undefined {
 function rowOf(page: PageState, select: Dictionary<unknown>): StatusPage {
   const row: StatusPage = new StatusPage();
   row._id = page.id.toString();
+
+  const images: Dictionary<unknown> = {};
+
+  for (const image of IMAGES) {
+    const bytes: Buffer | undefined = image.bytesOf(page);
+
+    if (image.relation in select) {
+      images[image.relation] = fileOf(
+        page,
+        image.relation,
+        bytes,
+        select[image.relation],
+      );
+    }
+
+    images[image.idColumn] = bytes
+      ? new ObjectID(page.fileIds[image.relation]!)
+      : undefined;
+  }
 
   const columns: Dictionary<unknown> = {
     projectId: page.projectId,
@@ -207,8 +303,7 @@ function rowOf(page: PageState, select: Dictionary<unknown>): StatusPage {
     customCSS: "body { color: red; }",
     headerHTML: "<b>tenant header</b>",
     footerHTML: "<b>tenant footer</b>",
-    faviconFile: fileOf(page, page.favicon),
-    logoFile: fileOf(page, page.logo),
+    ...images,
     showIncidentsOnStatusPage: true,
   };
 
@@ -235,7 +330,12 @@ function purposeOf(select: Dictionary<unknown>): string {
     return "master-page";
   }
 
-  for (const image of ["faviconFile", "logoFile", "darkThemeLogoFile"]) {
+  for (const image of [
+    "faviconFile",
+    "logoFile",
+    "darkThemeLogoFile",
+    "coverImageFile",
+  ]) {
     if (image in select) {
       return `image:${image}`;
     }
@@ -395,6 +495,7 @@ function makeRequest(data: {
   body?: JSONObject | undefined;
   headers?: Dictionary<string> | undefined;
   cookies?: Dictionary<string> | undefined;
+  query?: Dictionary<string> | undefined;
 }): ExpressRequest {
   const headers: Dictionary<string> = {
     host: data.host,
@@ -405,7 +506,7 @@ function makeRequest(data: {
   return {
     params: data.params,
     body: data.body || {},
-    query: {},
+    query: data.query || {},
     cookies: data.cookies || {},
     headers: headers,
     hostname: data.host,
@@ -457,7 +558,10 @@ function makeResponse(answer: Answer): ExpressResponse {
   return response as unknown as ExpressResponse;
 }
 
-// A request, as Express runs it: the page's gate first, then the route.
+/*
+ * A request, as Express runs it: the page's gate first, then the route.
+ * `responseHeaders` are what earlier middleware set on the response.
+ */
 async function call(data: {
   route: string;
   params: Dictionary<string>;
@@ -466,10 +570,12 @@ async function call(data: {
   body?: JSONObject | undefined;
   headers?: Dictionary<string> | undefined;
   cookies?: Dictionary<string> | undefined;
+  query?: Dictionary<string> | undefined;
+  responseHeaders?: Dictionary<string> | undefined;
 }): Promise<Answer> {
   const answer: Answer = {
     status: 200,
-    headers: {},
+    headers: { ...(data.responseHeaders || {}) },
     body: undefined,
     error: undefined,
   };
@@ -479,6 +585,7 @@ async function call(data: {
     body: data.body,
     headers: data.headers,
     cookies: data.cookies,
+    query: data.query,
   });
   const res: ExpressResponse = makeResponse(answer);
 
@@ -611,12 +718,26 @@ async function openItem(
   });
 }
 
-async function masterPage(target: PageState, host: string): Promise<Answer> {
+/*
+ * The page's settings, read as the status page app reads them: with GET
+ * (#12390). POST is what a tab still running the app from before sends.
+ */
+async function masterPage(
+  target: PageState,
+  host: string,
+  options?: {
+    method?: "get" | "post";
+    headers?: Dictionary<string>;
+    query?: Dictionary<string>;
+  },
+): Promise<Answer> {
   return await call({
     route: ROUTES["masterPage"]!,
-    method: "post",
+    method: options?.method || "get",
     params: { statusPageId: target.id.toString() },
     host: host,
+    headers: options?.headers,
+    query: options?.query,
   });
 }
 
@@ -688,6 +809,7 @@ beforeAll(() => {
 beforeEach(() => {
   pages = new Map<string, PageState>();
   rowReads = [];
+  imageBytesRead = [];
   builds = [];
 
   StatusPageAPI.clearOverviewResponseCache();
@@ -1267,33 +1389,42 @@ describe("privacy: a page made private while it is kept", () => {
 });
 
 describe("privacy: custom domains", () => {
-  test("the settings kept with a page's custom code for its own domain are never served on OneUptime's host", async () => {
-    const acme: PageState = addPage();
+  test.each([["get" as const], ["post" as const]])(
+    "the settings kept with a page's custom code for its own domain are never served on OneUptime's host (%s)",
+    async (method: "get" | "post") => {
+      const acme: PageState = addPage();
 
-    const onItsDomain: Answer = await masterPage(acme, acme.domain);
-    expect(
-      (onItsDomain.body as JSONObject)["allowStatusPageCustomizations"],
-    ).toBe(true);
-    expect(
-      ((onItsDomain.body as JSONObject)["statusPage"] as JSONObject)[
-        "customJavaScript"
-      ],
-    ).toBe(acme.customJavaScript);
+      const onItsDomain: Answer = await masterPage(acme, acme.domain, {
+        method,
+      });
+      expect(
+        (onItsDomain.body as JSONObject)["allowStatusPageCustomizations"],
+      ).toBe(true);
+      expect(
+        ((onItsDomain.body as JSONObject)["statusPage"] as JSONObject)[
+          "customJavaScript"
+        ],
+      ).toBe(acme.customJavaScript);
 
-    const onOneUptime: Answer = await masterPage(acme, PRIMARY_HOST);
-    expect(
-      (onOneUptime.body as JSONObject)["allowStatusPageCustomizations"],
-    ).toBe(false);
-    expect(JSON.stringify(onOneUptime.body)).not.toContain("tenantCode");
-    expect(JSON.stringify(onOneUptime.body)).not.toContain("tenant header");
+      const onOneUptime: Answer = await masterPage(acme, PRIMARY_HOST, {
+        method,
+      });
+      expect(
+        (onOneUptime.body as JSONObject)["allowStatusPageCustomizations"],
+      ).toBe(false);
+      expect(JSON.stringify(onOneUptime.body)).not.toContain("tenantCode");
+      expect(JSON.stringify(onOneUptime.body)).not.toContain("tenant header");
 
-    // And the other way round, from a copy kept for OneUptime's host first.
-    const globex: PageState = addPage();
-    await masterPage(globex, PRIMARY_HOST);
-    expect(
-      JSON.stringify((await masterPage(globex, globex.domain)).body),
-    ).toContain("tenantCode");
-  });
+      // And the other way round, from a copy kept for OneUptime's host first.
+      const globex: PageState = addPage();
+      await masterPage(globex, PRIMARY_HOST, { method });
+      expect(
+        JSON.stringify(
+          (await masterPage(globex, globex.domain, { method })).body,
+        ),
+      ).toContain("tenantCode");
+    },
+  );
 
   test("a private page on its custom domain is refused there too, and its images are private", async () => {
     const acme: PageState = addPage({ isPublicStatusPage: false });
@@ -1349,6 +1480,906 @@ describe("privacy: custom domains", () => {
     expect(answer.body).toEqual({ statusPageId: acme.id.toString() });
     expect(count(rowReads, "domain")).toBe(before);
   });
+});
+
+/*
+ * THE PAGE'S SETTINGS AS THE APP READS THEM: GET, WITH NONE OF ITS IMAGES'
+ * BYTES (#12390).
+ *
+ * The app read its page's settings with POST, and they carried the logo,
+ * the dark theme logo, the cover image and the favicon as arrays of numbers
+ * - several times each image's size - on every view, kept by no cache; once
+ * they passed 4 MiB, by no copy here either, so every view read the images
+ * from Postgres and encoded them again. The app reads them with GET now:
+ * they name each image's file and route and carry no bytes, a page for
+ * everyone sends them with a public Cache-Control and an ETag, and the
+ * images come from their own routes. POST answers as it did, for a tab
+ * still running the app from before.
+ */
+describe("the page's settings, as the app reads them: GET, with no image's bytes (#12390)", () => {
+  const THREE_MB: number = 3 * 1024 * 1024;
+
+  function withEveryImage(overrides?: Partial<PageState>): PageState {
+    return addPage({
+      darkThemeLogo: Buffer.from("dark theme logo"),
+      // A cover photo as a customer uploads one.
+      coverImage: Buffer.alloc(THREE_MB, 0x89),
+      ...(overrides || {}),
+    });
+  }
+
+  const ROUTE_OF_IMAGE: Dictionary<string> = {
+    logoUrl: "logo",
+    darkThemeLogoUrl: "dark-theme-logo",
+    coverImageUrl: "cover-image",
+    faviconUrl: "favicon",
+  };
+
+  test("name each image by its file and its route, and carry none of their bytes: a few KB beside a 3 MB cover image", async () => {
+    const acme: PageState = withEveryImage();
+
+    const answer: Answer = await masterPage(acme, acme.domain);
+
+    expect(answer.error).toBeUndefined();
+    expect(answer.status).toBe(200);
+
+    const body: JSONObject = answer.body as JSONObject;
+    const sent: string = JSON.stringify(body);
+
+    expect(Buffer.byteLength(sent, "utf8")).toBeLessThan(20 * 1024);
+    expect(sent).not.toContain('"Buffer"');
+
+    const statusPage: JSONObject = body["statusPage"] as JSONObject;
+
+    for (const image of IMAGES) {
+      // No image itself...
+      expect(statusPage).not.toHaveProperty(image.relation);
+      // ...only which file it is...
+      expect(JSON.stringify(statusPage[image.idColumn])).toContain(
+        acme.fileIds[image.relation]!,
+      );
+    }
+
+    // ...and where it is read from.
+    for (const [key, route] of Object.entries(ROUTE_OF_IMAGE)) {
+      expect(body[key]).toBe(`/status-page-api/${route}/${acme.id.toString()}`);
+    }
+  });
+
+  test("read none of the images' bytes from Postgres", async () => {
+    const acme: PageState = withEveryImage();
+
+    expect((await masterPage(acme, acme.domain)).status).toBe(200);
+    expect((await masterPage(acme, PRIMARY_HOST)).status).toBe(200);
+
+    expect(count(rowReads, "master-page")).toBe(2);
+    expect(imageBytesRead).toEqual([]);
+  });
+
+  test("are kept for every visitor, however large the images: a page with a 3 MB cover image is read once", async () => {
+    const acme: PageState = withEveryImage();
+
+    const answers: Array<Answer> = [];
+
+    for (let i: number = 0; i < 3; i++) {
+      answers.push(await masterPage(acme, acme.domain));
+    }
+
+    expect(count(rowReads, "master-page")).toBe(1);
+    expect(answers[2]!.body).toEqual(answers[0]!.body);
+  });
+
+  test("a page without images names none", async () => {
+    const acme: PageState = addPage({ favicon: undefined, logo: undefined });
+
+    const body: JSONObject = (await masterPage(acme, acme.domain))
+      .body as JSONObject;
+
+    for (const key of Object.keys(ROUTE_OF_IMAGE)) {
+      expect(body).not.toHaveProperty(key);
+    }
+
+    for (const image of IMAGES) {
+      expect(body["statusPage"] as JSONObject).not.toHaveProperty(
+        image.idColumn,
+      );
+    }
+  });
+
+  test("an image of another project is named neither by its file nor by its route", async () => {
+    const acme: PageState = withEveryImage();
+
+    // The page points at a file of another project (FileOwnership).
+    jest
+      .spyOn(StatusPageService, "findOneById")
+      .mockImplementation((async (args: {
+        id: ObjectID;
+        select: Dictionary<unknown>;
+      }) => {
+        rowReads.push(purposeOf(args.select));
+        const row: StatusPage = rowOf(acme, args.select);
+
+        if (row.logoFile) {
+          row.logoFile.projectId = ObjectID.generate();
+        }
+
+        return row;
+      }) as never);
+
+    const body: JSONObject = (await masterPage(acme, acme.domain))
+      .body as JSONObject;
+
+    expect(body).not.toHaveProperty("logoUrl");
+    expect(body["statusPage"] as JSONObject).not.toHaveProperty("logoFileId");
+    expect(JSON.stringify(body)).not.toContain(acme.fileIds["logoFile"]!);
+    // The page's own images are still named.
+    expect(body["coverImageUrl"]).toBe(
+      `/status-page-api/cover-image/${acme.id.toString()}`,
+    );
+  });
+
+  test("a page for everyone: a public Cache-Control and an ETag, and 304 for a browser that has them", async () => {
+    const acme: PageState = withEveryImage();
+
+    const first: Answer = await masterPage(acme, acme.domain);
+
+    expect(first.headers["cache-control"]).toBe(
+      PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+    );
+    expect(first.headers["etag"]).toMatch(/^"[0-9a-f]{32}"$/);
+    expect(first.headers["pragma"]).toBeUndefined();
+
+    const fresh: Answer = await masterPage(acme, acme.domain, {
+      headers: { "if-none-match": first.headers["etag"]! },
+    });
+
+    expect(fresh.status).toBe(304);
+    expect(fresh.body).toBeUndefined();
+
+    const stale: Answer = await masterPage(acme, acme.domain, {
+      headers: { "if-none-match": '"an-older-tag"' },
+    });
+
+    expect(stale.status).toBe(200);
+    expect(stale.body).toEqual(first.body);
+  });
+
+  test("the copy for the page's own domain and the one for OneUptime's host have tags of their own", async () => {
+    const acme: PageState = withEveryImage();
+
+    const onItsDomain: Answer = await masterPage(acme, acme.domain);
+    const onOneUptime: Answer = await masterPage(acme, PRIMARY_HOST);
+
+    expect(onItsDomain.headers["etag"]).toBeDefined();
+    expect(onOneUptime.headers["etag"]).toBeDefined();
+    expect(onItsDomain.headers["etag"]).not.toBe(onOneUptime.headers["etag"]);
+
+    // A browser that has OneUptime's copy is sent the custom domain's in full.
+    const across: Answer = await masterPage(acme, acme.domain, {
+      headers: { "if-none-match": onOneUptime.headers["etag"]! },
+    });
+
+    expect(across.status).toBe(200);
+    expect(JSON.stringify(across.body)).toContain("tenantCode");
+  });
+
+  test.each(PRIVATE_PAGES)(
+    "$name: still answered, as its sign-in page needs them, but never with a public Cache-Control or an ETag",
+    async ({ state }: { state: Partial<PageState> }) => {
+      const restricted: PageState = withEveryImage(state);
+
+      for (let i: number = 0; i < 2; i++) {
+        const answer: Answer = await masterPage(restricted, restricted.domain);
+
+        expect(answer.error).toBeUndefined();
+        expect(answer.status).toBe(200);
+        expect(answer.headers["cache-control"]).toBe(
+          "no-store, no-cache, must-revalidate",
+        );
+        expect(answer.headers["etag"]).toBeUndefined();
+        expect(JSON.stringify(answer.body)).not.toContain('"Buffer"');
+      }
+
+      // A tag a browser sends is never answered 304 for such a page.
+      const tagged: Answer = await masterPage(restricted, restricted.domain, {
+        headers: { "if-none-match": "*" },
+      });
+
+      expect(tagged.status).toBe(200);
+      expect(tagged.body).toBeDefined();
+    },
+  );
+
+  test("made private while its settings are kept: no cache in front of OneUptime may keep them from the next read on", async () => {
+    const acme: PageState = withEveryImage();
+
+    expect((await masterPage(acme, acme.domain)).headers["cache-control"]).toBe(
+      PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+    );
+
+    await writePage(acme, { isPublicStatusPage: false });
+
+    const after: Answer = await masterPage(acme, acme.domain);
+
+    expect(after.headers["cache-control"]).toBe(
+      "no-store, no-cache, must-revalidate",
+    );
+    expect(after.headers["etag"]).toBeUndefined();
+    expect(
+      ((after.body as JSONObject)["statusPage"] as JSONObject)[
+        "isPublicStatusPage"
+      ],
+    ).toBe(false);
+  });
+
+  test("asking GET for the images' bytes brings none back", async () => {
+    const acme: PageState = withEveryImage();
+
+    const answer: Answer = await masterPage(acme, acme.domain, {
+      query: { includeImageFiles: "true" },
+    });
+
+    expect(answer.status).toBe(200);
+    expect(JSON.stringify(answer.body)).not.toContain('"Buffer"');
+    expect(imageBytesRead).toEqual([]);
+  });
+
+  test("a tab still running the app from before reads them with POST, and is still sent the images it draws its header from", async () => {
+    const acme: PageState = withEveryImage({
+      coverImage: Buffer.from("a small cover image"),
+    });
+
+    const answer: Answer = await masterPage(acme, acme.domain, {
+      method: "post",
+    });
+
+    expect(answer.error).toBeUndefined();
+
+    const statusPage: JSONObject = (answer.body as JSONObject)[
+      "statusPage"
+    ] as JSONObject;
+
+    for (const [relation, bytes] of [
+      ["logoFile", acme.logo],
+      ["darkThemeLogoFile", acme.darkThemeLogo],
+      ["coverImageFile", acme.coverImage],
+    ] as Array<[string, Buffer]>) {
+      const file: JSONObject = statusPage[relation] as JSONObject;
+
+      expect(file).toBeDefined();
+      expect(
+        Buffer.from(
+          (file["file"] as JSONObject)["value"] as unknown as Uint8Array,
+        ).equals(bytes),
+      ).toBe(true);
+    }
+
+    // Never with a public Cache-Control: a POST is kept by no cache.
+    expect(answer.headers["cache-control"] || "").not.toContain("public");
+
+    // And kept apart from what GET answers.
+    const read: Answer = await masterPage(acme, acme.domain);
+    expect(JSON.stringify(read.body)).not.toContain('"Buffer"');
+  });
+});
+
+/*
+ * THE OVERVIEW, THE LISTS A PAGE'S TABS READ AND AN ITEM OF EACH: GET
+ * (#12391).
+ *
+ * The app read them with POST, which no cache keeps: each visitor of an
+ * outage page asked OneUptime for each of them, every time. It reads them
+ * with GET now: a page open to everyone sends them with a public
+ * Cache-Control and an ETag, so a browser asks again with If-None-Match and
+ * is answered 304, and a cache in front of OneUptime answers a crowd from
+ * one copy. Any other page's answer, and every POST - a tab still running
+ * the app from before - is no-store, as before.
+ */
+interface TabRead {
+  name: string;
+  route: string;
+  // The route parameter that names the item, for an item of a list.
+  itemParam?: string | undefined;
+}
+
+const TAB_READS: Array<TabRead> = [
+  ...LISTS.map((list: { route: string; builder: string }): TabRead => {
+    return { name: `the ${list.builder} list`, route: list.route };
+  }),
+  {
+    name: "an incident",
+    route: ROUTES["incident"]!,
+    itemParam: "incidentId",
+  },
+  {
+    name: "an episode",
+    route: `${ROUTES["episodes"]!}/:episodeId`,
+    itemParam: "episodeId",
+  },
+  {
+    name: "a scheduled maintenance event",
+    route: `${ROUTES["scheduledMaintenance"]!}/:scheduledMaintenanceId`,
+    itemParam: "scheduledMaintenanceId",
+  },
+  {
+    name: "an announcement",
+    route: `${ROUTES["announcements"]!}/:announcementId`,
+    itemParam: "announcementId",
+  },
+];
+
+const ITEM_ID: string = ObjectID.generate().toString();
+
+async function readTab(
+  target: PageState,
+  tabRead: TabRead,
+  options?: {
+    method?: "get" | "post";
+    statusPageIdOrDomain?: string;
+    host?: string;
+    headers?: Dictionary<string>;
+    cookies?: Dictionary<string> | undefined;
+    responseHeaders?: Dictionary<string>;
+  },
+): Promise<Answer> {
+  const params: Dictionary<string> = {
+    statusPageIdOrDomain: options?.statusPageIdOrDomain || target.id.toString(),
+  };
+
+  if (tabRead.itemParam) {
+    params[tabRead.itemParam] = ITEM_ID;
+  }
+
+  return await call({
+    route: tabRead.route,
+    method: options?.method || "get",
+    params: params,
+    host: options?.host || target.domain,
+    headers: options?.headers,
+    cookies: options?.cookies,
+    responseHeaders: options?.responseHeaders,
+  });
+}
+
+const NO_STORE: string = "no-store, no-cache, must-revalidate";
+
+/*
+ * What UserMiddleware sets on a response for a member signed in to
+ * OneUptime whose browser's copy is out of date - their projects and
+ * permissions. A page read on OneUptime's own host carries their session
+ * cookie.
+ */
+const ABOUT_A_SIGNED_IN_MEMBER: Dictionary<string> = {
+  "global-permissions": '{"projectIds":["a project of the member"]}',
+  "global-permissions-hash": "the member's hash",
+  "project-permissions": '{"permissions":["a permission of the member"]}',
+  "project-permissions-hash": "the member's other hash",
+};
+
+function aboutTheMember(answer: Answer): Dictionary<string> {
+  const found: Dictionary<string> = {};
+
+  for (const name of Object.keys(ABOUT_A_SIGNED_IN_MEMBER)) {
+    if (answer.headers[name] !== undefined) {
+      found[name] = answer.headers[name]!;
+    }
+  }
+
+  return found;
+}
+
+describe("the overview, the lists and an item of each, as the app reads them: GET (#12391)", () => {
+  test.each(TAB_READS)(
+    "$name, of a page for everyone: a public Cache-Control and an ETag, and 304 for a browser that has them",
+    async (tabRead: TabRead) => {
+      const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+      const first: Answer = await readTab(acme, tabRead);
+
+      expect(first.error).toBeUndefined();
+      expect(first.status).toBe(200);
+      expect((first.body as JSONObject)["page"]).toBe(acme.id.toString());
+      expect(first.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+      expect(first.headers["etag"]).toMatch(/^"[0-9a-f]{32}"$/);
+      expect(first.headers["pragma"]).toBeUndefined();
+
+      const fresh: Answer = await readTab(acme, tabRead, {
+        headers: { "if-none-match": first.headers["etag"]! },
+      });
+
+      expect(fresh.status).toBe(304);
+      expect(fresh.body).toBeUndefined();
+
+      const stale: Answer = await readTab(acme, tabRead, {
+        headers: { "if-none-match": '"an-older-tag"' },
+      });
+
+      expect(stale.status).toBe(200);
+      expect(stale.body).toEqual(first.body);
+    },
+  );
+
+  test("each list is read once for every visitor, with GET as with POST", async () => {
+    const acme: PageState = addPage();
+
+    for (let i: number = 0; i < 3; i++) {
+      for (const list of LISTS) {
+        expect((await openList(acme, list.route)).status).toBe(200);
+        expect(
+          (
+            await readTab(acme, {
+              name: list.builder,
+              route: list.route,
+            })
+          ).status,
+        ).toBe(200);
+      }
+    }
+
+    for (const list of LISTS) {
+      expect(count(builds, `${list.builder}:${acme.id.toString()}`)).toBe(1);
+    }
+  });
+
+  test.each(TAB_READS)(
+    "$name: a tab still running the app from before reads it with POST, and is answered the same, kept by no cache",
+    async (tabRead: TabRead) => {
+      const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+      const read: Answer = await readTab(acme, tabRead);
+      const posted: Answer = await readTab(acme, tabRead, { method: "post" });
+
+      expect(posted.error).toBeUndefined();
+      expect(posted.status).toBe(200);
+      expect(posted.body).toEqual(read.body);
+      expect(posted.headers["cache-control"]).toBe(NO_STORE);
+      expect(posted.headers["etag"]).toBeUndefined();
+
+      // A POST is never answered 304, whatever tag it sends.
+      const postedWithTag: Answer = await readTab(acme, tabRead, {
+        method: "post",
+        headers: { "if-none-match": read.headers["etag"]! },
+      });
+
+      expect(postedWithTag.status).toBe(200);
+      expect(postedWithTag.body).toEqual(read.body);
+    },
+  );
+
+  test.each(PRIVATE_PAGES)(
+    "$name: an anonymous visitor's GET of every list and item is refused, before any copy is asked for, and carries no public Cache-Control or ETag",
+    async ({ state, error }: { state: Partial<PageState>; error: string }) => {
+      const restricted: PageState = addPage(state);
+
+      for (const tabRead of TAB_READS) {
+        const answer: Answer = await readTab(restricted, tabRead);
+
+        expect({
+          read: tabRead.name,
+          error: (answer.error as Error).constructor.name,
+        }).toEqual({ read: tabRead.name, error: error });
+        expect(answer.body).toBeUndefined();
+        expect(answer.headers["cache-control"] || "").not.toContain("public");
+        expect(answer.headers["etag"]).toBeUndefined();
+      }
+
+      expect(builds).toEqual([]);
+    },
+  );
+
+  test.each([
+    [
+      "its master password",
+      {
+        isPublicStatusPage: false,
+        enableMasterPassword: true,
+        masterPassword: "a-password-hash",
+      },
+    ],
+    // The visitor is on it: let in, though the page is not open to everyone.
+    ["an IP allow list", { ipWhitelist: "203.0.113.0/24" }],
+  ])(
+    "a visitor a page lets in by %s is answered every list and item, never with a public Cache-Control or an ETag",
+    async (_name: string, state: Partial<PageState>) => {
+      const restricted: PageState = addPage(state);
+      const cookies: Dictionary<string> | undefined =
+        restricted.enableMasterPassword
+          ? masterPasswordCookie(restricted)
+          : undefined;
+
+      for (const tabRead of TAB_READS) {
+        const answer: Answer = await readTab(restricted, tabRead, { cookies });
+
+        expect(answer.error).toBeUndefined();
+        expect(answer.status).toBe(200);
+        expect({
+          read: tabRead.name,
+          cacheControl: answer.headers["cache-control"],
+          etag: answer.headers["etag"],
+        }).toEqual({ read: tabRead.name, cacheControl: NO_STORE });
+
+        // A tag a browser sends is never answered 304 for such a page.
+        const tagged: Answer = await readTab(restricted, tabRead, {
+          cookies,
+          headers: { "if-none-match": "*" },
+        });
+
+        expect(tagged.status).toBe(200);
+        expect(tagged.body).toEqual(answer.body);
+      }
+    },
+  );
+
+  test("made private while its lists are kept: from the next read on, no cache in front of OneUptime may keep them", async () => {
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    for (const tabRead of TAB_READS) {
+      expect((await readTab(acme, tabRead)).headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+    }
+
+    // An allow list the visitor is on: still let in, no longer open to everyone.
+    await writePage(acme, { ipWhitelist: "203.0.113.0/24" });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(acme, tabRead);
+
+      expect(answer.error).toBeUndefined();
+      expect(answer.headers["cache-control"]).toBe(NO_STORE);
+      expect(answer.headers["etag"]).toBeUndefined();
+    }
+
+    // Signing in required: refused.
+    await writePage(acme, {
+      isPublicStatusPage: false,
+      ipWhitelist: undefined,
+    });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(acme, tabRead);
+
+      expect((answer.error as Error).constructor.name).toBe(
+        "NotAuthenticatedException",
+      );
+      expect(answer.body).toBeUndefined();
+      expect(answer.headers["cache-control"] || "").not.toContain("public");
+    }
+  });
+
+  test("on a page's custom domain as by its id: one answer, kept for everyone - and a private page's refused there too", async () => {
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    for (const tabRead of TAB_READS) {
+      const onItsDomain: Answer = await readTab(acme, tabRead, {
+        statusPageIdOrDomain: acme.domain,
+        host: acme.domain,
+      });
+      const byItsId: Answer = await readTab(acme, tabRead, {
+        host: PRIMARY_HOST,
+      });
+
+      expect(onItsDomain.error).toBeUndefined();
+      expect(onItsDomain.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+      expect(onItsDomain.body).toEqual(byItsId.body);
+    }
+
+    const restricted: PageState = addPage({ isPublicStatusPage: false });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(restricted, tabRead, {
+        statusPageIdOrDomain: restricted.domain,
+        host: restricted.domain,
+      });
+
+      expect((answer.error as Error).constructor.name).toBe(
+        "NotAuthenticatedException",
+      );
+      expect(answer.body).toBeUndefined();
+      expect(answer.headers["cache-control"] || "").not.toContain("public");
+    }
+  });
+
+  test("a member signed in to OneUptime reads a page for everyone on its host: no answer any cache may keep carries their projects or permissions", async () => {
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    const answers: Array<{ read: string; answer: Answer }> = [];
+
+    for (const tabRead of TAB_READS) {
+      answers.push({
+        read: tabRead.name,
+        answer: await readTab(acme, tabRead, {
+          host: PRIMARY_HOST,
+          responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+        }),
+      });
+    }
+
+    answers.push({
+      read: "the overview",
+      answer: await call({
+        route: ROUTES["overview"]!,
+        method: "get",
+        params: page("overview", acme.id.toString()),
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      }),
+    });
+    answers.push({
+      read: "the settings",
+      answer: await call({
+        route: ROUTES["masterPage"]!,
+        method: "get",
+        params: { statusPageId: acme.id.toString() },
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      }),
+    });
+    answers.push({
+      read: "the favicon",
+      answer: await call({
+        route: ROUTES["favicon"]!,
+        method: "get",
+        params: { statusPageIdOrDomain: acme.id.toString() },
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      }),
+    });
+
+    for (const { read, answer } of answers) {
+      expect({
+        read,
+        public: (answer.headers["cache-control"] || "").startsWith("public"),
+        aboutTheMember: aboutTheMember(answer),
+      }).toEqual({ read, public: true, aboutTheMember: {} });
+    }
+
+    // A page not for everyone: kept by the member's own browser alone, which is still sent them.
+    const restricted: PageState = addPage({ ipWhitelist: "203.0.113.0/24" });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(restricted, tabRead, {
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      });
+
+      expect(answer.headers["cache-control"]).toBe(NO_STORE);
+      expect(aboutTheMember(answer)).toEqual(ABOUT_A_SIGNED_IN_MEMBER);
+    }
+  });
+
+  test("the overview, read with GET and the visitor's ?timezone=: its history cut in their zone, kept for everyone", async () => {
+    const acme: PageState = addPage();
+
+    const answer: Answer = await call({
+      route: ROUTES["overview"]!,
+      method: "get",
+      params: page("overview", acme.id.toString()),
+      host: acme.domain,
+      query: { timezone: "Asia/Shanghai" },
+    });
+
+    expect(answer.error).toBeUndefined();
+    expect(answer.headers["cache-control"]).toBe(
+      PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+    );
+    expect(answer.headers["etag"]).toMatch(/^"[0-9a-f]{32}"$/);
+    expect(builds).toContain("history:Asia/Shanghai");
+    expect(JSON.stringify(answer.body)).toContain("Asia/Shanghai");
+  });
+
+  /*
+   * A cache in front of OneUptime - the ingress's micro-cache, a CDN -
+   * keeps a GET's answer by its URL. A GET sent with a body naming a zone,
+   * or asking for no timeline rows, was answered for that body, and the
+   * answer kept for every visitor of the URL: anyone could choose what a
+   * page's visitors were served for a while.
+   */
+  test("the overview's GET answers for its URL alone: a body sent with it changes nothing a cache keeps by the URL", async () => {
+    const acme: PageState = addPage();
+    const read: (body?: JSONObject) => Promise<Answer> = async (
+      body?: JSONObject,
+    ): Promise<Answer> => {
+      return await call({
+        route: ROUTES["overview"]!,
+        method: "get",
+        params: page("overview", acme.id.toString()),
+        host: acme.domain,
+        body: body,
+      });
+    };
+
+    const plain: Answer = await read();
+    const withBody: Answer = await read({
+      timezone: "Pacific/Kiritimati",
+      monitorStatusTimelines: false,
+    });
+
+    for (const answer of [plain, withBody]) {
+      expect(answer.error).toBeUndefined();
+      expect(answer.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+    }
+    expect(withBody.headers["etag"]).toBe(plain.headers["etag"]);
+    expect(JSON.stringify(withBody.body)).not.toContain("Pacific/Kiritimati");
+    expect(builds).not.toContain("history:Pacific/Kiritimati");
+
+    // A POST, which no cache keeps, still reads its body.
+    const posted: Answer = await call({
+      route: ROUTES["overview"]!,
+      method: "post",
+      params: page("overview", acme.id.toString()),
+      host: acme.domain,
+      body: { timezone: "Pacific/Kiritimati" },
+    });
+
+    expect(posted.headers["cache-control"]).toBe(NO_STORE);
+    expect(JSON.stringify(posted.body)).toContain("Pacific/Kiritimati");
+  });
+});
+
+/*
+ * The app reads the overview without its timeline rows (#12393): another
+ * answer, at another address, kept by the same rules as the overview with
+ * them - for everyone's page only, and only after the page lets the
+ * visitor in.
+ */
+describe("the overview without its timeline rows, as the app reads it (#12393)", () => {
+  const AS_THE_APP_READS_IT: Dictionary<string> = {
+    timezone: "Europe/Berlin",
+    monitorStatusTimelines: "false",
+  };
+
+  // The rows a reader that asks is sent, read for it - counted.
+  function countRowReads(): void {
+    jest
+      .spyOn(StatusPageAPI.prototype, "buildMonitorStatusTimelines")
+      .mockImplementation(async (): Promise<JSONObject> => {
+        builds.push("timeline-rows");
+        return { monitorStatusTimelines: [{ _id: "a-row" }] };
+      });
+  }
+
+  async function readOverview(
+    target: PageState,
+    options?: {
+      query?: Dictionary<string>;
+      cookies?: Dictionary<string> | undefined;
+      headers?: Dictionary<string>;
+      method?: "get" | "post";
+    },
+  ): Promise<Answer> {
+    return await call({
+      route: ROUTES["overview"]!,
+      method: options?.method || "get",
+      params: page("overview", target.id.toString()),
+      host: target.domain,
+      cookies: options?.cookies,
+      headers: options?.headers,
+      query: options?.query || AS_THE_APP_READS_IT,
+    });
+  }
+
+  test("of a page for everyone: a public Cache-Control and an ETag of its own, apart from the overview with the rows", async () => {
+    countRowReads();
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    const lean: Answer = await readOverview(acme);
+    const full: Answer = await readOverview(acme, {
+      query: { timezone: "Europe/Berlin" },
+    });
+
+    for (const answer of [lean, full]) {
+      expect(answer.error).toBeUndefined();
+      expect(answer.status).toBe(200);
+      expect(answer.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+      expect(answer.headers["etag"]).toMatch(/^"[0-9a-f]{32}"$/);
+    }
+
+    expect(lean.body).not.toHaveProperty("monitorStatusTimelines");
+    expect(full.body).toHaveProperty("monitorStatusTimelines");
+    expect(lean.headers["etag"]).not.toBe(full.headers["etag"]);
+
+    // One build of the page for both; the rows read for the reader that asked.
+    expect(count(builds, `overview:${acme.id.toString()}`)).toBe(1);
+    expect(count(builds, "timeline-rows")).toBe(1);
+
+    // 304 for a browser that has it - and only for its own answer's ETag.
+    expect(
+      (
+        await readOverview(acme, {
+          headers: { "if-none-match": lean.headers["etag"]! },
+        })
+      ).status,
+    ).toBe(304);
+    expect(
+      (
+        await readOverview(acme, {
+          query: { timezone: "Europe/Berlin" },
+          headers: { "if-none-match": lean.headers["etag"]! },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  test("a tab still running the app from before asks with POST and no such word, and is sent the rows, kept by no cache", async () => {
+    countRowReads();
+    const acme: PageState = addPage();
+
+    const posted: Answer = await readOverview(acme, {
+      method: "post",
+      query: {},
+    });
+
+    expect(posted.error).toBeUndefined();
+    expect(posted.body).toHaveProperty("monitorStatusTimelines");
+    expect(posted.headers["cache-control"]).toBe(NO_STORE);
+    expect(posted.headers["etag"]).toBeUndefined();
+  });
+
+  test.each(PRIVATE_PAGES)(
+    "$name: an anonymous visitor's GET is refused, before any copy is asked for, and carries no public Cache-Control or ETag",
+    async ({ state, error }: { state: Partial<PageState>; error: string }) => {
+      countRowReads();
+      const restricted: PageState = addPage(state);
+
+      const answer: Answer = await readOverview(restricted);
+
+      expect((answer.error as Error).constructor.name).toBe(error);
+      expect(answer.body).toBeUndefined();
+      expect(answer.headers["cache-control"] || "").not.toContain("public");
+      expect(answer.headers["etag"]).toBeUndefined();
+      expect(builds).toEqual([]);
+    },
+  );
+
+  test.each([
+    [
+      "its master password",
+      {
+        isPublicStatusPage: false,
+        enableMasterPassword: true,
+        masterPassword: "a-password-hash",
+      },
+    ],
+    // The visitor is on it: let in, though the page is not open to everyone.
+    ["an IP allow list", { ipWhitelist: "203.0.113.0/24" }],
+  ])(
+    "a visitor a page lets in by %s is answered without the rows, never with a public Cache-Control or an ETag",
+    async (_name: string, state: Partial<PageState>) => {
+      countRowReads();
+      const restricted: PageState = addPage(state);
+      const cookies: Dictionary<string> | undefined =
+        restricted.enableMasterPassword
+          ? masterPasswordCookie(restricted)
+          : undefined;
+
+      const answer: Answer = await readOverview(restricted, { cookies });
+
+      expect(answer.error).toBeUndefined();
+      expect(answer.status).toBe(200);
+      expect(answer.body).not.toHaveProperty("monitorStatusTimelines");
+      expect(answer.headers["cache-control"]).toBe(NO_STORE);
+      expect(answer.headers["etag"]).toBeUndefined();
+      expect(count(builds, "timeline-rows")).toBe(0);
+
+      // A tag a browser sends is never answered 304 for such a page.
+      const tagged: Answer = await readOverview(restricted, {
+        cookies,
+        headers: { "if-none-match": "*" },
+      });
+
+      expect(tagged.status).toBe(200);
+      expect(tagged.body).toEqual(answer.body);
+    },
+  );
 });
 
 describe("images: kept in memory, with Cache-Control and an ETag", () => {
@@ -1460,6 +2491,61 @@ describe("how stale a page can be", () => {
         "incidents"
       ],
     ).toEqual(["Checkout is down"]);
+  });
+
+  /*
+   * A page left open reads its overview again a minute or so after the last
+   * read (StatusPageLiveRefreshUtil). A cache answers a request with a copy
+   * it may still serve stale, and fetches the page behind it - the browser,
+   * and the ingress's micro-cache, which updates in the background. With 60
+   * seconds of stale-while-revalidate, each refresh was answered with the copy
+   * the refresh before it got: the page a minute late, every minute (#12391).
+   */
+  test("a page left open: no cache answers a refresh with the copy the refresh before it got", () => {
+    const seconds: (directive: string) => number = (
+      directive: string,
+    ): number => {
+      const found: string | undefined = PUBLIC_STATUS_PAGE_CACHE_CONTROL.split(
+        ",",
+      )
+        .map((part: string): string => {
+          return part.trim();
+        })
+        .find((part: string): boolean => {
+          return part.startsWith(`${directive}=`);
+        });
+
+      expect({ directive, found: found !== undefined }).toEqual({
+        directive,
+        found: true,
+      });
+
+      return Number(found!.split("=")[1]);
+    };
+
+    // The soonest a page left open reads its overview again, in seconds.
+    const soonestRefresh: number =
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 0;
+        },
+      }) / 1000;
+
+    expect(soonestRefresh).toBe(60);
+
+    // The visitor's browser.
+    expect(seconds("max-age") + seconds("stale-while-revalidate")).toBeLessThan(
+      soonestRefresh,
+    );
+
+    // A cache in front of OneUptime: a CDN, or the ingress's micro-cache.
+    expect(
+      seconds("s-maxage") + seconds("stale-while-revalidate"),
+    ).toBeLessThan(soonestRefresh);
+
+    // Still kept long enough to answer an outage's crowd from one copy.
+    expect(seconds("s-maxage")).toBeGreaterThanOrEqual(10);
+    expect(seconds("stale-while-revalidate")).toBeGreaterThan(0);
   });
 
   test("a page's settings are kept no longer than SETTINGS_TTL_MS, even with no write to mark a change", async () => {

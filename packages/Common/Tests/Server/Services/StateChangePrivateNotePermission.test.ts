@@ -46,10 +46,10 @@ import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedExcept
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   UserPermission,
   UserTenantAccessPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import UserType from "../../../Types/UserType";
 import { getJestSpyOn } from "../../Spy";
 import {
@@ -295,7 +295,7 @@ const ALERT_EPISODE_CASE: TimelineCase = {
     getJestSpyOn(
       AlertEpisodeService,
       "cascadeStateToMemberAlerts",
-    ).mockResolvedValue(undefined);
+    ).mockResolvedValue({ count: 0, together: [] });
     getJestSpyOn(AlertEpisodeService, "findOneById").mockResolvedValue(null);
     getJestSpyOn(AlertEpisodeService, "getEpisodeNumber").mockResolvedValue({
       number: 3,
@@ -385,7 +385,11 @@ const INCIDENT_EPISODE_CASE: TimelineCase = {
     getJestSpyOn(
       IncidentEpisodeService,
       "cascadeStateToMemberIncidents",
-    ).mockResolvedValue(undefined);
+    ).mockResolvedValue({
+      count: 0,
+      together: [],
+      linkedAlertsMoved: Promise.resolve([]),
+    });
     getJestSpyOn(IncidentEpisodeService, "findOneById").mockResolvedValue(null);
     getJestSpyOn(IncidentEpisodeService, "getEpisodeNumber").mockResolvedValue({
       number: 5,

@@ -24,16 +24,20 @@ import TableColumnType from "Common/Types/Database/TableColumnType";
 import { ModelSchema } from "Common/Utils/Schema/ModelSchema";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject, JSONValue, ObjectType } from "Common/Types/JSON";
-import ObjectID from "Common/Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
 import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
 import { getColumnsRequiredOnCreate } from "Common/Utils/DeveloperDocs/TerraformSchema";
 import { getModelEndpoints } from "../Utils/ModelEndpoints";
+import { getExampleObjectId } from "../Utils/ExampleObjectIds";
+import { getCountByGroupColumns } from "Common/Utils/DeveloperDocs/CountByGroupFacts";
+import { COUNT_BY_GROUP_ROUTE } from "Common/Types/Database/CountByGroup";
+import MonitorType from "Common/Types/Monitor/MonitorType";
+import WorkflowStatus from "Common/Types/Workflow/WorkflowStatus";
 
 interface ExampleObjects {
   simpleSelectExample: JSONObject;
@@ -54,6 +58,131 @@ interface ApiCodeExamples {
   delete: CodeExamples;
   // Analytics-only endpoint (group-by/sum/percentiles over time buckets).
   aggregate?: CodeExamples;
+  // A grouped count, where the resource answers one (#12670).
+  countByGroup?: CodeExamples;
+}
+
+// A grouped count as a resource's page draws it (#12670).
+export interface CountByGroupExample {
+  // Every field the resource's records may be grouped by.
+  columns: Array<string>;
+  // What the example request groups by.
+  groupBy: Array<string>;
+  // The example's answer: two groups, the larger first.
+  response: JSONObject;
+}
+
+/*
+ * The columns every record has, or that name who made or changed it: a
+ * page's example groups by a field of the resource's own before these.
+ */
+const RECORD_COLUMNS: ReadonlySet<string> = new Set<string>([
+  "projectId",
+  "createdByActorType",
+  "createdByActorId",
+  "lastModifiedByActorType",
+  "lastModifiedByActorId",
+  "lastModifiedByUserId",
+  "createdByUserId",
+  "archivedByUserId",
+]);
+
+const STATE_COLUMN: RegExp = /(?:Status|State|Severity)Id$/;
+
+// How well a field shows off a grouped count: a status or a state best.
+function groupByExampleScore(
+  name: string,
+  type: TableColumnType | undefined,
+): number {
+  if (RECORD_COLUMNS.has(name)) {
+    return 0;
+  }
+
+  if (STATE_COLUMN.test(name)) {
+    return 3;
+  }
+
+  if (
+    type === TableColumnType.ObjectID ||
+    type === TableColumnType.MonitorType
+  ) {
+    return 2;
+  }
+
+  return type === TableColumnType.Boolean ? 1 : 0;
+}
+
+// Two values a field's groups could have, as the answer writes them.
+function groupValuesOf(
+  type: TableColumnType | undefined,
+  seed: string,
+): [JSONValue, JSONValue] {
+  switch (type) {
+    case TableColumnType.ObjectID:
+      return [getExampleObjectId(seed, 7), getExampleObjectId(seed, 8)];
+    case TableColumnType.Boolean:
+      return [false, true];
+    case TableColumnType.MonitorType:
+      return [MonitorType.Website, MonitorType.API];
+    case TableColumnType.WorkflowStatus:
+      return [WorkflowStatus.Success, WorkflowStatus.Error];
+    case TableColumnType.ShortText:
+      return ["Example A", "Example B"];
+    default:
+      return [1, 2];
+  }
+}
+
+/*
+ * A grouped count of the resource's records (POST <path>/count-by-group,
+ * #12670), as its page draws it: the fields it may group by
+ * (CountByGroupFacts, as the OpenAPI spec lists them), the one the example
+ * groups by - a status or a state before anything else, then another
+ * record's ID, then a switch - and an answer of two groups. Null for a
+ * resource the spec documents no grouped count of. `seed` makes the
+ * example's IDs the resource's own, the same on every view.
+ */
+export function getCountByGroupExample(
+  model: BaseModel,
+  seed: string,
+): CountByGroupExample | null {
+  const columns: Array<string> = getCountByGroupColumns(model);
+
+  if (columns.length === 0) {
+    return null;
+  }
+
+  let column: string = columns[0]!;
+  let best: number = -1;
+
+  for (const name of columns) {
+    const score: number = groupByExampleScore(
+      name,
+      model.getTableColumnMetadata(name)?.type,
+    );
+
+    if (score > best) {
+      best = score;
+      column = name;
+    }
+  }
+
+  const values: [JSONValue, JSONValue] = groupValuesOf(
+    model.getTableColumnMetadata(column)?.type,
+    seed,
+  );
+
+  return {
+    columns: columns,
+    groupBy: [column],
+    response: {
+      groups: [
+        { values: { [column]: values[0] }, count: 12 },
+        { values: { [column]: values[1] }, count: 3 },
+      ],
+      hasMore: false,
+    },
+  };
 }
 
 const WIRE_ENVELOPE_TYPE_BY_COLUMN: Record<string, ObjectType> = {
@@ -316,16 +445,19 @@ export function generateExampleObjects(
   // Add sort example - sort by createdAt descending using the documented SortOrder string
   simpleSortExample["createdAt"] = SortOrder.Descending;
 
-  // Generate list response with 3 sample items
+  /*
+   * Generate list response with 3 sample items. Their ids are made from the
+   * first one's, so the page is the same on every view (#12397).
+   */
   const simpleListResponseExample: Array<JSONObject> = [
     { ...simpleResponseExample, _id: exampleObjectID },
     {
       ...simpleResponseExample,
-      _id: ObjectID.generate().toString(),
+      _id: getExampleObjectId(exampleObjectID, 1),
     },
     {
       ...simpleResponseExample,
-      _id: ObjectID.generate().toString(),
+      _id: getExampleObjectId(exampleObjectID, 2),
     },
   ];
 
@@ -622,8 +754,8 @@ const ResourceDictionary: Dictionary<ModelDocumentation> =
 const TypeToDocPath: Dictionary<string> = DataTypeUtil.getTypeToDocPathMap();
 
 // Get all permission props
-const PermissionDictionary: Dictionary<PermissionProps> =
-  PermissionHelper.getAllPermissionPropsAsDictionary();
+const PermissionDictionary: Dictionary<DescribedPermissionProps> =
+  PermissionDescriptions.getAllPermissionPropsAsDictionary();
 
 // A permission as a resource's page lists it.
 export interface DocumentedPermission {
@@ -644,7 +776,8 @@ export function getDocumentedPermissions(
   permissions: Array<Permission>,
 ): Array<DocumentedPermission> {
   return permissions.map((permission: Permission): DocumentedPermission => {
-    const props: PermissionProps | undefined = PermissionDictionary[permission];
+    const props: DescribedPermissionProps | undefined =
+      PermissionDictionary[permission];
 
     return {
       permission: permission,
@@ -804,8 +937,11 @@ export default class ServiceHandler {
       create: getDocumentedPermissions(createPermissions),
     };
 
-    // Generate a unique ID for the example object
-    const exampleObjectID: string = ObjectID.generate().toString();
+    /*
+     * The id of the record the examples get, update and delete: the
+     * resource's own, the same on every view (Utils/ExampleObjectIds.ts).
+     */
+    const exampleObjectID: string = getExampleObjectId(currentResource.path);
     pageData["exampleObjectID"] = exampleObjectID;
 
     // Generate dynamic example objects from column metadata
@@ -844,8 +980,29 @@ export default class ServiceHandler {
       );
     }
 
+    /*
+     * A database model's grouped count, where the spec documents one
+     * (#12670): drawn after its count.
+     */
+    const countByGroup: CountByGroupExample | null = isAnalytics
+      ? null
+      : getCountByGroupExample(model as BaseModel, currentResource.path);
+
+    if (countByGroup) {
+      codeExamples.countByGroup = CodeExampleGenerator.generate({
+        method: "POST",
+        endpoint: `${apiPath}${COUNT_BY_GROUP_ROUTE}`,
+        body: {
+          query: exampleObjects.simpleQueryExample,
+          groupBy: countByGroup.groupBy,
+        },
+        description: "Count items by group",
+      });
+    }
+
     pageData["codeExamples"] = codeExamples;
     pageData["showAggregate"] = isAnalytics;
+    pageData["countByGroup"] = countByGroup;
 
     // The routes the resource answers beside its own operations (#9038).
     pageData["moreEndpoints"] = getModelEndpoints({

@@ -12,7 +12,40 @@ import { withoutTrailingSlashes } from "../../../Utils/TrailingRuns";
 // A commit hash, whole or abbreviated: hex digits only, so never an option.
 const COMMIT_HASH: RegExp = /^[0-9a-f]{4,64}$/i;
 
+// A commit, as getCommitAuthorsWithFiles lists it.
+export interface CommitAuthorWithFiles {
+  authorName: string;
+  authorEmail: string;
+  // When the commit was made, as strict ISO 8601 (%cI); "" when git gave none.
+  committedAt: string;
+  files: Array<string>;
+}
+
+/*
+ * ASCII record (0x1e) / unit (0x1f) separators never occur in author names,
+ * emails or file paths, so they delimit commits and fields unambiguously.
+ * git writes them for its %x1e and %x1f.
+ */
+const RECORD_SEPARATOR: string = "\x1e";
+const UNIT_SEPARATOR: string = "\x1f";
+
 export default class CodeRepositoryUtil {
+  /*
+   * What getCommitAuthorsWithFiles has `git log` print, before the commits
+   * to list and the pathspec: each non-merge commit's author's name and
+   * email and when it was made, then the files it changed. The Home image's
+   * build reads the blog's history with them once
+   * (packages/Home/Scripts/ReadBlogHistory.sh), and Home reads what it
+   * printed with parseCommitAuthorsWithFiles.
+   */
+  public static readonly COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS: ReadonlyArray<string> =
+    [
+      "log",
+      "--no-merges",
+      "--pretty=format:%x1e%an%x1f%ae%x1f%cI",
+      "--name-only",
+    ];
+
   @CaptureSpan()
   public static getCurrentCommitHash(data: {
     repoPath: string;
@@ -402,34 +435,39 @@ export default class CodeRepositoryUtil {
     repoPath: string;
     path?: string | undefined;
     /*
+     * Only the commits that lead from `fromCommitHash`, which is not listed,
+     * to `toCommitHash` (`git log from..to`): the commits a pull brought.
+     * `toCommitHash` alone lists the commits that lead to it, and no hash at
+     * all those that lead to HEAD. Each has to be a hash, so neither can be
+     * read as an option.
+     */
+    fromCommitHash?: string | undefined;
+    toCommitHash?: string | undefined;
+    /*
      * Hard upper bound (ms) on the `git log` invocation. Over a full-history repo
      * this walk can take a very long time, so callers on (or near) a request path
      * should bound it; on timeout the child is killed and this rejects, letting
      * the caller fall back gracefully.
      */
     timeoutInMS?: number | undefined;
-  }): Promise<
-    Array<{
-      authorName: string;
-      authorEmail: string;
-      // When the commit was made, as strict ISO 8601 (%cI); "" when git gave none.
-      committedAt: string;
-      files: Array<string>;
-    }>
-  > {
-    /*
-     * ASCII record (0x1e) / unit (0x1f) separators never occur in author names,
-     * emails or file paths, so they delimit commits and fields unambiguously.
-     */
-    const recordSeparator: string = "\x1e";
-    const unitSeparator: string = "\x1f";
+  }): Promise<Array<CommitAuthorWithFiles>> {
+    for (const hash of [data.fromCommitHash, data.toCommitHash]) {
+      if (hash !== undefined && !COMMIT_HASH.test(hash)) {
+        throw new BadDataException(
+          `Not a commit hash: "${hash}". Give the commits to list from and to by their hexadecimal hashes.`,
+        );
+      }
+    }
 
     const args: Array<string> = [
-      "log",
-      "--no-merges",
-      `--pretty=format:${recordSeparator}%an${unitSeparator}%ae${unitSeparator}%cI`,
-      "--name-only",
+      ...this.COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS,
     ];
+
+    if (data.fromCommitHash) {
+      args.push(`${data.fromCommitHash}..${data.toCommitHash || "HEAD"}`);
+    } else if (data.toCommitHash) {
+      args.push(data.toCommitHash);
+    }
 
     if (data.path) {
       args.push("--", data.path);
@@ -444,14 +482,20 @@ export default class CodeRepositoryUtil {
       ...(data.timeoutInMS ? { timeoutInMS: data.timeoutInMS } : {}),
     });
 
-    const commits: Array<{
-      authorName: string;
-      authorEmail: string;
-      committedAt: string;
-      files: Array<string>;
-    }> = [];
+    return this.parseCommitAuthorsWithFiles(stdout);
+  }
 
-    for (const record of stdout.split(recordSeparator)) {
+  /*
+   * The commits in what `git log` printed with
+   * COMMIT_AUTHORS_WITH_FILES_LOG_ARGUMENTS, in the order it printed them.
+   * Blank lines between commits, and before the first, are nothing.
+   */
+  public static parseCommitAuthorsWithFiles(
+    output: string,
+  ): Array<CommitAuthorWithFiles> {
+    const commits: Array<CommitAuthorWithFiles> = [];
+
+    for (const record of output.split(RECORD_SEPARATOR)) {
       if (!record.trim()) {
         continue;
       }
@@ -459,7 +503,7 @@ export default class CodeRepositoryUtil {
       const lines: Array<string> = record.split("\n");
       const header: string = lines.shift() || "";
       const [authorName, authorEmail, committedAt] =
-        header.split(unitSeparator);
+        header.split(UNIT_SEPARATOR);
 
       const files: Array<string> = lines
         .map((line: string) => {
@@ -530,6 +574,47 @@ export default class CodeRepositoryUtil {
       .filter((line: string) => {
         return line.length > 0;
       });
+  }
+
+  /*
+   * Whether `ancestorCommitHash` is `commitHash` or a commit it descends
+   * from: whether a checkout at the first got to the second by moving
+   * forward, as a pull that fast-forwards or merges does, rather than by its
+   * history being rewritten. `git merge-base` names the newest commit both
+   * descend from, which is the first commit exactly when it is an ancestor.
+   * Rejects when git cannot say: a commit it does not have, or two commits
+   * with no history in common. Each has to be a hash, so neither can be read
+   * as an option.
+   */
+  @CaptureSpan()
+  public static async isAncestorCommit(data: {
+    repoPath: string;
+    ancestorCommitHash: string;
+    commitHash: string;
+  }): Promise<boolean> {
+    for (const hash of [data.ancestorCommitHash, data.commitHash]) {
+      if (!COMMIT_HASH.test(hash)) {
+        throw new BadDataException(
+          `Not a commit hash: "${hash}". Give both commits by their hexadecimal hashes.`,
+        );
+      }
+    }
+
+    const mergeBase: string = (
+      await this.runGitCommand(data.repoPath, [
+        "merge-base",
+        data.ancestorCommitHash,
+        data.commitHash,
+      ])
+    )
+      .trim()
+      .toLowerCase();
+
+    // git names it in full; the hash asked about can be abbreviated.
+    return (
+      mergeBase.length > 0 &&
+      mergeBase.startsWith(data.ancestorCommitHash.toLowerCase())
+    );
   }
 
   @CaptureSpan()

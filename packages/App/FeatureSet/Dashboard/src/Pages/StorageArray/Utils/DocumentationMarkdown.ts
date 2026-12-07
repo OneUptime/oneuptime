@@ -484,7 +484,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.165.4"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label
@@ -514,7 +514,7 @@ processors:
     # drop until the next one.
     send_batch_size: 8192
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # A FlashArray with thousands of volumes returns a large scrape; 512 MiB
     # leaves ample headroom.
     limit_mib: 512
@@ -523,8 +523,22 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      # Each request is a whole scrape (no send_batch_max_size above), so
+      # this holds 64 of them while OneUptime cannot be reached, not the
+      # exporter's default of 1,000.
+      queue_size: 64
 
 service:
   pipelines:
@@ -713,7 +727,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.165.4"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label
@@ -743,7 +757,7 @@ processors:
     # drop until the next one.
     send_batch_size: 8192
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # A FlashArray with thousands of volumes returns a large scrape; 512 MiB
     # leaves ample headroom.
     limit_mib: 512
@@ -752,8 +766,22 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      # Each request is a whole scrape (no send_batch_max_size above), so
+      # this holds 64 of them while OneUptime cannot be reached, not the
+      # exporter's default of 1,000.
+      queue_size: 64
 
 service:
   pipelines:
@@ -892,7 +920,7 @@ processors:
       # last number raised each time the agent's files change on that
       # collector (0.165.1: PowerStore, ONTAP and PowerScale beside Pure).
       - key: oneuptime.agent.version
-        value: "0.165.2"
+        value: "0.165.4"
         action: upsert
       # Optional: promote resource attributes to project labels on the
       # array — oneuptime.label.<dimension>=<value> becomes the label
@@ -922,7 +950,7 @@ processors:
     # counts drop until the next one.
     send_batch_size: 8192
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # A FlashBlade with thousands of file systems and buckets returns a
     # large scrape; 512 MiB leaves ample headroom.
     limit_mib: 512
@@ -931,8 +959,22 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
       x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      # Each request is a whole scrape (no send_batch_max_size above), so
+      # this holds 64 of them while OneUptime cannot be reached, not the
+      # exporter's default of 1,000.
+      queue_size: 64
 
 service:
   pipelines:

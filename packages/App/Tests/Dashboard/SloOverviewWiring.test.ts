@@ -274,19 +274,26 @@ describe("SLO overview data flow", () => {
 
   test("there is exactly one poll, in the data hook — no card runs its own timer", () => {
     const polls: Array<string> = [];
+    const timers: Array<string> = [];
 
     for (const [moduleName, code] of OVERVIEW_MODULES) {
       for (
         let index: number = 0;
-        index < countOccurrences(code, "setInterval(");
+        index < countOccurrences(code, "useVisibilityAwareInterval(");
         index++
       ) {
         polls.push(moduleName);
       }
+
+      if (code.includes("setInterval(")) {
+        timers.push(moduleName);
+      }
     }
 
+    // It waits while the tab is hidden (#12692): no setInterval of its own.
     expect(INDEX_CODE).not.toContain("setInterval(");
     expect(polls).toEqual(["useSloOverviewData"]);
+    expect(timers).toEqual([]);
   });
 
   test("the SLO row is fetched once for the whole page", () => {

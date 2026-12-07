@@ -5,7 +5,12 @@ import ProbeService from "../../../../Server/Services/ProbeService";
 import NetworkDeviceHydrationUtil from "../../../../Server/Utils/Monitor/NetworkDeviceHydrationUtil";
 import SnmpTrapReceiverReports, {
   MAX_DNS_NAMED_DEVICES_PER_REPORT,
+  SNMP_TRAP_RECEIVER_REFUSALS_RECORDED_FOR_SECONDS,
+  SNMP_TRAP_RECEIVER_REPORT_RECORDED_FOR_SECONDS,
+  getRecordedReportKey,
 } from "../../../../Server/Utils/Monitor/SnmpTrapReceiverReports";
+import Redis, { ClientType } from "../../../../Server/Infrastructure/Redis";
+import logger from "../../../../Server/Utils/Logger";
 import SnmpAuthProtocol from "../../../../Types/Monitor/SnmpMonitor/SnmpAuthProtocol";
 import SnmpSecurityLevel from "../../../../Types/Monitor/SnmpMonitor/SnmpSecurityLevel";
 import ObjectID from "../../../../Types/ObjectID";
@@ -429,4 +434,205 @@ test("a probe that keeps no report splits nothing", async () => {
     }),
   ).toBe(false);
   expect(recordShares).not.toHaveBeenCalled();
+});
+
+/*
+ * A probe reports every thirty seconds, and most reports say what the last
+ * one did (#12308): what was written is remembered in Valkey, by the report
+ * and the generation of the users it was read against, and a report that
+ * changes nothing writes nothing. The Valkey here is a map of the test's.
+ */
+describe("a report that says what the last one did", () => {
+  const NO_REFUSALS: SnmpTrapReceiverReport = { ...REPORT, refusals: [] };
+
+  let kept: Map<string, { value: string; expiresInSeconds: number }>;
+  let getFails: boolean;
+
+  beforeEach(() => {
+    kept = new Map();
+    getFails = false;
+
+    const client: Partial<ClientType> = {
+      get: (async (key: string): Promise<string | null> => {
+        if (getFails) {
+          throw new Error("connection reset");
+        }
+
+        return kept.get(key)?.value ?? null;
+      }) as unknown as ClientType["get"],
+      set: (async (
+        key: string,
+        value: string,
+        mode: string,
+        seconds: number,
+      ): Promise<"OK"> => {
+        expect(mode).toBe("EX");
+        kept.set(key, { value: value, expiresInSeconds: seconds });
+        return "OK";
+      }) as unknown as ClientType["set"],
+    };
+
+    jest.spyOn(Redis, "getClient").mockReturnValue(client as ClientType);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest.spyOn(logger, "debug").mockImplementation(() => {
+      return undefined as never;
+    });
+  });
+
+  function recordUnlessUnchanged(
+    report: SnmpTrapReceiverReport,
+    usersGeneration: string | null = "generation-1",
+  ): Promise<boolean> {
+    return SnmpTrapReceiverReports.recordUnlessUnchanged({
+      probeId: PROBE,
+      report: report,
+      users: [],
+      usersGeneration: usersGeneration,
+    });
+  }
+
+  test("is written once, and the ones after it read and write nothing", async () => {
+    expect(await recordUnlessUnchanged(NO_REFUSALS)).toBe(true);
+    expect(recordOnProbe).toHaveBeenCalledTimes(1);
+
+    for (let ask: number = 0; ask < 3; ask++) {
+      expect(await recordUnlessUnchanged({ ...NO_REFUSALS })).toBe(true);
+    }
+
+    expect(recordOnProbe).toHaveBeenCalledTimes(1);
+    expect(findDevices).not.toHaveBeenCalled();
+  });
+
+  test("answers whether the probe keeps reports as it did when it was written", async () => {
+    recordOnProbe.mockResolvedValue({
+      isKept: false,
+      isGlobalProbe: false,
+    } as never);
+
+    expect(await recordUnlessUnchanged(NO_REFUSALS)).toBe(false);
+    expect(await recordUnlessUnchanged(NO_REFUSALS)).toBe(false);
+    expect(recordOnProbe).toHaveBeenCalledTimes(1);
+  });
+
+  test("is remembered for an hour, or five minutes with refusals, whose devices are worked out again then", async () => {
+    expect(SNMP_TRAP_RECEIVER_REPORT_RECORDED_FOR_SECONDS).toBe(60 * 60);
+    expect(SNMP_TRAP_RECEIVER_REFUSALS_RECORDED_FOR_SECONDS).toBe(5 * 60);
+
+    await recordUnlessUnchanged(NO_REFUSALS);
+    expect(kept.get(getRecordedReportKey(PROBE))!.expiresInSeconds).toBe(
+      SNMP_TRAP_RECEIVER_REPORT_RECORDED_FOR_SECONDS,
+    );
+
+    await recordUnlessUnchanged(REPORT);
+    expect(kept.get(getRecordedReportKey(PROBE))!.expiresInSeconds).toBe(
+      SNMP_TRAP_RECEIVER_REFUSALS_RECORDED_FOR_SECONDS,
+    );
+  });
+
+  test.each([
+    ["a new refusal", { refusals: [refusal({ sourceAddress: "192.0.2.1" })] }],
+    ["another engine ID", { engineId: "8000B98380FFFFFFFFFFFFFFFFFFFFFF" }],
+    [
+      "a trap taken in a later minute",
+      { lastReceivedAt: "2026-11-27T09:31:00.000Z" },
+    ],
+    ["the receiver turned off", { isEnabled: false }],
+    ["another port", { port: 1162 }],
+  ])(
+    "one that says %s is written",
+    async (_: string, change: Partial<SnmpTrapReceiverReport>) => {
+      await recordUnlessUnchanged(NO_REFUSALS);
+      await recordUnlessUnchanged({ ...NO_REFUSALS, ...change });
+
+      expect(recordOnProbe).toHaveBeenCalledTimes(2);
+      expect(
+        (recordOnProbe.mock.calls[1]![0] as { report: SnmpTrapReceiverReport })
+          .report,
+      ).toMatchObject(change);
+    },
+  );
+
+  test("the same report read against another generation of the users is written: what it is split by may have changed", async () => {
+    await recordUnlessUnchanged(NO_REFUSALS, "generation-1");
+    await recordUnlessUnchanged(NO_REFUSALS, "generation-2");
+
+    expect(recordOnProbe).toHaveBeenCalledTimes(2);
+  });
+
+  test("once it was let go of, the same report is written again", async () => {
+    await recordUnlessUnchanged(NO_REFUSALS);
+    kept.clear();
+    await recordUnlessUnchanged(NO_REFUSALS);
+
+    expect(recordOnProbe).toHaveBeenCalledTimes(2);
+  });
+
+  test("with no generation to trust, every report is written and Valkey is asked nothing", async () => {
+    await recordUnlessUnchanged(NO_REFUSALS, null);
+    await recordUnlessUnchanged(NO_REFUSALS, null);
+
+    expect(recordOnProbe).toHaveBeenCalledTimes(2);
+    expect(kept.size).toBe(0);
+  });
+
+  test("a Valkey that cannot say writes the report, as before", async () => {
+    await recordUnlessUnchanged(NO_REFUSALS);
+    getFails = true;
+    await recordUnlessUnchanged(NO_REFUSALS);
+
+    expect(recordOnProbe).toHaveBeenCalledTimes(2);
+  });
+
+  test("a Valkey that is not connected writes the report and remembers nothing", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    await recordUnlessUnchanged(NO_REFUSALS);
+    await recordUnlessUnchanged(NO_REFUSALS);
+
+    expect(recordOnProbe).toHaveBeenCalledTimes(2);
+    expect(kept.size).toBe(0);
+  });
+
+  test("a write that fails is remembered by nobody: the next report is written", async () => {
+    recordOnProbe.mockRejectedValueOnce(new Error("deadlock") as never);
+
+    await expect(recordUnlessUnchanged(NO_REFUSALS)).rejects.toThrow(
+      "deadlock",
+    );
+    expect(kept.size).toBe(0);
+
+    await recordUnlessUnchanged(NO_REFUSALS);
+    expect(recordOnProbe).toHaveBeenCalledTimes(2);
+  });
+
+  test("each probe's is its own", async () => {
+    const otherProbe: ObjectID = new ObjectID(
+      "11730000-0000-4000-8000-000000000002",
+    );
+
+    await recordUnlessUnchanged(NO_REFUSALS);
+    await SnmpTrapReceiverReports.recordUnlessUnchanged({
+      probeId: otherProbe,
+      report: NO_REFUSALS,
+      users: [],
+      usersGeneration: "generation-1",
+    });
+
+    expect(recordOnProbe).toHaveBeenCalledTimes(2);
+    expect(getRecordedReportKey(PROBE)).not.toBe(
+      getRecordedReportKey(otherProbe),
+    );
+  });
+
+  test("a global probe's shares are written with its report, and not again while it says the same", async () => {
+    recordOnProbe.mockResolvedValue({
+      isKept: true,
+      isGlobalProbe: true,
+    } as never);
+
+    await recordUnlessUnchanged(REPORT);
+    await recordUnlessUnchanged(REPORT);
+
+    expect(recordShares).toHaveBeenCalledTimes(1);
+  });
 });

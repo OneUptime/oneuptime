@@ -1,5 +1,6 @@
 import OnlineCheck from "../../OnlineCheck";
 import MonitorRetry from "../MonitorRetry";
+import MonitorCheckBudget from "../MonitorCheckBudget";
 import ProxyConfig from "../../ProxyConfig";
 import ProbeDnsLookup from "../ProbeDnsLookup";
 import CertificateRevocationChecker, {
@@ -122,8 +123,13 @@ export default class SSLMonitor {
       pingOptions.attempts = [];
     }
 
-    const timeoutInMs: number =
-      pingOptions.timeout?.toNumber() || DEFAULT_SSL_MONITOR_TIMEOUT_IN_MS;
+    /*
+     * The attempt's timeout, or what is left of its check's time budget when
+     * that is less (MonitorCheckBudget, #12298).
+     */
+    const timeoutInMs: number = MonitorCheckBudget.capAttemptTimeoutInMs(
+      pingOptions.timeout?.toNumber() || DEFAULT_SSL_MONITOR_TIMEOUT_IN_MS,
+    );
 
     /*
      * The URL's authority carries the port ("example.com:8443"), and
@@ -412,7 +418,11 @@ export default class SSLMonitor {
           host,
           port,
           rejectUnauthorized: false,
-          timeoutInMs,
+          /*
+           * Within what is left of the check's time for its attempts
+           * (#12298): the strict handshake may have used most of it.
+           */
+          timeoutInMs: MonitorCheckBudget.capToTimeLeftInMs(timeoutInMs),
           retry: 0,
         });
       } catch (lenientError) {
@@ -547,7 +557,10 @@ export default class SSLMonitor {
       certificate: certificate.raw,
       issuer: issuerDer,
       stapledOcspResponse: stapledOcspResponse,
-      timeoutInMs: DEFAULT_REVOCATION_CHECK_TIMEOUT_IN_MS,
+      // Within what is left of the check's time for its attempts (#12298).
+      timeoutInMs: MonitorCheckBudget.capToTimeLeftInMs(
+        DEFAULT_REVOCATION_CHECK_TIMEOUT_IN_MS,
+      ),
     });
   }
 
@@ -859,13 +872,13 @@ export default class SSLMonitor {
       const code: string = SSLMonitor.getErrorCode(err);
 
       if (
+        !TLS_VALIDATION_ERROR_CODES.has(code) &&
+        !SSLMonitor.isTimeoutError(err) &&
         MonitorRetry.canRetry({
           attemptNumber: currentRetryCount,
           retries: retry,
           defaultRetries: DEFAULT_CERTIFICATE_RETRIES_WHEN_UNSET,
-        }) &&
-        !TLS_VALIDATION_ERROR_CODES.has(code) &&
-        !SSLMonitor.isTimeoutError(err)
+        })
       ) {
         await Sleep.sleep(1000);
         return await this.getCertificate({

@@ -13,6 +13,12 @@
  * join or leave. So they read the same throughout, but for the count.
  */
 
+import ColumnLength from "../../../Types/Database/ColumnLength";
+import {
+  TRUNCATED_NAME_NOTE,
+  fitTextToLength,
+} from "../../../Utils/MessageFit";
+
 type ReplaceAllLiterallyFunction = (
   text: string,
   placeholder: RegExp,
@@ -90,4 +96,22 @@ export const clearPlaceholdersExcept: ClearPlaceholdersExceptFunction = (
       return clearPlaceholders(part);
     })
     .join(kept);
+};
+
+type FitEpisodeTitleFunction = (title: string) => string;
+
+/*
+ * An episode's title as it is stored. A title holds 500 characters
+ * (IncidentEpisode.title, AlertEpisode.title), and a title template filled
+ * in with a long title, or with a description, comes to more: the episode
+ * was refused after its number was taken, and the rule opened none
+ * (#12125). So the title is cut to fit, with "…" at its end, as an on-call
+ * page's title is - when the episode opens, and each time it is written
+ * again as members join or leave. The template the episode keeps is not
+ * cut, so the title reads the same each time it is written.
+ */
+export const fitEpisodeTitle: FitEpisodeTitleFunction = (
+  title: string,
+): string => {
+  return fitTextToLength(title, ColumnLength.LongText, TRUNCATED_NAME_NOTE);
 };

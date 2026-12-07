@@ -4,7 +4,7 @@ Installieren Sie **OneUptime On-Call** auf einem Android-Telefon oder -Tablet, v
 
 :::cards
 - [Die App installieren](#die-app-installieren): Von Google Play, oder als APK auf einem Telefon ohne Google Play.
-- [Anmelden](#anmelden): Die Adresse Ihres OneUptime, dann Ihr Konto.
+- [Anmelden](#anmelden): OneUptime Cloud oder Ihr eigenes OneUptime, dann Ihr Konto.
 - [Prüfen, dass Alarme das Telefon erreichen](#prüfen-dass-alarme-das-telefon-erreichen): Das Telefon im Dashboard finden und testen.
 - [Den Stummmodus durchbrechen](#den-stummmodus-durchbrechen): Kritische Warnungen und der Alarmton.
 - [Fehlerbehebung](#fehlerbehebung): Probleme mit Anmeldung, Benachrichtigungen und Installation.
@@ -38,24 +38,25 @@ Ein APK aktualisiert sich nicht selbst: Installieren Sie von Zeit zu Zeit das ne
 
 ```mermaid title="Was die App tut, wenn Sie sich anmelden"
 flowchart TB
-    Address["Sie geben die Adresse<br/>Ihres OneUptime ein"]
-    Check["Die App prüft, ob Ihr<br/>OneUptime antwortet"]
-    SignIn["Sie melden sich an:<br/>Passwort, Passkey<br/>oder SSO"]
+    Cloud["Die App öffnet den<br/>Anmeldebildschirm<br/>von OneUptime Cloud"]
+    Server["Selbst gehostet: Sie<br/>wechseln den Server,<br/>und die App prüft, ob<br/>Ihr OneUptime antwortet"]
+    SignIn["Sie melden sich an:<br/>Passwort, Google,<br/>Microsoft, Passkey<br/>oder SSO"]
     Allow["Sie erlauben<br/>Benachrichtigungen"]
     Register["Die App registriert<br/>das Telefon in<br/>jedem Ihrer Projekte"]
     Rules["Jedes Projekt führt<br/>das Telefon, mit den<br/>Standard-<br/>Bereitschaftsregeln"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Die Adresse Ihres OneUptime eingeben
-Öffnen Sie die App. Behalten Sie auf **Connect your workspace** `https://oneuptime.com` für OneUptime Cloud, oder geben Sie die Adresse Ihres eigenen OneUptime ein, und tippen Sie auf **Connect**. Die App geht weiter, sobald `https://<your-oneuptime>/api/status` antwortet.
+### Mit Ihrem OneUptime verbinden
+Öffnen Sie die App. Sie öffnet sich auf **Welcome back**, dem Anmeldebildschirm von OneUptime Cloud, `https://oneuptime.com`: Bei OneUptime Cloud müssen Sie nichts ändern. Tippen Sie bei einem selbst gehosteten OneUptime unten auf **Using self-hosted? Change server**, geben Sie auf **Connect your workspace** die Adresse Ihres OneUptime ein, und tippen Sie auf **Connect**. Die App geht weiter, sobald `https://<your-oneuptime>/api/status` antwortet. Der Anmeldebildschirm zeigt Ihr OneUptime dann unter **Connected server**.
 
 ### Bei Ihrem Konto anmelden
 Nutzen Sie den Weg, auf dem sich Ihr Konto anmeldet:
 
 - Ihre E-Mail-Adresse und Ihr Passwort, dann **Sign In**. **Forgot password?** schickt Ihnen per E-Mail einen Link, mit dem Sie ein neues festlegen.
 - **Sign in with SSO**, wenn Ihre Organisation Single Sign-On nutzt. Wählen Sie Ihren Anbieter, oder geben Sie Ihre geschäftliche E-Mail-Adresse ein und tippen Sie auf **Continue**. Ein sicherer Browser öffnet sich, und Sie sind zurück in der App, sobald Sie sich angemeldet haben.
+- **Continue with Google** oder **Sign in with Microsoft**, wenn Ihr OneUptime sie anbietet, wie OneUptime Cloud. Ein sicherer Browser öffnet sich, und Sie sind zurück in der App, sobald Sie sich angemeldet haben.
 - **Sign in with a passkey**, sobald Sie im Dashboard einen hinzugefügt haben: siehe [Einen Passkey hinzufügen](/docs/introduction/your-account#einen-passkey-hinzufügen). Ihr Browser öffnet sich, um ihn zu bestätigen, und bringt Sie dann zurück.
 
 Ist die Zwei-Faktor-Authentifizierung eingeschaltet, geben Sie den sechsstelligen Code aus Ihrer Authenticator-App ein, oder einen Ihrer Backup-Codes. Ein Sicherheitsschlüssel lässt sich in der App nicht verwenden. Verlangt Ihr Administrator die Zwei-Faktor-Authentifizierung und Sie haben sie noch nicht eingerichtet, richtet die App zuerst mit Ihnen eine Authenticator-App ein.

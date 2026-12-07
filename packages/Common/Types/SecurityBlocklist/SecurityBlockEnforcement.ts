@@ -68,8 +68,9 @@ export enum SecurityBlockDestinationProvider {
 /*
  * How long a confirmation holds: a destination read back within the last
  * ten minutes is known to hold the block. The reconciler reads every
- * destination every minute, so only a destination that stopped answering
- * goes this long; past it, the block is not known to be enforced there.
+ * destination back every five or six minutes (#12162), so only a
+ * destination that stopped answering goes this long; past it, the block is
+ * not known to be enforced there.
  */
 export const SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS: number = 10 * 60 * 1000;
 
@@ -118,6 +119,39 @@ export function isSecurityBlockEnforcementHolding(
   return (
     confirmedAt !== null &&
     now.getTime() - confirmedAt <= SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS
+  );
+}
+
+/*
+ * When a row was last confirmed, given when its destination was last read
+ * back (#12499). A read-back that finds a destination's blocks where they
+ * should be renews one record for the destination
+ * (SecurityBlockDestinationConfirmation), not every block's row, so an
+ * Applied row whose own confirmation is set was confirmed at the later of
+ * its own and its destination's. Any other row was confirmed at its own:
+ * a row not Applied, and an Applied row whose own the reconciler cleared
+ * because the destination's last read-back did not find it, which is not
+ * confirmed at all. Every row SecurityBlockEnforcementService reads is
+ * given this, and the reconciler works out what is due from it.
+ */
+export function getSecurityBlockEnforcementConfirmedAt(data: {
+  state?: SecurityBlockEnforcementState | string | undefined | null;
+  lastConfirmedAt?: Date | string | undefined | null;
+  destinationConfirmedAt?: Date | string | undefined | null;
+}): Date | null {
+  const own: number | null = toTime(data.lastConfirmedAt);
+
+  if (own === null) {
+    return null;
+  }
+
+  const destination: number | null =
+    data.state === SecurityBlockEnforcementState.Applied
+      ? toTime(data.destinationConfirmedAt)
+      : null;
+
+  return new Date(
+    destination !== null && destination > own ? destination : own,
   );
 }
 

@@ -373,6 +373,40 @@ describe("MonitorMetricUtil: every row a check writes names its step", () => {
     expect(attributesOf(disk!)["diskPath"]).toBe("/data");
   });
 
+  test("a server's process count is how many processes its agent found, not how many the report details (#12655)", async () => {
+    const processCounts: () => Array<unknown> = (): Array<unknown> => {
+      return insertedRows
+        .filter((row: JSONObject): boolean => {
+          return row["name"] === MonitorMetricType.ProcessCountTotal;
+        })
+        .map((row: JSONObject): unknown => {
+          return row["value"];
+        });
+    };
+
+    // A busy host: its agent found 801 processes and details 100.
+    const busyHost: ServerMonitorResponse = everyServerRow();
+    busyHost.processes = Array.from(
+      { length: 100 },
+      (_: unknown, index: number) => {
+        return { pid: index + 2, name: `worker-${index}`, command: "worker" };
+      },
+    );
+    busyHost.basicInfrastructureMetrics!.hostMetrics = {
+      uptimeSeconds: 3600,
+      numProcesses: 801,
+    };
+    await save({ dataToProcess: busyHost, monitorStepId: STEP_ID });
+
+    expect(processCounts()).toEqual([801]);
+
+    // An agent that does not count them has its list's length, as before.
+    insertedRows.length = 0;
+    await save({ dataToProcess: everyServerRow(), monitorStepId: STEP_ID });
+
+    expect(processCounts()).toEqual([1]);
+  });
+
   test("a probe status monitor's counts", async () => {
     await save({ dataToProcess: probeStatusCounts(), monitorStepId: STEP_ID });
 

@@ -28,9 +28,12 @@ import SnmpMonitor from "../../../Utils/Monitors/MonitorTypes/SnmpMonitor";
 import {
   DevicePollConfig,
   fetchAndPollDevices,
+  getInventoryCacheKey,
   pollDevice,
   pollDevices,
 } from "../../../Jobs/NetworkDevice/FetchList";
+import MonitorStepSnmpMonitor from "Common/Types/Monitor/MonitorStepSnmpMonitor";
+import SnmpVersion from "Common/Types/Monitor/SnmpMonitor/SnmpVersion";
 import { PROBE_NETWORK_DEVICE_POLL_CONCURRENCY } from "../../../Config";
 import { PROBE_CAPABILITIES } from "../../../Utils/ProbeAPIRequest";
 import NetworkDeviceResponseBatcher from "../../../Utils/NetworkDevice/NetworkDeviceResponseBatcher";
@@ -806,6 +809,44 @@ describe("pollDevice — a successful poll's report", () => {
   });
 
   /*
+   * What the device is and what it is cabled to is kept on the probe
+   * between its polls (#12307), under the device at its address, port and
+   * SNMPv3 context: a device moved to another agent is read in full again.
+   */
+  test("every device's walk keeps its inventory under the device, its address and port", async () => {
+    await pollDevice(makeDevice({}));
+
+    expect(
+      (querySpy.mock.calls[0]![1] as JSONObject)["inventoryCacheKey"],
+    ).toBe("device-1@10.0.0.5:161");
+  });
+
+  test("the inventory's key names the SNMPv3 context polled in, and port 161 when none is set", () => {
+    expect(
+      getInventoryCacheKey("device-1", {
+        snmpVersion: SnmpVersion.V3,
+        hostname: "10.0.0.5",
+        port: 1161,
+        oids: [],
+        timeout: 5000,
+        snmpV3Auth: { contextName: " vlan-20 " },
+      } as unknown as MonitorStepSnmpMonitor),
+    ).toBe("device-1@10.0.0.5:1161/vlan-20");
+
+    expect(
+      getInventoryCacheKey("device-1", {
+        snmpVersion: SnmpVersion.V2c,
+        hostname: "core-1.example.com",
+        port: 0,
+        oids: [],
+        timeout: 5000,
+        // SNMPv1 and v2c have no context, whatever is stored.
+        snmpV3Auth: { contextName: "vlan-20" },
+      } as unknown as MonitorStepSnmpMonitor),
+    ).toBe("device-1@core-1.example.com:161");
+  });
+
+  /*
    * A device's poll is where its SNMP engine ID is kept, whatever version it
    * is polled with (#11405): every walk of a device asks for it.
    */
@@ -913,6 +954,34 @@ describe("pollDevice — failures are reported, never swallowed", () => {
 
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("device-1"));
   });
+
+  /*
+   * What a poll read of the device's inventory travels in its report: one
+   * that never reached OneUptime takes it with it, so the next poll reads
+   * the inventory again rather than trusting what the probe kept (#12307).
+   */
+  test("a poll whose report never reached OneUptime lets go of the device's kept inventory", async () => {
+    jest.spyOn(logger, "error").mockImplementation(() => {
+      // Keep test output clean.
+    });
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const forgetSpy = jest.spyOn(SnmpMonitor.inventoryCache, "forget");
+    fetchSpy.mockRejectedValue(new Error("ingest unreachable") as never);
+
+    await pollDevice(makeDevice());
+
+    expect(forgetSpy).toHaveBeenCalledWith("device-1@10.0.0.5:161");
+  });
+
+  test("a report that reached OneUptime keeps it", async () => {
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const forgetSpy = jest.spyOn(SnmpMonitor.inventoryCache, "forget");
+
+    await pollDevice(makeDevice());
+
+    expect(ingestCalls()).toHaveLength(1);
+    expect(forgetSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("fetchAndPollDevices — batching", () => {
@@ -968,12 +1037,13 @@ describe("fetchAndPollDevices — batching", () => {
 /*
  * The probe half of the fleet's poll cadence.
  *
- * A probe fetches once a minute and the server advances every claimed
- * device's nextPollAt at claim time, so a probe that cannot get through a
- * batch inside its cycle does not poll those devices late — it skips them.
- * At the old fixed concurrency of 5 that ceiling was low enough that a
- * large fleet fell minutes behind its configured intervals, which is the
- * throughput half of issue #3220.
+ * A probe asks for as many due devices as it has room to poll, and asks
+ * again while its batch comes back full (#9499), so how many it polls at
+ * once sets how fast it gets through its fleet; one that cannot keep up
+ * polls its devices late, each less often than set (#11880). At the old
+ * fixed concurrency of 5 that was low enough that a large fleet fell
+ * minutes behind its configured intervals, which is the throughput half of
+ * issue #3220.
  */
 describe("PROBE_NETWORK_DEVICE_POLL_CONCURRENCY", () => {
   test("defaults wide enough to keep a real fleet on cadence", () => {

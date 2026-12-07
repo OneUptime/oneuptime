@@ -5,6 +5,8 @@ import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import NetworkDeviceDiscoveryScanService from "../../../Server/Services/NetworkDeviceDiscoveryScanService";
 import ProbeService from "../../../Server/Services/ProbeService";
 import AuditLogService from "../../../Server/Services/AuditLogService";
+import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../../Types/Probe/ProbePendingWork";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -31,7 +33,15 @@ import {
   DiscoveryScanRunResult,
   getDiscoveryScanRunRoute,
 } from "../../../Utils/NetworkDiscovery/DiscoveryScanRun";
-import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 
 /*
@@ -177,7 +187,8 @@ function runRoute(): RegisteredRoute {
 async function pressRunAgain(
   scanId: string = SCAN_ID.toString(),
 ): Promise<{ thrown: unknown; payload: unknown }> {
-  const next: jest.Mock = jest.fn();
+  const next: Mock<(error?: unknown) => void> =
+    jest.fn<(error?: unknown) => void>();
   const sender: jest.Mock =
     Response.sendJsonObjectResponse as unknown as jest.Mock;
   sender.mockClear();
@@ -320,6 +331,28 @@ describe("the route", () => {
       status: "Pending",
       runRequestedAt: "2026-11-22T10:00:00.000Z",
     } as DiscoveryScanRunResult);
+  });
+
+  test("its probe hears of the run within seconds: the discovery hint says there is work (#12300)", async () => {
+    const markSpy: SpyInstance<
+      typeof ProbePendingWorkHints.markPendingWithoutWaiting
+    > = jest
+      .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")
+      .mockImplementation(() => {});
+
+    await pressRunAgain();
+
+    expectQueued();
+    expect(markSpy).toHaveBeenCalledTimes(1);
+    expect(String(markSpy.mock.calls[0]![0])).toBe(PROBE_ID.toString());
+    expect(markSpy.mock.calls[0]![1]).toBe(
+      ProbePendingWorkFeature.DiscoveryScans,
+    );
+
+    // A run refused - it is queued already - marks nothing.
+    markSpy.mockClear();
+    await pressRunAgain();
+    expect(markSpy).not.toHaveBeenCalled();
   });
 
   test.each([["not-a-scan-id"], ["1; DROP TABLE"], [""]])(

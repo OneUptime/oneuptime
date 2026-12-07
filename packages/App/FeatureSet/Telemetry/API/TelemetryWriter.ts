@@ -4,23 +4,33 @@ import Express, {
   ExpressRouter,
   NextFunction,
   RequestHandler,
+  headerValueToString,
 } from "Common/Server/Utils/Express";
 import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { REPORT_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
+import { isNdjsonContentType } from "Common/Server/Utils/RequestBodyJson";
+import {
+  InsertLines,
+  isJsonCompactEachRowLines,
+} from "Common/Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import TelemetryFanInWriter, {
   FanInInsertTarget,
   FanInSubmitResult,
-  type ClickHouseSettings,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import { isTelemetryWriterForwardingEnabled } from "Common/Server/Utils/Telemetry/TelemetryWriterClient";
 import {
   InflightGate,
   TableTargetResolver,
+  TelemetryWriterLinesInsertRequest,
+  WriterInsertDeps,
   WriterInsertOutcome,
+  WriterSubmitOptions,
   createTableTargetResolver,
   estimateWriterRequestBytes,
+  handleParsedWriterInsert,
   handleWriterInsert,
+  parseWriterNdjsonInsertRequest,
   readWriterMaxInflightBytesFromEnv,
   readWriterMaxInflightRequestsFromEnv,
 } from "Common/Server/Utils/Telemetry/TelemetryWriterServer";
@@ -69,8 +79,8 @@ const admissionHandles: WeakMap<ExpressRequest, AdmissionReleaseHandle> =
   new WeakMap();
 
 /*
- * Load-shed BEFORE RequestBodyAfterAuthentication.readJson reads, inflates,
- * or calls JSON.parse on up to 50 MB of rows (#11739). Checking both the
+ * Load-shed BEFORE readWriterInsertBody reads, inflates, or calls JSON.parse
+ * on up to 50 MB of rows (#11739). Checking both the
  * request-count cap and the header-estimated in-flight byte budget here lets
  * saturated writer pods return 429 in O(1) with the body unread, preventing
  * event-loop freezes and OOMs during ClickHouse slowdowns + worker retries.
@@ -157,59 +167,125 @@ const acquireInflightAdmission: RequestHandler = (
   next();
 };
 
+// Whether a request's rows are NDJSON (#12220), read as bytes, never parsed.
+const isNdjsonRequest: (req: ExpressRequest) => boolean = (
+  req: ExpressRequest,
+): boolean => {
+  return isNdjsonContentType(headerValueToString(req.headers["content-type"]));
+};
+
+const readBodyBytes: RequestHandler = RequestBodyAfterAuthentication.readBytes(
+  REPORT_REQUEST_BODY_LIMIT,
+);
+const readJsonBody: RequestHandler = RequestBodyAfterAuthentication.readJson(
+  REPORT_REQUEST_BODY_LIMIT,
+);
+
 /*
- * A forwarding pod's rows are up to 30 MB of JSON a request, millions of
- * values (RequestBodyLimit). StartServer leaves the body unread, and it is
- * read and parsed here only once BOTH the cluster key (header) is checked
- * (#10222) AND the pre-parse inflight + byte admission gate admits the
- * request (#11739).
+ * The body: an NDJSON one's bytes, inflated but otherwise as they came
+ * (TelemetryWriterLinesInsertRequest), or a JSON envelope, its values counted
+ * and parsed - an older worker's, or a worker's posting JSON again after an
+ * older writer refused its NDJSON.
+ */
+const readWriterInsertBody: RequestHandler = (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+): void => {
+  if (isNdjsonRequest(req)) {
+    return readBodyBytes(req, res, next);
+  }
+
+  return readJsonBody(req, res, next);
+};
+
+/*
+ * A forwarding pod's rows are up to 30 MB a request, millions of values
+ * (RequestBodyLimit). StartServer leaves the body unread, and it is read
+ * here only once BOTH the cluster key (header) is checked (#10222) AND the
+ * pre-parse inflight + byte admission gate admits the request (#11739).
  */
 router.post(
   "/telemetry-writer/insert",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
   acquireInflightAdmission,
-  RequestBodyAfterAuthentication.readJson(REPORT_REQUEST_BODY_LIMIT),
+  readWriterInsertBody,
   async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     const startNs: bigint = process.hrtime.bigint();
     const admission: AdmissionReleaseHandle | undefined =
       admissionHandles.get(req);
     admission?.markHandlerStarted();
 
-    const bodyRecord: Record<string, unknown> =
-      req.body && typeof req.body === "object"
-        ? (req.body as Record<string, unknown>)
-        : {};
-    const tableName: string =
-      typeof bodyRecord["tableName"] === "string"
-        ? bodyRecord["tableName"]
-        : "unknown";
-    const rowCount: number = Array.isArray(bodyRecord["rows"])
-      ? bodyRecord["rows"].length
-      : 0;
+    let tableName: string = "unknown";
+    let rowCount: number = 0;
+    let ndjsonRequest:
+      | TelemetryWriterLinesInsertRequest
+      | { error: string }
+      | null = null;
+
+    if (isNdjsonRequest(req)) {
+      const body: unknown = req.body;
+
+      ndjsonRequest = parseWriterNdjsonInsertRequest(
+        Buffer.isBuffer(body) || body instanceof Uint8Array
+          ? body
+          : Buffer.alloc(0),
+      );
+
+      if (!("error" in ndjsonRequest)) {
+        tableName = ndjsonRequest.tableName;
+        rowCount = ndjsonRequest.lines.rowCount;
+      }
+    } else {
+      const bodyRecord: Record<string, unknown> =
+        req.body && typeof req.body === "object"
+          ? (req.body as Record<string, unknown>)
+          : {};
+      tableName =
+        typeof bodyRecord["tableName"] === "string"
+          ? bodyRecord["tableName"]
+          : "unknown";
+      rowCount = Array.isArray(bodyRecord["rows"])
+        ? bodyRecord["rows"].length
+        : 0;
+    }
+
     SpanUtil.addAttributesToCurrentSpan({
       "db.collection.name": tableName,
       "oneuptime.telemetry.writer.rows": rowCount,
+      // Rows with their columns named once (#12225) are "ndjson-compact".
+      "oneuptime.telemetry.writer.format": ndjsonRequest
+        ? !("error" in ndjsonRequest) &&
+          isJsonCompactEachRowLines(ndjsonRequest.lines)
+          ? "ndjson-compact"
+          : "ndjson"
+        : "json",
     });
 
     let outcomeLabel: string = "error";
 
     try {
-      const outcome: WriterInsertOutcome = await handleWriterInsert(req.body, {
+      const deps: WriterInsertDeps = {
         resolveTarget: resolveTarget,
         submit: (
           target: FanInInsertTarget,
           rows: Array<JSONObject>,
-          options: {
-            dedupToken: string;
-            clickhouseSettings?: ClickHouseSettings | undefined;
-            coalesce?: boolean | undefined;
-            due?: boolean | undefined;
-          },
+          options: WriterSubmitOptions,
         ): Promise<FanInSubmitResult> => {
           return TelemetryFanInWriter.submit(target, rows, options);
         },
+        submitLines: (
+          target: FanInInsertTarget,
+          lines: InsertLines,
+          options: WriterSubmitOptions,
+        ): Promise<FanInSubmitResult> => {
+          return TelemetryFanInWriter.submitLines(target, lines, options);
+        },
         forwardingEnabled: isTelemetryWriterForwardingEnabled(),
-      });
+      };
+      const outcome: WriterInsertOutcome = ndjsonRequest
+        ? await handleParsedWriterInsert(ndjsonRequest, deps)
+        : await handleWriterInsert(req.body, deps);
       outcomeLabel =
         outcome.statusCode >= 200 && outcome.statusCode < 300
           ? "accepted"

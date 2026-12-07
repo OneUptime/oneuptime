@@ -9,7 +9,6 @@ import BaseModel, {
 } from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { isPlanGatedColumnDefault } from "../../../../Types/Billing/PlanGatedColumnDefault";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 // Whether one column value of an update can only tighten security.
 export type TightenOnlyColumnRule = (value: unknown) => boolean;
@@ -100,7 +99,6 @@ export default class EditionPermissions {
    * the write through. The license is read from the enterprise module's
    * cached snapshot, and an unknown snapshot refuses the write (fail closed).
    */
-  @CaptureSpan()
   public static checkEditionPermissions(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,
@@ -175,7 +173,6 @@ export default class EditionPermissions {
    * (OneUptime Cloud) the plan gates these columns instead, through their
    * @ColumnBillingAccessControl.
    */
-  @CaptureSpan()
   public static checkEnterpriseColumnPermissions(
     modelType: DatabaseBaseModelType,
     props: DatabaseCommonInteractionProps,

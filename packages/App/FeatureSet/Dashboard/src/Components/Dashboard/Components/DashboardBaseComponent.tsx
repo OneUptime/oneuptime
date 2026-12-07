@@ -40,6 +40,8 @@ import {
   ResizeDirection,
   getResizeCursor,
 } from "Common/UI/Utils/UseDashboardGridDnd";
+import useIsOnScreen from "Common/UI/Hooks/useIsOnScreen";
+import useWidgetRefreshTick from "../Utils/UseWidgetRefreshTick";
 
 export interface DashboardBaseComponentProps {
   componentId: ObjectID;
@@ -851,6 +853,23 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
   const translator: Translator = useTranslator();
 
   /*
+   * The board's refreshes reach the widget only while its box is on screen
+   * (UseWidgetRefreshTick, #12438): off screen it keeps what it has drawn,
+   * and back on screen it reads once if it missed a refresh. A playlist's
+   * turn reads every widget on each refresh, as before: the board it draws
+   * out of sight ahead of its turn is then up to date when the turn comes,
+   * instead of reading every widget at once as it comes on screen.
+   */
+  const [boxElement, setBoxElement] = useState<HTMLDivElement | null>(null);
+  const isOnScreen: boolean = useIsOnScreen(boxElement, {
+    isEnabled: !props.isPlayback,
+  });
+  const widgetRefreshTick: number | undefined = useWidgetRefreshTick({
+    refreshTick: props.refreshTick,
+    isOnScreen: isOnScreen,
+  });
+
+  /*
    * Gone from the config under it: the settings preview of a widget that
    * was just deleted, for the render before its dialog closes.
    */
@@ -1262,8 +1281,8 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
    * Each widget is drawn inside its own boundary, so one that throws shows
    * DashboardWidgetFallback in its own place and the rest of the board
    * stays (issue #4571). The boundary starts over when the widget's config
-   * changes (an edit), and on a refresh or a new time range, so a failure
-   * that came from one answer clears with the next.
+   * changes (an edit), and on a refresh that reaches the widget or a new
+   * time range, so a failure that came from one answer clears with the next.
    */
   const getWidgetContent: GetReactElementFunction = (): ReactElement => {
     if (!Widget) {
@@ -1282,7 +1301,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
       <ContainedErrorBoundary
         resetKeys={[
           component,
-          props.refreshTick,
+          widgetRefreshTick,
           props.dashboardStartAndEndDate,
         ]}
         isCompact={isCompactFallback}
@@ -1310,6 +1329,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
           <DashboardWidgetPreviewProvider isPreview={Boolean(props.isPreview)}>
             <Widget
               {...props}
+              refreshTick={widgetRefreshTick}
               isEditMode={props.isEditMode}
               isSelected={props.isSelected}
               component={component}
@@ -1322,6 +1342,7 @@ const DashboardBaseComponentElement: FunctionComponent<ComponentProps> = (
 
   return (
     <div
+      ref={setBoxElement}
       className={className}
       style={{
         boxShadow: cardShadow,

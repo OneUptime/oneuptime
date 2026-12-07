@@ -6,9 +6,8 @@ import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
-import WorkspaceNotificationSummaryService, {
-  Service as WorkspaceNotificationSummaryServiceClass,
-} from "../../../Server/Services/WorkspaceNotificationSummaryService";
+import { Service as WorkspaceNotificationSummaryServiceClass } from "../../../Server/Services/WorkspaceNotificationSummaryService";
+import WorkspaceSummaryWindowTally from "../../../Server/Utils/Workspace/WorkspaceSummaryWindowTally";
 import FilterCondition from "../../../Types/Filter/FilterCondition";
 import NotificationRuleCondition, {
   ConditionType,
@@ -21,9 +20,10 @@ import { MarkdownText } from "../../../Utils/Markdown/FeedMarkdown";
 /*
  * The block builders these helpers feed need a database; the helpers
  * themselves are pure, so reach them directly. They are private statics on
- * the class (and computeAvg is a private instance method on the singleton),
- * hence the cast — the point of these tests is the behaviour, which is what
- * every summary message rendered into Slack or Teams is built out of.
+ * the class, hence the cast — the point of these tests is the behaviour,
+ * which is what every summary message rendered into Slack or Teams is built
+ * out of. The means (MTTA, MTTR) come from the tally a summary keeps of its
+ * window as it reads it a page at a time (#12328).
  */
 type ValuesMap = {
   [key in NotificationRuleConditionCheckOn]: string | Array<string> | undefined;
@@ -62,8 +62,28 @@ type ComputeAvgAccess = {
   ) => { avg: number; count: number };
 };
 
-const instance: ComputeAvgAccess =
-  WorkspaceNotificationSummaryService as unknown as ComputeAvgAccess;
+// Every record's timeline, added to a summary's tally; then its mean.
+const instance: ComputeAvgAccess = {
+  computeAvg: (
+    tlMap: Map<string, TimelineDataLike>,
+    kind: "ack" | "resolve",
+  ): { avg: number; count: number } => {
+    const tally: WorkspaceSummaryWindowTally<string> =
+      new WorkspaceSummaryWindowTally<string>();
+
+    for (const [id, timeline] of tlMap) {
+      tally.add({
+        record: id,
+        isResolved: false,
+        severity: "Unknown",
+        state: "Unknown",
+        timeline: timeline,
+      });
+    }
+
+    return tally.average(kind);
+  },
+};
 
 function labelWithId(id: string): Label {
   const label: Label = new Label();
@@ -79,8 +99,8 @@ function monitorWithId(id: string): Monitor {
 
 describe("WorkspaceNotificationSummaryService.formatDuration", () => {
   /*
-   * Durations come from computeAvg, which rounds to whole minutes, so these
-   * are the only inputs the summary ever renders.
+   * Durations come from the tally's means, rounded to whole minutes, so
+   * these are the only inputs the summary ever renders.
    */
   test.each([
     [0, "< 1m"],
@@ -467,7 +487,7 @@ describe("WorkspaceNotificationSummaryService.matchesFilters", () => {
   });
 });
 
-describe("WorkspaceNotificationSummaryService.computeAvg", () => {
+describe("WorkspaceNotificationSummaryService's MTTA and MTTR (WorkspaceSummaryWindowTally.average)", () => {
   const declaredAt: Date = new Date("2026-01-01T00:00:00.000Z");
 
   function timeline(

@@ -151,12 +151,16 @@ test.describe("Usage, from the AI calls and the usage metrics", () => {
       "AI calls",
     );
 
+    /*
+     * One read draws the tiles and the table: the tiles show the totals of
+     * the breakdown's read, never a second read with no dimension (#12276).
+     */
     const state: FixtureState = await fixture(page);
     expect(
       state.usages.map((usage: { dimension: string }): string => {
         return usage.dimension;
       }),
-    ).toEqual(expect.arrayContaining(["none", "employee"]));
+    ).toEqual(["employee"]);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
     await shoot(page, "usage-calls-and-metrics");
   });

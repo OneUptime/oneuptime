@@ -175,6 +175,16 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     kind: "keys",
   },
   /*
+   * What is wrong with a project's call message (#12547), as its editor
+   * says under the field. Only the words the file marks are read: the
+   * server refuses the same message in English, and a call says the
+   * message as the project wrote it.
+   */
+  {
+    directory: "packages/Common/Utils/Call/OnCallPageCallMessage.ts",
+    kind: "keys",
+  },
+  /*
    * What each OneUptime AI feature of Data Security sends, never sends and
    * keeps (#10365): Data Security > Settings > OneUptime AI draws the
    * catalog, and the server and the guard read the same file. Only the

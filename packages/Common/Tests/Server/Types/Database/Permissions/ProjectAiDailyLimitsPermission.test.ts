@@ -9,10 +9,8 @@ import {
 } from "../../../../../Types/AI/ProjectAiDailyLimits";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*

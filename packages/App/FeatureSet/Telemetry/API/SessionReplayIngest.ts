@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import TelemetryIngest, {
   TelemetryRequest,
 } from "Common/Server/Middleware/TelemetryIngest";
@@ -29,6 +30,7 @@ import SessionReplayUsage from "Common/Server/Utils/SessionReplay/SessionReplayU
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import RumApplicationService from "Common/Server/Services/RumApplicationService";
 import logger from "Common/Server/Utils/Logger";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import StatusCode from "Common/Types/API/StatusCode";
 import ObjectID from "Common/Types/ObjectID";
 import OriginAllowList from "Common/Utils/Telemetry/OriginAllowList";
@@ -44,6 +46,11 @@ import {
   SessionReplayRecorderKind,
   parseSessionReplayRecorderKindHeader,
 } from "Common/Types/Rum/SessionReplay";
+import {
+  SESSION_REPLAY_CONFIG_NO_STORE,
+  SESSION_REPLAY_CONFIG_VARY,
+  getSessionReplayConfigCacheControl,
+} from "Common/Types/Rum/SessionReplayConfigCaching";
 import SessionReplayTargeting from "Common/Server/Utils/SessionReplay/SessionReplayTargeting";
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
@@ -240,19 +247,23 @@ function readAppIdentifier(req: ExpressRequest): string {
  * omit one and be reused across web/mobile or across installed apps by an
  * intermediary cache.
  */
-const SESSION_REPLAY_CONFIG_VARY: string = [
-  "Origin",
-  "x-oneuptime-token",
-  "x-oneuptime-service-token",
-  "x-oneuptime-ingestion-key",
-  SESSION_REPLAY_APP_IDENTIFIER_HEADER,
-  SESSION_REPLAY_USER_REF_HEADER,
-  SESSION_REPLAY_RECORDER_KIND_HEADER,
-  SESSION_REPLAY_MOBILE_APP_IDENTIFIER_HEADER,
-].join(", ");
-
 function setSessionReplayConfigVary(res: ExpressResponse): void {
   res.setHeader("Vary", SESSION_REPLAY_CONFIG_VARY);
+}
+
+/*
+ * The validator of a config answer the browser may keep: a hash of the
+ * answer itself, so any change to the policy, the recorder build or the
+ * debug switch is a new tag. Weak, because the bytes on the wire are
+ * compressed or not on the way (nginx gzips JSON and weakens a strong tag
+ * when it does), and the answer is the same either way.
+ */
+function getConfigETag(config: SessionReplayConfigResponse): string {
+  const digest: string = createHash("sha256")
+    .update(JSON.stringify(config))
+    .digest("base64url");
+
+  return `W/"${digest}"`;
 }
 
 /*
@@ -659,11 +670,14 @@ router.post(
 
       if (!parsed.isValid) {
         /*
-         * 422 is the one PER-CHUNK parse answer: a frame declaring an
-         * over-cap payload is one indivisible snapshot that will not fit,
-         * and the next frame is fine. Every other parse error describes the
-         * recorder build (its framing, its wire version, its identifier),
-         * so it is answered as deterministic and carries a stop.
+         * 422 is the PER-CHUNK parse answer: a frame declaring an over-cap
+         * payload is one indivisible snapshot that will not fit, and a
+         * chunk placed past where any session reaches (every frame of the
+         * body was one; with others beside it, it is left out below) is one
+         * clock's mistake, and the next frame is fine. Every other parse
+         * error describes the recorder build (its framing, its wire
+         * version, its identifier), so it is answered as deterministic and
+         * carries a stop.
          */
         if (
           SessionReplayIngestService.isUnprocessableParseError(parsed.error)
@@ -769,11 +783,13 @@ router.post(
 
       /*
        * The bytes that will actually be staged. Usually the whole body; a
-       * request that straddled the cap re-assembles the frames under it from
-       * their original bytes, so nothing is re-serialised.
+       * request that straddled the cap, or had a frame the parser refused
+       * (parsed.refusedFrames), re-assembles the frames kept from their
+       * original bytes, so nothing is re-serialised.
        */
       const stagedBody: Buffer =
-        stagedFrames.length === parsed.frames.length
+        stagedFrames.length === parsed.frames.length &&
+        parsed.refusedFrames.length === 0
           ? body
           : Buffer.concat(
               stagedFrames.map(
@@ -897,6 +913,17 @@ router.post(
         markApplicationAlive(decision.policy.rumApplicationId);
       }
 
+      /*
+       * Frames the parser left out of a request now answered 202: the
+       * recorder will never hear of them, so they are counted as drops.
+       * Only here, once the gate took the request: an application the gate
+       * refuses is not one whose health a request may write to.
+       */
+      SessionReplayIngestService.recordRefusedFrames(parsed.refusedFrames, {
+        projectId: projectId,
+        appIdentifier: appIdentifier,
+      });
+
       sendChunkDirective(req, res, 202, decision);
       return;
     } catch (err) {
@@ -913,10 +940,13 @@ router.post(
  * This endpoint is what makes every server-side privacy control actually
  * reachable: without it, changing a masking mode or a block selector would
  * never take effect in a browser that had already loaded the recorder. It
- * also carries the `latest` artifact label and its SRI hash, and a directive
- * so a disabled application stops recording rather than merely stopping
- * ingest. Every response is no-store so neither policy nor the hash paired
- * with the mutable artifact can drift across browser cache generations.
+ * also carries the `latest` artifact label, the recorder build's content
+ * hash and SRI hash, and a directive so a disabled application stops
+ * recording rather than merely stopping ingest.
+ *
+ * no-store, except a live answer to a web page that names no visitor, which
+ * that browser may keep for a minute and revalidate by ETag: see
+ * Common/Types/Rum/SessionReplayConfigCaching for which answers, and why.
  */
 router.get(
   "/session-replay/v1/config",
@@ -995,8 +1025,10 @@ router.get(
        */
       /*
        * The published artifact label comes from the build manifest, never
-       * from an env var. Current builds advertise `latest`, whose response is
-       * deliberately mutable and never cached.
+       * from an env var. Current builds advertise `latest`, and with it the
+       * build's content hash: the loader injects recorder.<hash>.js, which
+       * never changes, and falls back to the mutable, never cached
+       * latest/recorder.js only when no hash is advertised.
        *
        * null means nothing has been built, in which case replay reports
        * itself disabled rather than advertising an artifact that is not there.
@@ -1121,9 +1153,10 @@ router.get(
        * compressed and posted just to be told no - once per page load, for
        * the rest of the day (audit finding ingest-10). Answered as a
        * complete disabled config with its own reason and a reset time. It is
-       * still no-store: policy responses and the current artifact's SRI are a
-       * single mutable snapshot. An unknown counter (Redis down) does NOT
-       * disable: the chunk gate fails closed on its own.
+       * no-store, as every answer that says stop is: the first page load
+       * after the reset must ask again, and record. An unknown counter
+       * (Redis down) does NOT disable: the chunk gate fails closed on its
+       * own.
        */
       const budgetPause: SessionReplayBudgetPause | null =
         await resolveBudgetPause(projectId, policy);
@@ -1260,14 +1293,38 @@ router.get(
       }
 
       /*
-       * The config and mutable `latest` artifact are one consistency unit:
-       * config carries the SRI hash for the bytes currently served there.
-       * Caching this response could pair an old hash with new bytes and make
-       * the browser reject the recorder, so every live config is no-store.
-       * This also preserves the targeting handshake: neither a stale
-       * isTargeted:false nor a stale isTargeted:true can survive a reload.
-       * Vary remains explicit for defensive intermediary behaviour.
+       * A web page that names no visitor loads the same policy page after
+       * page: its browser may keep this answer for a minute, and asks with
+       * If-None-Match after that, which an unchanged policy answers with a
+       * 304 and no body. Everything else stays no-store (set above): an
+       * identified or targeted fetch, so the targeting handshake survives a
+       * reload; and an answer naming the mutable `latest` URL rather than a
+       * content hash, whose SRI hash a kept answer could pair with newer
+       * bytes. The liveness stamp above has already been taken either way.
        */
+      const cacheControl: string = getSessionReplayConfigCacheControl({
+        recorderKind: recorderKind,
+        hasUserRef: Boolean(
+          headerValueToString(req.headers[SESSION_REPLAY_USER_REF_HEADER]),
+        ),
+        enabled: config.enabled,
+        directive: config.directive,
+        isTargeted: config.isTargeted === true,
+        recorderArtifactHash: recorderArtifactHash,
+      });
+
+      if (cacheControl !== SESSION_REPLAY_CONFIG_NO_STORE) {
+        const etag: string = getConfigETag(config);
+
+        res.setHeader("Cache-Control", cacheControl);
+        res.setHeader("ETag", etag);
+
+        if (Response.isETagMatched(req, etag)) {
+          res.status(304).end();
+          return;
+        }
+      }
+
       Response.sendJsonObjectResponse(
         req,
         res,
@@ -1498,40 +1555,74 @@ router.get(
  */
 
 type ArtifactSender = (
+  req: ExpressRequest,
   res: ExpressResponse,
   filePath: string,
   cacheControl: string,
-) => void;
+) => Promise<void>;
 
-const sendArtifact: ArtifactSender = (
+/*
+ * The image writes each artifact's brotli and gzip beside it
+ * (Common/UI/esbuild-precompress.js --write), and a browser that takes one is
+ * sent it, where the ingress gzipped the same bytes for every page view on a
+ * customer's site that loaded them (#12519). Its integrity hash is of the
+ * script itself, which is what a browser checks once it has decoded it.
+ */
+const sendArtifact: ArtifactSender = async (
+  req: ExpressRequest,
   res: ExpressResponse,
   filePath: string,
   cacheControl: string,
-): void => {
-  res.setHeader("Content-Type", ARTIFACT_CONTENT_TYPE);
-  res.setHeader("Cache-Control", cacheControl);
+): Promise<void> => {
+  const setArtifactHeaders: (response: ExpressResponse) => void = (
+    response: ExpressResponse,
+  ): void => {
+    response.setHeader("Content-Type", ARTIFACT_CONTENT_TYPE);
+    response.setHeader("Cache-Control", cacheControl);
 
-  /*
-   * Any origin may load it, and it is served without credentials. The
-   * explicit header matters for a customer who adds crossorigin="anonymous"
-   * to get useful error reporting, or an SRI integrity attribute - both
-   * require CORS to be granted or the browser refuses the script outright.
-   */
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("X-Content-Type-Options", "nosniff");
+    /*
+     * Any origin may load it, and it is served without credentials. The
+     * explicit header matters for a customer who adds crossorigin="anonymous"
+     * to get useful error reporting, or an SRI integrity attribute - both
+     * require CORS to be granted or the browser refuses the script outright.
+     */
+    response.setHeader("Access-Control-Allow-Origin", "*");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+  };
 
-  res.sendFile(filePath, (err: Error | undefined): void => {
-    if (!err) {
-      return;
-    }
+  const sendAsItIs: () => void = (): void => {
+    setArtifactHeaders(res);
 
+    res.sendFile(filePath, (err: Error | undefined): void => {
+      if (!err) {
+        return;
+      }
+
+      logger.error("Error sending the session replay artifact:");
+      logger.error(err);
+
+      if (!res.headersSent) {
+        res.status(500).end();
+      }
+    });
+  };
+
+  try {
+    await PrecompressedFiles.sendFile({
+      req,
+      res,
+      filePath,
+      setHeaders: setArtifactHeaders,
+      sendAsItIs,
+    });
+  } catch (error) {
     logger.error("Error sending the session replay artifact:");
-    logger.error(err);
+    logger.error(error);
 
     if (!res.headersSent) {
       res.status(500).end();
     }
-  });
+  }
 };
 
 /*
@@ -1543,7 +1634,7 @@ const sendArtifact: ArtifactSender = (
  */
 router.get(
   "/session-replay/v1/recorder.js",
-  (_req: ExpressRequest, res: ExpressResponse): void => {
+  async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     const filePath: string | null = getArtifactFilePath("loader.js");
 
     if (!filePath) {
@@ -1555,7 +1646,7 @@ router.get(
       return;
     }
 
-    sendArtifact(res, filePath, LOADER_CACHE_CONTROL);
+    await sendArtifact(req, res, filePath, LOADER_CACHE_CONTROL);
   },
 );
 
@@ -1567,7 +1658,7 @@ router.get(
  */
 router.get(
   "/session-replay/latest/recorder.:hash.js",
-  (req: ExpressRequest, res: ExpressResponse): void => {
+  async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     const hash: string =
       typeof req.params?.["hash"] === "string" ? req.params["hash"] : "";
 
@@ -1582,7 +1673,7 @@ router.get(
       return;
     }
 
-    sendArtifact(res, filePath, IMMUTABLE_RECORDER_CACHE_CONTROL);
+    await sendArtifact(req, res, filePath, IMMUTABLE_RECORDER_CACHE_CONTROL);
   },
 );
 
@@ -1593,7 +1684,7 @@ router.get(
  */
 router.get(
   "/session-replay/latest/recorder.js",
-  (_req: ExpressRequest, res: ExpressResponse): void => {
+  async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     /* A missing build must not become a cached negative for this stable URL. */
     res.setHeader("Cache-Control", RECORDER_CACHE_CONTROL);
 
@@ -1604,7 +1695,7 @@ router.get(
       return;
     }
 
-    sendArtifact(res, filePath, RECORDER_CACHE_CONTROL);
+    await sendArtifact(req, res, filePath, RECORDER_CACHE_CONTROL);
   },
 );
 

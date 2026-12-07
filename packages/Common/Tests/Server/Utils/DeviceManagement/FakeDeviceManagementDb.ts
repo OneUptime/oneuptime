@@ -17,9 +17,11 @@ import ObjectID from "../../../../Types/ObjectID";
  * connection, its devices and their apps, and the project's Inventory
  * items. Each service method the read uses is spied on and answered from
  * the maps, with the query shapes the read sends - a value, a list
- * (QueryHelper.any), IS NULL (QueryHelper.isNull) - read the way Postgres
- * reads them, the unique keys kept (an item's project, type and key), and
- * a deleted device's apps deleted with it, as the foreign key does.
+ * (QueryHelper.any), IS NULL (QueryHelper.isNull), past a key
+ * (QueryHelper.greaterThan) - read the way Postgres reads them, devices in
+ * the order a read sorts them by, the unique keys kept (an item's project,
+ * type and key), and a deleted device's apps deleted with it, as the
+ * foreign key does.
  *
  * Rows are kept as plain JSON copies, so a test sees what was written and
  * nothing the code kept a reference to.
@@ -111,6 +113,20 @@ function revive(row: JSONObject): JSONObject {
   return copy;
 }
 
+/*
+ * Two keys as Postgres orders them: an ID by its bytes, which is how its
+ * lower-case text compares, and a text the same way here.
+ */
+export function compareKeys(left: unknown, right: unknown): number {
+  const leftText: string = String(left);
+  const rightText: string = String(right);
+
+  return leftText < rightText ? -1 : leftText > rightText ? 1 : 0;
+}
+
+// A key read past: QueryHelper.greaterThan's "(column > :parameter)".
+const GREATER_THAN: RegExp = /^\(x > :[A-Za-z0-9_]+\)$/;
+
 function matches(value: unknown, condition: unknown): boolean {
   if (condition instanceof FindOperator) {
     const sql: string = condition.getSql ? condition.getSql("x") : "";
@@ -134,6 +150,12 @@ function matches(value: unknown, condition: unknown): boolean {
 
     if (Array.isArray(list)) {
       return list.map(String).includes(String(value));
+    }
+
+    if (GREATER_THAN.test(sql) && typeof list === "string") {
+      return (
+        value !== null && value !== undefined && compareKeys(value, list) > 0
+      );
     }
 
     throw new Error(`The fake database does not read the condition ${sql}.`);
@@ -202,15 +224,17 @@ export function installFakeDeviceManagementDb(
       }
     }) as never);
 
-  // Devices.
+  // Devices, by the key a read sorts them by (its _id when none).
   jest.spyOn(ManagedDeviceService, "findBy").mockImplementation((async (data: {
     query: Record<string, unknown>;
+    sort?: Record<string, unknown>;
     skip?: number;
     limit?: number;
   }) => {
+    const key: string = Object.keys(data.sort || {})[0] || "_id";
     const rows: Array<JSONObject> = select(db.devices, data.query).sort(
       (left: JSONObject, right: JSONObject): number => {
-        return String(left["_id"]).localeCompare(String(right["_id"]));
+        return compareKeys(left[key], right[key]);
       },
     );
     const skip: number = Number(data.skip || 0);
@@ -222,11 +246,12 @@ export function installFakeDeviceManagementDb(
       });
   }) as never);
 
-  jest.spyOn(ManagedDeviceService, "create").mockImplementation((async (data: {
-    data: ManagedDevice;
-  }) => {
-    const id: string = nextId();
-    const row: JSONObject = { ...plain(data.data), _id: id };
+  // A device inserted, its connection's service ID kept unique as the index keeps it.
+  const insertDevice: (device: ManagedDevice) => ManagedDevice = (
+    device: ManagedDevice,
+  ): ManagedDevice => {
+    const id: string = String(device._id || nextId());
+    const row: JSONObject = { ...plain(device), _id: id };
 
     for (const existing of db.devices.values()) {
       if (
@@ -239,7 +264,77 @@ export function installFakeDeviceManagementDb(
 
     db.devices.set(id, row);
     return toModel(ManagedDevice, row);
+  };
+
+  jest.spyOn(ManagedDeviceService, "create").mockImplementation((async (data: {
+    data: ManagedDevice;
+  }) => {
+    return insertDevice(data.data);
   }) as never);
+
+  // A multi-row INSERT: every row, or none when one is refused.
+  jest
+    .spyOn(ManagedDeviceService, "createMany")
+    .mockImplementation((async (data: { items: Array<ManagedDevice> }) => {
+      const before: Map<string, JSONObject> = new Map<string, JSONObject>(
+        db.devices,
+      );
+
+      try {
+        return data.items.map((item: ManagedDevice): ManagedDevice => {
+          return insertDevice(item);
+        });
+      } catch (error) {
+        db.devices.clear();
+
+        for (const [id, row] of before) {
+          db.devices.set(id, row);
+        }
+
+        throw error;
+      }
+    }) as never);
+
+  /*
+   * The batched write of what a read changed: each named column written,
+   * null clearing it and empty text as none, on the rows of the connection
+   * in its project that are not deleted.
+   */
+  jest
+    .spyOn(ManagedDeviceService, "updateColumnsOfDevicesWithoutHooks")
+    .mockImplementation((async (data: {
+      projectId: ObjectID;
+      connectionId: ObjectID;
+      writes: Array<{ id: string; columns: Record<string, unknown> }>;
+    }) => {
+      let written: number = 0;
+
+      for (const write of data.writes) {
+        const row: JSONObject | undefined = db.devices.get(write.id);
+
+        if (
+          !row ||
+          row["projectId"] !== data.projectId.toString() ||
+          row["connectionId"] !== data.connectionId.toString() ||
+          (row["deletedAt"] !== undefined && row["deletedAt"] !== null)
+        ) {
+          continue;
+        }
+
+        const update: JSONObject = plain(write.columns);
+
+        for (const [key, value] of Object.entries(write.columns)) {
+          if (value === null || value === "") {
+            update[key] = null;
+          }
+        }
+
+        Object.assign(row, update);
+        written++;
+      }
+
+      return written;
+    }) as never);
 
   jest
     .spyOn(ManagedDeviceService, "updateOneById")

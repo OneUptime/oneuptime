@@ -16,6 +16,7 @@ import OnlineDdl from "../../../../Server/Infrastructure/Postgres/OnlineDdl";
 import { AddScaleCompositeAndPartialIndexes1809188131747 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188131747-AddScaleCompositeAndPartialIndexes";
 import { AddShortRetentionLogBrinIndexes1809188131748 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188131748-AddShortRetentionLogBrinIndexes";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
+import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809189500000-ReplacePurgeBrinIndexesWithBTrees";
 import { QueryRunner, getMetadataArgsStorage } from "typeorm";
 import type { IndexMetadataArgs } from "typeorm/metadata-args/IndexMetadataArgs";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
@@ -168,24 +169,54 @@ describe("AddShortRetentionLogBrinIndexes1809188131748", () => {
     );
   });
 
-  test("every table declares its BRIN index by name with synchronize=false so TypeORM never drops it", () => {
+  /*
+   * Since #12736 each table has a ("createdAt") B-tree instead: a BRIN range
+   * never narrows on delete, so once the purge's freed pages were written
+   * again it read them anyway. ReplacePurgeBrinIndexesWithBTrees drops each
+   * index built here, and the model declares the B-tree.
+   */
+  test("every table declares a createdAt B-tree in place of its BRIN index, which a later migration drops (#12736)", async () => {
     const allIndices: Array<IndexMetadataArgs> =
       getMetadataArgsStorage().indices;
+    const dropped: Array<string> = [];
+
+    for (const method of ["createIndex", "dropIndex"] as const) {
+      jest.spyOn(OnlineDdl, method).mockImplementation((async (
+        _runner: QueryRunner,
+        sql: string,
+      ) => {
+        if (method === "dropIndex") {
+          dropped.push(sql);
+        }
+      }) as never);
+    }
+
+    await new ReplacePurgeBrinIndexesWithBTrees1809189500000().up({
+      isTransactionActive: false,
+      query: (): Promise<undefined> => {
+        return Promise.resolve(undefined);
+      },
+    } as unknown as QueryRunner);
 
     for (const expected of EXPECTED_BRIN_INDEXES) {
-      expect(expected.name.length).toBeLessThanOrEqual(63);
+      expect(
+        allIndices.filter((idx: IndexMetadataArgs): boolean => {
+          return idx.target === expected.model && idx.name === expected.name;
+        }),
+      ).toHaveLength(0);
 
-      const matching: Array<IndexMetadataArgs> = allIndices.filter(
-        (idx: IndexMetadataArgs): boolean => {
+      expect(
+        allIndices.filter((idx: IndexMetadataArgs): boolean => {
           return (
             idx.target === expected.model &&
-            idx.name === expected.name &&
-            idx.synchronize === false
+            Array.isArray(idx.columns) &&
+            (idx.columns as Array<string>).join(",") === "createdAt" &&
+            idx.synchronize !== false
           );
-        },
-      );
+        }),
+      ).toHaveLength(1);
 
-      expect(matching).toHaveLength(1);
+      expect(dropped).toContain(`DROP INDEX "public"."${expected.name}"`);
     }
   });
 

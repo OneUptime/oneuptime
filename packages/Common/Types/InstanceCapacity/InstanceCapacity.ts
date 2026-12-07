@@ -1,0 +1,1406 @@
+import { formatReaderFigure, writeFigureInLanguage } from "../DateLanguage";
+import InstallationHealthUtil, {
+  INSTALLATION_HEALTH_BEHIND_BY,
+  InstallationHealthPluralWords,
+} from "../InstallationHealth/InstallationHealth";
+import { JSONObject } from "../JSON";
+import ProbeBehindUtil, { ProbeBehindBy } from "../Probe/ProbeBehind";
+import { translationKey, Translator } from "../Translator";
+
+/*
+ * WHAT THIS SERVER IS ABOUT TO RUN OUT OF, AND THE ONE SETTING THAT GIVES
+ * IT MORE ROOM.
+ *
+ * OneUptime is a monitoring product, so it should be the first to know it
+ * is running out of room. Four limits are checked, on every edition:
+ *
+ *   - Valkey memory: used_memory against maxmemory. Ingest refuses bulk
+ *     telemetry at TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT (85%) of it
+ *     (TelemetryIngestShedding), so this says so well before. A Valkey with
+ *     no maxmemory is a finding of its own: it grows until its node runs out
+ *     of memory, and the kernel's kill empties it.
+ *   - Background jobs: how long the oldest job has waited in the queues the
+ *     workers drain (INSTANCE_CAPACITY_QUEUES). A queue whose oldest job
+ *     waits minutes is a queue the workers no longer keep up with.
+ *   - PostgreSQL connections: client backends against max_connections,
+ *     past which PostgreSQL refuses every new connection.
+ *   - Global probes: the share of a connected global probe's monitors whose
+ *     check is more than five minutes past due.
+ *
+ * Each is near its limit from one value and healthy again only below a
+ * lower one, so a value that hovers around the line is told of once
+ * (hysteresis): `nearLimitBefore` says whether a check was near its limit
+ * at its last evaluation (its InstanceHealthLog notification is open). A
+ * check that cannot read its datastore is Unknown: never a false alarm,
+ * and never a reason to say all is well.
+ *
+ * Three readers use the same rules and words:
+ *
+ *   - the Workers' InstanceHealth:EvaluateInstanceCapacity job, every five
+ *     minutes, which emails the master admins (InstanceHealthNotification)
+ *     when one gets near its limit and records it in the instance log;
+ *   - GET /api/admin/health/capacity, which evaluates them live;
+ *   - OneUptime Health > Capacity in the Admin Dashboard, which draws the
+ *     answer in the reader's language (getWords with the page's
+ *     translator; the job hands it an English one).
+ *
+ * Pure, with no Node or browser APIs.
+ */
+
+export enum InstanceCapacityCheck {
+  ValkeyMemory = "valkey-memory",
+  QueueBacklog = "queue-backlog",
+  PostgresConnections = "postgres-connections",
+  ProbeBacklog = "probe-backlog",
+}
+
+// The checks, in the order the page lists them.
+export const INSTANCE_CAPACITY_CHECKS: ReadonlyArray<InstanceCapacityCheck> = [
+  InstanceCapacityCheck.ValkeyMemory,
+  InstanceCapacityCheck.QueueBacklog,
+  InstanceCapacityCheck.PostgresConnections,
+  InstanceCapacityCheck.ProbeBacklog,
+];
+
+export enum InstanceCapacityState {
+  Healthy = "healthy",
+  NearLimit = "near-limit",
+  // Its datastore could not be read: nothing is said either way.
+  Unknown = "unknown",
+}
+
+// The setting that gives a check more room.
+export enum InstanceCapacitySetting {
+  ValkeyMemory = "valkey-memory",
+  Workers = "workers",
+  TelemetryWriters = "telemetry-writers",
+  PgBouncer = "pgbouncer",
+  ProbeCapacity = "probe-capacity",
+}
+
+// A Valkey this server uses: its own, and the one its queues use when apart.
+export enum InstanceCapacityValkey {
+  Valkey = "valkey",
+  QueueValkey = "queue-valkey",
+}
+
+/*
+ * Valkey memory: near the limit at 70% of maxmemory, healthy again below
+ * 60%. Ingest refuses bulk telemetry at 85% (TelemetryIngestShedding's
+ * DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT), so 70% leaves room to act.
+ */
+export const VALKEY_MEMORY_NEAR_LIMIT_PERCENT: number = 70;
+export const VALKEY_MEMORY_HEALTHY_BELOW_PERCENT: number = 60;
+
+/*
+ * The Helm chart derives Valkey's maxmemory from its memory limit
+ * (valkey.maxmemoryPercentOfMemoryLimit): 75% of it, or 60% with
+ * persistence, leaving the rest for what maxmemory does not count.
+ */
+export const VALKEY_MAXMEMORY_SHARE_OF_LIMIT_PERCENT: number = 75;
+export const VALKEY_MAXMEMORY_SHARE_WITH_PERSISTENCE_PERCENT: number = 60;
+
+/*
+ * Background jobs: near the limit once the oldest waiting job has waited
+ * ten minutes, healthy again once it waits less than two.
+ */
+export const QUEUE_BACKLOG_NEAR_LIMIT_MS: number = 10 * 60 * 1000;
+export const QUEUE_BACKLOG_HEALTHY_BELOW_MS: number = 2 * 60 * 1000;
+
+// What the queue check says when no job has waited a minute yet.
+const QUEUE_WAIT_WORTH_SAYING_MS: number = 60 * 1000;
+
+/*
+ * The queues the workers drain whose oldest job is read: bulk telemetry,
+ * the probes' and incoming requests' results, and the three the Worker
+ * queue split into (#11749) - crons and notifications, life-critical crons
+ * (on-call paging) and subscriber fan-outs. Each is a QueueName value (the
+ * server's Queue holds them to it), so this pure module can name them.
+ */
+export const INSTANCE_CAPACITY_TELEMETRY_QUEUE: string = "Telemetry";
+
+export const INSTANCE_CAPACITY_QUEUES: ReadonlyArray<string> = [
+  INSTANCE_CAPACITY_TELEMETRY_QUEUE,
+  "MonitorIngest",
+  "Worker",
+  "WorkerCritical",
+  "WorkerNotifications",
+];
+
+/*
+ * PostgreSQL connections: near the limit at 80% of max_connections,
+ * healthy again below 70%.
+ */
+export const POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT: number = 80;
+export const POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT: number = 70;
+
+/*
+ * Global probes: a monitor is late once its check is more than five
+ * minutes past due. A probe is near the limit once at least 10% of its
+ * monitors are late, and at least ten of them (a probe with a handful of
+ * monitors is not behind because one was late), and healthy again below
+ * 2%.
+ */
+export const PROBE_MONITOR_LATE_AFTER_MS: number = 5 * 60 * 1000;
+export const PROBE_BACKLOG_NEAR_LIMIT_PERCENT: number = 10;
+export const PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS: number = 10;
+export const PROBE_BACKLOG_HEALTHY_BELOW_PERCENT: number = 2;
+
+/*
+ * Critical, in the email's badge: Valkey already refusing telemetry, and
+ * PostgreSQL at the share the server alerts call a fix.
+ */
+export const POSTGRES_CONNECTIONS_CRITICAL_PERCENT: number = 90;
+
+// What one Valkey said of its memory.
+export interface InstanceCapacityValkeyReading {
+  instance: InstanceCapacityValkey;
+  // Null: this Valkey could not be read.
+  usedBytes: number | null;
+  // Its maxmemory: 0 when it has none. Null: it could not be read.
+  maxBytes: number | null;
+}
+
+// How long one queue's oldest waiting job has waited.
+export interface InstanceCapacityQueueReading {
+  queue: string;
+  // 0 when no job waits. Null: the queue could not be read.
+  oldestWaitingMs: number | null;
+}
+
+// PostgreSQL's client connections against max_connections.
+export interface InstanceCapacityPostgresReading {
+  inUse: number;
+  max: number;
+}
+
+// One connected global probe's monitors, and how many of them are late.
+export interface InstanceCapacityProbeReading {
+  probeId: string;
+  probeName: string;
+  monitors: number;
+  late: number;
+}
+
+// What the server read, each part null where it could not be read.
+export interface InstanceCapacityFacts {
+  // One a Valkey; empty when none could be read.
+  valkey: Array<InstanceCapacityValkeyReading>;
+  // One a queue; empty when the queues could not be read.
+  queues: Array<InstanceCapacityQueueReading>;
+  postgres: InstanceCapacityPostgresReading | null;
+  // The connected global probes. Null: they could not be read.
+  probes: Array<InstanceCapacityProbeReading> | null;
+  // Whether the server has a global probe at all, connected or not; null: unknown.
+  hasGlobalProbes: boolean | null;
+  // Whether the telemetry writers turned inserts away in the last minutes.
+  isTelemetryWriterShedding: boolean;
+  /*
+   * The share of Valkey's maxmemory at which ingest refuses bulk telemetry
+   * (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT); 0 when it never does.
+   */
+  valkeyRefusePercent: number;
+}
+
+// Whether each check was near its limit when it was last evaluated.
+export type InstanceCapacityNearLimitBefore = Partial<
+  Record<InstanceCapacityCheck, boolean>
+>;
+
+// The Valkey a result describes: the one nearest its limit.
+export interface InstanceCapacityValkeyDetail {
+  instance: InstanceCapacityValkey;
+  usedBytes: number;
+  // 0: no maxmemory.
+  maxBytes: number;
+  // Null when it has no maxmemory.
+  percent: number | null;
+}
+
+// The queue a result describes: the one whose oldest job waited longest.
+export interface InstanceCapacityQueueDetail {
+  queue: string;
+  oldestWaitingMs: number;
+}
+
+export interface InstanceCapacityPostgresDetail {
+  inUse: number;
+  max: number;
+  percent: number;
+}
+
+// The global probe a result describes: the one furthest behind.
+export interface InstanceCapacityProbeDetail {
+  probeId: string;
+  probeName: string;
+  monitors: number;
+  late: number;
+  percent: number;
+}
+
+// One check's outcome.
+export interface InstanceCapacityResult {
+  check: InstanceCapacityCheck;
+  state: InstanceCapacityState;
+  /*
+   * Unknown only: nothing is left to measure (a server with no global
+   * probe at all), so an open notification resolves instead of being held.
+   */
+  isNotApplicable?: boolean | undefined;
+  // What the words describe; none when the check could not read anything.
+  valkey?: InstanceCapacityValkeyDetail | undefined;
+  queue?: InstanceCapacityQueueDetail | undefined;
+  postgres?: InstanceCapacityPostgresDetail | undefined;
+  probe?: InstanceCapacityProbeDetail | undefined;
+  // Global probes only: how many connected global probes were read.
+  connectedProbes?: number | undefined;
+  // The setting that gives it more room.
+  setting: InstanceCapacitySetting;
+  /*
+   * Valkey only: the share of maxmemory at which ingest refuses bulk
+   * telemetry on the Valkey named. 0: never - shedding is off, or ingest
+   * does not measure that Valkey, or it has no maxmemory.
+   */
+  refusePercent?: number | undefined;
+}
+
+// The answer of GET /api/admin/health/capacity.
+export interface InstanceCapacityAnswer {
+  results: Array<InstanceCapacityResult>;
+  checkedAt: string;
+}
+
+/*
+ * A setting's sentence: the values in {{placeholders}} are figures, the
+ * slots the setting's name as it is typed (drawn as code).
+ */
+export interface InstanceCapacitySettingWords {
+  template: string;
+  values: Record<string, string>;
+  slots: Record<string, string>;
+}
+
+// What a check says, in the words of the translator it was handed.
+export interface InstanceCapacityWords {
+  // The check's name and its state's, in English: the keys a page looks up.
+  title: string;
+  state: string;
+  // What was measured, and where its limit is: whole sentences.
+  measure: string;
+  limits: Array<string>;
+  setting: InstanceCapacitySettingWords;
+}
+
+// Each check's name: the words the doctor already names these things by.
+export const INSTANCE_CAPACITY_TITLES: Readonly<
+  Record<InstanceCapacityCheck, string>
+> = {
+  [InstanceCapacityCheck.ValkeyMemory]: translationKey("Valkey memory"),
+  [InstanceCapacityCheck.QueueBacklog]: translationKey("Background jobs"),
+  [InstanceCapacityCheck.PostgresConnections]: translationKey(
+    "PostgreSQL connections",
+  ),
+  [InstanceCapacityCheck.ProbeBacklog]: translationKey("Global probes"),
+};
+
+export const INSTANCE_CAPACITY_STATES: Readonly<
+  Record<InstanceCapacityState, string>
+> = {
+  [InstanceCapacityState.Healthy]: translationKey("Healthy"),
+  [InstanceCapacityState.NearLimit]: translationKey("Near the limit"),
+  [InstanceCapacityState.Unknown]: translationKey("Unknown"),
+};
+
+// The Valkeys by the names the doctor gives them.
+export const INSTANCE_CAPACITY_VALKEY_NAMES: Readonly<
+  Record<InstanceCapacityValkey, string>
+> = {
+  [InstanceCapacityValkey.Valkey]: translationKey("Valkey"),
+  [InstanceCapacityValkey.QueueValkey]: translationKey("Queue Valkey"),
+};
+
+// What was measured.
+export const INSTANCE_CAPACITY_MEASURES: {
+  valkeyUsage: string;
+  valkeyNoLimit: string;
+  queueWaited: string;
+  queueNoneWaiting: string;
+  postgresUsage: string;
+  probeLate: string;
+  probeNoneConnected: string;
+  probeNoMonitors: string;
+  unknown: string;
+} = {
+  valkeyUsage: translationKey(
+    "{{instance}} uses {{percent}} of its {{max}} memory limit.",
+  ),
+  valkeyNoLimit: translationKey(
+    "{{instance}} has no memory limit: it uses {{used}}, and can grow until the server it runs on runs out of memory.",
+  ),
+  queueWaited: translationKey(
+    "The oldest job in the {{queue}} queue has waited {{waited}}.",
+  ),
+  queueNoneWaiting: translationKey(
+    "No job has been waiting for a minute or more.",
+  ),
+  postgresUsage: translationKey(
+    "PostgreSQL has {{percent}} of its connections in use: {{inUse}} of {{max}}.",
+  ),
+  probeLate: translationKey(
+    "{{probe}} is more than {{late}} late on {{percent}} of its monitors: {{lateMonitors}} of {{monitors}}.",
+  ),
+  probeNoneConnected: translationKey("No global probe is connected."),
+  probeNoMonitors: translationKey(
+    "No global probe has a monitor to check yet.",
+  ),
+  unknown: translationKey("This could not be measured just now."),
+};
+
+// Where each limit is.
+export const INSTANCE_CAPACITY_LIMITS: {
+  nearLimit: string;
+  probeNearLimit: string;
+  valkeyRefuses: string;
+} = {
+  nearLimit: translationKey(
+    "Near the limit from {{nearLimit}}, healthy again below {{healthyBelow}}.",
+  ),
+  probeNearLimit: translationKey(
+    "Near the limit once a probe is late on {{nearLimit}} of its monitors and on at least {{minimum}}, healthy again below {{healthyBelow}}.",
+  ),
+  valkeyRefuses: translationKey(
+    "Bulk telemetry is refused from {{refusePercent}}.",
+  ),
+};
+
+/*
+ * The setting that gives each check more room, in the words of the Helm
+ * chart's values (HelmChart/Public/oneuptime/values.yaml) and, where one
+ * value does the same, Docker Compose's config.env.
+ */
+export const INSTANCE_CAPACITY_SETTINGS: Readonly<
+  Record<
+    InstanceCapacitySetting,
+    { template: string; slots: Record<string, string> }
+  >
+> = {
+  [InstanceCapacitySetting.ValkeyMemory]: {
+    template: translationKey(
+      "Give Valkey more memory: raise {{memoryLimit}}, of which Valkey uses {{share}} ({{persistenceShare}} with persistence), or set {{maxmemory}}. On Docker Compose, raise {{compose}}. On an external Valkey, raise its {{external}}.",
+    ),
+    slots: {
+      memoryLimit: "valkey.master.resources.limits.memory",
+      maxmemory: "valkey.maxmemory",
+      compose: "VALKEY_MAX_MEMORY",
+      external: "maxmemory",
+    },
+  },
+  [InstanceCapacitySetting.Workers]: {
+    template: translationKey(
+      "Let more workers run: raise {{kedaMaxReplicas}} with KEDA, or {{replicaCount}}.",
+    ),
+    slots: {
+      kedaMaxReplicas: "worker.keda.maxReplicas",
+      replicaCount: "worker.replicaCount",
+    },
+  },
+  [InstanceCapacitySetting.TelemetryWriters]: {
+    template: translationKey(
+      "The telemetry writers are turning inserts away: raise {{replicaCount}}.",
+    ),
+    slots: {
+      replicaCount: "telemetryWriter.replicaCount",
+    },
+  },
+  [InstanceCapacitySetting.PgBouncer]: {
+    template: translationKey(
+      "Turn on PgBouncer ({{pgbouncer}}), lower {{maxOpenConnections}}, or raise PostgreSQL's {{maxConnections}}.",
+    ),
+    slots: {
+      pgbouncer: "pgbouncer.enabled: true",
+      maxOpenConnections: "deployment.databaseMaxOpenConnections",
+      maxConnections: "max_connections",
+    },
+  },
+  /*
+   * The check names the global probe furthest behind, whichever it is, and
+   * Docker Compose runs two, each set by its own settings in config.env: so
+   * both, each with the GLOBAL_PROBE_n_NAME it goes with, never probe-1's
+   * for probe-2 (#11880).
+   */
+  [InstanceCapacitySetting.ProbeCapacity]: {
+    template: translationKey(
+      "Run more replicas of the probe, or let it check more monitors at once: raise its {{replicaCount}}, {{monitoringWorkers}} or {{monitorFetchLimit}} in the Helm values. On Docker Compose, raise {{compose1}} if {{name1}} is the probe's name, or {{compose2}} if {{name2}} is.",
+    ),
+    slots: {
+      replicaCount: "replicaCount",
+      monitoringWorkers: "monitoringWorkers",
+      monitorFetchLimit: "monitorFetchLimit",
+      compose1: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+      name1: "GLOBAL_PROBE_1_NAME",
+      compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
+      name2: "GLOBAL_PROBE_2_NAME",
+    },
+  },
+};
+
+const isFiniteNumber: (value: unknown) => value is number = (
+  value: unknown,
+): value is number => {
+  return typeof value === "number" && Number.isFinite(value);
+};
+
+const isObject: (value: unknown) => value is JSONObject = (
+  value: unknown,
+): value is JSONObject => {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+};
+
+const isOneOf: <T extends string>(
+  values: Record<string, T>,
+  value: unknown,
+) => value is T = <T extends string>(
+  values: Record<string, T>,
+  value: unknown,
+): value is T => {
+  return (Object.values(values) as Array<string>).includes(value as string);
+};
+
+const readCount: (value: unknown) => number | null = (
+  value: unknown,
+): number | null => {
+  return isFiniteNumber(value) && value >= 0 ? value : null;
+};
+
+const readText: (value: unknown) => string | null = (
+  value: unknown,
+): string | null => {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const text: string = value.trim();
+
+  return text ? text.slice(0, 500) : null;
+};
+
+export default class InstanceCapacityUtil {
+  // Every check's outcome, in INSTANCE_CAPACITY_CHECKS' order.
+  public static evaluate(data: {
+    facts: InstanceCapacityFacts;
+    nearLimitBefore?: InstanceCapacityNearLimitBefore | undefined;
+  }): Array<InstanceCapacityResult> {
+    const before: InstanceCapacityNearLimitBefore = data.nearLimitBefore || {};
+
+    return [
+      InstanceCapacityUtil.evaluateValkey({
+        readings: data.facts.valkey,
+        refusePercent: data.facts.valkeyRefusePercent,
+        wasNearLimit: Boolean(before[InstanceCapacityCheck.ValkeyMemory]),
+      }),
+      InstanceCapacityUtil.evaluateQueues({
+        readings: data.facts.queues,
+        isTelemetryWriterShedding: data.facts.isTelemetryWriterShedding,
+        wasNearLimit: Boolean(before[InstanceCapacityCheck.QueueBacklog]),
+      }),
+      InstanceCapacityUtil.evaluatePostgres({
+        reading: data.facts.postgres,
+        wasNearLimit: Boolean(
+          before[InstanceCapacityCheck.PostgresConnections],
+        ),
+      }),
+      InstanceCapacityUtil.evaluateProbes({
+        readings: data.facts.probes,
+        hasGlobalProbes: data.facts.hasGlobalProbes,
+        wasNearLimit: Boolean(before[InstanceCapacityCheck.ProbeBacklog]),
+      }),
+    ];
+  }
+
+  /*
+   * Whether a share is near its limit: from `nearLimit` up while it was
+   * not, and until it falls below `healthyBelow` once it was.
+   */
+  public static isPercentNearLimit(data: {
+    percent: number;
+    wasNearLimit: boolean;
+    nearLimit: number;
+    healthyBelow: number;
+  }): boolean {
+    return data.wasNearLimit
+      ? data.percent >= data.healthyBelow
+      : data.percent >= data.nearLimit;
+  }
+
+  /*
+   * Valkey memory, of every Valkey this server uses. One near its limit -
+   * or with no maxmemory at all - is near the limit, and the result names
+   * it; one that could not be read leaves the check Unknown unless another
+   * is near, so a Valkey that is down never reads as healthy.
+   *
+   * Ingest refuses bulk telemetry at `refusePercent` of the maxmemory of the
+   * Valkey that holds the queues - the queue Valkey, where there is one -
+   * and never on one with no maxmemory (TelemetryIngestShedding). So a
+   * result carries that share only when it names that Valkey, and names it
+   * first once it is already refusing, even beside a fuller one.
+   */
+  public static evaluateValkey(data: {
+    readings: Array<InstanceCapacityValkeyReading>;
+    refusePercent: number;
+    wasNearLimit: boolean;
+  }): InstanceCapacityResult {
+    const refusePercent: number =
+      isFiniteNumber(data.refusePercent) && data.refusePercent > 0
+        ? data.refusePercent
+        : 0;
+    const queuesValkey: InstanceCapacityValkey = data.readings.some(
+      (reading: InstanceCapacityValkeyReading): boolean => {
+        return reading.instance === InstanceCapacityValkey.QueueValkey;
+      },
+    )
+      ? InstanceCapacityValkey.QueueValkey
+      : InstanceCapacityValkey.Valkey;
+    const base: InstanceCapacityResult = {
+      check: InstanceCapacityCheck.ValkeyMemory,
+      state: InstanceCapacityState.Unknown,
+      setting: InstanceCapacitySetting.ValkeyMemory,
+      refusePercent: refusePercent,
+    };
+
+    const isIngestMeasured: (
+      detail: InstanceCapacityValkeyDetail,
+    ) => boolean = (detail: InstanceCapacityValkeyDetail): boolean => {
+      return detail.instance === queuesValkey && detail.percent !== null;
+    };
+
+    const named: (
+      state: InstanceCapacityState,
+      detail: InstanceCapacityValkeyDetail,
+    ) => InstanceCapacityResult = (
+      state: InstanceCapacityState,
+      detail: InstanceCapacityValkeyDetail,
+    ): InstanceCapacityResult => {
+      return {
+        ...base,
+        state: state,
+        valkey: detail,
+        refusePercent: isIngestMeasured(detail) ? refusePercent : 0,
+      };
+    };
+
+    const read: Array<InstanceCapacityValkeyDetail> = [];
+    let isAnyUnread: boolean = data.readings.length === 0;
+
+    for (const reading of data.readings) {
+      if (
+        !isFiniteNumber(reading.usedBytes) ||
+        !isFiniteNumber(reading.maxBytes) ||
+        reading.usedBytes < 0 ||
+        reading.maxBytes < 0
+      ) {
+        isAnyUnread = true;
+        continue;
+      }
+
+      read.push({
+        instance: reading.instance,
+        usedBytes: reading.usedBytes,
+        maxBytes: reading.maxBytes,
+        percent:
+          reading.maxBytes > 0
+            ? (reading.usedBytes / reading.maxBytes) * 100
+            : null,
+      });
+    }
+
+    const nearByShare: Array<InstanceCapacityValkeyDetail> = read.filter(
+      (detail: InstanceCapacityValkeyDetail): boolean => {
+        return (
+          detail.percent !== null &&
+          InstanceCapacityUtil.isPercentNearLimit({
+            percent: detail.percent,
+            wasNearLimit: data.wasNearLimit,
+            nearLimit: VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+            healthyBelow: VALKEY_MEMORY_HEALTHY_BELOW_PERCENT,
+          })
+        );
+      },
+    );
+
+    // The one ingest already refuses telemetry on, else the fullest.
+    const refusing: InstanceCapacityValkeyDetail | undefined = nearByShare.find(
+      (detail: InstanceCapacityValkeyDetail): boolean => {
+        return (
+          isIngestMeasured(detail) &&
+          refusePercent > 0 &&
+          (detail.percent ?? 0) >= refusePercent
+        );
+      },
+    );
+    const nearest: InstanceCapacityValkeyDetail | undefined =
+      refusing || InstanceCapacityUtil.fullestValkey(nearByShare);
+
+    if (nearest) {
+      return named(InstanceCapacityState.NearLimit, nearest);
+    }
+
+    const withoutLimit: InstanceCapacityValkeyDetail | undefined = read.find(
+      (detail: InstanceCapacityValkeyDetail): boolean => {
+        return detail.percent === null;
+      },
+    );
+
+    if (withoutLimit) {
+      return named(InstanceCapacityState.NearLimit, withoutLimit);
+    }
+
+    const fullest: InstanceCapacityValkeyDetail | undefined =
+      InstanceCapacityUtil.fullestValkey(read);
+
+    if (isAnyUnread || !fullest) {
+      return base;
+    }
+
+    return named(InstanceCapacityState.Healthy, fullest);
+  }
+
+  /*
+   * Background jobs: the queue whose oldest job has waited longest. One
+   * that could not be read leaves the check Unknown unless another is
+   * behind. While a telemetry writer turns inserts away, a Telemetry queue
+   * that waits is theirs to fix, not the workers'.
+   */
+  public static evaluateQueues(data: {
+    readings: Array<InstanceCapacityQueueReading>;
+    isTelemetryWriterShedding: boolean;
+    wasNearLimit: boolean;
+  }): InstanceCapacityResult {
+    const base: InstanceCapacityResult = {
+      check: InstanceCapacityCheck.QueueBacklog,
+      state: InstanceCapacityState.Unknown,
+      setting: InstanceCapacitySetting.Workers,
+    };
+
+    let oldest: InstanceCapacityQueueDetail | null = null;
+    let isAnyUnread: boolean = data.readings.length === 0;
+
+    for (const reading of data.readings) {
+      if (
+        !isFiniteNumber(reading.oldestWaitingMs) ||
+        reading.oldestWaitingMs < 0
+      ) {
+        isAnyUnread = true;
+        continue;
+      }
+
+      if (!oldest || reading.oldestWaitingMs > oldest.oldestWaitingMs) {
+        oldest = {
+          queue: reading.queue,
+          oldestWaitingMs: reading.oldestWaitingMs,
+        };
+      }
+    }
+
+    const isNearLimit: boolean = Boolean(
+      oldest &&
+        (data.wasNearLimit
+          ? oldest.oldestWaitingMs >= QUEUE_BACKLOG_HEALTHY_BELOW_MS
+          : oldest.oldestWaitingMs >= QUEUE_BACKLOG_NEAR_LIMIT_MS),
+    );
+
+    if (!oldest || (!isNearLimit && isAnyUnread)) {
+      return base;
+    }
+
+    return {
+      ...base,
+      state: isNearLimit
+        ? InstanceCapacityState.NearLimit
+        : InstanceCapacityState.Healthy,
+      queue: oldest,
+      setting:
+        data.isTelemetryWriterShedding &&
+        oldest.queue === INSTANCE_CAPACITY_TELEMETRY_QUEUE
+          ? InstanceCapacitySetting.TelemetryWriters
+          : InstanceCapacitySetting.Workers,
+    };
+  }
+
+  // PostgreSQL's connections in use, against max_connections.
+  public static evaluatePostgres(data: {
+    reading: InstanceCapacityPostgresReading | null;
+    wasNearLimit: boolean;
+  }): InstanceCapacityResult {
+    const base: InstanceCapacityResult = {
+      check: InstanceCapacityCheck.PostgresConnections,
+      state: InstanceCapacityState.Unknown,
+      setting: InstanceCapacitySetting.PgBouncer,
+    };
+
+    if (
+      !data.reading ||
+      !isFiniteNumber(data.reading.inUse) ||
+      !isFiniteNumber(data.reading.max) ||
+      data.reading.inUse < 0 ||
+      data.reading.max <= 0
+    ) {
+      return base;
+    }
+
+    const percent: number = (data.reading.inUse / data.reading.max) * 100;
+
+    return {
+      ...base,
+      state: InstanceCapacityUtil.isPercentNearLimit({
+        percent: percent,
+        wasNearLimit: data.wasNearLimit,
+        nearLimit: POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+        healthyBelow: POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT,
+      })
+        ? InstanceCapacityState.NearLimit
+        : InstanceCapacityState.Healthy,
+      postgres: {
+        inUse: data.reading.inUse,
+        max: data.reading.max,
+        percent: percent,
+      },
+    };
+  }
+
+  /*
+   * Whether one global probe is near its limit: at least
+   * PROBE_BACKLOG_NEAR_LIMIT_PERCENT of its monitors late, and at least
+   * PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS of them; once it was, until
+   * fewer than PROBE_BACKLOG_HEALTHY_BELOW_PERCENT are.
+   */
+  public static isProbeNearLimit(data: {
+    probe: InstanceCapacityProbeDetail;
+    wasNearLimit: boolean;
+  }): boolean {
+    if (data.probe.monitors <= 0) {
+      return false;
+    }
+
+    if (data.wasNearLimit) {
+      return data.probe.percent >= PROBE_BACKLOG_HEALTHY_BELOW_PERCENT;
+    }
+
+    return (
+      data.probe.percent >= PROBE_BACKLOG_NEAR_LIMIT_PERCENT &&
+      data.probe.late >= PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS
+    );
+  }
+
+  /*
+   * The connected global probes: the one furthest behind. None connected
+   * is Unknown - a probe that went away says more on its own (the server
+   * alerts and Global Probes) - and, on a server with no global probe at
+   * all, nothing is left to measure.
+   */
+  public static evaluateProbes(data: {
+    readings: Array<InstanceCapacityProbeReading> | null;
+    hasGlobalProbes: boolean | null;
+    wasNearLimit: boolean;
+  }): InstanceCapacityResult {
+    const base: InstanceCapacityResult = {
+      check: InstanceCapacityCheck.ProbeBacklog,
+      state: InstanceCapacityState.Unknown,
+      setting: InstanceCapacitySetting.ProbeCapacity,
+    };
+
+    if (!data.readings) {
+      return base;
+    }
+
+    if (data.readings.length === 0) {
+      return {
+        ...base,
+        connectedProbes: 0,
+        ...(data.hasGlobalProbes === false ? { isNotApplicable: true } : {}),
+      };
+    }
+
+    const probes: Array<InstanceCapacityProbeDetail> = data.readings
+      .filter((reading: InstanceCapacityProbeReading): boolean => {
+        return (
+          isFiniteNumber(reading.monitors) &&
+          isFiniteNumber(reading.late) &&
+          reading.monitors > 0 &&
+          reading.late >= 0
+        );
+      })
+      .map(
+        (
+          reading: InstanceCapacityProbeReading,
+        ): InstanceCapacityProbeDetail => {
+          const late: number = Math.min(reading.late, reading.monitors);
+
+          return {
+            probeId: reading.probeId,
+            probeName: reading.probeName,
+            monitors: reading.monitors,
+            late: late,
+            percent: (late / reading.monitors) * 100,
+          };
+        },
+      );
+
+    const connected: InstanceCapacityResult = {
+      ...base,
+      connectedProbes: data.readings.length,
+    };
+
+    // Connected probes that check no monitor have nothing to be late on.
+    if (probes.length === 0) {
+      return { ...connected, state: InstanceCapacityState.Healthy };
+    }
+
+    const furthestBehind: InstanceCapacityProbeDetail = probes.reduce(
+      (
+        worst: InstanceCapacityProbeDetail,
+        probe: InstanceCapacityProbeDetail,
+      ): InstanceCapacityProbeDetail => {
+        if (probe.percent !== worst.percent) {
+          return probe.percent > worst.percent ? probe : worst;
+        }
+
+        return probe.late > worst.late ? probe : worst;
+      },
+    );
+
+    const nearLimit: Array<InstanceCapacityProbeDetail> = probes.filter(
+      (probe: InstanceCapacityProbeDetail): boolean => {
+        return InstanceCapacityUtil.isProbeNearLimit({
+          probe: probe,
+          wasNearLimit: data.wasNearLimit,
+        });
+      },
+    );
+
+    if (nearLimit.length === 0) {
+      return {
+        ...connected,
+        state: InstanceCapacityState.Healthy,
+        probe: furthestBehind,
+      };
+    }
+
+    return {
+      ...connected,
+      state: InstanceCapacityState.NearLimit,
+      // The probe that is near its limit, furthest behind first.
+      probe: nearLimit.includes(furthestBehind)
+        ? furthestBehind
+        : nearLimit.reduce(
+            (
+              worst: InstanceCapacityProbeDetail,
+              probe: InstanceCapacityProbeDetail,
+            ): InstanceCapacityProbeDetail => {
+              return probe.percent > worst.percent ? probe : worst;
+            },
+          ),
+    };
+  }
+
+  /*
+   * The share a result's instance health log records, as a percent: the
+   * fullest Valkey, PostgreSQL's connections, the probe furthest behind.
+   * A queue's wait and a Valkey with no limit have none.
+   */
+  public static getObservedPercent(
+    result: InstanceCapacityResult,
+  ): number | undefined {
+    if (result.valkey && result.valkey.percent !== null) {
+      return result.valkey.percent;
+    }
+
+    if (result.postgres) {
+      return result.postgres.percent;
+    }
+
+    if (result.probe) {
+      return result.probe.percent;
+    }
+
+    return undefined;
+  }
+
+  // The share a check is near its limit from, as a percent; none for a queue.
+  public static getNearLimitPercent(
+    check: InstanceCapacityCheck,
+  ): number | undefined {
+    switch (check) {
+      case InstanceCapacityCheck.ValkeyMemory:
+        return VALKEY_MEMORY_NEAR_LIMIT_PERCENT;
+      case InstanceCapacityCheck.PostgresConnections:
+        return POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT;
+      case InstanceCapacityCheck.ProbeBacklog:
+        return PROBE_BACKLOG_NEAR_LIMIT_PERCENT;
+      default:
+        return undefined;
+    }
+  }
+
+  /*
+   * Whether a result near its limit is critical in its email's badge:
+   * Valkey already refusing bulk telemetry, and PostgreSQL at
+   * POSTGRES_CONNECTIONS_CRITICAL_PERCENT.
+   */
+  public static isCritical(result: InstanceCapacityResult): boolean {
+    if (result.state !== InstanceCapacityState.NearLimit) {
+      return false;
+    }
+
+    if (result.valkey) {
+      const refusePercent: number = result.refusePercent || 0;
+
+      return (
+        result.valkey.percent !== null &&
+        refusePercent > 0 &&
+        result.valkey.percent >= refusePercent
+      );
+    }
+
+    if (result.postgres) {
+      return result.postgres.percent >= POSTGRES_CONNECTIONS_CRITICAL_PERCENT;
+    }
+
+    return false;
+  }
+
+  /*
+   * What a result says, in `translator`'s language: the page hands it the
+   * reader's, the job an English one. Every figure is written in the
+   * translator's digits, a duration in its plural, a Valkey by its name.
+   */
+  public static getWords(
+    result: InstanceCapacityResult,
+    translator: Translator,
+  ): InstanceCapacityWords {
+    return {
+      title: INSTANCE_CAPACITY_TITLES[result.check],
+      state: INSTANCE_CAPACITY_STATES[result.state],
+      measure: InstanceCapacityUtil.getMeasure(result, translator),
+      limits: InstanceCapacityUtil.getLimits(result, translator),
+      setting: InstanceCapacityUtil.getSetting(result.setting, translator),
+    };
+  }
+
+  // A share as the translator's language writes one: "72.4%", "72,4 %".
+  public static formatPercent(
+    percent: number,
+    translator: Translator,
+    decimals: number = 1,
+  ): string {
+    /*
+     * Rounded down, so a figure is never shown at a limit it has not
+     * reached: 69.96% reads 69.9%, not the 70% it is near the limit from.
+     */
+    const factor: number = Math.pow(10, decimals);
+
+    return formatReaderFigure(Math.floor(percent * factor) / factor, {
+      decimals: decimals,
+      dropTrailingZeros: true,
+      isPercent: true,
+      language: translator.language,
+    });
+  }
+
+  // A size as the doctor writes it, in the translator's digits: "3.2 GB".
+  public static formatBytes(bytes: number, translator: Translator): string {
+    return writeFigureInLanguage(
+      InstallationHealthUtil.formatBytes(bytes),
+      translator.language,
+    );
+  }
+
+  // A wait in the largest whole unit that fits: "14 minutes", "3 hours".
+  public static formatDuration(ms: number, translator: Translator): string {
+    const amount: ProbeBehindBy = ProbeBehindUtil.getBehindByAmount(
+      Math.max(0, ms),
+    );
+    const words: InstallationHealthPluralWords =
+      INSTALLATION_HEALTH_BEHIND_BY[amount.unit];
+
+    // {{count}} in the translator's digits (translatePlural).
+    return translator.translatePlural(
+      { one: words.one, other: words.other },
+      amount.count,
+    );
+  }
+
+  private static getMeasure(
+    result: InstanceCapacityResult,
+    translator: Translator,
+  ): string {
+    if (result.valkey) {
+      const instance: string = translator.translateTerm(
+        INSTANCE_CAPACITY_VALKEY_NAMES[result.valkey.instance],
+      );
+
+      if (result.valkey.percent === null) {
+        return translator.translateTemplate(
+          INSTANCE_CAPACITY_MEASURES.valkeyNoLimit,
+          {
+            instance: instance,
+            used: InstanceCapacityUtil.formatBytes(
+              result.valkey.usedBytes,
+              translator,
+            ),
+          },
+        );
+      }
+
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.valkeyUsage,
+        {
+          instance: instance,
+          percent: InstanceCapacityUtil.formatPercent(
+            result.valkey.percent,
+            translator,
+          ),
+          max: InstanceCapacityUtil.formatBytes(
+            result.valkey.maxBytes,
+            translator,
+          ),
+        },
+      );
+    }
+
+    if (result.queue) {
+      if (result.queue.oldestWaitingMs < QUEUE_WAIT_WORTH_SAYING_MS) {
+        return translator.translateTemplate(
+          INSTANCE_CAPACITY_MEASURES.queueNoneWaiting,
+        );
+      }
+
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.queueWaited,
+        {
+          queue: result.queue.queue,
+          waited: InstanceCapacityUtil.formatDuration(
+            result.queue.oldestWaitingMs,
+            translator,
+          ),
+        },
+      );
+    }
+
+    if (result.postgres) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.postgresUsage,
+        {
+          percent: InstanceCapacityUtil.formatPercent(
+            result.postgres.percent,
+            translator,
+          ),
+          inUse: translator.formatNumber(result.postgres.inUse),
+          max: translator.formatNumber(result.postgres.max),
+        },
+      );
+    }
+
+    if (result.probe) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.probeLate,
+        {
+          probe: result.probe.probeName || result.probe.probeId,
+          late: InstanceCapacityUtil.formatDuration(
+            PROBE_MONITOR_LATE_AFTER_MS,
+            translator,
+          ),
+          percent: InstanceCapacityUtil.formatPercent(
+            result.probe.percent,
+            translator,
+          ),
+          lateMonitors: translator.formatNumber(result.probe.late),
+          monitors: translator.formatNumber(result.probe.monitors),
+        },
+      );
+    }
+
+    if (result.connectedProbes === 0) {
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.probeNoneConnected,
+      );
+    }
+
+    if (
+      result.check === InstanceCapacityCheck.ProbeBacklog &&
+      result.state === InstanceCapacityState.Healthy
+    ) {
+      // Connected global probes, none of them with a monitor to check.
+      return translator.translateTemplate(
+        INSTANCE_CAPACITY_MEASURES.probeNoMonitors,
+      );
+    }
+
+    return translator.translateTemplate(INSTANCE_CAPACITY_MEASURES.unknown);
+  }
+
+  private static getLimits(
+    result: InstanceCapacityResult,
+    translator: Translator,
+  ): Array<string> {
+    const percent: (value: number) => string = (value: number): string => {
+      return InstanceCapacityUtil.formatPercent(value, translator, 0);
+    };
+
+    switch (result.check) {
+      case InstanceCapacityCheck.ValkeyMemory: {
+        const limits: Array<string> = [
+          translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
+            nearLimit: percent(VALKEY_MEMORY_NEAR_LIMIT_PERCENT),
+            healthyBelow: percent(VALKEY_MEMORY_HEALTHY_BELOW_PERCENT),
+          }),
+        ];
+
+        /*
+         * Only where ingest refuses telemetry on the Valkey named, or on
+         * Valkey at all when none is (evaluateValkey).
+         */
+        if (result.refusePercent && result.refusePercent > 0) {
+          limits.push(
+            translator.translateTemplate(
+              INSTANCE_CAPACITY_LIMITS.valkeyRefuses,
+              { refusePercent: percent(result.refusePercent) },
+            ),
+          );
+        }
+
+        return limits;
+      }
+      case InstanceCapacityCheck.QueueBacklog:
+        return [
+          translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
+            nearLimit: InstanceCapacityUtil.formatDuration(
+              QUEUE_BACKLOG_NEAR_LIMIT_MS,
+              translator,
+            ),
+            healthyBelow: InstanceCapacityUtil.formatDuration(
+              QUEUE_BACKLOG_HEALTHY_BELOW_MS,
+              translator,
+            ),
+          }),
+        ];
+      case InstanceCapacityCheck.PostgresConnections:
+        return [
+          translator.translateTemplate(INSTANCE_CAPACITY_LIMITS.nearLimit, {
+            nearLimit: percent(POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT),
+            healthyBelow: percent(POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT),
+          }),
+        ];
+      case InstanceCapacityCheck.ProbeBacklog:
+        return [
+          translator.translateTemplate(
+            INSTANCE_CAPACITY_LIMITS.probeNearLimit,
+            {
+              nearLimit: percent(PROBE_BACKLOG_NEAR_LIMIT_PERCENT),
+              minimum: translator.formatNumber(
+                PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS,
+              ),
+              healthyBelow: percent(PROBE_BACKLOG_HEALTHY_BELOW_PERCENT),
+            },
+          ),
+        ];
+      default:
+        return [];
+    }
+  }
+
+  private static getSetting(
+    setting: InstanceCapacitySetting,
+    translator: Translator,
+  ): InstanceCapacitySettingWords {
+    const words: { template: string; slots: Record<string, string> } =
+      INSTANCE_CAPACITY_SETTINGS[setting];
+
+    return {
+      template: words.template,
+      values:
+        setting === InstanceCapacitySetting.ValkeyMemory
+          ? {
+              share: InstanceCapacityUtil.formatPercent(
+                VALKEY_MAXMEMORY_SHARE_OF_LIMIT_PERCENT,
+                translator,
+                0,
+              ),
+              persistenceShare: InstanceCapacityUtil.formatPercent(
+                VALKEY_MAXMEMORY_SHARE_WITH_PERSISTENCE_PERCENT,
+                translator,
+                0,
+              ),
+            }
+          : {},
+      slots: { ...words.slots },
+    };
+  }
+
+  private static fullestValkey(
+    details: Array<InstanceCapacityValkeyDetail>,
+  ): InstanceCapacityValkeyDetail | undefined {
+    if (details.length === 0) {
+      return undefined;
+    }
+
+    return details.reduce(
+      (
+        fullest: InstanceCapacityValkeyDetail,
+        detail: InstanceCapacityValkeyDetail,
+      ): InstanceCapacityValkeyDetail => {
+        return (detail.percent ?? -1) > (fullest.percent ?? -1)
+          ? detail
+          : fullest;
+      },
+    );
+  }
+
+  // The API's answer, read strictly: anything it cannot read is left out.
+  public static parseAnswer(value: unknown): InstanceCapacityAnswer | null {
+    if (!isObject(value) || !Array.isArray(value["results"])) {
+      return null;
+    }
+
+    const results: Array<InstanceCapacityResult> = [];
+
+    for (const item of value["results"] as Array<unknown>) {
+      const result: InstanceCapacityResult | null =
+        InstanceCapacityUtil.parseResult(item);
+
+      if (result) {
+        results.push(result);
+      }
+    }
+
+    return {
+      results: results,
+      checkedAt: readText(value["checkedAt"]) || "",
+    };
+  }
+
+  public static parseResult(value: unknown): InstanceCapacityResult | null {
+    if (
+      !isObject(value) ||
+      !isOneOf(
+        InstanceCapacityCheck as unknown as Record<
+          string,
+          InstanceCapacityCheck
+        >,
+        value["check"],
+      ) ||
+      !isOneOf(
+        InstanceCapacityState as unknown as Record<
+          string,
+          InstanceCapacityState
+        >,
+        value["state"],
+      ) ||
+      !isOneOf(
+        InstanceCapacitySetting as unknown as Record<
+          string,
+          InstanceCapacitySetting
+        >,
+        value["setting"],
+      )
+    ) {
+      return null;
+    }
+
+    const result: InstanceCapacityResult = {
+      check: value["check"] as InstanceCapacityCheck,
+      state: value["state"] as InstanceCapacityState,
+      setting: value["setting"] as InstanceCapacitySetting,
+    };
+
+    if (value["isNotApplicable"] === true) {
+      result.isNotApplicable = true;
+    }
+
+    const refusePercent: number | null = readCount(value["refusePercent"]);
+
+    if (refusePercent !== null) {
+      result.refusePercent = refusePercent;
+    }
+
+    const connectedProbes: number | null = readCount(value["connectedProbes"]);
+
+    if (connectedProbes !== null) {
+      result.connectedProbes = connectedProbes;
+    }
+
+    const valkey: unknown = value["valkey"];
+
+    if (
+      isObject(valkey) &&
+      isOneOf(
+        InstanceCapacityValkey as unknown as Record<
+          string,
+          InstanceCapacityValkey
+        >,
+        valkey["instance"],
+      )
+    ) {
+      const usedBytes: number | null = readCount(valkey["usedBytes"]);
+      const maxBytes: number | null = readCount(valkey["maxBytes"]);
+
+      if (usedBytes !== null && maxBytes !== null) {
+        result.valkey = {
+          instance: valkey["instance"] as InstanceCapacityValkey,
+          usedBytes: usedBytes,
+          maxBytes: maxBytes,
+          percent: maxBytes > 0 ? (usedBytes / maxBytes) * 100 : null,
+        };
+      }
+    }
+
+    const queue: unknown = value["queue"];
+
+    if (isObject(queue)) {
+      const name: string | null = readText(queue["queue"]);
+      const oldestWaitingMs: number | null = readCount(
+        queue["oldestWaitingMs"],
+      );
+
+      if (name && oldestWaitingMs !== null) {
+        result.queue = { queue: name, oldestWaitingMs: oldestWaitingMs };
+      }
+    }
+
+    const postgres: unknown = value["postgres"];
+
+    if (isObject(postgres)) {
+      const inUse: number | null = readCount(postgres["inUse"]);
+      const max: number | null = readCount(postgres["max"]);
+
+      if (inUse !== null && max !== null && max > 0) {
+        result.postgres = {
+          inUse: inUse,
+          max: max,
+          percent: (inUse / max) * 100,
+        };
+      }
+    }
+
+    const probe: unknown = value["probe"];
+
+    if (isObject(probe)) {
+      const probeId: string | null = readText(probe["probeId"]);
+      const monitors: number | null = readCount(probe["monitors"]);
+      const late: number | null = readCount(probe["late"]);
+
+      if (probeId && monitors !== null && monitors > 0 && late !== null) {
+        const lateMonitors: number = Math.min(late, monitors);
+
+        result.probe = {
+          probeId: probeId,
+          probeName: readText(probe["probeName"]) || "",
+          monitors: monitors,
+          late: lateMonitors,
+          percent: (lateMonitors / monitors) * 100,
+        };
+      }
+    }
+
+    return result;
+  }
+}

@@ -20,6 +20,7 @@ import OpenStackProbeMetrics, {
 } from "Common/Server/Utils/OpenStack/OpenStackProbeMetrics";
 import Response from "Common/Server/Utils/Response";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import OneUptimeDate from "Common/Types/Date";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
@@ -65,6 +66,11 @@ export interface OpenStackCheckWorkStore {
     report: OpenStackCheckReport;
     scopeVersion: string;
   }) => Promise<OpenStackCheckReportOutcome>;
+  // When the probe's next check comes due, after a claim found none (#12300).
+  getNextCheckDueAt?: (data: {
+    probeId: ObjectID;
+    after: Date;
+  }) => Promise<Date | null>;
 }
 
 export const OPENSTACK_CHECK_WORK_STORE: OpenStackCheckWorkStore = {
@@ -88,6 +94,12 @@ export const OPENSTACK_CHECK_WORK_STORE: OpenStackCheckWorkStore = {
     scopeVersion: string;
   }): Promise<OpenStackCheckReportOutcome> => {
     return await OpenStackCloudCheckService.recordReport(data);
+  },
+  getNextCheckDueAt: async (data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> => {
+    return await OpenStackCloudCheckService.getNextCheckDueAt(data);
   },
 };
 
@@ -169,6 +181,9 @@ export function createOpenStackCheckRouter(
             runningLifecycleIds.length,
         );
 
+        // Before the claims read anything: see ProbePendingWorkState.
+        const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
         const apiChecks: Array<OpenStackApiCheckJob> =
           await store.claimApiChecks({
             probeId: probeId,
@@ -185,12 +200,34 @@ export function createOpenStackCheckRouter(
 
         const hasWork: boolean =
           apiChecks.length > 0 || lifecycleChecks.length > 0;
-        if (hasWork || (apiLimit > 0 && lifecycleLimit > 0)) {
+        if (hasWork) {
           ProbePendingWorkHints.recordPollOutcome(
             probeId,
             ProbePendingWorkFeature.OpenStackChecks,
-            hasWork,
+            true,
+            { pollStartedAt: pollStartedAt },
           ).catch(() => {});
+        } else if (apiLimit > 0 && lifecycleLimit > 0) {
+          /*
+           * Nothing to run: the hints say when the next check comes due, so the probe asks
+           * then, not only at its fallback poll (#12300).
+           */
+          const getNextCheckDueAt: OpenStackCheckWorkStore["getNextCheckDueAt"] =
+            store.getNextCheckDueAt;
+
+          ProbePendingWorkHints.recordEmptyPoll({
+            probeId: probeId,
+            feature: ProbePendingWorkFeature.OpenStackChecks,
+            pollStartedAt: pollStartedAt,
+            readNextDueAt: async (): Promise<Date | null> => {
+              return getNextCheckDueAt
+                ? await getNextCheckDueAt({
+                    probeId: probeId,
+                    after: pollStartedAt,
+                  })
+                : null;
+            },
+          }).catch(() => {});
         }
 
         return Response.sendJsonObjectResponse(req, res, {
@@ -254,6 +291,7 @@ export function createOpenStackCheckRouter(
               body: { resourceMetrics: payload.resourceMetrics },
               headers: {},
               productType: ProductType.Metrics,
+              bodyIsPlainJson: true,
             } as unknown as TelemetryRequest);
 
             queuedResourceCount = payload.resourceCount;

@@ -124,7 +124,8 @@ jobs:
       RUN_POSTGRES_JIT_TESTS: "true"
       # A sign-in still gets a connection while queue jobs and probe
       # scheduling saturate a pool of 10 (ConnectionSharesUnderLoadPostgres,
-      # #7920). Creates nothing.
+      # #7920), and queue jobs wait their turn for theirs rather than fail
+      # (QueueJobConnectionsWaitPostgres, #12158). Creates nothing.
       RUN_POSTGRES_CONNECTION_SHARE_TESTS: "true"
       # Every comparison QueryUtil writes for a Date, and the stale-run
       # sweeps' and cloud-savings cleanup's real queries, tell rows minutes
@@ -177,6 +178,65 @@ jobs:
       # (StorageArrayCountsByKindPostgres, #11000). A schema of its own,
       # dropped after.
       RUN_POSTGRES_STORAGE_ARRAY_COUNTS_TESTS: "true"
+      # Every cloud, AI, network controller and device management connection
+      # due for a read is claimed and queued - 2,000 by one tick, in a few
+      # statements - never one twice, those never read first, and every
+      # streaming Azure connection each minute (DueConnectionReadsPostgres,
+      # #12343). A schema of its own, dropped after.
+      RUN_POSTGRES_DUE_CONNECTION_READS_TESTS: "true"
+      # A cloud connection's reads and listings add only what they can: past
+      # 10,000 rows every live one is held, another connection's rows are
+      # left to it, ingest's are linked without a create, and the resource
+      # budget stops a read rather than reading again every minute
+      # (CloudConnectionResourceSyncPostgres, #12341). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_CLOUD_RESOURCE_SYNC_TESTS: "true"
+      # A cloud connection's read writes a resource's readings only when
+      # what they say changes, or once they are 20 minutes old: a second
+      # read that brings the same gives no row a new version, and a
+      # resource read every five minutes gets three an hour, not twelve
+      # (CloudResourceReadingsPostgres, #12356). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_CLOUD_RESOURCE_READINGS_TESTS: "true"
+      # A cloud resource found by its identifier, and a new one's name
+      # checked, whatever their case, read one row through an index of
+      # ("projectId", LOWER(...)), not every resource of a project of
+      # 50,000 (CloudResourceLookupPostgres, #12490). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_CLOUD_RESOURCE_LOOKUP_TESTS: "true"
+      # Each security cron reads its projects in one statement: the scans,
+      # the forwarding and the matching line up only projects with something
+      # new since their turns read, and the feeds' polling and the detection
+      # rules exactly the projects the due checks say, on every edge
+      # (SecurityProjectReadsPostgres, #12148). A schema of its own, dropped
+      # after.
+      RUN_POSTGRES_SECURITY_PROJECT_READS_TESTS: "true"
+      # A serverless function's instance is recorded in one statement: its
+      # row at its first sighting, its last sighting moved on at a later one
+      # more than 4 minutes on, nothing written for one sooner, one row when
+      # three workers see it at once (ServerlessFunctionInstanceRecordPostgres,
+      # #12387). A schema of its own, dropped after.
+      RUN_POSTGRES_SERVERLESS_INSTANCE_TESTS: "true"
+      # Many rows by id, each with values of its own, in one UPDATE ...
+      # FROM (VALUES ...) a chunk: 1,500 rows of random writes end as the
+      # same writes one row at a time leave their twins, in two statements;
+      # a chunk stays under Postgres' limit of bound parameters; a statement
+      # that fails writes none of its rows
+      # (DatabaseServiceUpdateManyByIdPostgres, #12296). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_UPDATE_MANY_BY_ID_TESTS: "true"
+      # A dbt upload of 1,000 models writes its nodes in one statement and
+      # its 3,994 edges in 8, moves them on in 4 an hour later, and writes
+      # every table and edge as one at a time did - a raced edge, a refused
+      # table included (DbtIngestWritesPostgres, #12296). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_DBT_INGEST_WRITES_TESTS: "true"
+      # A delete of source maps removes the maps its hook read, as the delete
+      # reads them: the purge of soft-deleted rows and the age purge reach
+      # soft-deleted maps, and a delete made in a project deletes that
+      # project's maps (TelemetrySourceMapDeletesPostgres). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_SOURCE_MAP_DELETE_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

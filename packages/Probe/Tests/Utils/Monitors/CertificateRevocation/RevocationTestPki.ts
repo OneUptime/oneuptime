@@ -1,4 +1,5 @@
 import { execFileSync } from "child_process";
+import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -50,6 +51,13 @@ export interface RevocationTestPki {
   crlPem: string;
   // The same list, signed by the stranger.
   forgedCrlDer: Buffer;
+  /*
+   * The intermediate's CRL (DER), listing count more certificates besides
+   * the revoked leaf: serials of 17 octets, as a public CA's are, every
+   * fourth revoked for keyCompromise. A Let's Encrypt CRL lists 3,000 to
+   * 7,500 (#12306).
+   */
+  crlListing: (count: number) => Buffer;
 
   // An OCSP response from the intermediate's database, signed by signer.
   ocspResponse: (
@@ -432,6 +440,57 @@ export function generateRevocationTestPki(): RevocationTestPki {
     return answer(requestFile, "issuer");
   };
 
+  let listingCount: number = 0;
+
+  /*
+   * The certificates are written into the CA database only while openssl
+   * makes the list, so the OCSP answers and the other lists stay as they
+   * were.
+   */
+  const crlListing: (count: number) => Buffer = (count: number): Buffer => {
+    const database: string = fs.readFileSync(file("db/index.txt"), "utf8");
+    const listed: Array<string> = [];
+
+    for (let entry: number = 0; entry < count; entry++) {
+      const serial: string = `05${crypto
+        .createHash("sha256")
+        .update(`listed-${entry}`)
+        .digest("hex")
+        .slice(0, 32)
+        .toUpperCase()}`;
+      const reason: string = entry % 4 === 0 ? ",keyCompromise" : "";
+
+      listed.push(
+        `R\t301231235959Z\t261101120000Z${reason}\t${serial}\tunknown\t/CN=listed-${entry}.revocation-test.example`,
+      );
+    }
+
+    listingCount++;
+    const name: string = `listing-${listingCount}`;
+
+    try {
+      fs.writeFileSync(
+        file("db/index.txt"),
+        `${database}${listed.join("\n")}\n`,
+      );
+      run(["ca", "-config", config, "-gencrl", "-out", `${name}.crl.pem`]);
+    } finally {
+      fs.writeFileSync(file("db/index.txt"), database);
+    }
+
+    run([
+      "crl",
+      "-in",
+      `${name}.crl.pem`,
+      "-outform",
+      "DER",
+      "-out",
+      `${name}.crl.der`,
+    ]);
+
+    return fs.readFileSync(file(`${name}.crl.der`));
+  };
+
   return {
     workDir: workDir,
     rootPem: fs.readFileSync(file("root.crt"), "utf8"),
@@ -450,6 +509,7 @@ export function generateRevocationTestPki(): RevocationTestPki {
     crlDer: fs.readFileSync(file("int.crl.der")),
     crlPem: fs.readFileSync(file("int.crl.pem"), "utf8"),
     forgedCrlDer: fs.readFileSync(file("forged.crl.der")),
+    crlListing: crlListing,
     ocspResponse: ocspResponse,
     answerOcspRequest: answerOcspRequest,
   };

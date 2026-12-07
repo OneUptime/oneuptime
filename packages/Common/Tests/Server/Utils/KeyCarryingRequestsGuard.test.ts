@@ -77,6 +77,8 @@ const SHARED_CLIENT_CALLS_TO_OTHER_SERVICES: Record<string, string> = {
  * KEY_CARRYING_OTHER_CLIENTS.
  */
 const OTHER_CLIENTS: Record<string, string> = {
+  "packages/Probe/Utils/ControlPlaneAgents.ts":
+    "the keep-alive agents the shared client sends the probe's requests to OneUptime through; it sends no request itself",
   "packages/Probe/Utils/HttpTimingAgents.ts":
     "the agents that time a monitor's own requests",
   "packages/Probe/Utils/Monitors/CertificateRevocation/RevocationHttpClient.ts":
@@ -484,6 +486,22 @@ describe("how a request's options are read", () => {
       "a constant of the file",
       "const requestOptions = { sameServerRedirectsOnly: true }; API.post({ url, options: requestOptions });",
     ],
+    [
+      "a static method of the file that returns a helper's, with more options after them",
+      "class Sender { private static optionsFor(url) { return { ...ProbeAPIRequest.getDefaultRequestOptions(url), retries: 2 }; } } API.post({ url, options: Sender.optionsFor(url) });",
+    ],
+    [
+      "a method of the file, called on this",
+      "class Sender { optionsFor() { return { timeout: 5, sameServerRedirectsOnly: true }; } send() { API.post({ url, options: this.optionsFor() }); } }",
+    ],
+    [
+      "a function of the file",
+      "function optionsFor(url) { return ProbeAPIRequest.getDefaultRequestOptions(url); } API.post({ url, options: optionsFor(url) });",
+    ],
+    [
+      "a function of the file spread, with more options after it",
+      "function optionsFor(url) { return { sameServerRedirectsOnly: true }; } API.post({ url, options: { ...optionsFor(url), timeout: 5 } });",
+    ],
   ])("keep redirects on the server: %s", (_label: string, source: string) => {
     expect(optionsOf(source)).toBe(true);
   });
@@ -511,6 +529,26 @@ describe("how a request's options are read", () => {
     [
       "a variable that is not a constant",
       "let requestOptions = { sameServerRedirectsOnly: true }; API.post({ url, options: requestOptions });",
+    ],
+    [
+      "a method of the file whose options take the rule back",
+      "class Sender { static optionsFor(url) { return { ...ProbeAPIRequest.getDefaultRequestOptions(url), sameServerRedirectsOnly: false }; } } API.post({ url, options: Sender.optionsFor(url) });",
+    ],
+    [
+      "a method of the file that does more than return them",
+      "class Sender { static optionsFor(url) { const options = ProbeAPIRequest.getDefaultRequestOptions(url); return options; } } API.post({ url, options: Sender.optionsFor(url) });",
+    ],
+    [
+      "a method of another class than the one called",
+      "class Other { static optionsFor(url) { return ProbeAPIRequest.getDefaultRequestOptions(url); } } API.post({ url, options: Sender.optionsFor(url) });",
+    ],
+    [
+      "a function whose name the file declares twice",
+      "function optionsFor() { return { sameServerRedirectsOnly: true }; } function optionsFor() { return {}; } API.post({ url, options: optionsFor() });",
+    ],
+    [
+      "a function of the file spread before a spread of something else",
+      "function optionsFor() { return { sameServerRedirectsOnly: true }; } API.post({ url, options: { ...optionsFor(), ...extra } });",
     ],
   ])("do not: %s", (_label: string, source: string) => {
     expect(optionsOf(source)).toBe(false);

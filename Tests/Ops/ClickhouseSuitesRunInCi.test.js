@@ -31,6 +31,12 @@ const WORKFLOWS_DIR = ".github/workflows";
 const TEST_ROOTS = ["packages/Common/Tests", "packages/App/Tests", "ee/Tests"];
 const TEST_FILE = /\.test\.[jt]sx?$/;
 const URL_READ = /["']TEST_CLICKHOUSE_URL["']/;
+/*
+ * Block comments, emptied first: a comment's prose quoting LIKE's `\` read as
+ * a template literal that ran on to the next backtick, and hid the suite's
+ * read of the URL from this (#12724).
+ */
+const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
 // Template literals, emptied before the variable is looked for: they quote code.
 const TEMPLATE_LITERAL = /`(?:\\[\s\S]|[^`\\])*`/g;
 const PACKAGE_TEST_SCRIPT = /\bnpm (?:run )?test(?:\s|$)/;
@@ -61,6 +67,7 @@ const SUITES = TEST_ROOTS.flatMap(testFilesUnder)
     return URL_READ.test(
       fs
         .readFileSync(path.join(REPO_ROOT, file), "utf8")
+        .replace(BLOCK_COMMENT, "")
         .replace(TEMPLATE_LITERAL, "``"),
     );
   })
@@ -175,9 +182,16 @@ describe("the helpers this suite reads the tests and workflows with", () => {
     expect(SUITES).toContain(
       "packages/Common/Tests/Server/Utils/Monitor/MonitorStepWindowsClickhouseIntegration.test.ts",
     );
-    // Names TEST_CLICKHOUSE_URL in its comments only, and reads a URL of its own.
+    // Names TEST_CLICKHOUSE_URL in a comment only: a unit suite, which asks no server.
     expect(SUITES).not.toContain(
-      "packages/Common/Tests/Server/Utils/SecurityEvent/GoogleSecOpsSeverityRepairClickhouseIntegration.test.ts",
+      "packages/App/Tests/Workers/DataMigrations/MergeBackExceptionsSplitByFailedLookups.test.ts",
+    );
+  });
+
+  test("read a suite whose comments hold a lone backtick", () => {
+    // Its header quotes LIKE's `\`, which once hid the read that follows it.
+    expect(SUITES).toContain(
+      "packages/Common/Tests/Server/Utils/CloudConnection/CloudTagCoverageClickhouseIntegration.test.ts",
     );
   });
 
@@ -228,6 +242,25 @@ describe("Common's test-clickhouse script", () => {
     }
   });
 
+  test("every file it runs reads the URL, so none skips itself where it runs", () => {
+    /*
+     * Three read a URL of their own, which nothing set: the script ran them
+     * in CI and in the nightly versions job, and each skipped itself, so
+     * none of them ran anywhere (#12724).
+     */
+    const pattern = new RegExp(CLICKHOUSE_PATTERN);
+    const run = testFilesUnder(`${COMMON}/Tests`).filter((file) => {
+      return pattern.test(file);
+    });
+
+    expect(run.length).toBeGreaterThanOrEqual(30);
+    expect(
+      run.filter((file) => {
+        return !SUITES.includes(file);
+      }),
+    ).toEqual([]);
+  });
+
   test("runs where a ClickHouse service runs, on every shard", () => {
     const steps = STEPS.filter((step) => {
       return COMMON_CLICKHOUSE_SCRIPT.test(step.run);
@@ -262,5 +295,85 @@ describe("every ClickHouse suite runs in a workflow", () => {
       suite: file,
       isRun: stepsRunning(file).length > 0,
     }).toEqual({ suite: file, isRun: true });
+  });
+});
+
+/*
+ * The nightly ClickHouse versions job (test.app.yaml: clickhouse-versions)
+ * runs suites again against each older ClickHouse a self-hosted install may
+ * run, one server at a time, with the URL set in each step's own shell:
+ *   - App's, by name: the security scans' reads, the reads of a person's
+ *     values, the data migrations that drop projections, which a 24.8
+ *     server without system.projections failed (#12666), and those that
+ *     build the attribute indexes on every install's tables (#12623);
+ *   - every one of Common's, by its test-clickhouse script's own pattern:
+ *     24.8 read a LogQL =~ matcher as matching nothing (#12718), and
+ *     refused an alias bound as a parameter (#12724).
+ * App's list is pinned, so a suite cannot drop out of it unnoticed, and
+ * each one it names reads the URL, so none of them skips itself there;
+ * Common's pattern names every Common suite that reads it, and every file
+ * it names reads it (above).
+ */
+describe("the nightly ClickHouse versions job", () => {
+  const JOB = `${WORKFLOWS_DIR}/test.app.yaml: clickhouse-versions: `;
+  const NIGHTLY_APP_SUITES = [
+    "packages/App/Tests/Telemetry/PersonalValuesClickhouse.test.ts",
+    "packages/App/Tests/Telemetry/SecurityScanArrivalsClickhouse.test.ts",
+    "packages/App/Tests/Telemetry/SecurityScanQueriesClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/DropReplacedHistogramProjectionsClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/DropTraceByIdAndExceptionGroupProjectionsClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/MaterializeAttributeMapKeysIndexClickhouse.test.ts",
+    "packages/App/Tests/Workers/DataMigrations/MaterializeAttributeValuesIndexClickhouse.test.ts",
+  ];
+  const jestSteps = STEPS.filter((step) => {
+    return (
+      step.where.startsWith(JOB) &&
+      /\bnode_modules\/\.bin\/jest\s/.test(step.run)
+    );
+  });
+
+  test("runs App's suites by name and every one of Common's, each from its package's folder against a server's URL", () => {
+    expect(
+      jestSteps.map((step) => {
+        return step.directory;
+      }),
+    ).toEqual(["packages/App", "packages/Common"]);
+
+    for (const step of jestSteps) {
+      expect(step.run).toContain(
+        'TEST_CLICKHOUSE_URL="http://default:test@localhost:$port"',
+      );
+    }
+
+    const [app, common] = jestSteps;
+    const named = [...app.run.matchAll(/(?:^|\s)(Tests\/\S+\.test\.ts)(?=\s)/g)]
+      .map((match) => {
+        return `packages/App/${match[1]}`;
+      })
+      .sort();
+
+    expect(named).toEqual(NIGHTLY_APP_SUITES);
+    // Common's: the pattern its test-clickhouse script runs, so every suite of the kind.
+    expect(CLICKHOUSE_PATTERN).toBe("ClickhouseIntegration.test.ts");
+    expect(common.run).toContain(
+      `node node_modules/.bin/jest ${CLICKHOUSE_PATTERN} `,
+    );
+    expect(
+      SUITES.filter((file) => {
+        return file.startsWith(`${COMMON}/`);
+      }).length,
+    ).toBeGreaterThanOrEqual(30);
+  });
+
+  test("names only suites that read the server's URL, so none skips itself there", () => {
+    expect(
+      NIGHTLY_APP_SUITES.filter((file) => {
+        return !SUITES.includes(file);
+      }),
+    ).toEqual([]);
+    // Left out: the unit suite of the projections read asks no server, and replays recorded definitions.
+    expect(SUITES).not.toContain(
+      "packages/App/Tests/Workers/DataMigrations/ClickHouseMigrationUtilProjections.test.ts",
+    );
   });
 });

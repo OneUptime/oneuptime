@@ -1,5 +1,6 @@
 import PermissionScope from "../Database/AccessControl/PermissionScope";
-import Permission, { PermissionHelper, PermissionProps } from "../Permission";
+import Permission, { PermissionProps } from "../Permission";
+import { PermissionHelper } from "../PermissionHelper";
 
 /*
  * WHAT A CUSTOM ROLE MAY HOLD, AND WHAT ITS NAME MAY BE.

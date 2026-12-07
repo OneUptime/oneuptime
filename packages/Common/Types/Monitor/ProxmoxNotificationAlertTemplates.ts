@@ -12,6 +12,7 @@ import {
   ProxmoxNotificationSeverity,
   ProxmoxNotificationType,
 } from "../../Utils/Proxmox/ProxmoxNotifications";
+import { PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * ALERTS ON WHAT PROXMOX VE SAYS ITSELF.
@@ -44,9 +45,8 @@ export const PROXMOX_BACKUP_JOB_FAILED_TEMPLATE_ID: string =
   "pve-backup-job-failed";
 export const PROXMOX_NODE_FENCED_TEMPLATE_ID: string = "pve-node-fenced";
 
-// The resource attribute every record of a cluster carries, as logs store it.
-export const PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE: string =
-  "resource.proxmox.cluster.name";
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { PROXMOX_CLUSTER_NAME_LOG_ATTRIBUTE };
 
 // The node a notification came from, as logs store it.
 export const PROXMOX_NODE_NAME_LOG_ATTRIBUTE: string = `resource.${PROXMOX_NOTIFICATION_NODE_ATTRIBUTE}`;

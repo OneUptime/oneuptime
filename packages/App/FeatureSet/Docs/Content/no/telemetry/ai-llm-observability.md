@@ -280,7 +280,7 @@ Hver modell prises etter sin egen pris, uansett hvilken form id-en har: `gpt-4o-
 
 Tokens som et span rapporterer som lest fra eller skrevet til leverandørens prompt-cache, prises etter leverandørens cachepriser, skrivinger etter 5-minuttersprisen, og en modell som tar mer for en lang prompt, som Claude Haiku 5.5 over 100 000 tokens, prises etter lengden på prompten. Anslagene er listepriser: batchrabatter, hurtigmoduser og regionale tillegg tas ikke med.
 
-For å prise en modell selv (en forhandlet pris, en finjustert modell eller en modell du drifter selv) legger du den til på fanen **Priser**, under **Egendefinerte LLM-priser**: et **Modellprefiks**, en **Inputpris (USD per 1M tokens)** og en **Outputpris (USD per 1M tokens)**. Det lengste matchende prefikset vinner på tvers av prisene dine og den innebygde listen; ved likt vinner prisen din. Prisen din gjelder for hvert inputtoken, bufret eller ikke. En pris gjelder for kall som kommer inn omtrent ett minutt etter at du lagrer den; kall som allerede er lagret, beholder kostnaden sin.
+For å prise en modell selv (en forhandlet pris, en finjustert modell eller en modell du drifter selv) legger du den til på fanen **Priser**, under **Egendefinerte LLM-priser**: et **Modellprefiks**, en **Inputpris (USD per 1M tokens)** og en **Outputpris (USD per 1M tokens)**. Det lengste matchende prefikset vinner på tvers av prisene dine og den innebygde listen; ved likt vinner prisen din. Prisen din gjelder for hvert inputtoken, bufret eller ikke. En pris gjelder for kall som kommer inn noen sekunder etter at du lagrer den; kall som allerede er lagret, beholder kostnaden sin.
 
 ## Daglige kostnadsbudsjetter
 

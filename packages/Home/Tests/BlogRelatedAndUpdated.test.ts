@@ -81,6 +81,13 @@ jest.mock("Common/Server/Utils/CodeRepository/CodeRepository", () => {
   return {
     __esModule: true,
     default: {
+      /*
+       * As git answers: the hash, and a newline. The blog stays at one commit,
+       * and each test that changes its history drops what was read first.
+       */
+      getCurrentCommitHash: async (): Promise<string> => {
+        return "0123456789abcdef0123456789abcdef01234567\n";
+      },
       getCommitAuthorsWithFiles: async (): Promise<Array<MockCommit>> => {
         if (mockGitHistory.failure) {
           throw mockGitHistory.failure;

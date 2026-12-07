@@ -7,6 +7,7 @@ import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import IncidentFeedService from "./IncidentFeedService";
 import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
 import IncidentService from "./IncidentService";
+import HolidayService from "./HolidayService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
 import { Indigo500 } from "../../Types/BrandColors";
@@ -28,6 +29,7 @@ import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
 import OnCallRulePagingHoldUtil, {
   ON_CALL_RULE_WHEN_TO_PAGE_SELECT,
+  OnCallRuleHolidays,
   OnCallRulePagingHolds,
 } from "../Utils/OnCall/OnCallRulePagingHold";
 import {
@@ -95,8 +97,14 @@ class IncidentOnCallRuleEngineServiceClass {
 
       const matchedPolicies: Map<string, OnCallDutyPolicy> = new Map();
       const matchedRules: Array<IncidentOnCallRule> = [];
-      // When each matched rule lets its policies page: right away wins.
-      const pagingHolds: OnCallRulePagingHolds = new OnCallRulePagingHolds();
+      /*
+       * When each matched rule lets its policies page: right away wins. A
+       * working-hours rule leaves out the holidays of its calendar (#12639).
+       */
+      const pagingHolds: OnCallRulePagingHolds = new OnCallRulePagingHolds(
+        undefined,
+        await HolidayService.getHolidaysOfRules(rules),
+      );
       // What each matched rule pages its policies as: responders win.
       const pageRoles: OnCallRulePageRoles = new OnCallRulePageRoles();
       /*
@@ -275,11 +283,19 @@ class IncidentOnCallRuleEngineServiceClass {
       return pagingNow;
     }
 
-    for (const rule of await this.findEnabledRules(incident.projectId)) {
+    const rules: Array<IncidentOnCallRule> = await this.findEnabledRules(
+      incident.projectId,
+    );
+
+    // The holidays the rules' working hours leave out (#12639).
+    const holidays: OnCallRuleHolidays =
+      await HolidayService.getHolidaysOfRules(rules);
+
+    for (const rule of rules) {
       if (
         !rule.onCallDutyPolicies ||
         rule.onCallDutyPolicies.length === 0 ||
-        !OnCallRulePagingHoldUtil.isPagingNow(rule, now)
+        !OnCallRulePagingHoldUtil.isPagingNow(rule, now, holidays)
       ) {
         continue;
       }

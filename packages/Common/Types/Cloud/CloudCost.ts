@@ -3,7 +3,12 @@ import {
   CloudCommitmentSummary,
   readCloudCommitmentSummary,
 } from "./CloudCommitments";
-import { CloudCostBasis, isCloudCostBasis } from "./CloudCostBasis";
+import {
+  CLOUD_COST_USD,
+  CloudCostBasis,
+  isCloudCostBasis,
+  isCloudCostUsd,
+} from "./CloudCostBasis";
 
 /*
  * WHAT A CLOUD ACCOUNT COSTS, AND HOW TO SPEND LESS.
@@ -18,6 +23,15 @@ import { CloudCostBasis, isCloudCostBasis } from "./CloudCostBasis";
  * (CloudCostBasis): billed, before credits and refunds; amortized, its
  * commitments spread over what they cover; and net, less credits, refunds
  * and discounts.
+ *
+ * Each cost is in the currency its account is billed in, and in US dollars
+ * where its cloud said what it came to in them (#12585): Azure Cost
+ * Management's CostUSD, a Google Cloud billing export's conversion rate.
+ * Figures over several accounts are in the currency that counts the most
+ * of them (getCloudCostTotalsCurrency) - the one they are all billed in,
+ * or, when they are billed in several, US dollars where their clouds
+ * converted enough of them - and an account they cannot count is left out
+ * and said so. OneUptime never converts a cost itself.
  *
  * Shared by the server (the lanes that read them, the budgets that watch
  * them) and the Dashboard (the Cloud Overview, Costs and Savings, an
@@ -128,6 +142,16 @@ export interface CloudAccountCostSummary {
    * its pages then show the billed figures in every basis.
    */
   bases?: CloudCostSummaryBases | undefined;
+  /*
+   * The same figures in US dollars, as its cloud converted them (#12585),
+   * for an account billed in another currency: so figures in dollars count
+   * it with the accounts billed in them. Absent when its cloud did not say
+   * what every cost read came to in dollars - Azure under an Enterprise
+   * Agreement or pay-as-you-go, AWS in China, a day read before dollars
+   * were kept - and for an account billed in dollars, whose figures are
+   * in them already.
+   */
+  inUsd?: CloudCostSummaryInUsd | undefined;
   // When the costs were last read.
   readAt: string;
 }
@@ -154,6 +178,16 @@ export interface CloudCostBasisFigures {
 export type CloudCostSummaryBases = Partial<
   Record<CloudCostBasis.Amortized | CloudCostBasis.Net, CloudCostBasisFigures>
 >;
+
+/*
+ * An account's figures in US dollars (CloudAccountCostSummary.inUsd):
+ * billed, the amortized and net ones beside them as a summary keeps them,
+ * and the tags its costs carry, by what they cost in dollars.
+ */
+export interface CloudCostSummaryInUsd extends CloudCostBasisFigures {
+  tagKeys?: Array<CloudCostTagKey> | undefined;
+  bases?: CloudCostSummaryBases | undefined;
+}
 
 // The figures a summary keeps for a basis, taken from a summary on it.
 export function toCloudCostBasisFigures(
@@ -213,6 +247,10 @@ export function getCloudAccountCostSummaryInBasis(
     return summary;
   }
 
+  // Its dollars on the basis too: none where they were not kept on it.
+  const inUsd: CloudCostBasisFigures | undefined =
+    summary.inUsd?.bases?.[basis];
+
   return {
     ...summary,
     monthToDate: figures.monthToDate,
@@ -224,7 +262,67 @@ export function getCloudAccountCostSummaryInBasis(
     topServices: figures.topServices,
     latestDay: figures.latestDay || summary.latestDay,
     anomalies: figures.anomalies,
+    inUsd:
+      inUsd && summary.inUsd
+        ? {
+            ...inUsd,
+            tagKeys: summary.inUsd.tagKeys,
+            bases: summary.inUsd.bases,
+          }
+        : undefined,
   };
+}
+
+/*
+ * A summary's figures in a currency: its own, when it is billed in it; in
+ * US dollars, the dollars its cloud converted them to (inUsd), its currency
+ * then "USD" and everything else its own; null when it has no figures in
+ * that currency - an account the figures leave out.
+ */
+export function getCloudAccountCostSummaryInCurrency(
+  summary: CloudAccountCostSummary,
+  currency: string,
+): CloudAccountCostSummary | null {
+  const wanted: string = (currency || "").trim().toUpperCase();
+
+  if ((summary.currency || "").trim().toUpperCase() === wanted) {
+    return summary;
+  }
+
+  if (!isCloudCostUsd(wanted) || !summary.inUsd) {
+    return null;
+  }
+
+  const inUsd: CloudCostSummaryInUsd = summary.inUsd;
+
+  return {
+    ...summary,
+    currency: CLOUD_COST_USD,
+    monthToDate: inUsd.monthToDate,
+    lastMonth: inUsd.lastMonth,
+    monthFullDays: inUsd.monthFullDays,
+    lastMonthToDate: inUsd.lastMonthToDate,
+    projectedMonth: inUsd.projectedMonth,
+    last30Days: inUsd.last30Days,
+    topServices: inUsd.topServices,
+    latestDay: inUsd.latestDay || summary.latestDay,
+    anomalies: inUsd.anomalies,
+    tagKeys: inUsd.tagKeys,
+    bases: inUsd.bases,
+    inUsd: undefined,
+  };
+}
+
+// Whether a summary's figures in a currency are its cloud's conversion of them.
+export function isCloudAccountCostSummaryConverted(
+  summary: CloudAccountCostSummary,
+  currency: string,
+): boolean {
+  return (
+    (summary.currency || "").trim().toUpperCase() !==
+      (currency || "").trim().toUpperCase() &&
+    getCloudAccountCostSummaryInCurrency(summary, currency) !== null
+  );
 }
 
 // A tag the costs carry, and what the costs that carry it cost.
@@ -663,6 +761,9 @@ export function readCloudAccountCostSummary(
   const bases: CloudCostSummaryBases | undefined = readCloudCostSummaryBases(
     record["bases"],
   );
+  const inUsd: CloudCostSummaryInUsd | undefined = readCloudCostSummaryInUsd(
+    record["inUsd"],
+  );
 
   return {
     state: state as CloudCostState,
@@ -683,7 +784,31 @@ export function readCloudAccountCostSummary(
         ? record["nextReadAt"]
         : undefined,
     ...(bases ? { bases } : {}),
+    ...(inUsd ? { inUsd } : {}),
     readAt: typeof record["readAt"] === "string" ? record["readAt"] : "",
+  };
+}
+
+// A summary's figures in US dollars, read back: none when there are none.
+function readCloudCostSummaryInUsd(
+  value: unknown,
+): CloudCostSummaryInUsd | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+  const bases: CloudCostSummaryBases | undefined = readCloudCostSummaryBases(
+    record["bases"],
+  );
+  const tagKeys: Array<CloudCostTagKey> | undefined = readCloudCostTagKeys(
+    record["tagKeys"],
+  );
+
+  return {
+    ...readCloudCostBasisFigures(record),
+    ...(tagKeys ? { tagKeys } : {}),
+    ...(bases ? { bases } : {}),
   };
 }
 
@@ -835,12 +960,67 @@ export function getMostCommonCloudCurrency(
 }
 
 /*
+ * The currency figures over several accounts are in: the one that counts
+ * the most of the accounts read (#12585). An account counts in the
+ * currency it is billed in, and in US dollars too where its cloud said what
+ * its costs came to in them (inUsd) - so accounts billed in one currency
+ * are added up in it, as their invoices are, and accounts billed in
+ * several are added up in dollars when their clouds converted enough of
+ * them. Of two that count as many, the one more of them are billed in -
+ * so nothing is converted that need not be - then the alphabetically
+ * first; US dollars with none read.
+ */
+export function getCloudCostTotalsCurrency(
+  summaries: Array<CloudAccountCostSummary | null>,
+): string {
+  const counted: Map<string, number> = new Map();
+  const billed: Map<string, number> = new Map();
+
+  for (const summary of summaries) {
+    if (!summary || summary.state !== CloudCostState.Reading) {
+      continue;
+    }
+
+    const currency: string = (
+      summary.currency || CLOUD_COST_DEFAULT_CURRENCY
+    ).toUpperCase();
+
+    billed.set(currency, (billed.get(currency) || 0) + 1);
+    counted.set(currency, (counted.get(currency) || 0) + 1);
+
+    if (!isCloudCostUsd(currency) && summary.inUsd) {
+      counted.set(CLOUD_COST_USD, (counted.get(CLOUD_COST_USD) || 0) + 1);
+    }
+  }
+
+  return (
+    Array.from(counted.entries()).sort(
+      (a: [string, number], b: [string, number]): number => {
+        return (
+          b[1] - a[1] ||
+          (billed.get(b[0]) || 0) - (billed.get(a[0]) || 0) ||
+          a[0].localeCompare(b[0])
+        );
+      },
+    )[0]?.[0] || CLOUD_COST_DEFAULT_CURRENCY
+  );
+}
+
+/*
  * Several accounts' summaries as one, for the Cloud Overview and a budget
- * over every account: only the accounts read, and only in one currency -
- * the one most of them report (a company's accounts are billed in one).
+ * over every account: only the accounts read, and only in one currency
+ * (getCloudCostTotalsCurrency) - each account in it as billed, or as its
+ * cloud converted it to US dollars - the others counted apart.
  */
 export interface CloudCostTotals {
   currency: string;
+  /*
+   * The currency most of the accounts read are billed in - what savings
+   * and commitments, which no cloud converts, are added up in. The same
+   * as currency unless costs are in US dollars to count accounts billed
+   * in several.
+   */
+  billedCurrency: string;
   monthToDate: number;
   lastMonth: number;
   // This month and last month over the same full days (see the summary's).
@@ -851,6 +1031,11 @@ export interface CloudCostTotals {
   // Accounts whose costs are read, and those in another currency, left out.
   accountsRead: number;
   accountsInOtherCurrencies: number;
+  /*
+   * Of the accounts read, those billed in another currency counted as
+   * their cloud converted them to US dollars.
+   */
+  accountsConverted: number;
   // Accounts whose costs could not be read, by why.
   accountsNotAllowed: number;
   accountsNotSetUp: number;
@@ -910,16 +1095,18 @@ export function totalCloudCosts(
   const byCurrency: Map<string, number> = new Map();
 
   for (const summary of read) {
-    byCurrency.set(
-      summary.currency,
-      (byCurrency.get(summary.currency) || 0) + 1,
-    );
+    const billed: string = (
+      summary.currency || CLOUD_COST_DEFAULT_CURRENCY
+    ).toUpperCase();
+
+    byCurrency.set(billed, (byCurrency.get(billed) || 0) + 1);
   }
 
-  const currency: string = getMostCommonCloudCurrency(byCurrency);
+  const currency: string = getCloudCostTotalsCurrency(read);
 
   const totals: CloudCostTotals = {
     currency,
+    billedCurrency: getMostCommonCloudCurrency(byCurrency),
     monthToDate: 0,
     lastMonth: 0,
     monthFullDays: 0,
@@ -928,16 +1115,24 @@ export function totalCloudCosts(
     last30Days: 0,
     accountsRead: 0,
     accountsInOtherCurrencies: 0,
+    accountsConverted: 0,
     accountsNotAllowed,
     accountsNotSetUp,
     accountsFailed,
     accountsQueued,
   };
 
-  for (const summary of read) {
-    if (summary.currency !== currency) {
+  for (const own of read) {
+    const summary: CloudAccountCostSummary | null =
+      getCloudAccountCostSummaryInCurrency(own, currency);
+
+    if (!summary) {
       totals.accountsInOtherCurrencies++;
       continue;
+    }
+
+    if (summary !== own) {
+      totals.accountsConverted++;
     }
 
     totals.accountsRead++;

@@ -12,6 +12,7 @@ import CloudAccountService from "../../../../Server/Services/CloudAccountService
 import CloudBudgetEvaluator from "../../../../Server/Utils/CloudConnection/CloudBudgetEvaluator";
 import CloudConnectionLanes, {
   CLOUD_COSTS_READ_VERSION,
+  CLOUD_COSTS_READ_VERSION_BEFORE_USD,
   tagCloudCostRecords,
 } from "../../../../Server/Utils/CloudConnection/CloudConnectionLanes";
 import CloudConnectionResourceSync from "../../../../Server/Utils/CloudConnection/CloudConnectionResourceSync";
@@ -334,6 +335,10 @@ describe("each cost's tags", () => {
         return entry.tags;
       }),
     ).toEqual([{ team: "web", env: "prod" }, undefined]);
+    // A cost of a resource archived since its day takes its tags too (#12341).
+    expect(CloudConnectionResourceSync.loadLinked).toHaveBeenCalledWith(
+      expect.objectContaining({ withRecentlyArchived: true }),
+    );
   });
 });
 
@@ -383,7 +388,7 @@ describe("a connection read by an older reading of the costs", () => {
       "2026-09-01T00:00:00.000Z",
       "2026-11-13T00:00:00.000Z",
     ]);
-    expect(CLOUD_COSTS_READ_VERSION).toBe(3);
+    expect(CLOUD_COSTS_READ_VERSION).toBe(4);
   });
 
   test("a connection read before costs were kept billed, amortized and net reads back as far as a first read, once", async () => {
@@ -426,7 +431,7 @@ describe("a connection read by an older reading of the costs", () => {
 
     // Its history is read again, now with each cost's amortized and net figures.
     expect(starts).toEqual(["2026-09-01T00:00:00.000Z"]);
-    expect(state.costsVersion).toBe(3);
+    expect(state.costsVersion).toBe(CLOUD_COSTS_READ_VERSION);
   });
 
   test("a read that fails stays an older one: tried again within the hour, still as far back", async () => {
@@ -453,6 +458,210 @@ describe("a connection read by an older reading of the costs", () => {
     expect(Date.parse(state.costsReadAt!)).toBeGreaterThan(
       NOW.getTime() - CLOUD_COSTS_INTERVAL_MS,
     );
+  });
+});
+
+describe("a connection read before costs were kept in US dollars too (#12585)", () => {
+  // What the connector was handed: the window, and the state as it was then.
+  interface Handed {
+    start: string;
+    state: CloudConnectionPullState;
+  }
+
+  function readingInto(handed: Array<Handed>): CloudConnector {
+    return connector({
+      readCosts: async (
+        _settings: CloudConnectionSettings,
+        options: CloudCostsOptions,
+      ): Promise<CloudCostsResult> => {
+        handed.push({
+          start: options.start.toISOString(),
+          state: JSON.parse(JSON.stringify(options.state)),
+        });
+        return {
+          records: [],
+          accounts: [
+            { accountId: "123456789012", state: CloudCostState.Reading },
+          ],
+          warnings: [],
+          complete: true,
+        };
+      },
+    });
+  }
+
+  // A whole read due, of a connection last read by reading 3.
+  function readByThree(
+    extra: Partial<CloudConnectionPullState> = {},
+  ): CloudConnectionPullState {
+    return {
+      costsReadAt: new Date(
+        NOW.getTime() - CLOUD_COSTS_INTERVAL_MS - 1000,
+      ).toISOString(),
+      costsVersion: CLOUD_COSTS_READ_VERSION_BEFORE_USD,
+      ...extra,
+    };
+  }
+
+  // An Azure subscription read in parts, and when its actual cost was read.
+  const AZURE_PROGRESS: Partial<CloudConnectionPullState> = {
+    azureCostReads: {
+      "123456789012": {
+        start: "2026-11-13T00:00:00.000Z",
+        end: "2026-11-20T00:00:00.000Z",
+        amortizedFrom: "2026-11-16T00:00:00.000Z",
+      },
+    },
+    azureCostQueryDays: { "123456789012": 3 },
+    azureActualCostsReadAt: { "123456789012": "2026-11-20T06:00:00.000Z" },
+  };
+
+  beforeEach(() => {
+    jest.spyOn(CloudCostWriter, "write").mockImplementation(async () => {
+      return { seriesCount: 0, rowsWritten: 0, recordsWithoutAccount: 0 };
+    });
+  });
+
+  test("an AWS connection has nothing to read again - Cost Explorer gives dollars: it moves on with the last week read", async () => {
+    const handed: Array<Handed> = [];
+    const state: CloudConnectionPullState = readByThree();
+
+    previousCostSummary = summary({ currency: "USD" });
+    await CloudConnectionLanes.runCosts(lane(readingInto(handed), state));
+
+    expect(
+      handed.map((entry: Handed) => {
+        return entry.start;
+      }),
+    ).toEqual(["2026-11-13T00:00:00.000Z"]);
+    expect(state.costsVersion).toBe(CLOUD_COSTS_READ_VERSION);
+  });
+
+  test("a Google Cloud or Azure connection whose accounts are all billed in dollars moves on with the last week read too", async () => {
+    for (const provider of [CloudProvider.GCP, CloudProvider.Azure]) {
+      const handed: Array<Handed> = [];
+      const state: CloudConnectionPullState = readByThree(AZURE_PROGRESS);
+
+      previousCostSummary = summary({ currency: "usd" });
+      await CloudConnectionLanes.runCosts({
+        ...lane(readingInto(handed), state),
+        provider,
+      });
+
+      expect(
+        handed.map((entry: Handed) => {
+          return entry.start;
+        }),
+      ).toEqual(["2026-11-13T00:00:00.000Z"]);
+      // An Azure read in parts carries on as it was.
+      expect(handed[0]!.state.azureCostReads).toEqual(
+        AZURE_PROGRESS.azureCostReads,
+      );
+      expect(state.costsVersion).toBe(CLOUD_COSTS_READ_VERSION);
+    }
+  });
+
+  test("one with an account billed in another currency reads as far back as a first read, once, so its days take their dollars", async () => {
+    const handed: Array<Handed> = [];
+    const state: CloudConnectionPullState = readByThree();
+
+    previousCostSummary = summary({ currency: "EUR" });
+    await CloudConnectionLanes.runCosts({
+      ...lane(readingInto(handed), state),
+      provider: CloudProvider.GCP,
+    });
+
+    expect(state.costsVersion).toBe(CLOUD_COSTS_READ_VERSION);
+
+    // Due again: the last week, as every read after a first.
+    state.costsReadAt = new Date(
+      NOW.getTime() - CLOUD_COSTS_INTERVAL_MS - 1000,
+    ).toISOString();
+    await CloudConnectionLanes.runCosts({
+      ...lane(readingInto(handed), state),
+      provider: CloudProvider.GCP,
+    });
+
+    expect(
+      handed.map((entry: Handed) => {
+        return entry.start;
+      }),
+    ).toEqual(["2026-09-01T00:00:00.000Z", "2026-11-13T00:00:00.000Z"]);
+  });
+
+  test("an Azure one reads each subscription from the start, actual cost and all: a read in parts read its days without dollars", async () => {
+    const handed: Array<Handed> = [];
+    const state: CloudConnectionPullState = readByThree(AZURE_PROGRESS);
+
+    previousCostSummary = summary({ currency: "EUR" });
+    await CloudConnectionLanes.runCosts({
+      ...lane(readingInto(handed), state),
+      provider: CloudProvider.Azure,
+    });
+
+    expect(handed).toHaveLength(1);
+    expect(handed[0]!.start).toBe("2026-09-01T00:00:00.000Z");
+    // Forgotten: the read in parts, and when actual cost was read.
+    expect(handed[0]!.state.azureCostReads).toBeUndefined();
+    expect(handed[0]!.state.azureActualCostsReadAt).toBeUndefined();
+    // Kept: how many days a query of the subscription asks for.
+    expect(handed[0]!.state.azureCostQueryDays).toEqual({
+      "123456789012": 3,
+    });
+    expect(state.costsVersion).toBe(CLOUD_COSTS_READ_VERSION);
+  });
+
+  test("not known whether an account is billed in another currency: read again, which is never wrong", async () => {
+    const handed: Array<Handed> = [];
+    const state: CloudConnectionPullState = readByThree();
+    // The first look at the accounts fails; the lane's own after it does not.
+    jest
+      .spyOn(CloudAccountService, "findBy")
+      .mockImplementationOnce(async (): Promise<Array<CloudAccount>> => {
+        throw new Error("Postgres is restarting");
+      });
+
+    await CloudConnectionLanes.runCosts({
+      ...lane(readingInto(handed), state),
+      provider: CloudProvider.Azure,
+    });
+
+    expect(
+      handed.map((entry: Handed) => {
+        return entry.start;
+      }),
+    ).toEqual(["2026-09-01T00:00:00.000Z"]);
+  });
+
+  test("a read of the accounts the last one put off carries on as it was: the next whole read reads them again", async () => {
+    const handed: Array<Handed> = [];
+    const state: CloudConnectionPullState = {
+      // Read by reading 3 an hour ago: a whole read is not due.
+      costsReadAt: new Date(NOW.getTime() - 60 * 60 * 1000).toISOString(),
+      costsVersion: CLOUD_COSTS_READ_VERSION_BEFORE_USD,
+      costsPending: {
+        accounts: ["123456789012"],
+        at: new Date(NOW.getTime() - 60 * 1000).toISOString(),
+      },
+      ...AZURE_PROGRESS,
+    };
+
+    previousCostSummary = summary({ currency: "EUR" });
+    await CloudConnectionLanes.runCosts({
+      ...lane(readingInto(handed), state),
+      provider: CloudProvider.Azure,
+    });
+
+    expect(handed).toHaveLength(1);
+    expect(handed[0]!.state.azureCostReads).toEqual(
+      AZURE_PROGRESS.azureCostReads,
+    );
+    expect(handed[0]!.state.azureActualCostsReadAt).toEqual(
+      AZURE_PROGRESS.azureActualCostsReadAt,
+    );
+    // Still reading 3: its next whole read reads as far back as a first read.
+    expect(state.costsVersion).toBe(CLOUD_COSTS_READ_VERSION_BEFORE_USD);
+    expect(CloudConnectionLanes.isFirstCostsRead(state)).toBe(true);
   });
 });
 

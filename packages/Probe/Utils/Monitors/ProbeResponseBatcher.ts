@@ -5,6 +5,7 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../ProbeAPIRequest";
+import ProbeUploadBody from "../ProbeUploadBody";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -600,11 +601,11 @@ export default class ProbeResponseBatcher {
 
     for (let attempt: number = 0; attempt <= this.maxRetries; attempt++) {
       try {
+        // gzip-compressed from 8 KB, off the event loop (ProbeUploadBody).
         const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-          await API.fetch<JSONObject>({
-            method: HTTPMethod.POST,
+          await ProbeUploadBody.post({
             url: batchUrl,
-            data: {
+            body: {
               ...ProbeAPIRequest.getDefaultRequestBody(),
               probeMonitorResponses: batch.map(
                 (item: QueuedProbeResponse): ProbeMonitorResponse => {
@@ -612,8 +613,8 @@ export default class ProbeResponseBatcher {
                 },
               ) as unknown as JSONObject,
             },
-            headers: {},
             options: ProbeAPIRequest.getDefaultRequestOptions(batchUrl),
+            holds: "check results",
           });
 
         if (!isErrorHttpResponse(response)) {

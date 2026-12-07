@@ -132,6 +132,59 @@ export interface TelemetryRequest extends ExpressRequest {
    * ingest services ask it about each resource and settle it once done.
    */
   telemetryIngestAttribution?: TelemetryIngestAttribution | null | undefined;
+
+  /*
+   * Set by a producer that built the body itself as OTLP JSON: strings,
+   * numbers, booleans, arrays and plain objects, with no Buffer or
+   * Uint8Array in it (#12283). The queue then stores it with a plain
+   * JSON.stringify. Any other decoded body goes through
+   * binaryToBase64Replacer, whose call for every value takes
+   * JSON.stringify off V8's fast path.
+   */
+  bodyIsPlainJson?: boolean | undefined;
+
+  /*
+   * Set by a producer that asked TelemetryIngestShedding about every job
+   * of this request before it queued the first (CompatibleIngestService,
+   * the Firehose endpoint): the queue does not ask again for each, so a
+   * request is queued whole or refused whole, and a sender told to send it
+   * again never sends what was queued already (#12291).
+   */
+  telemetryIngestShedDecided?: boolean | undefined;
+}
+
+/*
+ * How a route answers a request refused while OneUptime catches up
+ * (TelemetryIngestShedding), in its own protocol's words: Splunk HEC's
+ * "Server is busy" (TelemetryIngestRouteOptions.answerShed).
+ */
+export type TelemetryIngestShedAnswer = (data: {
+  req: ExpressRequest;
+  res: ExpressResponse;
+  refusal: TelemetryIngestionBudgetRefusal;
+}) => void;
+
+// What a route says of itself beyond its surface (TelemetryIngest.forSurface).
+export interface TelemetryIngestRouteOptions {
+  /*
+   * The signals a request to the route may carry, for a surface that names
+   * none of its own (TelemetryIngestionBudgetHttp's SURFACE_SIGNALS): the
+   * compatible endpoints, which carry several between them - each Datadog
+   * route one, a Splunk HEC batch logs and metric events, a Sentry
+   * envelope traces, logs and profiles. While OneUptime catches up
+   * (TelemetryIngestShedding), a request is refused before its body is
+   * read when every one of them is (#12291). One that may still carry
+   * something taken is read, and refused whole before any of it is queued
+   * when it holds something that is not (CompatibleIngestService). A
+   * refusal is counted under the first, as the route's own ingest metrics
+   * count its requests.
+   */
+  sheddingSignals?: ReadonlyArray<TelemetryIngestionBudgetSignal> | undefined;
+  /*
+   * How the route answers a request refused so. Absent: 429 with a
+   * Retry-After (sendTelemetryIngestionBudgetRefusal).
+   */
+  answerShed?: TelemetryIngestShedAnswer | undefined;
 }
 
 /*
@@ -447,10 +500,15 @@ export default class TelemetryIngest {
    * as OTLP's parseBody does a body over its cap and the Vercel drain's
    * signature check a delivery Vercel did not sign (#10814): its answer ends
    * the request.
+   *
+   * `options` says what the route may carry, for a surface that names no
+   * signal of its own, and how it answers a request refused while
+   * OneUptime catches up (TelemetryIngestRouteOptions, #12291).
    */
   public static forSurface(
     surface: TelemetryIngestSurface,
     readBody?: RequestHandler | undefined,
+    options?: TelemetryIngestRouteOptions | undefined,
   ): TelemetryIngestMiddlewareFunction {
     return (
       req: ExpressRequest,
@@ -463,6 +521,7 @@ export default class TelemetryIngest {
         res,
         next,
         readBody,
+        options,
       );
     };
   }
@@ -501,6 +560,7 @@ export default class TelemetryIngest {
     res: ExpressResponse,
     next: NextFunction,
     readBody?: RequestHandler | undefined,
+    options?: TelemetryIngestRouteOptions | undefined,
   ): Promise<void> {
     try {
       // check header.
@@ -886,20 +946,21 @@ export default class TelemetryIngest {
        * full for everyone (TelemetryIngestShedding, 2026-11-27): answered
        * 429 with a Retry-After, its exporter sending the batch again later,
        * before its body is read. A decision in memory, from the queue as the
-       * process last read it. Counted against the key, under the signal's
-       * own surface (#11440), as every refusal is: so the project's Usage
-       * page, its explorers and the key's own page say OneUptime is
-       * catching up, not only the sender's log.
+       * process last read it. A route whose surface names no signal names
+       * the ones it may carry, and is refused when every one of them is
+       * (TelemetryIngestRouteOptions, #12291). Counted against the key,
+       * under the signal's own surface (#11440), as every refusal is: so
+       * the project's Usage page, its explorers and the key's own page say
+       * OneUptime is catching up, not only the sender's log.
        */
-      const sheddingSignal: TelemetryIngestionBudgetSignal | null =
-        getTelemetryIngestionBudgetSignalForSurface(surface);
+      const sheddingSignals: ReadonlyArray<TelemetryIngestionBudgetSignal> =
+        TelemetryIngest.getSheddingSignals(surface, options);
+      const countedUnder: TelemetryIngestionBudgetSignal | undefined =
+        sheddingSignals[0];
 
-      if (sheddingSignal && surface) {
+      if (surface && countedUnder) {
         const shed: TelemetryIngestionBudgetRefusal | null =
-          TelemetryIngestShedding.getRefusal({
-            projectId: policy.projectId,
-            signal: sheddingSignal,
-          });
+          TelemetryIngest.getShedRefusal(policy.projectId, sheddingSignals);
 
         if (shed) {
           SpanUtil.addAttributesToCurrentSpan({
@@ -910,8 +971,12 @@ export default class TelemetryIngest {
           TelemetryIngest.recordRefusal(
             policy,
             getTelemetryIngestRefusalReasonForBudget(shed),
-            QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[sheddingSignal],
+            QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[countedUnder],
           );
+
+          if (options?.answerShed) {
+            return options.answerShed({ req: req, res: res, refusal: shed });
+          }
 
           return sendTelemetryIngestionBudgetRefusal({
             req: req,
@@ -1056,6 +1121,53 @@ export default class TelemetryIngest {
 
       return next(err);
     }
+  }
+
+  /*
+   * The signals a request to a route is refused for while OneUptime catches
+   * up: the ones the route names (TelemetryIngestRouteOptions), or its
+   * surface's own; none for a surface that carries none of the queue's.
+   */
+  private static getSheddingSignals(
+    surface: TelemetryIngestSurface | null,
+    options: TelemetryIngestRouteOptions | undefined,
+  ): ReadonlyArray<TelemetryIngestionBudgetSignal> {
+    if (options?.sheddingSignals) {
+      return options.sheddingSignals;
+    }
+
+    const signal: TelemetryIngestionBudgetSignal | null =
+      getTelemetryIngestionBudgetSignalForSurface(surface);
+
+    return signal ? [signal] : [];
+  }
+
+  /*
+   * Why a request that may carry any of `signals` is refused - the first
+   * one's refusal - when every one of them is; null while any is taken.
+   * In memory, as TelemetryIngestShedding decides each.
+   */
+  private static getShedRefusal(
+    projectId: ObjectID,
+    signals: ReadonlyArray<TelemetryIngestionBudgetSignal>,
+  ): TelemetryIngestionBudgetRefusal | null {
+    let first: TelemetryIngestionBudgetRefusal | null = null;
+
+    for (const signal of signals) {
+      const refusal: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: projectId,
+          signal: signal,
+        });
+
+      if (!refusal) {
+        return null;
+      }
+
+      first = first || refusal;
+    }
+
+    return first;
   }
 
   /*

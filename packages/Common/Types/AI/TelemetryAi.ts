@@ -308,23 +308,13 @@ export const TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY: number = 5;
  */
 export const TELEMETRY_AI_MAX_PROBLEMS_PER_SWEEP: number = 50;
 
-// How often the insight scanner looks (Workers' AIInsight:ScanForInsights).
-export const INSIGHT_SCAN_EVERY_MINUTES: number = 15;
-
 /*
- * Whether the scanner's look at this moment is the lane's: a lane that
- * looks once an hour looks on the scanner's first look of each hour (UTC).
- * Its detectors and the work on its problems both run then.
+ * How often the insight scanner looks (Workers' AIInsight:ScanForInsights).
+ * A lane that looks less often - once an hour - looks on each project's
+ * first scan of the hour (UTC), its detectors and the work on its problems
+ * both (InsightScanner, InsightScanSchedule).
  */
-export function isTelemetryAiLaneScanTick(
-  lane: TelemetryAiLane,
-  now: Date,
-): boolean {
-  const every: number = TELEMETRY_AI_LANES[lane].scanEveryMinutes;
-  const minuteOfDay: number = now.getUTCHours() * 60 + now.getUTCMinutes();
-
-  return minuteOfDay % every < INSIGHT_SCAN_EVERY_MINUTES;
-}
+export const INSIGHT_SCAN_EVERY_MINUTES: number = 15;
 
 /*
  * The wait a rule's form starts on when "Only if still found after a wait"

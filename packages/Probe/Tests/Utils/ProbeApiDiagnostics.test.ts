@@ -47,10 +47,16 @@ function buildTimeoutOutcome(options: {
   useFollowRedirectsWrapper?: boolean;
   elapsedInMs?: number;
   timeoutInMs?: number;
+  // Sent on a connection an earlier request used (ClientRequest#reusedSocket).
+  reusedSocket?: boolean;
+  // The request went out in full (ClientRequest#writableFinished).
+  writableFinished?: boolean;
 }): RequestOutcome {
   const clientRequest: JSONObject = {
     socket: (options.socket ?? null) as unknown as JSONObject,
     res: options.hasResponse ? ({ statusCode: 200 } as JSONObject) : null,
+    reusedSocket: options.reusedSocket ?? false,
+    writableFinished: options.writableFinished ?? true,
   };
 
   /*
@@ -172,6 +178,54 @@ describe("where the request stalled", () => {
     const report: JSONObject = ProbeApiDiagnostics.buildFailureReport(
       buildTimeoutOutcome({
         socket: connectedTlsSocket({ bytesRead: 120 }),
+        hasResponse: true,
+      }),
+    );
+
+    expect(report["stalledAt"]).toBe(ProbeRequestStallPhase.ResponseBody);
+  });
+
+  /*
+   * The probe keeps its connections to OneUptime open between requests
+   * (#12312), and a connection's byte counts include the requests it
+   * carried before. The request itself says how far it got.
+   */
+  test("on a connection kept open from earlier requests, a request written in full with nothing back: the SERVER stalled", () => {
+    const report: JSONObject = ProbeApiDiagnostics.buildFailureReport(
+      buildTimeoutOutcome({
+        // What the earlier requests on this connection wrote and read.
+        socket: connectedTlsSocket({ bytesWritten: 9000, bytesRead: 5400 }),
+        reusedSocket: true,
+        writableFinished: true,
+      }),
+    );
+
+    expect(report["stalledAt"]).toBe(
+      ProbeRequestStallPhase.WaitingForServerResponse,
+    );
+
+    const connection: JSONObject = report["connection"] as JSONObject;
+    expect(connection["socketReused"]).toBe(true);
+    expect(connection["requestWrittenInFull"]).toBe(true);
+  });
+
+  test("on a connection kept open from earlier requests, a request not written in full: the far end stopped reading", () => {
+    const report: JSONObject = ProbeApiDiagnostics.buildFailureReport(
+      buildTimeoutOutcome({
+        socket: connectedTlsSocket({ bytesWritten: 9000, bytesRead: 5400 }),
+        reusedSocket: true,
+        writableFinished: false,
+      }),
+    );
+
+    expect(report["stalledAt"]).toBe(ProbeRequestStallPhase.RequestSend);
+  });
+
+  test("on a connection kept open from earlier requests, headers that arrived still mean the body stalled", () => {
+    const report: JSONObject = ProbeApiDiagnostics.buildFailureReport(
+      buildTimeoutOutcome({
+        socket: connectedTlsSocket({ bytesWritten: 9000, bytesRead: 5400 }),
+        reusedSocket: true,
         hasResponse: true,
       }),
     );

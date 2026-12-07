@@ -1,7 +1,7 @@
 import { getAllEnvVars, IsBillingEnabled } from "../EnvironmentConfig";
 import BaseService from "./BaseService";
 import LlmProviderService from "./LlmProviderService";
-import LlmLogService from "./LlmLogService";
+import LlmLogService, { TokensUsedQuery } from "./LlmLogService";
 import ProjectService, { CurrentPlan } from "./ProjectService";
 import Project from "../../Models/DatabaseModels/Project";
 import AIBillingService from "./AIBillingService";
@@ -35,9 +35,13 @@ import ProjectAiDailyLimits, {
   ProjectAiDailyLimitValues,
   ProjectAiDailyUsage,
 } from "../../Types/AI/ProjectAiDailyLimits";
-import AiTokenCount from "../../Types/AI/AiTokenCount";
+import AiTokenCount, { AiTokenUsageSum } from "../../Types/AI/AiTokenCount";
 import { getRecordAiTokenLimitRunError } from "../../Types/AI/RecordAiTokenLimit";
 import ProjectAiDailyLimitOwnerNotice from "../Utils/AI/ProjectAiDailyLimitOwnerNotice";
+import AiDailyUsageCounter, {
+  AiDailyUsageLane,
+  AiDayUsage,
+} from "../Utils/AI/AiDailyUsageCounter";
 import AiCreditsUsedUpOwnerNotice from "../Utils/AI/AiCreditsUsedUpOwnerNotice";
 import { PROJECT_AI_CREDITS_USED_UP_MESSAGE } from "../../Utils/Project/ProjectBalance";
 import AutoRechargeState from "../../Types/Billing/AutoRechargeState";
@@ -602,6 +606,47 @@ const LEGACY_ALERT_LANE_FEATURES: Array<string> = [
   LEGACY_SENTINEL_ALERT_INVESTIGATION_FEATURE,
 ];
 
+/*
+ * The lanes whose daily token limits a model call's tokens count against
+ * (getAutonomousDailyBudgetStatus), as LlmLogService.getTotalTokensUsedSince
+ * selects them: an autonomous call about an incident counts in the incident
+ * lane, one about an alert in the alert lane, and one about neither in the
+ * lane its legacy feature label names. A call about neither that a lane
+ * holds only through its run's trigger is left to the AI Logs: the lane's
+ * running count takes it in when it next sums them (AiDailyUsageCounter).
+ */
+export function getDailyUsageLanes(call: {
+  feature: string;
+  incidentId?: ObjectID | undefined;
+  alertId?: ObjectID | undefined;
+}): Array<AiDailyUsageLane> {
+  if (!AUTONOMOUS_AI_FEATURES.includes(call.feature)) {
+    return [];
+  }
+
+  if (call.incidentId || call.alertId) {
+    if (call.incidentId && call.alertId) {
+      return [];
+    }
+
+    return [
+      call.incidentId ? AiDailyUsageLane.Incident : AiDailyUsageLane.Alert,
+    ];
+  }
+
+  const lanes: Array<AiDailyUsageLane> = [];
+
+  if (LEGACY_INCIDENT_LANE_FEATURES.includes(call.feature)) {
+    lanes.push(AiDailyUsageLane.Incident);
+  }
+
+  if (LEGACY_ALERT_LANE_FEATURES.includes(call.feature)) {
+    lanes.push(AiDailyUsageLane.Alert);
+  }
+
+  return lanes;
+}
+
 export interface AutonomousBudgetStatus {
   exhausted: boolean;
   // null when the project has no limit configured.
@@ -805,6 +850,64 @@ export interface AILogRequest {
    * code that must survive the round trip.
    */
   keepEmbeddedData?: boolean | undefined;
+  /*
+   * A short, bounded call - a verdict, a grade, a pick from a list, a
+   * title, a name - that a smaller model answers as well as the provider's
+   * main one (#12383). It runs on the provider's Fast Model Name when one
+   * is set, and on its Model Name otherwise. Set only where the call is
+   * made; the calls that set it are listed in AIServiceFastModel.test.ts.
+   * A feature label is no allowlist here: a postmortem's template pick
+   * shares "Incident Postmortem" with the draft itself.
+   */
+  useFastModel?: boolean | undefined;
+}
+
+/*
+ * The model a call runs on (#12383): the provider's Fast Model Name for a
+ * call that asks for it and a provider that has one, else its Model Name -
+ * which, left empty, leaves the model to the provider's type.
+ */
+export function getModelNameForCall(data: {
+  provider: Pick<LlmProvider, "modelName" | "fastModelName">;
+  useFastModel?: boolean | undefined;
+}): string | undefined {
+  const fastModelName: string = (data.provider.fastModelName || "").trim();
+
+  if (data.useFastModel && fastModelName) {
+    return fastModelName;
+  }
+
+  return data.provider.modelName || undefined;
+}
+
+/*
+ * What a call is charged per million tokens (#12611): a call that runs on
+ * the provider's Fast Model Name, its Fast Model Cost Per Million Tokens
+ * when one is set; every other call, and a fast one while that is empty,
+ * the provider's Cost Per Million Tokens.
+ */
+export function getCostPerMillionTokensForCall(data: {
+  provider: Pick<
+    LlmProvider,
+    | "fastModelName"
+    | "costPerMillionTokensInUSDCents"
+    | "fastModelCostPerMillionTokensInUSDCents"
+  >;
+  useFastModel?: boolean | undefined;
+}): number {
+  const fastModelCost: number | null | undefined =
+    data.provider.fastModelCostPerMillionTokensInUSDCents;
+
+  if (
+    data.useFastModel &&
+    (data.provider.fastModelName || "").trim() &&
+    typeof fastModelCost === "number" &&
+    fastModelCost >= 0
+  ) {
+    return fastModelCost;
+  }
+
+  return data.provider.costPerMillionTokensInUSDCents || 0;
 }
 
 export interface AILogResponse {
@@ -1138,11 +1241,12 @@ export class Service extends BaseService {
    *
    * Costs nothing when the project has no limit: the limits come from the
    * row the caller already read when it hands it over (executeWithLogging
-   * does), and today's usage is summed only when a limit applies to the
-   * work. A spend limit applies only to work billed to the project's AI
-   * credits - `isBilled` when the caller knows, else the project's provider
-   * decides - so it never stops AI on the project's own provider, and where
-   * AI is not billed there is none.
+   * does), and today's usage is read only when a limit applies to the work -
+   * from its running count in Valkey (getProjectUsageToday), which sums the
+   * AI Logs at most once a minute. A spend limit applies only to work billed
+   * to the project's AI credits - `isBilled` when the caller knows, else the
+   * project's provider decides - so it never stops AI on the project's own
+   * provider, and where AI is not billed there is none.
    *
    * Throws when it cannot read what it needs; getReachedProjectDailyLimit
    * is the non-throwing form.
@@ -1211,10 +1315,7 @@ export class Service extends BaseService {
     }
 
     const used: { totalTokens: number; billedCostInUSDCents: number } =
-      await LlmLogService.getProjectUsageSince({
-        projectId: data.projectId,
-        since: ProjectAiDailyLimits.getDayStart(now),
-      });
+      await this.getProjectUsageToday({ projectId: data.projectId, now });
 
     status.usage = {
       usedTokensToday: used.totalTokens,
@@ -1233,6 +1334,43 @@ export class Service extends BaseService {
     }
 
     return status;
+  }
+
+  /*
+   * The project's AI usage today - every call's tokens, and the cents billed
+   * for them - for its daily limits: the running count in Valkey
+   * (AiDailyUsageCounter, #12384), which every completed call adds to and
+   * which sums the AI Logs only to be built, and again at most once a
+   * minute. Without Valkey, the AI Logs' sum, as every check read it before.
+   */
+  private async getProjectUsageToday(data: {
+    projectId: ObjectID;
+    now: Date;
+  }): Promise<{ totalTokens: number; billedCostInUSDCents: number }> {
+    const since: Date = ProjectAiDailyLimits.getDayStart(data.now);
+
+    const counted: {
+      totalTokens: number;
+      billedCostInUSDCents: number;
+    } | null = await AiDailyUsageCounter.readProjectDay({
+      projectId: data.projectId,
+      now: data.now,
+      sumAiLogs: (): Promise<AiDayUsage> => {
+        return LlmLogService.getProjectUsageByModelSince({
+          projectId: data.projectId,
+          since,
+        });
+      },
+    });
+
+    if (counted) {
+      return counted;
+    }
+
+    return await LlmLogService.getProjectUsageSince({
+      projectId: data.projectId,
+      since,
+    });
   }
 
   /*
@@ -1409,20 +1547,35 @@ export class Service extends BaseService {
       return { exhausted: true, limitInTokens, usedTokensToday: 0 };
     }
 
-    const usedTokensToday: number = await LlmLogService.getTotalTokensUsedSince(
-      {
-        projectId,
-        since: OneUptimeDate.getStartOfDay(
-          OneUptimeDate.getCurrentDate(),
-          "UTC",
-        ),
-        features: AUTONOMOUS_AI_FEATURES,
-        incidentId: subject?.incidentId,
-        alertId: subject?.alertId,
-        legacyIncidentFeatures: LEGACY_INCIDENT_LANE_FEATURES,
-        legacyAlertFeatures: LEGACY_ALERT_LANE_FEATURES,
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const laneQuery: TokensUsedQuery = {
+      projectId,
+      since: OneUptimeDate.getStartOfDay(now, "UTC"),
+      features: AUTONOMOUS_AI_FEATURES,
+      incidentId: subject?.incidentId,
+      alertId: subject?.alertId,
+      legacyIncidentFeatures: LEGACY_INCIDENT_LANE_FEATURES,
+      legacyAlertFeatures: LEGACY_ALERT_LANE_FEATURES,
+    };
+
+    /*
+     * The lane's running count in Valkey (AiDailyUsageCounter, #12384),
+     * which sums the lane's AI Logs at most once a minute; without Valkey,
+     * that sum, as every check read it before.
+     */
+    const counted: number | null = await AiDailyUsageCounter.readLaneDay({
+      projectId,
+      lane: subject?.incidentId
+        ? AiDailyUsageLane.Incident
+        : AiDailyUsageLane.Alert,
+      now,
+      sumAiLogs: (): Promise<Array<AiTokenUsageSum>> => {
+        return LlmLogService.getTokensUsedByModelSince(laneQuery);
       },
-    );
+    });
+
+    const usedTokensToday: number =
+      counted ?? (await LlmLogService.getTotalTokensUsedSince(laneQuery));
 
     return {
       exhausted: usedTokensToday >= limitInTokens,
@@ -1431,7 +1584,12 @@ export class Service extends BaseService {
     };
   }
 
-  @CaptureSpan()
+  /*
+   * Recorded whatever OneUptime's trace sampling keeps (TraceSampling): this
+   * call's span is OneUptime AI's call in its own AI / LLM observability,
+   * and the AI usage figures and cost budgets add those spans up.
+   */
+  @CaptureSpan({ alwaysRecord: true })
   public async executeWithLogging(
     request: AILogRequest,
   ): Promise<AILogResponse> {
@@ -1510,6 +1668,19 @@ export class Service extends BaseService {
       );
     }
 
+    // The provider's fast model, for a short call that asks for it (#12383).
+    const modelName: string | undefined = getModelNameForCall({
+      provider: llmProvider,
+      useFastModel: request.useFastModel,
+    });
+
+    // And its price, when the provider sets one for it (#12611).
+    const costPerMillionTokensInUSDCents: number =
+      getCostPerMillionTokensForCall({
+        provider: llmProvider,
+        useFastModel: request.useFastModel,
+      });
+
     /*
      * What the model reads (issue #4587). An image embedded in a prompt - a
      * synthetic monitor's screenshot in an incident's description is
@@ -1553,8 +1724,8 @@ export class Service extends BaseService {
     if (llmProvider.llmType) {
       logEntry.llmType = llmProvider.llmType;
     }
-    if (llmProvider.modelName) {
-      logEntry.modelName = llmProvider.modelName;
+    if (modelName) {
+      logEntry.modelName = modelName;
     }
     if (request.userId) {
       logEntry.userId = request.userId;
@@ -1574,15 +1745,16 @@ export class Service extends BaseService {
 
     /*
      * Check if billing should apply. Only bill for the global (OneUptime-hosted)
-     * provider, and only when it actually has a per-token cost. A free global
-     * provider (costPerMillionTokensInUSDCents = 0, the default) consumes no
-     * balance, so it must not require or block on one either — otherwise a $0
-     * provider would still be refused as out of AI credits.
+     * provider, and only when the call actually has a per-token cost: the
+     * provider's, or its fast model's on a call that runs on it. A free call
+     * (a price of 0, the default) consumes no balance, so it must not
+     * require or block on one either — otherwise a $0 provider would still
+     * be refused as out of AI credits.
      */
     const shouldBill: boolean =
       IsBillingEnabled &&
       (llmProvider.isGlobalLlm || false) &&
-      (llmProvider.costPerMillionTokensInUSDCents || 0) > 0;
+      costPerMillionTokensInUSDCents > 0;
 
     /*
      * Check balance if billing enabled and using global provider. The row was
@@ -1631,7 +1803,7 @@ export class Service extends BaseService {
 
         this.recordGenAiMetrics({
           provider: String(llmProvider.llmType),
-          model: llmProvider.modelName,
+          model: modelName,
           outcome: "insufficient_balance",
           durationMs: logEntry.durationMs || 0,
         });
@@ -1649,8 +1821,10 @@ export class Service extends BaseService {
      * AI credits, which this one is exactly when shouldBill. Checked before
      * the call, so the call that crosses a limit finishes and nothing starts
      * after it, until midnight UTC. No limit set costs no query: the limits
-     * are on the row read above. Logged like the balance refusal, so the AI
-     * Logs show every refused call and why.
+     * are on the row read above. With one, the day's usage is a running count
+     * in Valkey that every completed call adds to (below), not a sum of the
+     * AI Logs. Logged like the balance refusal, so the AI Logs show every
+     * refused call and why.
      */
     const projectDailyLimit: ProjectAiDailyLimitStatus =
       await this.getProjectDailyLimitStatus({
@@ -1681,7 +1855,7 @@ export class Service extends BaseService {
 
       this.recordGenAiMetrics({
         provider: String(llmProvider.llmType),
-        model: llmProvider.modelName,
+        model: modelName,
         outcome: "budget_exceeded",
         durationMs: logEntry.durationMs || 0,
       });
@@ -1731,7 +1905,7 @@ export class Service extends BaseService {
 
         this.recordGenAiMetrics({
           provider: String(llmProvider.llmType),
-          model: llmProvider.modelName,
+          model: modelName,
           outcome: "budget_exceeded",
           durationMs: logEntry.durationMs || 0,
         });
@@ -1754,8 +1928,8 @@ export class Service extends BaseService {
         llmConfig.baseUrl = llmProvider.baseUrl.toString();
       }
 
-      if (llmProvider.modelName) {
-        llmConfig.modelName = llmProvider.modelName;
+      if (modelName) {
+        llmConfig.modelName = modelName;
       }
 
       // How long a slow or self-hosted model is given to answer.
@@ -1875,10 +2049,13 @@ export class Service extends BaseService {
             modelName: logEntry.modelName,
           }) /
             1_000_000) *
-            (llmProvider.costPerMillionTokensInUSDCents || 0),
+            costPerMillionTokensInUSDCents,
         );
 
         logEntry.costInUSDCents = totalCost;
+        // The price it was charged at, so the row says which (#12611).
+        logEntry.costPerMillionTokensInUSDCents =
+          costPerMillionTokensInUSDCents;
         logEntry.wasBilled = true;
 
         // Deduct from project balance
@@ -1920,6 +2097,25 @@ export class Service extends BaseService {
           costInUSDCents: logEntry.costInUSDCents,
           recordContent: recordContent,
         });
+      });
+
+      /*
+       * Count the call in today's usage before its AI Log is written
+       * (AiDailyUsageCounter, #12384): the next check of the project's
+       * daily limits, on any server, counts it without summing the AI Logs.
+       * Never throws.
+       */
+      await AiDailyUsageCounter.recordCall({
+        projectId: request.projectId,
+        now: OneUptimeDate.getCurrentDate(),
+        modelName: logEntry.modelName,
+        totalTokens: logEntry.totalTokens || 0,
+        cachedInputTokens: logEntry.cachedInputTokens || 0,
+        cacheCreationTokens: logEntry.cacheCreationTokens || 0,
+        billedCostInUSDCents: logEntry.wasBilled
+          ? logEntry.costInUSDCents || 0
+          : 0,
+        lanes: getDailyUsageLanes(request),
       });
 
       // Save log entry
@@ -1982,7 +2178,7 @@ export class Service extends BaseService {
 
       this.recordGenAiMetrics({
         provider: String(llmProvider.llmType),
-        model: llmProvider.modelName,
+        model: modelName,
         outcome: "error",
         durationMs: logEntry.durationMs || 0,
       });

@@ -30,6 +30,7 @@ const {
   splitHost,
 } = require("./Preflight");
 const { MARKS, listed } = require("./StartOutput");
+const { NODE_HEAP_SETTINGS } = require("./MemoryBudget");
 
 /*
  * WHY
@@ -265,6 +266,28 @@ const fromPreflight = (list) => {
 const SHIPPED_CNAME_PLACEHOLDER = "oneuptime.yourcompany.com";
 const PROBE_PASSIVE_PORT_PATTERN =
   /EADDRINUSE[^\n]*\b(5140|2055|4739|6343)\b|\b(5140|2055|4739|6343)\b[^\n]*EADDRINUSE/i;
+
+// What node prints as it stops when its heap is full.
+const HEAP_OUT_OF_MEMORY_PATTERN =
+  /JavaScript heap out of memory|Reached heap limit|Ineffective mark-compacts near heap limit/i;
+
+/*
+ * Pure: what to change when a Node.js service's last lines say its heap ran
+ * out, or "" when they do not: the setting of its heap ceiling (#12131),
+ * with what config.env has in it.
+ */
+const heapOutOfMemoryHint = (service, serviceLogs, settings) => {
+  const setting = NODE_HEAP_SETTINGS[service];
+
+  if (!setting || !HEAP_OUT_OF_MEMORY_PATTERN.test(serviceLogs.join("\n"))) {
+    return "";
+  }
+
+  const value = settings ? settings.get(setting) : "";
+  const now = value ? `${setting}=${value} now` : "empty now: 8096 MB";
+
+  return ` Its Node.js heap ran out of memory: raise ${setting} in ${CONFIG_FILE} (${now}), then run npm start. A container memory limit, such as docker-compose.low-ram.yml's, holds the heap to three quarters of it whatever ${setting} says.`;
+};
 
 const isUnexpandedDatabasePassword = (value) => {
   const trimmed = String(value || "").trim();
@@ -780,9 +803,9 @@ const coreSslLogLinesOf = (output, limit) => {
 /*
  * Pure: every service of the install (`docker compose config --services`)
  * against its container, and the last lines of the log of each that is not
- * running well (from `logsOf(service)`).
+ * running well (from `logsOf(service)`). `settings` are config.env's.
  */
-const serviceFindings = (services, containers, logsOf) => {
+const serviceFindings = (services, containers, logsOf, settings) => {
   const findings = [];
   const healthy = [];
 
@@ -836,7 +859,7 @@ const serviceFindings = (services, containers, logsOf) => {
         finding(
           "fix",
           `The ${service} service keeps restarting, so it never stays up. Its last lines:`,
-          `${logFix}${probePortHint(serviceLogs)}`,
+          `${logFix}${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
           serviceLogs,
         ),
       );
@@ -854,7 +877,7 @@ const serviceFindings = (services, containers, logsOf) => {
         finding(
           "fix",
           `The ${service} service stopped${how}. Its last lines:`,
-          `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}`,
+          `${logFix} Then run npm start to start it again.${probePortHint(serviceLogs)}${heapOutOfMemoryHint(service, serviceLogs, settings)}`,
           serviceLogs,
         ),
       );
@@ -1780,6 +1803,7 @@ const run = async (options) => {
           (service) => {
             return logsOf(service);
           },
+          settings,
         ),
       );
     }
@@ -2015,6 +2039,7 @@ module.exports = {
   logLinesOf,
   coreSslLogLinesOf,
   serviceFindings,
+  heapOutOfMemoryHint,
   recentErrorsOf,
   publicUrlOf,
   ingressFindings,

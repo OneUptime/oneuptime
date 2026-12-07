@@ -750,46 +750,30 @@ describe("MonitorResourceContextUtil.resolveLinkedResourcesForMonitor", () => {
 });
 
 describe("LinkedAffectedResources.readForMonitors", () => {
-  it("reads each of a monitor's relations on its own, in the project, and keeps only its project's rows", async () => {
+  it("reads a monitor's relations in one read, in the project, and keeps only its project's rows", async () => {
     const calls: Array<JSONObject> = [];
 
     const reader: { findAllBy: (args: unknown) => Promise<Array<Monitor>> } = {
       findAllBy: async (args: unknown): Promise<Array<Monitor>> => {
         calls.push(args as JSONObject);
-        const select: JSONObject = (args as { select: JSONObject }).select;
 
-        if (select["kubernetesClusters"]) {
-          return [
-            {
-              _id: MONITOR_ID.toString(),
-              projectId: PROJECT_ID,
-              kubernetesClusters: [
-                { _id: CLUSTER_ID, name: "prod-east", projectId: PROJECT_ID },
-                {
-                  _id: OTHER_CLUSTER_ID,
-                  name: "someone-elses",
-                  projectId: new ObjectID(
-                    "99999999-9999-4999-8999-999999999999",
-                  ),
-                },
-              ],
-            } as unknown as Monitor,
-          ];
-        }
-
-        if (select["services"]) {
-          return [
-            {
-              _id: MONITOR_ID.toString(),
-              projectId: PROJECT_ID,
-              services: [
-                { _id: SERVICE_ID, name: "checkout", projectId: PROJECT_ID },
-              ],
-            } as unknown as Monitor,
-          ];
-        }
-
-        return [];
+        return [
+          {
+            _id: MONITOR_ID.toString(),
+            projectId: PROJECT_ID,
+            kubernetesClusters: [
+              { _id: CLUSTER_ID, name: "prod-east", projectId: PROJECT_ID },
+              {
+                _id: OTHER_CLUSTER_ID,
+                name: "someone-elses",
+                projectId: new ObjectID("99999999-9999-4999-8999-999999999999"),
+              },
+            ],
+            services: [
+              { _id: SERVICE_ID, name: "checkout", projectId: PROJECT_ID },
+            ],
+          } as unknown as Monitor,
+        ];
       },
     };
 
@@ -813,11 +797,16 @@ describe("LinkedAffectedResources.readForMonitors", () => {
       },
     ]);
 
-    // One query per relation a monitor has: the thirteen linkable kinds.
-    const columns: Array<string> = calls.map((call: JSONObject): string => {
-      return Object.keys(call["select"] as JSONObject).find((key: string) => {
-        return key !== "_id" && key !== "projectId";
-      })!;
+    /*
+     * One read carrying every relation a monitor has, the fifteen linkable
+     * kinds: it reads each list apart from the monitors (PagedFind), where
+     * it used to be a read per relation (#12332).
+     */
+    expect(calls).toHaveLength(1);
+    const columns: Array<string> = Object.keys(
+      calls[0]!["select"] as JSONObject,
+    ).filter((key: string): boolean => {
+      return key !== "_id" && key !== "projectId";
     });
     expect(columns.sort()).toEqual(
       [

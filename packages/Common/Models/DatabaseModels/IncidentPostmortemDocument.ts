@@ -23,6 +23,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * so a page that opens the postmortem - or one that comes back after being
  * offline - gets exactly what it is missing.
  *
+ * An edit is not merged into the state as it is made: it is added to the
+ * document's edit log (IncidentPostmortemDocumentEdit, #12174), and the log
+ * is folded into the state when the edits are written back, or once it
+ * holds many. The state with its log is the document.
+ *
  * The postmortem itself is still the incident's Markdown
  * (Incident.postmortemNote), which the status page, notifications, OneUptime
  * AI and the API read: the document is written back to it once the edits
@@ -165,7 +170,7 @@ export default class IncidentPostmortemDocument extends BaseModel {
     required: true,
     title: "State",
     description:
-      "The shared document's Yjs state: every edit anyone made, merged into one update, as base64.",
+      "The shared document's Yjs state, as base64: every edit anyone made, merged into one update, but for the edits still in the document's edit log.",
   })
   @Column({
     type: ColumnType.VeryLongText,
@@ -248,8 +253,7 @@ export default class IncidentPostmortemDocument extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "lastEditedByUserId" })
@@ -344,4 +348,46 @@ export default class IncidentPostmortemDocument extends BaseModel {
     nullable: true,
   })
   public mentionedUserIds?: Array<string> = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: true,
+    isDefaultValueColumn: true,
+    defaultValue: 0,
+    title: "Pending Edit Count",
+    description:
+      "How many edits wait in the document's edit log, not folded into its state yet.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    default: 0,
+  })
+  public pendingEditCount?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: true,
+    isDefaultValueColumn: true,
+    defaultValue: 0,
+    title: "Pending Edit Bytes",
+    description:
+      "How many bytes the edits waiting in the document's edit log take: with its state, what the document's size is held to.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    default: 0,
+  })
+  public pendingEditBytes?: number = undefined;
 }

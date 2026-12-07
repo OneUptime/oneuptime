@@ -88,7 +88,9 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import { PermissionHelper, PermissionProps } from "Common/Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "Common/Types/PermissionDescriptions";
 import {
   SecurityEventConnectorCatalog,
   SecurityEventConnectorDefinition,
@@ -536,10 +538,10 @@ function securityEventsStepOf(
   return step!.data!.securityEventsMonitor!;
 }
 
-function permissionTitled(title: string): PermissionProps {
-  const found: PermissionProps | undefined =
-    PermissionHelper.getAllPermissionProps().find(
-      (props: PermissionProps): boolean => {
+function permissionTitled(title: string): DescribedPermissionProps {
+  const found: DescribedPermissionProps | undefined =
+    PermissionDescriptions.getAllPermissionProps().find(
+      (props: DescribedPermissionProps): boolean => {
         return props.title === title;
       },
     );
@@ -549,7 +551,7 @@ function permissionTitled(title: string): PermissionProps {
     found: true,
   });
 
-  return found as PermissionProps;
+  return found as DescribedPermissionProps;
 }
 
 // A Sigma rule of one selection and that condition.
@@ -1181,10 +1183,27 @@ describe("the Security Events page", () => {
     const event: NormalizedSecurityEvent = GenericNormalizer.normalize({
       message: "m",
     });
+    /*
+     * What only the duplicate check reads, before an event is stored, is no
+     * field the event holds (NormalizedSecurityEvent): where a copy stored
+     * before can be (#12238) - anywhere, for a record with no time of its
+     * own, as here - and the ids it may be stored under. Neither is ever
+     * stored (SecurityEventRow names each column it writes), so nobody sees
+     * or queries them, and the page does not name them.
+     */
+    const readBeforeStoring: ReadonlyArray<string> = [
+      "storedTimeRange",
+      "eventUidAliases",
+    ];
 
+    expect(event.storedTimeRange).toBeNull();
     // The time and the attributes are named in words, not as fields.
     expect([...named, "time", "attributes"].sort()).toEqual(
-      Object.keys(event).sort(),
+      Object.keys(event)
+        .filter((key: string): boolean => {
+          return !readBeforeStoring.includes(key);
+        })
+        .sort(),
     );
     expect(rowNamed(rows, "Severity")[1]).toBe(
       `\`severityName\`, one of ${Object.values(OcsfSeverity).slice(0, -1).join(", ")} or ${OcsfSeverity.Other}, and \`severityId\``,

@@ -1670,9 +1670,26 @@ describe("drift guards against agents/VMwareAgent", () => {
     const unitDefaults: Record<string, string> = {};
     for (const assignment of unitValues("Service", "Environment")) {
       const at: number = assignment.indexOf("=");
-      unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      /*
+       * GOMEMLIMIT is no setting but the collector's memory, as the compose
+       * file gives it too (#12618): the test below holds it.
+       */
+      if (assignment.slice(0, at) !== "GOMEMLIMIT") {
+        unitDefaults[assignment.slice(0, at)] = assignment.slice(at + 1);
+      }
     }
     expect(unitDefaults).toEqual(defaults);
+  });
+
+  /*
+   * The memory the compose file gives the collector, without Compose too
+   * (#12618): the Go runtime's soft limit at the memory limiter's limit_mib,
+   * and a hard limit a quarter above it.
+   */
+  test("the unit holds the collector to the memory the compose file gives it", () => {
+    expect(unitValues("Service", "Environment")).toContain("GOMEMLIMIT=512MiB");
+    expect(VMWARE_AGENT_COMPOSE_FILE).toContain("- GOMEMLIMIT=512MiB");
+    expect(unitValues("Service", "MemoryMax")).toEqual(["640M"]);
   });
 
   test("the unit runs the collector unprivileged, sandboxed, and again whenever it stops", () => {

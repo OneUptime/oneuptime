@@ -59,6 +59,7 @@ import SlackOrganization, {
 } from "../Utils/Workspace/Slack/SlackOrganization";
 import MattermostTeams from "../Utils/Workspace/Mattermost/MattermostTeams";
 import logger, { LogAttributes } from "../Utils/Logger";
+import SharedReads from "../Utils/SharedReads";
 import NotificationRuleWorkspaceChannel, {
   NotificationRuleWorkspaceChannelUtil,
 } from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
@@ -149,6 +150,7 @@ import { JSONObject } from "../../Types/JSON";
 import NotificationRuleConditionIds from "../Utils/Workspace/NotificationRuleConditionIds";
 import WorkspacePostedMessages from "../Utils/Workspace/WorkspacePostedMessages";
 import WorkspacePostedMessage from "../../Types/Workspace/WorkspacePostedMessage";
+import WorkspacePostReads from "../Utils/Workspace/WorkspacePostReads";
 
 export interface MessageBlocksByWorkspaceType {
   workspaceType: WorkspaceType;
@@ -321,6 +323,15 @@ export interface WorkspaceMarkdownNotification {
     // Not posted in this channel (WorkspaceChannelToSkip).
     exceptChannel?: WorkspaceChannelToSkip | undefined;
     /*
+     * Posted only in the channels OneUptime created for the record, and
+     * not in the existing channels and chats its rules name: an alert its
+     * episode or incident moved (AlertStatesChange, #12682). A channel
+     * those rules name is not told once an alert: it hears of the move
+     * from the episode or incident that counts the alerts it moved, where
+     * a rule of theirs names it too.
+     */
+    onlyRecordChannels?: boolean | undefined;
+    /*
      * Which updates the message is (NotificationRuleUpdates): it is
      * posted only in the channels and chats whose rules want one of them.
      * Left out, wherever the record's messages go.
@@ -359,6 +370,31 @@ export interface WorkspaceMarkdownNotification {
      */
     announcesRecord?: boolean | undefined;
   };
+}
+
+/*
+ * The message about one of many records one change moved, as
+ * sendWorkspaceMarkdownNotificationsTogether takes it (#12330).
+ */
+export interface WorkspaceMarkdownNotificationOfMany {
+  // The record's own message, as sendWorkspaceMarkdownNotification posts it.
+  notification: WorkspaceMarkdownNotification;
+  /*
+   * What kind of thing it says - the status a monitor was put in: a
+   * channel hears of records whose messages say the same kind of thing,
+   * by one author, in one message.
+   */
+  sayTogetherAs: string;
+}
+
+/*
+ * A post that already says what a change did to the records a message is
+ * about - an episode's state change, which counts the alerts it moved: the
+ * record it is about, and which updates it is (#12717).
+ */
+export interface WorkspacePostHeard {
+  notificationFor: NotificationFor;
+  updateKinds?: ReadonlyArray<NotificationRuleUpdateKind> | undefined;
 }
 
 // Slack conversation ids are short upper-case alphanumerics (C0123ABCD, G..., D...).
@@ -2044,20 +2080,67 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
    * Whether the project has a Slack or Microsoft Teams workspace connected
    * that OneUptime can post as: one whose connection holds a token. Without
    * one, every post, channel and send log of the project is skipped, so the
-   * work of finding what to post can be too.
+   * work of finding what to post can be too. Asked for a message, the
+   * connections are read for it (WorkspacePostReads): the rest of its post
+   * reads them from there.
    */
   @CaptureSpan()
-  public async hasConnectedWorkspace(projectId: ObjectID): Promise<boolean> {
-    const projectAuths: Array<WorkspaceProjectAuthToken> =
-      (await WorkspaceProjectAuthTokenService.getProjectAuths({
-        projectId: projectId,
-      })) || [];
+  public async hasConnectedWorkspace(
+    projectId: ObjectID,
+    post?: WorkspacePostReads | undefined,
+  ): Promise<boolean> {
+    const projectAuths: Array<WorkspaceProjectAuthToken> = post
+      ? await post.getProjectAuths()
+      : (await WorkspaceProjectAuthTokenService.getProjectAuths({
+          projectId: projectId,
+        })) || [];
 
-    return projectAuths.some(
-      (projectAuth: WorkspaceProjectAuthToken): boolean => {
-        return Boolean(projectAuth.authToken && projectAuth.workspaceType);
-      },
+    return (
+      WorkspacePostReads.getConnectedWorkspaceTypes(projectAuths).length > 0
     );
+  }
+
+  /*
+   * Whether one of the project's rules for a kind of record posts to an
+   * existing channel or a Microsoft Teams chat, in a workspace the project
+   * has connected: a change that would tell those channels of many records
+   * asks once, before it reads each record to find where it goes (#12717).
+   * False for a project with no workspace connected, where nothing is
+   * posted.
+   */
+  @CaptureSpan()
+  public async hasRulesPostingToSharedChannels(data: {
+    projectId: ObjectID;
+    eventType: NotificationRuleEventType;
+  }): Promise<boolean> {
+    if (!(await this.hasConnectedWorkspace(data.projectId))) {
+      return false;
+    }
+
+    const rules: Array<WorkspaceNotificationRule> = await this.findBy({
+      query: {
+        projectId: data.projectId,
+        eventType: data.eventType,
+      },
+      select: {
+        notificationRule: true,
+      },
+      props: {
+        isRoot: true,
+      },
+      skip: 0,
+      limit: LIMIT_PER_PROJECT,
+    });
+
+    return rules.some((rule: WorkspaceNotificationRule): boolean => {
+      const notificationRule: BaseNotificationRule | undefined =
+        rule.notificationRule as BaseNotificationRule | undefined;
+
+      return Boolean(
+        notificationRule?.shouldPostToExistingChannel ||
+          notificationRule?.shouldPostToExistingChat,
+      );
+    });
   }
 
   /*
@@ -2122,22 +2205,466 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   public async sendWorkspaceMarkdownNotification(
     data: WorkspaceMarkdownNotification,
   ): Promise<void> {
-    if (
-      !data.workspaceNotification.announcesRecord &&
-      (await WorkspaceCreatedMessageFirst.keep({
-        record: data.notificationFor,
-        post: (): Promise<void> => {
-          return this.postWorkspaceMarkdownNotification(data);
-        },
-        stored: (): JSONObject => {
-          return WorkspaceMarkdownNotificationJSON.toJSON(data);
-        },
-      }))
-    ) {
+    if (await this.keepUntilRecordIsAnnounced(data)) {
       return;
     }
 
     await this.postWorkspaceMarkdownNotification(data);
+  }
+
+  /*
+   * Whether a message waits for its record's Created message
+   * (WorkspaceCreatedMessageFirst): kept, and posted in its turn, when the
+   * record is still being created and the message does not announce it.
+   */
+  private async keepUntilRecordIsAnnounced(
+    data: WorkspaceMarkdownNotification,
+  ): Promise<boolean> {
+    if (data.workspaceNotification.announcesRecord) {
+      return false;
+    }
+
+    return await WorkspaceCreatedMessageFirst.keep({
+      record: data.notificationFor,
+      post: (): Promise<void> => {
+        return this.postWorkspaceMarkdownNotification(data);
+      },
+      stored: (): JSONObject => {
+        return WorkspaceMarkdownNotificationJSON.toJSON(data);
+      },
+    });
+  }
+
+  /*
+   * MANY RECORDS MOVED BY ONE CHANGE: EACH CHANNEL TOLD ONCE (#12330).
+   *
+   * Messages about many records that one change made - a maintenance
+   * event putting 2,000 monitors Under Maintenance - each posted alone,
+   * told a channel that hears of all of them 2,000 times, one a second at
+   * Slack's pace, and read the rules, the record and its channels for each.
+   * Here each channel is told once of the records it would have heard of:
+   *
+   *   - each record's channels are worked out as for its own message: a
+   *     rule that matches it now opens its channel first, and the rules,
+   *     the record and its channels are read once (WorkspacePostReads -
+   *     the project's connections and rules once for all of them);
+   *   - a channel that would hear of several records whose messages say
+   *     the same kind of thing (sayTogetherAs), by one author, is sent
+   *     getMarkdownOfMany's message about them, in the order they were
+   *     made; one that would hear of one of them alone is sent that
+   *     record's own message, as it always read;
+   *   - each record's Notification Logs list the message that told each of
+   *     its channels, as they would have listed its own.
+   *
+   * A message that says which updates it is (updateKinds) goes where a
+   * rule wants one of them, as its own would: each record's destinations
+   * are worked out for its own kinds.
+   *
+   * Posted alone instead, as sendWorkspaceMarkdownNotification posts it: a
+   * message held back until its record's Created message is out
+   * (WorkspaceCreatedMessageFirst), and one that is more than a line said
+   * the same way everywhere - blocks appended, a post kept to edit, a
+   * channel left out, only the record's own channels, more than one way of
+   * saying it, a mention, a line of its own for a workspace, or a caller
+   * told where it was posted.
+   *
+   * Alerts their episode or incident moved (AlertStatesChange, #12717) ask
+   * for more: only the channels their rules name (sharedChannelsOnly -
+   * their own channels are told apart), not those that hear the episode's
+   * or incident's own post of the change (exceptWhereHeard), and none of an
+   * alert whose Created message is not out yet (skipRecordsNotAnnounced).
+   *
+   * Never throws: what cannot be read or posted for one record or channel
+   * is logged, and the others are still told.
+   */
+  @CaptureSpan()
+  public async sendWorkspaceMarkdownNotificationsTogether<
+    TNotification extends WorkspaceMarkdownNotificationOfMany,
+  >(data: {
+    projectId: ObjectID;
+    notifications: Array<TNotification>;
+    // What a channel that hears of several of them is sent.
+    getMarkdownOfMany: (notifications: Array<TNotification>) => string;
+    /*
+     * Only the existing channels and chats the records' rules name: not
+     * the channels OneUptime created for each record, which are told
+     * apart, and no rule is asked to open one.
+     */
+    sharedChannelsOnly?: boolean | undefined;
+    /*
+     * The post that made the change and says so already - an episode's or
+     * an incident's state change, which counts the alerts it moved: a
+     * channel or chat it goes to is not told of the records again.
+     */
+    exceptWhereHeard?: WorkspacePostHeard | undefined;
+    /*
+     * A record whose Created message is not out yet is left out, rather
+     * than posted alone after it - one message for each record of a storm,
+     * in every channel: its Created message shows it as it is by then.
+     */
+    skipRecordsNotAnnounced?: boolean | undefined;
+  }): Promise<void> {
+    const logAttributes: LogAttributes = {
+      projectId: data.projectId.toString(),
+    } as LogAttributes;
+
+    const together: Array<TNotification> = [];
+
+    for (const entry of data.notifications) {
+      try {
+        if (!Service.maySayTogether(entry.notification)) {
+          await this.sendWorkspaceMarkdownNotification(entry.notification);
+          continue;
+        }
+
+        if (
+          data.skipRecordsNotAnnounced
+            ? await this.isRecordBeingAnnounced(entry.notification)
+            : await this.keepUntilRecordIsAnnounced(entry.notification)
+        ) {
+          continue;
+        }
+
+        together.push(entry);
+      } catch (err) {
+        logger.error(
+          "Could not post a workspace message about one of the records a change moved.",
+          logAttributes,
+        );
+        logger.error(err, logAttributes);
+      }
+    }
+
+    if (together.length === 0) {
+      return;
+    }
+
+    const post: WorkspacePostReads = new WorkspacePostReads(data.projectId);
+
+    let isWorkspaceConnected: boolean = true;
+
+    try {
+      isWorkspaceConnected = await this.hasConnectedWorkspace(
+        data.projectId,
+        post,
+      );
+    } catch (err) {
+      // Not known: carry on as if one were, and let the steps below decide.
+      logger.error(err, logAttributes);
+    }
+
+    if (!isWorkspaceConnected) {
+      return;
+    }
+
+    const workspaceTypes: Array<WorkspaceType> =
+      post.getConnectedWorkspaceTypesRead() ||
+      WorkspaceUtil.getAllWorkspaceTypes();
+
+    // Each channel's message: the records it hears of, by what it is told.
+    interface ChannelMessage {
+      destination: WorkspaceMessagePayload;
+      notifications: Array<TNotification>;
+    }
+
+    const channelMessages: Map<string, ChannelMessage> = new Map<
+      string,
+      ChannelMessage
+    >();
+
+    // Where the post that made the change goes: those are not told again.
+    const heard: Set<string> = data.exceptWhereHeard
+      ? await this.getDestinationKeysOfPost({
+          projectId: data.projectId,
+          heard: data.exceptWhereHeard,
+          workspaceTypes: workspaceTypes,
+          post: post,
+        })
+      : new Set<string>();
+
+    for (const entry of together) {
+      const notificationFor: NotificationFor =
+        entry.notification.notificationFor;
+
+      /*
+       * A rule that matches the record now opens its channel first. Never
+       * throws. Not for a message that is not posted in the record's own
+       * channels.
+       */
+      if (!data.sharedChannelsOnly) {
+        await this.createChannelsForRulesThatNowMatch({
+          projectId: data.projectId,
+          notificationFor: notificationFor,
+          post: post,
+        });
+      }
+
+      for (const workspaceType of workspaceTypes) {
+        let destinations: Array<WorkspaceMessagePayload> = [];
+
+        try {
+          destinations = await this.getMessageDestinationsWanting({
+            projectId: data.projectId,
+            notificationFor: notificationFor,
+            workspaceType: workspaceType,
+            updateKinds: entry.notification.workspaceNotification.updateKinds,
+            ...(data.sharedChannelsOnly ? { onlySharedChannels: true } : {}),
+            post: post,
+          });
+        } catch (err) {
+          logger.error(
+            `Could not read where a message about one of the records a change moved goes in ${workspaceType}.`,
+            logAttributes,
+          );
+          logger.error(err, logAttributes);
+          continue;
+        }
+
+        for (const destination of destinations) {
+          if (heard.has(Service.getDestinationKey(destination))) {
+            continue;
+          }
+
+          const key: string = JSON.stringify([
+            Service.getDestinationKey(destination),
+            entry.notification.workspaceNotification.authorUserId?.toString() ||
+              "",
+            entry.notification.workspaceNotification.authorApiKeyName || "",
+            entry.sayTogetherAs,
+          ]);
+
+          const channelMessage: ChannelMessage | undefined =
+            channelMessages.get(key);
+
+          if (channelMessage) {
+            channelMessage.notifications.push(entry);
+          } else {
+            channelMessages.set(key, {
+              destination: destination,
+              notifications: [entry],
+            });
+          }
+        }
+      }
+    }
+
+    if (channelMessages.size === 0) {
+      return;
+    }
+
+    // One channel's message: the record's own when it hears of one alone.
+    const getBlocks: (
+      channelMessage: ChannelMessage,
+    ) => Promise<Array<WorkspaceMessageBlock>> = async (
+      channelMessage: ChannelMessage,
+    ): Promise<Array<WorkspaceMessageBlock>> => {
+      const first: WorkspaceMarkdownNotification =
+        channelMessage.notifications[0]!.notification;
+
+      const workspaceType: WorkspaceType =
+        channelMessage.destination.workspaceType;
+
+      const blocksByWorkspaceType: Array<MessageBlocksByWorkspaceType> =
+        await WorkspaceUtil.getMessageBlocksByMarkdown({
+          userId: first.workspaceNotification.authorUserId,
+          apiKeyName: first.workspaceNotification.authorApiKeyName,
+          markdown:
+            channelMessage.notifications.length === 1
+              ? first.feedInfoInMarkdown
+              : data.getMarkdownOfMany(channelMessage.notifications),
+          projectId: data.projectId,
+          workspaceTypes: [workspaceType],
+        });
+
+      return (
+        blocksByWorkspaceType.find(
+          (blocks: MessageBlocksByWorkspaceType): boolean => {
+            return blocks.workspaceType === workspaceType;
+          },
+        )?.messageBlocks || []
+      );
+    };
+
+    const sent: Array<{
+      channelMessage: ChannelMessage;
+      messageBlocks: Array<WorkspaceMessageBlock>;
+    }> = [];
+    const payloads: Array<WorkspaceMessagePayload> = [];
+
+    for (const channelMessage of channelMessages.values()) {
+      try {
+        const messageBlocks: Array<WorkspaceMessageBlock> =
+          await getBlocks(channelMessage);
+
+        const notificationText: string | undefined =
+          (channelMessage.notifications.length === 1
+            ? channelMessage.notifications[0]!.notification.notificationText
+            : undefined) || WorkspaceNotificationText.fromBlocks(messageBlocks);
+
+        payloads.push({
+          ...channelMessage.destination,
+          messageBlocks: messageBlocks,
+          ...(notificationText ? { text: notificationText } : {}),
+        });
+
+        sent.push({
+          channelMessage: channelMessage,
+          messageBlocks: messageBlocks,
+        });
+      } catch (err) {
+        logger.error(
+          "Could not write a workspace message about the records a change moved.",
+          logAttributes,
+        );
+        logger.error(err, logAttributes);
+      }
+    }
+
+    let responses: Array<WorkspaceSendMessageResponse> = [];
+
+    try {
+      responses = await WorkspaceUtil.postMessageToAllWorkspaceChannelsAsBot({
+        projectId: data.projectId,
+        messagePayloadsByWorkspace: payloads,
+      });
+    } catch (err) {
+      logger.error(
+        "Could not post the workspace messages about the records a change moved.",
+        logAttributes,
+      );
+      logger.error(err, logAttributes);
+      return;
+    }
+
+    /*
+     * Logged after the posts, each payload's answer by its place, for every
+     * record its channel heard of: best effort, as for one message.
+     */
+    for (let index: number = 0; index < sent.length; index++) {
+      const response: WorkspaceSendMessageResponse | undefined =
+        responses[index];
+
+      if (!response) {
+        continue;
+      }
+
+      const { channelMessage, messageBlocks } = sent[index]!;
+
+      for (const entry of channelMessage.notifications) {
+        try {
+          await this.logSendResponses({
+            projectId: data.projectId,
+            notificationFor: entry.notification.notificationFor,
+            responses: [response],
+            messageBlocksByWorkspaceTypes: [
+              {
+                workspaceType: channelMessage.destination.workspaceType,
+                messageBlocks: messageBlocks,
+              },
+            ],
+            authorUserId: entry.notification.workspaceNotification.authorUserId,
+          });
+        } catch (err) {
+          logger.error(
+            "Could not log workspace notification send responses.",
+            logAttributes,
+          );
+          logger.error(err, logAttributes);
+        }
+      }
+    }
+  }
+
+  /*
+   * Whether a message is one line said the same way in every channel, by
+   * its author: what sendWorkspaceMarkdownNotificationsTogether can say
+   * with others. Anything more is posted alone. Which updates it is
+   * (updateKinds) only says where it goes, and each record's destinations
+   * are worked out for its own (#12717).
+   */
+  private static maySayTogether(
+    notification: WorkspaceMarkdownNotification,
+  ): boolean {
+    const options: WorkspaceMarkdownNotification["workspaceNotification"] =
+      notification.workspaceNotification;
+
+    return (
+      !notification.markdownByWorkspaceType &&
+      !notification.mentionsByWorkspaceType &&
+      (options.appendMessageBlocks || []).length === 0 &&
+      !options.keepPostsAs &&
+      !options.exceptChannel &&
+      !options.onlyRecordChannels &&
+      (options.alsoWantedUpdateKinds || []).length === 0 &&
+      (options.notWantedUpdateKinds || []).length === 0 &&
+      options.mentioning === undefined &&
+      !options.onPosted &&
+      !options.announcesRecord
+    );
+  }
+
+  /*
+   * Whether a message's record is still being announced - its Created
+   * message not out yet, on this server or another
+   * (WorkspaceCreatedMessageFirst) - for a message that leaves such a
+   * record out: it takes its turn in the record's line with nothing to
+   * post, and the Created message, posted before its turn, shows the record
+   * as it is by then. False for a record nobody is creating.
+   */
+  private async isRecordBeingAnnounced(
+    data: WorkspaceMarkdownNotification,
+  ): Promise<boolean> {
+    return await WorkspaceCreatedMessageFirst.keep({
+      record: data.notificationFor,
+      post: (): Promise<void> => {
+        return Promise.resolve();
+      },
+    });
+  }
+
+  /*
+   * Where a post of another record goes - the episode's or incident's state
+   * change that moved the records a message is about - in the workspaces
+   * given, by getDestinationKey. A workspace whose destinations cannot be
+   * read adds none, and is logged: its channels are told rather than left
+   * out.
+   */
+  private async getDestinationKeysOfPost(data: {
+    projectId: ObjectID;
+    heard: WorkspacePostHeard;
+    workspaceTypes: Array<WorkspaceType>;
+    post: WorkspacePostReads;
+  }): Promise<Set<string>> {
+    const keys: Set<string> = new Set<string>();
+
+    for (const workspaceType of data.workspaceTypes) {
+      try {
+        const destinations: Array<WorkspaceMessagePayload> =
+          await this.getMessageDestinationsWanting({
+            projectId: data.projectId,
+            notificationFor: data.heard.notificationFor,
+            workspaceType: workspaceType,
+            updateKinds: data.heard.updateKinds,
+            post: data.post,
+          });
+
+        for (const destination of destinations) {
+          keys.add(Service.getDestinationKey(destination));
+        }
+      } catch (err) {
+        logger.error(
+          `Could not read where the post that made a change goes in ${workspaceType}: the channels that hear of its records are told all the same.`,
+          {
+            projectId: data.projectId.toString(),
+          } as LogAttributes,
+        );
+        logger.error(err, {
+          projectId: data.projectId.toString(),
+        } as LogAttributes);
+      }
+    }
+
+    return keys;
   }
 
   /*
@@ -2163,6 +2690,15 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     data: WorkspaceMarkdownNotification,
   ): Promise<void> {
     /*
+     * What the message reads on its way out, read once for it: the
+     * connections, each workspace's rules and which of them match the
+     * record, the record and its channels (#12322). Every step below asked
+     * again, and one message read the rules and the record five to seven
+     * times.
+     */
+    const post: WorkspacePostReads = new WorkspacePostReads(data.projectId);
+
+    /*
      * A project with no Slack or Microsoft Teams connected has nowhere to
      * post: nothing below could open a channel, send a message or log a
      * send. Asked once, up front - every feed entry of every record comes
@@ -2173,7 +2709,10 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     let isWorkspaceConnected: boolean = true;
 
     try {
-      isWorkspaceConnected = await this.hasConnectedWorkspace(data.projectId);
+      isWorkspaceConnected = await this.hasConnectedWorkspace(
+        data.projectId,
+        post,
+      );
     } catch (err) {
       // Not known: carry on as if one were, and let the steps below decide.
       logger.error(err, {
@@ -2184,6 +2723,16 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     if (!isWorkspaceConnected) {
       return;
     }
+
+    /*
+     * The workspaces the message is posted in: those connected. A rule of
+     * a workspace the project is not connected to has nowhere to post - its
+     * send would answer that the project is not connected, and post and log
+     * nothing - so its rules, the record and its channels are not read for
+     * it. Every workspace when the connections could not be read, as before.
+     */
+    const connectedWorkspaceTypes: Array<WorkspaceType> | null =
+      post.getConnectedWorkspaceTypesRead();
 
     let messageBlocksByWorkspaceTypes: Array<MessageBlocksByWorkspaceType> = [];
     const exceptChannel: WorkspaceChannelToSkip | undefined =
@@ -2197,10 +2746,11 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     await this.createChannelsForRulesThatNowMatch({
       projectId: data.projectId,
       notificationFor: data.notificationFor,
+      post: post,
     });
 
     // use markdown to create blocks
-    messageBlocksByWorkspaceTypes =
+    messageBlocksByWorkspaceTypes = (
       await WorkspaceUtil.getMessageBlocksByMarkdown({
         userId: data.workspaceNotification.authorUserId,
         apiKeyName: data.workspaceNotification.authorApiKeyName,
@@ -2208,7 +2758,16 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         markdownByWorkspaceType: data.markdownByWorkspaceType,
         mentionsByWorkspaceType: data.mentionsByWorkspaceType,
         projectId: data.projectId,
-      });
+        ...(connectedWorkspaceTypes
+          ? { workspaceTypes: connectedWorkspaceTypes }
+          : {}),
+      })
+    ).filter((blocks: MessageBlocksByWorkspaceType): boolean => {
+      return (
+        !connectedWorkspaceTypes ||
+        connectedWorkspaceTypes.includes(blocks.workspaceType)
+      );
+    });
 
     // The entry's own blocks, before anything is appended: what a kept post keeps.
     const leadBlocksByWorkspaceType: Map<
@@ -2257,6 +2816,10 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
             data.workspaceNotification.alsoWantedUpdateKinds,
           notWantedUpdateKinds: data.workspaceNotification.notWantedUpdateKinds,
           mentioning: data.workspaceNotification.mentioning,
+          ...(data.workspaceNotification.onlyRecordChannels
+            ? { onlyRecordChannels: true }
+            : {}),
+          post: post,
         });
 
       for (const destination of destinations) {
@@ -2379,6 +2942,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
    * a rule wants one of them (NotificationRuleUpdates): a record's channel
    * when a rule it was created for does, an existing channel or chat when a
    * matching rule that names it does.
+   *
+   * One for the record's own channels only (onlyRecordChannels) goes to the
+   * channels OneUptime created for it, and its rules' existing channels and
+   * chats are not read for it. One for the channels its rules name only
+   * (onlySharedChannels, #12717) is the other half: its own channels are
+   * not read for it.
    */
   @CaptureSpan()
   public async getMessageDestinations(data: {
@@ -2392,29 +2961,39 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
      * record's channel whose rules are not known has no rule to pass it.
      */
     onlyWhereRule?: ((rule: StoredRuleUpdates) => boolean) | undefined;
+    // Only the channels OneUptime created for the record (#12682).
+    onlyRecordChannels?: boolean | undefined;
+    // Only the existing channels and chats its rules name (#12717).
+    onlySharedChannels?: boolean | undefined;
+    // The message these are for: what it read already is not read again.
+    post?: WorkspacePostReads | undefined;
   }): Promise<Array<WorkspaceMessagePayload>> {
     const destinations: Array<WorkspaceMessagePayload> = [];
 
-    const existingChannels: Array<WorkspaceChannel> =
-      await this.getExistingChannelNamesBasedOnEventType({
-        projectId: data.projectId,
-        notificationRuleEventType: this.getNotificationRuleEventType(
-          data.notificationFor,
-        ),
-        workspaceType: data.workspaceType,
-        notificationFor: data.notificationFor,
-        updateKinds: data.updateKinds,
-        onlyWhereRule: data.onlyWhereRule,
-      });
+    const existingChannels: Array<WorkspaceChannel> = data.onlyRecordChannels
+      ? []
+      : await this.getExistingChannelNamesBasedOnEventType({
+          projectId: data.projectId,
+          notificationRuleEventType: this.getNotificationRuleEventType(
+            data.notificationFor,
+          ),
+          workspaceType: data.workspaceType,
+          notificationFor: data.notificationFor,
+          updateKinds: data.updateKinds,
+          onlyWhereRule: data.onlyWhereRule,
+          post: data.post,
+        });
 
-    const recordChannels: Array<WorkspaceChannel> =
-      await this.getRecordChannelsWantingUpdate({
-        projectId: data.projectId,
-        notificationFor: data.notificationFor,
-        workspaceType: data.workspaceType,
-        updateKinds: data.updateKinds,
-        onlyWhereRule: data.onlyWhereRule,
-      });
+    const recordChannels: Array<WorkspaceChannel> = data.onlySharedChannels
+      ? []
+      : await this.getRecordChannelsWantingUpdate({
+          projectId: data.projectId,
+          notificationFor: data.notificationFor,
+          workspaceType: data.workspaceType,
+          updateKinds: data.updateKinds,
+          onlyWhereRule: data.onlyWhereRule,
+          post: data.post,
+        });
 
     for (const recordChannel of recordChannels) {
       destinations.push({
@@ -2439,17 +3018,19 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     }
 
     // Microsoft Teams chats (group / personal chats the OneUptime app was added to).
-    const existingChatIds: Array<string> =
-      await this.getExistingChatIdsBasedOnEventType({
-        projectId: data.projectId,
-        notificationRuleEventType: this.getNotificationRuleEventType(
-          data.notificationFor,
-        ),
-        workspaceType: data.workspaceType,
-        notificationFor: data.notificationFor,
-        updateKinds: data.updateKinds,
-        onlyWhereRule: data.onlyWhereRule,
-      });
+    const existingChatIds: Array<string> = data.onlyRecordChannels
+      ? []
+      : await this.getExistingChatIdsBasedOnEventType({
+          projectId: data.projectId,
+          notificationRuleEventType: this.getNotificationRuleEventType(
+            data.notificationFor,
+          ),
+          workspaceType: data.workspaceType,
+          notificationFor: data.notificationFor,
+          updateKinds: data.updateKinds,
+          onlyWhereRule: data.onlyWhereRule,
+          post: data.post,
+        });
 
     for (const chatId of existingChatIds) {
       destinations.push({
@@ -2497,6 +3078,15 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
      * mention where either of two rules that post there asks for it.
      */
     mentioning?: boolean | undefined;
+    // Only the channels OneUptime created for the record (#12682).
+    onlyRecordChannels?: boolean | undefined;
+    // Only the existing channels and chats its rules name (#12717).
+    onlySharedChannels?: boolean | undefined;
+    /*
+     * The message these are for (WorkspacePostReads): each way of saying it
+     * below is worked out from the rules, record and channels read once.
+     */
+    post?: WorkspacePostReads | undefined;
   }): Promise<Array<WorkspaceMessagePayload>> {
     const destinations: Array<WorkspaceMessagePayload> =
       await this.getMessageDestinations({
@@ -2504,6 +3094,9 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         notificationFor: data.notificationFor,
         workspaceType: data.workspaceType,
         updateKinds: data.updateKinds,
+        ...(data.onlyRecordChannels ? { onlyRecordChannels: true } : {}),
+        ...(data.onlySharedChannels ? { onlySharedChannels: true } : {}),
+        post: data.post,
       });
 
     if (destinations.length === 0) {
@@ -2526,6 +3119,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
             workspaceType: data.workspaceType,
             updateKinds: kinds,
             onlyWhereRule: onlyWhereRule,
+            post: data.post,
           })
         ).map((destination: WorkspaceMessagePayload): string => {
           return Service.getDestinationKey(destination);
@@ -2840,7 +3434,24 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
      * (getMessageDestinations): every channel's rules are read then.
      */
     onlyWhereRule?: ((rule: StoredRuleUpdates) => boolean) | undefined;
+    /*
+     * The message these are for: its channels are read once for it. Read
+     * after it opened the channels rules ask for now
+     * (createChannelsForRulesThatNowMatch), so a channel just opened is one
+     * of them.
+     */
+    post?: WorkspacePostReads | undefined;
   }): Promise<Array<WorkspaceChannel>> {
+    const readRecordChannels: () => Promise<
+      Array<WorkspaceChannel>
+    > = (): Promise<Array<WorkspaceChannel>> => {
+      return this.getWorkspaceChannelsByNotificationFor({
+        projectId: data.projectId,
+        notificationFor: data.notificationFor,
+        workspaceType: data.workspaceType,
+      });
+    };
+
     const recordChannels: Array<
       WorkspaceChannel &
         Partial<
@@ -2849,11 +3460,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
             "notificationRuleId" | "notificationRuleIds"
           >
         >
-    > = await this.getWorkspaceChannelsByNotificationFor({
-      projectId: data.projectId,
-      notificationFor: data.notificationFor,
-      workspaceType: data.workspaceType,
-    });
+    > = data.post
+      ? await data.post.once(
+          `recordChannels|${data.workspaceType}|${Service.getPostReadRecordKey(data.notificationFor)}`,
+          readRecordChannels,
+        )
+      : await readRecordChannels();
 
     if (
       recordChannels.length === 0 ||
@@ -2886,12 +3498,13 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     }
 
     const rules: Array<RuleOfChannel> = (
-      await this.getNotificationRules({
+      await this.getNotificationRulesOfPost({
         projectId: data.projectId,
         workspaceType: data.workspaceType,
         notificationRuleEventType: this.getNotificationRuleEventType(
           data.notificationFor,
         ),
+        post: data.post,
       })
     )
       .filter((rule: WorkspaceNotificationRule): boolean => {
@@ -3023,20 +3636,31 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     updateKinds?: ReadonlyArray<NotificationRuleUpdateKind> | undefined;
     // Only the rules that also pass this (getMessageDestinations).
     onlyWhereRule?: ((rule: StoredRuleUpdates) => boolean) | undefined;
+    // The message these are for: its rules are matched once for it.
+    post?: WorkspacePostReads | undefined;
   }): Promise<Array<WorkspaceChannel>> {
     logger.debug("getExistingChannelNamesBasedOnEventType called with data:", {
       projectId: data.projectId?.toString(),
     } as LogAttributes);
-    logger.debug(data, {
-      projectId: data.projectId?.toString(),
-    } as LogAttributes);
+    logger.debug(
+      {
+        workspaceType: data.workspaceType,
+        notificationRuleEventType: data.notificationRuleEventType,
+        notificationFor: data.notificationFor,
+        updateKinds: data.updateKinds,
+      },
+      {
+        projectId: data.projectId?.toString(),
+      } as LogAttributes,
+    );
 
     const notificationRules: Array<WorkspaceNotificationRule> = (
-      await this.getMatchingNotificationRules({
+      await this.getMatchingNotificationRulesOfPost({
         projectId: data.projectId,
         workspaceType: data.workspaceType,
         notificationRuleEventType: data.notificationRuleEventType,
         notificationFor: data.notificationFor,
+        post: data.post,
       })
     ).filter((rule: WorkspaceNotificationRule): boolean => {
       return (
@@ -3080,11 +3704,22 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         return Boolean(rule.shouldPostToExistingChannel && rule.existingTeam);
       })
     ) {
+      const readProjectAuth: () => Promise<WorkspaceProjectAuthToken | null> =
+        (): Promise<WorkspaceProjectAuthToken | null> => {
+          return WorkspaceProjectAuthTokenService.getProjectAuth({
+            projectId: data.projectId,
+            workspaceType: data.workspaceType,
+          });
+        };
+
       try {
-        projectAuth = await WorkspaceProjectAuthTokenService.getProjectAuth({
-          projectId: data.projectId,
-          workspaceType: data.workspaceType,
-        });
+        // Once for a message, however many ways it is said.
+        projectAuth = data.post
+          ? await data.post.once(
+              `projectAuth|${data.workspaceType}`,
+              readProjectAuth,
+            )
+          : await readProjectAuth();
       } catch (err) {
         logger.error(
           `Could not read the project's ${data.workspaceType} connection.`,
@@ -3372,6 +4007,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   public async createChannelsForRulesThatNowMatch(data: {
     projectId: ObjectID;
     notificationFor: NotificationFor;
+    /*
+     * The message being posted (WorkspacePostReads): the connections and
+     * the rules that match the record are read once for it, and its
+     * destinations use them too.
+     */
+    post?: WorkspacePostReads | undefined;
   }): Promise<Array<NotificationRuleWorkspaceChannel>> {
     const created: Array<NotificationRuleWorkspaceChannel> = [];
 
@@ -3383,10 +4024,11 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         return created;
       }
 
-      const projectAuths: Array<WorkspaceProjectAuthToken> =
-        (await WorkspaceProjectAuthTokenService.getProjectAuths({
-          projectId: data.projectId,
-        })) || [];
+      const projectAuths: Array<WorkspaceProjectAuthToken> = data.post
+        ? await data.post.getProjectAuths()
+        : (await WorkspaceProjectAuthTokenService.getProjectAuths({
+            projectId: data.projectId,
+          })) || [];
 
       // The rules that create a channel and match the record now.
       const rulesByWorkspace: Array<{
@@ -3401,11 +4043,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         }
 
         const rules: Array<WorkspaceNotificationRule> = (
-          await this.getMatchingNotificationRules({
+          await this.getMatchingNotificationRulesOfPost({
             projectId: data.projectId,
             workspaceType: projectAuth.workspaceType,
             notificationRuleEventType: eventType,
             notificationFor: data.notificationFor,
+            post: data.post,
           })
         ).filter((rule: WorkspaceNotificationRule): boolean => {
           return Boolean(
@@ -3857,12 +4500,17 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
    * The rules whose channels the person an on-call policy pages for the
    * record joins: the rules that created one of the record's channels and
    * add on-call responders ("On-call responders, as they are paged").
+   *
+   * `recordChannels`: the record's channels, every workspace's, when the
+   * caller has just read them - they are not read again for each workspace
+   * (#12333).
    */
   @CaptureSpan()
   public async getNotificationRulesWhereOnCallIsTrue(data: {
     projectId: ObjectID;
     notificationFor: NotificationFor;
     notificationRuleEventType: NotificationRuleEventType;
+    recordChannels?: Array<NotificationRuleWorkspaceChannel> | undefined;
   }): Promise<Array<WorkspaceNotificationRule>> {
     return await this.getRulesOfRecordChannelsInviting({
       ...data,
@@ -3923,27 +4571,45 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     notificationFor: NotificationFor;
     notificationRuleEventType: NotificationRuleEventType;
     invitee: NotificationRuleInvitee;
+    // The record's channels, every workspace's, when the caller has them.
+    recordChannels?: Array<NotificationRuleWorkspaceChannel> | undefined;
   }): Promise<Array<WorkspaceNotificationRule>> {
     const result: Array<WorkspaceNotificationRule> = [];
 
     for (const workspaceType of Service.getAllWorkspaceTypes()) {
-      const recordChannels: Array<WorkspaceChannel> =
-        await this.getWorkspaceChannelsByNotificationFor({
-          projectId: data.projectId,
-          notificationFor: data.notificationFor,
-          workspaceType: workspaceType,
-        });
+      const recordChannels: Array<WorkspaceChannel> = data.recordChannels
+        ? data.recordChannels.filter(
+            (channel: NotificationRuleWorkspaceChannel): boolean => {
+              return channel.workspaceType === workspaceType;
+            },
+          )
+        : await this.getWorkspaceChannelsByNotificationFor({
+            projectId: data.projectId,
+            notificationFor: data.notificationFor,
+            workspaceType: workspaceType,
+          });
 
       if (recordChannels.length === 0) {
         continue;
       }
 
+      /*
+       * The project's rules of the workspace, for the record's kind: the
+       * same for everybody a pass invites (SharedReads) - all the people an
+       * on-call level pages about the record, where each read them
+       * (#12333).
+       */
       const notificationRules: Array<WorkspaceNotificationRule> =
-        await this.getNotificationRules({
-          projectId: data.projectId,
-          workspaceType: workspaceType,
-          notificationRuleEventType: data.notificationRuleEventType,
-        });
+        await SharedReads.once(
+          `WorkspaceNotificationRuleService:notificationRules:${data.projectId.toString()}:${workspaceType}:${data.notificationRuleEventType}`,
+          (): Promise<Array<WorkspaceNotificationRule>> => {
+            return this.getNotificationRules({
+              projectId: data.projectId,
+              workspaceType: workspaceType,
+              notificationRuleEventType: data.notificationRuleEventType,
+            });
+          },
+        );
 
       for (const rule of notificationRules) {
         const ownsAChannel: boolean = recordChannels.some(
@@ -5720,17 +6386,23 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     updateKinds?: ReadonlyArray<NotificationRuleUpdateKind> | undefined;
     // Only the rules that also pass this (getMessageDestinations).
     onlyWhereRule?: ((rule: StoredRuleUpdates) => boolean) | undefined;
+    /*
+     * The message these are for: the rules matched for its channels are
+     * the ones its chats are found from.
+     */
+    post?: WorkspacePostReads | undefined;
   }): Promise<Array<string>> {
     if (data.workspaceType !== WorkspaceType.MicrosoftTeams) {
       return []; // chats are only supported for Microsoft Teams.
     }
 
     const notificationRules: Array<WorkspaceNotificationRule> = (
-      await this.getMatchingNotificationRules({
+      await this.getMatchingNotificationRulesOfPost({
         projectId: data.projectId,
         workspaceType: data.workspaceType,
         notificationRuleEventType: data.notificationRuleEventType,
         notificationFor: data.notificationFor,
+        post: data.post,
       })
     ).filter((rule: WorkspaceNotificationRule): boolean => {
       return (
@@ -5912,6 +6584,85 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   }
 
   /*
+   * The record a message's reads are of, in the keys of what WorkspacePostReads
+   * keeps for it: what is read of one record - its values, its channels, the
+   * rules it matches - never answers for another, should a message's reads be
+   * passed with another record's.
+   */
+  private static getPostReadRecordKey(
+    notificationFor: NotificationFor,
+  ): string {
+    return JSON.stringify(notificationFor);
+  }
+
+  /*
+   * The project's rules of a workspace for a kind of record
+   * (getNotificationRules) - for a message, read once for it
+   * (WorkspacePostReads): its channels and its matches ask for them.
+   */
+  private async getNotificationRulesOfPost(data: {
+    projectId: ObjectID;
+    workspaceType: WorkspaceType;
+    notificationRuleEventType: NotificationRuleEventType;
+    post?: WorkspacePostReads | undefined;
+  }): Promise<Array<WorkspaceNotificationRule>> {
+    const readRules: () => Promise<
+      Array<WorkspaceNotificationRule>
+    > = (): Promise<Array<WorkspaceNotificationRule>> => {
+      return this.getNotificationRules({
+        projectId: data.projectId,
+        workspaceType: data.workspaceType,
+        notificationRuleEventType: data.notificationRuleEventType,
+      });
+    };
+
+    if (!data.post) {
+      return await readRules();
+    }
+
+    return await data.post.once(
+      `rules|${data.workspaceType}|${data.notificationRuleEventType}`,
+      readRules,
+    );
+  }
+
+  /*
+   * The rules of a workspace that match the record
+   * (getMatchingNotificationRules) - for a message, matched once for it
+   * (WorkspacePostReads): opening the channels a rule asks for now, the
+   * existing channels and the Microsoft Teams chats the rules name, and
+   * each way an on-call hand-off is said all ask.
+   */
+  private async getMatchingNotificationRulesOfPost(data: {
+    projectId: ObjectID;
+    workspaceType: WorkspaceType;
+    notificationRuleEventType: NotificationRuleEventType;
+    notificationFor: NotificationFor;
+    post?: WorkspacePostReads | undefined;
+  }): Promise<Array<WorkspaceNotificationRule>> {
+    const match: () => Promise<Array<WorkspaceNotificationRule>> = (): Promise<
+      Array<WorkspaceNotificationRule>
+    > => {
+      return this.getMatchingNotificationRules({
+        projectId: data.projectId,
+        workspaceType: data.workspaceType,
+        notificationRuleEventType: data.notificationRuleEventType,
+        notificationFor: data.notificationFor,
+        post: data.post,
+      });
+    };
+
+    if (!data.post) {
+      return await match();
+    }
+
+    return await data.post.once(
+      `matchingRules|${data.workspaceType}|${data.notificationRuleEventType}|${Service.getPostReadRecordKey(data.notificationFor)}`,
+      match,
+    );
+  }
+
+  /*
    * What the record a notification is for holds, by the field each
    * condition checks (NotificationRuleConditionValues): its own fields,
    * then the ones read from elsewhere -
@@ -5928,10 +6679,27 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     // The kind of record the rules being matched are for.
     eventType: NotificationRuleEventType;
     checkOnsUsed?: Set<NotificationRuleConditionCheckOn> | undefined;
+    /*
+     * The message the rules are matched for: the record and its owners
+     * are read once for it, whichever workspace's rules are matched.
+     */
+    post?: WorkspacePostReads | undefined;
   }): Promise<NotificationRuleConditionValues> {
+    const readRecordValues: () => Promise<
+      Partial<NotificationRuleConditionValues>
+    > = (): Promise<Partial<NotificationRuleConditionValues>> => {
+      return this.getRecordValues({ notificationFor: data.notificationFor });
+    };
+
+    // A copy each time: what is added to it below is not kept for the next.
     const values: NotificationRuleConditionValues =
       NotificationRuleConditionUtil.getValues(
-        await this.getRecordValues({ notificationFor: data.notificationFor }),
+        data.post
+          ? await data.post.once(
+              `recordValues|${Service.getPostReadRecordKey(data.notificationFor)}`,
+              readRecordValues,
+            )
+          : await readRecordValues(),
       );
 
     if (
@@ -5956,10 +6724,21 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       ownedRecord &&
       (!data.checkOnsUsed || data.checkOnsUsed.has(ownedRecord.checkOn))
     ) {
-      values[ownedRecord.checkOn] = await WorkspaceRecordOwners.getOwnerIds({
-        recordKey: ownedRecord.recordKey,
-        recordId: ownedRecord.recordId,
-      });
+      const readOwnerIds: () => Promise<Array<string>> = (): Promise<
+        Array<string>
+      > => {
+        return WorkspaceRecordOwners.getOwnerIds({
+          recordKey: ownedRecord.recordKey,
+          recordId: ownedRecord.recordId,
+        });
+      };
+
+      values[ownedRecord.checkOn] = data.post
+        ? await data.post.once(
+            `ownerIds|${ownedRecord.recordKey}|${ownedRecord.recordId.toString()}`,
+            readOwnerIds,
+          )
+        : await readOwnerIds();
     }
 
     return values;
@@ -6862,12 +7641,18 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     workspaceType: WorkspaceType;
     notificationRuleEventType: NotificationRuleEventType;
     notificationFor: NotificationFor;
+    /*
+     * The message the rules are matched for (WorkspacePostReads): the
+     * rules, the record and its owners are read once for it.
+     */
+    post?: WorkspacePostReads | undefined;
   }): Promise<Array<WorkspaceNotificationRule>> {
     const notificationRules: Array<WorkspaceNotificationRule> =
-      await this.getNotificationRules({
+      await this.getNotificationRulesOfPost({
         projectId: data.projectId,
         workspaceType: data.workspaceType,
         notificationRuleEventType: data.notificationRuleEventType,
+        post: data.post,
       });
 
     logger.debug("Notification rules retrieved:", {
@@ -6877,10 +7662,21 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       projectId: data.projectId?.toString(),
     } as LogAttributes);
 
+    /*
+     * No rule, no match: the record is not read to find that out. Most
+     * projects have rules in one workspace and for a few kinds of record,
+     * and the record read - an incident with its labels and monitors, then
+     * its monitors' labels - is the costly part of a match.
+     */
+    if (notificationRules.length === 0) {
+      return [];
+    }
+
     const values: NotificationRuleConditionValues =
       await this.getValuesBasedOnNotificationFor({
         notificationFor: data.notificationFor,
         eventType: data.notificationRuleEventType,
+        post: data.post,
         // Only what the rules check is read: owners for an owners condition.
         checkOnsUsed: NotificationRuleConditionUtil.getCheckOnsUsed(
           notificationRules.flatMap(

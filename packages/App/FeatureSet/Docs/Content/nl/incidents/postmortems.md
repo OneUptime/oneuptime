@@ -56,6 +56,8 @@ Een bewerkingssessie eindigt zodra niemand het postmortem twee minuten lang heef
 
 Een postmortem schrijven vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident. Wie het incident kan lezen, kan ook het postmortem lezen. Wie het niet kan schrijven, ziet **Alleen bekijken** in de kop van de kaart, en het postmortem zoals het geschreven is.
 
+Om te schrijven zonder iets anders op het scherm, klikt u op **Volledig scherm**, de vierkante knop naast **⋯** in de kop van de kaart, of in het menu **⋯**. Het postmortem vult dan het venster, onder een balk die het incident noemt en in beeld houdt wie het verder nog open heeft, of uw bewerkingen zijn bewaard, de opmerkingen en het menu **⋯**. Op een breed scherm blijven de opmerkingen naast het postmortem terwijl u scrolt. Er wordt niets opnieuw geopend als u volledig scherm opent of sluit: de woorden die u las, blijven waar ze waren, en ook een opmerking die u aan het schrijven was. **Volledig scherm afsluiten**, of Esc, brengt het terug naar de pagina; een Esc die een menu, een dialoogvenster of de lijst `/` sluit, doet alleen dat. Iedereen die het postmortem kan lezen, kan het op volledig scherm lezen.
+
 ## Opmerkingen plaatsen en mensen vermelden
 
 Bespreek het postmortem waar het geschreven wordt. **Opmerkingen**, naast het postmortem op een breed scherm en er anders onder, toont de open discussies: eerst die bij woorden van het postmortem, in de volgorde waarin die woorden staan, daarna die bij het hele postmortem. Het paneel is te zien zolang er discussies openstaan, en de knop met hun aantal in de kop van de kaart, **Opmerkingen tonen** of **Opmerkingen verbergen**, toont en verbergt het.

@@ -27,6 +27,7 @@ import User from "../../../Models/DatabaseModels/User";
 import URL from "../../../Types/API/URL";
 import ObjectID from "../../../Types/ObjectID";
 import { getJestSpyOn } from "../../Spy";
+import PassesSeen, { idsAsSeen } from "../TestingUtils/PassesSeen";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -176,6 +177,37 @@ describe("AIAgentService.getLinkInDashboard", () => {
       ).mockImplementation(async (data: SentNotification): Promise<void> => {
         sent.push(data);
       });
+    });
+
+    it("tells the agent's owners in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+      const owners: Array<ObjectID> = [
+        OWNER_ID,
+        new ObjectID("44444444-4444-4444-8444-444444444444"),
+      ];
+      getJestSpyOn(AIAgentService, "getOwners").mockImplementation(
+        async (): Promise<Array<User>> => {
+          return owners.map((id: ObjectID): User => {
+            const owner: User = new User();
+            owner.id = id;
+            return owner;
+          });
+        },
+      );
+      const seen: PassesSeen = new PassesSeen();
+      getJestSpyOn(
+        UserNotificationSettingService,
+        "sendUserNotification",
+      ).mockImplementation(async (data: SentNotification): Promise<void> => {
+        await seen.see("send", data.userId);
+      });
+
+      await AIAgentService.notifyOwnersOnStatusChange({
+        aiAgentId: AI_AGENT_ID,
+      });
+
+      expect(seen.people("send")).toEqual(idsAsSeen(owners));
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(idsAsSeen(owners));
     });
 
     it("sends the email button, the push click-through and the WhatsApp link to the Code page", async () => {

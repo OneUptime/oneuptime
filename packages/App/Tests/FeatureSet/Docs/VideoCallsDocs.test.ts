@@ -39,7 +39,8 @@ import { GOOGLE_MEET_ENTRY_RETENTION_IN_DAYS } from "Common/Server/Utils/VideoCa
 import { MICROSOFT_TEAMS_MEETING_RETENTION_IN_DAYS } from "Common/Server/Utils/VideoCall/Transcripts/MicrosoftTeamsTranscriptClient";
 import { MICROSOFT_TEAMS_MEETINGS_RECORDING_PERMISSIONS } from "Common/Server/Utils/VideoCall/OAuth/MicrosoftTeamsMeetingsOAuthApp";
 import IncidentVideoCall from "Common/Models/DatabaseModels/IncidentVideoCall";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";

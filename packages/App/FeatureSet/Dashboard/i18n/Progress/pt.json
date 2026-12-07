@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 71263,
-    "untranslated": 8293
+    "keys": 68861,
+    "untranslated": 7359
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -234,6 +234,7 @@
     "Mirantis MOSK",
     "Mississippi",
     "Missouri",
+    "Modem",
     "MongoDB",
     "Monitor",
     "Mons",
@@ -344,6 +345,7 @@
     "Script",
     "Seccomp",
     "Seccomp (Restricted)",
+    "Sensor",
     "Serverless",
     "Service Mesh",
     "Shares",

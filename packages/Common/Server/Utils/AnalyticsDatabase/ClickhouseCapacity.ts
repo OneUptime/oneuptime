@@ -5,7 +5,9 @@ import {
   ClickhouseIngestInstance,
   ClickhouseMigrationInstance,
 } from "../../Infrastructure/ClickhouseDatabase";
-import AnalyticsTableName from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import AnalyticsTableName, {
+  FORMER_MONITOR_LOG_TABLE_NAME,
+} from "../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { JSONObject } from "../../../Types/JSON";
 import { getClickhouseClusterName, getStorageTableName } from "./ClusterConfig";
 
@@ -78,6 +80,8 @@ const PRUNABLE_LOCAL_TABLES: ReadonlySet<string> = new Set<string>([
   getStorageTableName(AnalyticsTableName.Span),
   getStorageTableName(AnalyticsTableName.ExceptionInstance),
   getStorageTableName(AnalyticsTableName.MonitorLog),
+  // The monitor logs written before #12229, until they expire.
+  getStorageTableName(FORMER_MONITOR_LOG_TABLE_NAME),
   getStorageTableName(AnalyticsTableName.Profile),
   getStorageTableName(AnalyticsTableName.ProfileSample),
 ]);

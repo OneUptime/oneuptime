@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/dashboard",
-  "version": "18.3.0",
+  "version": "18.4.0",
   "license": "Apache-2.0",
   "private": false,
   "repository": {
@@ -27,7 +27,8 @@
     "i18n:export": "ts-node --transpile-only scripts/i18n/I18n.ts export",
     "i18n:apply": "ts-node --transpile-only scripts/i18n/I18n.ts apply",
     "i18n:baseline": "ts-node --transpile-only scripts/i18n/I18n.ts baseline",
-    "i18n:hardcoded": "ts-node --transpile-only scripts/i18n/I18n.ts hardcoded"
+    "i18n:hardcoded": "ts-node --transpile-only scripts/i18n/I18n.ts hardcoded",
+    "i18n:unspelled": "ts-node --transpile-only scripts/i18n/I18n.ts unspelled"
   },
   "browserslist": {
     "production": [

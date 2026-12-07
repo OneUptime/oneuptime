@@ -50,13 +50,14 @@ const readingDirection = path.join(
 // Production imports Theme.css from src/Index.tsx; serve the same file.
 const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 /*
- * The font production ships, at the path App/FeatureSet/Dashboard/views/index.ejs
- * loads it from, so text is measured in Inter as it is in the real dashboard.
+ * The font production draws in: Inter, whole, from the one copy left, which
+ * production's subsets are cut from (#12399), so text is measured in Inter
+ * as it is in the real dashboard.
  */
 const interFontPath = "/dashboard/assets/fonts/InterVariable.woff2";
 const interFont = path.join(
   repository,
-  "packages/App/FeatureSet/Dashboard/public/assets/fonts/InterVariable.woff2",
+  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
 );
 const fontFace = `@font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;src:url('${interFontPath}') format('woff2') tech('variations'),url('${interFontPath}') format('woff2-variations')}`;
 // The tailwind.config production sets in App/FeatureSet/Dashboard/views/index.ejs.

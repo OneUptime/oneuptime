@@ -8,9 +8,15 @@ import KubernetesClusterService from "../../../Server/Services/KubernetesCluster
 import PodmanHostService from "../../../Server/Services/PodmanHostService";
 import ServiceService from "../../../Server/Services/ServiceService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
-import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
+import DeleteBy from "../../../Server/Types/Database/DeleteBy";
+import {
+  OnCreate,
+  OnDelete,
+  OnUpdate,
+} from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
+import logger from "../../../Server/Utils/Logger";
 import DataSecurityComplianceSetting from "../../../Models/DatabaseModels/DataSecurityComplianceSetting";
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import {
@@ -744,5 +750,217 @@ describe("why it does not apply", () => {
     expect(DataSecurityComplianceSettingServiceType.readNote("")).toBeNull();
     expect(DataSecurityComplianceSettingServiceType.readNote(null)).toBeNull();
     expect(DataSecurityComplianceSettingServiceType.readNote(7)).toBeNull();
+  });
+});
+
+/*
+ * #12345: a Kubernetes cluster's setting made, changed or removed - on its
+ * page, through the API, Terraform or a workflow - makes the cluster's
+ * compliance summary due at once, so it shows within one run of the job,
+ * where a cluster nothing changed on waits for its summary's max age.
+ */
+interface WriteHooks {
+  onCreateSuccess: (
+    onCreate: OnCreate<DataSecurityComplianceSetting>,
+    createdItem: DataSecurityComplianceSetting,
+  ) => Promise<DataSecurityComplianceSetting>;
+  onUpdateSuccess: (
+    onUpdate: OnUpdate<DataSecurityComplianceSetting>,
+    updatedItemIds: Array<ObjectID>,
+  ) => Promise<OnUpdate<DataSecurityComplianceSetting>>;
+  onBeforeDelete: (
+    deleteBy: DeleteBy<DataSecurityComplianceSetting>,
+  ) => Promise<OnDelete<DataSecurityComplianceSetting>>;
+  onDeleteSuccess: (
+    onDelete: OnDelete<DataSecurityComplianceSetting>,
+    itemIdsBeforeDelete: Array<ObjectID>,
+  ) => Promise<OnDelete<DataSecurityComplianceSetting>>;
+}
+
+const writeHooks: WriteHooks =
+  DataSecurityComplianceSettingService as unknown as WriteHooks;
+
+const OTHER_CLUSTER_ID: ObjectID = new ObjectID(
+  "33333333-3333-4333-8333-333333333333",
+);
+
+function idsOf(call: unknown): Array<string> {
+  return (call as Array<ObjectID>).map((id: ObjectID): string => {
+    return id.toString();
+  });
+}
+
+describe("a cluster's setting written makes its compliance summary due (#12345)", () => {
+  let markDue: jest.SpyInstance;
+
+  beforeEach(() => {
+    markDue = jest
+      .spyOn(KubernetesClusterService, "markComplianceSummaryDue")
+      .mockResolvedValue(undefined as never);
+  });
+
+  test("made: its cluster is due at once", async () => {
+    const created: DataSecurityComplianceSetting = settingOf({
+      framework: KubernetesComplianceFramework.PssBaseline as never,
+    });
+
+    expect(
+      await writeHooks.onCreateSuccess(
+        { createBy: {}, carryForward: undefined } as never,
+        created,
+      ),
+    ).toBe(created);
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(idsOf(markDue.mock.calls[0]![0])).toEqual([CLUSTER_ID.toString()]);
+  });
+
+  test("made for a resource that is no cluster: nothing is marked", async () => {
+    await writeHooks.onCreateSuccess(
+      { createBy: {}, carryForward: undefined } as never,
+      settingOf({ resourceType: DataStoreResourceKind.DockerHost }),
+    );
+
+    expect(markDue).not.toHaveBeenCalled();
+  });
+
+  test("changed: the clusters of the settings it wrote, read by their ids", async () => {
+    existing = [
+      settingOf({}),
+      settingOf({ resourceId: OTHER_CLUSTER_ID }),
+      settingOf({}),
+    ];
+    const updatedIds: Array<ObjectID> = [
+      ObjectID.generate(),
+      ObjectID.generate(),
+      ObjectID.generate(),
+    ];
+
+    await writeHooks.onUpdateSuccess(
+      { updateBy: {}, carryForward: null } as never,
+      updatedIds,
+    );
+
+    expect(findBySpy).toHaveBeenCalledTimes(1);
+    expect(findBySpy.mock.calls[0]![0]).toMatchObject({
+      query: { resourceType: DataStoreResourceKind.KubernetesCluster },
+      select: { resourceType: true, resourceId: true },
+      props: { isRoot: true },
+    });
+    expect(
+      JSON.stringify(
+        (findBySpy.mock.calls[0]![0] as { query: { _id: unknown } }).query._id,
+      ),
+    ).toContain(updatedIds[2]!.toString());
+    expect(idsOf(markDue.mock.calls[0]![0])).toEqual([
+      CLUSTER_ID.toString(),
+      OTHER_CLUSTER_ID.toString(),
+      CLUSTER_ID.toString(),
+    ]);
+  });
+
+  test("an update that wrote no row reads and marks nothing", async () => {
+    await writeHooks.onUpdateSuccess(
+      { updateBy: {}, carryForward: null } as never,
+      [],
+    );
+
+    expect(findBySpy).not.toHaveBeenCalled();
+    expect(markDue).not.toHaveBeenCalled();
+  });
+
+  test("removed: its clusters, read with the rows the delete is held to, are marked once the rows are gone", async () => {
+    const held: jest.SpyInstance = jest
+      .spyOn(
+        DataSecurityComplianceSettingService,
+        "findRowsAndHoldDeleteToThem",
+      )
+      .mockResolvedValue([
+        settingOf({}),
+        settingOf({
+          resourceType: DataStoreResourceKind.DockerHost,
+          resourceId: ObjectID.generate(),
+        }),
+      ] as never);
+    const deleteBy: DeleteBy<DataSecurityComplianceSetting> = {
+      query: { _id: ObjectID.generate().toString() },
+      limit: 1,
+      skip: 0,
+      props: { isRoot: true },
+    } as unknown as DeleteBy<DataSecurityComplianceSetting>;
+
+    const onDelete: OnDelete<DataSecurityComplianceSetting> =
+      await writeHooks.onBeforeDelete(deleteBy);
+
+    expect(held).toHaveBeenCalledTimes(1);
+    expect(held.mock.calls[0]![0]).toBe(deleteBy);
+    expect(held.mock.calls[0]![1]).toEqual({
+      resourceType: true,
+      resourceId: true,
+    });
+    expect(onDelete.deleteBy).toBe(deleteBy);
+    // Not before the delete: a scoring then would read the setting still there.
+    expect(markDue).not.toHaveBeenCalled();
+
+    await writeHooks.onDeleteSuccess(onDelete, [ObjectID.generate()]);
+
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(idsOf(markDue.mock.calls[0]![0])).toEqual([CLUSTER_ID.toString()]);
+  });
+
+  test("a mark that fails is logged, and the setting stays as written", async () => {
+    markDue.mockRejectedValue(new Error("connection reset"));
+    const logged: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation((() => {
+        return undefined;
+      }) as never);
+    const created: DataSecurityComplianceSetting = settingOf({});
+
+    await expect(
+      writeHooks.onCreateSuccess(
+        { createBy: {}, carryForward: undefined } as never,
+        created,
+      ),
+    ).resolves.toBe(created);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(String(logged.mock.calls[0]![0])).toContain(CLUSTER_ID.toString());
+  });
+});
+
+describe("KubernetesClusterService.markComplianceSummaryDue", () => {
+  let statements: Array<{ sql: string; parameters: Array<unknown> }>;
+
+  beforeEach(() => {
+    statements = [];
+    jest.spyOn(KubernetesClusterService, "getRepository").mockReturnValue({
+      manager: {
+        query: async (sql: string, parameters: Array<unknown>) => {
+          statements.push({ sql, parameters });
+          return [[], 1];
+        },
+      },
+    } as never);
+  });
+
+  test("one statement for the clusters, each once, due now even when due already", async () => {
+    await KubernetesClusterService.markComplianceSummaryDue([
+      CLUSTER_ID,
+      OTHER_CLUSTER_ID,
+      new ObjectID(CLUSTER_ID.toString()),
+    ]);
+
+    expect(statements).toHaveLength(1);
+    expect(statements[0]!.sql.replace(/\s+/g, " ").trim()).toBe(
+      `UPDATE "KubernetesCluster" SET "complianceSummaryDueAt" = now() WHERE "_id" = ANY($1::uuid[])`,
+    );
+    expect(statements[0]!.parameters).toEqual([
+      [CLUSTER_ID.toString(), OTHER_CLUSTER_ID.toString()],
+    ]);
+  });
+
+  test("no cluster, no statement", async () => {
+    await KubernetesClusterService.markComplianceSummaryDue([]);
+
+    expect(statements).toHaveLength(0);
   });
 });

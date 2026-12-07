@@ -1545,6 +1545,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Alert Created At",
@@ -1569,6 +1570,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Alert Resolved At",
@@ -1593,6 +1595,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Incident Declared At",
@@ -1617,6 +1620,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Incident Resolved At",
@@ -1661,8 +1665,7 @@ export default class ServiceLevelObjectiveBurnRateRule extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

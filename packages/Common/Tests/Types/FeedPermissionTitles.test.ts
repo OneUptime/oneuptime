@@ -3,11 +3,10 @@ import { describe, expect, test } from "@jest/globals";
 import AllModelTypes from "../../Models/DatabaseModels/Index";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import ScheduledMaintenanceFeed from "../../Models/DatabaseModels/ScheduledMaintenanceFeed";
-import Permission, {
-  PermissionGroup,
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission, { PermissionGroup } from "../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../Types/PermissionDescriptions";
 
 /*
  * A FEED'S PERMISSIONS ARE CALLED "... FEED", AS THE FEED THEY GUARD IS (OneUptime issue #8451).
@@ -28,10 +27,10 @@ const MODELS: Array<BaseModel> = (AllModelTypes as Array<ModelType>).map(
   },
 );
 
-function propsOf(permission: Permission): PermissionProps {
-  const props: PermissionProps | undefined =
-    PermissionHelper.getAllPermissionProps().find(
-      (candidate: PermissionProps): boolean => {
+function propsOf(permission: Permission): DescribedPermissionProps {
+  const props: DescribedPermissionProps | undefined =
+    PermissionDescriptions.getAllPermissionProps().find(
+      (candidate: DescribedPermissionProps): boolean => {
         return candidate.permission === permission;
       },
     );
@@ -93,22 +92,23 @@ describe("a feed's permissions are named after the feed", () => {
   });
 
   test("every Create, Edit or Read ... Feed permission, offered or retired, is titled '... Feed'", () => {
-    const misnamed: Array<string> = PermissionHelper.getAllPermissionProps()
-      .filter((props: PermissionProps): boolean => {
-        return FEED_PERMISSION.test(props.permission);
-      })
-      .filter((props: PermissionProps): boolean => {
-        return !props.title.endsWith(" Feed");
-      })
-      .map((props: PermissionProps): string => {
-        return `${props.permission}: "${props.title}"`;
-      });
+    const misnamed: Array<string> =
+      PermissionDescriptions.getAllPermissionProps()
+        .filter((props: DescribedPermissionProps): boolean => {
+          return FEED_PERMISSION.test(props.permission);
+        })
+        .filter((props: DescribedPermissionProps): boolean => {
+          return !props.title.endsWith(" Feed");
+        })
+        .map((props: DescribedPermissionProps): string => {
+          return `${props.permission}: "${props.title}"`;
+        });
 
     expect(misnamed).toEqual([]);
   });
 
   test("no permission is called a log of a scheduled maintenance any more", () => {
-    for (const props of PermissionHelper.getAllPermissionProps()) {
+    for (const props of PermissionDescriptions.getAllPermissionProps()) {
       expect({
         permission: props.permission,
         title: props.title,

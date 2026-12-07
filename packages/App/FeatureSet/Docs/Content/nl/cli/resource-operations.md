@@ -1,6 +1,6 @@
 # Bewerkingen op bronnen
 
-Elk soort record is een eigen opdracht, zoals `incident`, `monitor` of `status-page`, met de bewerkingen die de API ervoor aanneemt: voor de meeste `list`, `get`, `create`, `update`, `delete` en `count`. Deze pagina laat elke bewerking zien, met filters, pagina's en de vlaggen waarmee een record wordt geschreven, en de opdrachten die doen wat de knoppen van het dashboard doen.
+Elk soort record is een eigen opdracht, zoals `incident`, `monitor` of `status-page`, met de bewerkingen die de API ervoor aanneemt: voor de meeste `list`, `get`, `create`, `update`, `delete`, `count` en `count-by-group`. Deze pagina laat elke bewerking zien, met filters, pagina's en de vlaggen waarmee een record wordt geschreven, en de opdrachten die doen wat de knoppen van het dashboard doen.
 
 :::cards
 - [De opdracht voor een record vinden](#de-opdracht-voor-een-record-vinden): oneuptime resources toont ze allemaal.
@@ -39,7 +39,7 @@ De lijst toont elk soort record met zijn opdracht, zijn namen, zijn type en zijn
 
 Toon één type met `oneuptime resources --type database` of `--type analytics`. De [Opdrachtreferentie](/docs/cli/command-reference#bronnen) toont elke opdracht.
 
-Een bron neemt de bewerkingen aan die de API ervoor aanneemt. De meeste nemen ze alle zes aan; een bron die OneUptime zelf schrijft, zoals een e-maillogboek, is alleen-lezen. `oneuptime <resource> --help` toont de subopdrachten van een bron.
+Een bron neemt de bewerkingen aan die de API ervoor aanneemt. De meeste nemen ze alle zeven aan; een bron die OneUptime zelf schrijft, zoals een e-maillogboek, is alleen-lezen. `oneuptime <resource> --help` toont de subopdrachten van een bron.
 
 ## De velden van een bron bekijken
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 De CLI drukt één getal af, hetzelfde in een tabel en in JSON, zodat een script het kan lezen zoals het is.
+
+## Records per veld tellen
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` neemt één tot drie velden aan, gescheiden door komma's, en `oneuptime <resource> count-by-group --help` toont de velden waarop een bron groepeert. De CLI drukt voor elke waarde een rij af met het aantal, de grootste eerst; JSON drukt het antwoord van OneUptime af, met de `groups` en `hasMore` ervan. Boven de 1.000 groepen drukt hij de 1.000 grootste af en zegt hij dat er meer zijn. Records die de sleutel niet mag lezen, worden niet geteld.
 
 ## Problemen oplossen
 

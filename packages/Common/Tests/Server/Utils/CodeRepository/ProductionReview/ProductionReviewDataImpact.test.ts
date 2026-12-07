@@ -8,8 +8,14 @@ import ProductionReviewDataImpact, {
   readAddedText,
   readDataChanges,
   readSqlChanges,
+  STATEMENT_TEXT_ATTRIBUTES,
   withoutSqlComments,
 } from "../../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewDataImpact";
+import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
+import {
+  holdsSecurityScanWord,
+  SECURITY_SCAN_WORDS,
+} from "../../../../../Utils/SecurityEvent/SecurityScanWords";
 import ProductionReviewComposer, {
   describeDataUse,
 } from "../../../../../Server/Utils/CodeRepository/ProductionReview/ProductionReviewComposer";
@@ -641,6 +647,77 @@ describe("what depends on a watched table", () => {
     expect(sql).toContain("attributes['db.query.text']");
     expect(sql).toContain("positionCaseInsensitive(statementText,");
     expect(sql).toContain("match(statementText,");
+  });
+
+  /*
+   * #12348: the read decoded the query text of every client span of the
+   * services' day. Only a span that keeps a statement can name the column,
+   * so the read asks for those by key, as a constant the index over the
+   * attribute keys prunes by: plain, even when the table or the column is a
+   * word the security scans look for, which goes hex encoded.
+   */
+  test("only spans that keep a statement are read, asked for by key", () => {
+    const scanWord: string = SECURITY_SCAN_WORDS[0]!;
+
+    for (const column of ["total", scanWord]) {
+      const statement: Statement = buildColumnQueryStatement({
+        projectId: new ObjectID(PROJECT_ID),
+        serviceIds: ["s1"],
+        table: "orders",
+        column,
+        since: new Date("2026-11-03T10:00:00.000Z"),
+      });
+      const asked: Array<unknown> = Array.from(
+        statement.query.matchAll(
+          /indexHint\(hasAny\(attributeKeys, \{(p\d+):Array\(String\)\}\)\)/g,
+        ),
+        (found: RegExpMatchArray): unknown => {
+          return statement.query_params[found[1]!];
+        },
+      );
+
+      expect(asked).toEqual([[...STATEMENT_TEXT_ATTRIBUTES]]);
+      // Inside the read of the spans, ahead of the statement's decoding.
+      expect(
+        statement.query.indexOf("indexHint(hasAny(attributeKeys"),
+      ).toBeLessThan(statement.query.indexOf("WHERE statementText != ''"));
+    }
+
+    expect(holdsSecurityScanWord(scanWord)).toBe(true);
+    expect(
+      buildColumnQueryStatement({
+        projectId: new ObjectID(PROJECT_ID),
+        serviceIds: ["s1"],
+        table: "orders",
+        column: scanWord,
+        since: new Date("2026-11-03T10:00:00.000Z"),
+      }).query,
+    ).toContain("unhex(");
+  });
+
+  test("the attributes asked for are the ones the statement is read from", () => {
+    const sql: string = buildColumnQueryStatement({
+      projectId: new ObjectID(PROJECT_ID),
+      serviceIds: ["s1"],
+      table: "orders",
+      column: "total",
+      since: new Date("2026-11-03T10:00:00.000Z"),
+    }).query;
+    const statementText: string = sql.slice(
+      sql.indexOf("multiIf("),
+      sql.indexOf(" AS statementText"),
+    );
+
+    expect(
+      new Set(
+        Array.from(
+          statementText.matchAll(/attributes\['([^']+)'\]/g),
+          (found: RegExpMatchArray): string => {
+            return found[1]!;
+          },
+        ),
+      ),
+    ).toEqual(new Set(STATEMENT_TEXT_ATTRIBUTES));
   });
 });
 

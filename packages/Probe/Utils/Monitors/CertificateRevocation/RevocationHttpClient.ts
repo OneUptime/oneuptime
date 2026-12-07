@@ -35,8 +35,86 @@ export interface RevocationFetchOptions {
   maxRedirects: number;
 }
 
+/*
+ * What a server named the copy of a CRL it sent by (RFC 9110 section 8.8).
+ * Asked with them again, it answers 304 Not Modified, with no body, while
+ * that copy is still its current one (#12306).
+ */
+export interface RevocationValidators {
+  etag?: string | undefined;
+  lastModified?: string | undefined;
+}
+
+export type RevocationDownload =
+  | { isUnchanged: true }
+  | { isUnchanged: false; body: Buffer; validators: RevocationValidators };
+
 export default class RevocationHttpClient {
+  // The body of a 200 answer; anything else is a RevocationFetchError.
   public static async fetch(options: RevocationFetchOptions): Promise<Buffer> {
+    const response: AxiosResponse<Buffer> =
+      await RevocationHttpClient.send(options);
+
+    if (response.status !== 200) {
+      throw new RevocationFetchError(`answered HTTP ${response.status}`);
+    }
+
+    return Buffer.from(response.data);
+  }
+
+  /*
+   * A CRL, unless the copy the validators name is still the server's
+   * current one: then the server answers 304 and nothing is downloaded.
+   * A body comes with what its server names it by, for the next time. A
+   * server that ignores the validators sends the CRL, as before.
+   */
+  public static async download(
+    options: RevocationFetchOptions,
+    validators?: RevocationValidators | undefined,
+  ): Promise<RevocationDownload> {
+    const headers: Headers = { ...options.headers };
+
+    if (validators?.etag) {
+      headers["If-None-Match"] = validators.etag;
+    }
+
+    if (validators?.lastModified) {
+      headers["If-Modified-Since"] = validators.lastModified;
+    }
+
+    const isConditional: boolean = Boolean(
+      validators?.etag || validators?.lastModified,
+    );
+    const response: AxiosResponse<Buffer> = await RevocationHttpClient.send({
+      ...options,
+      headers: headers,
+    });
+
+    if (response.status === 304 && isConditional) {
+      return { isUnchanged: true };
+    }
+
+    if (response.status !== 200) {
+      throw new RevocationFetchError(`answered HTTP ${response.status}`);
+    }
+
+    return {
+      isUnchanged: false,
+      body: Buffer.from(response.data),
+      validators: {
+        etag: RevocationHttpClient.headerOf(response, "etag"),
+        lastModified: RevocationHttpClient.headerOf(response, "last-modified"),
+      },
+    };
+  }
+
+  /*
+   * Sends a request, following redirects for GET, each hop guarded again;
+   * the answer after the last hop, whatever its status.
+   */
+  private static async send(
+    options: RevocationFetchOptions,
+  ): Promise<AxiosResponse<Buffer>> {
     const deadline: number = Date.now() + options.timeoutInMs;
     let currentUrl: string = options.url;
 
@@ -72,12 +150,18 @@ export default class RevocationHttpClient {
         continue;
       }
 
-      if (response.status !== 200) {
-        throw new RevocationFetchError(`answered HTTP ${response.status}`);
-      }
-
-      return Buffer.from(response.data);
+      return response;
     }
+  }
+
+  // A response header's value, if the server sent one.
+  private static headerOf(
+    response: AxiosResponse<Buffer>,
+    name: string,
+  ): string | undefined {
+    const value: unknown = response.headers[name];
+
+    return typeof value === "string" && value ? value : undefined;
   }
 
   /*

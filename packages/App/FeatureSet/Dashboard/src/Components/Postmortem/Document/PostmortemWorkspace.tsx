@@ -21,6 +21,10 @@ import usePostmortemDocumentSession, {
   getPersonColor,
   PostmortemDocumentSessionState,
 } from "./usePostmortemDocumentSession";
+import usePostmortemFullScreen, {
+  getReadingAnchor,
+  PostmortemFullScreen,
+} from "./usePostmortemFullScreen";
 import {
   PostmortemIncidentFacts,
   PostmortemIncidentNote,
@@ -28,6 +32,8 @@ import {
 } from "./usePostmortemIncidentFacts";
 import PostmortemMoreMenu, {
   APPLY_TEMPLATE,
+  EXIT_FULL_SCREEN,
+  FULL_SCREEN,
   INSERT_INCIDENT_TIMELINE,
 } from "../PostmortemMoreMenu";
 import { GENERATE_WITH_AI } from "../PostmortemEmptyState";
@@ -103,15 +109,21 @@ import API from "Common/UI/Utils/API/API";
 import Clipboard from "Common/UI/Utils/Clipboard";
 import downloadFile from "Common/UI/Utils/DownloadFile";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { PAGE_DOCK_END_CLASS_NAME } from "Common/UI/Utils/PageDock";
 import PermissionGate, {
   ModelAction,
   PermissionGateOptions,
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
+import { withProductText } from "Common/UI/Utils/ProductText";
 import Toast from "Common/UI/Utils/Toast";
 import UserUtil from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  formatInline,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import { PostmortemDocumentRefusal } from "Common/Types/Realtime/PostmortemDocumentMessages";
 import { markdownToDocument } from "Common/Utils/CollaborativeDocument/MarkdownToDocument";
 import { yDocToMarkdown } from "Common/Utils/CollaborativeDocument/DocumentYjs";
@@ -140,6 +152,14 @@ import React, {
  * saved are in the card's header, with its Version History (#12076) and ⋯:
  * the incident's timeline, a template or an AI draft, and Markdown to copy
  * or download (#12072).
+ *
+ * Full Screen, beside Comments, puts the card alone over the whole window
+ * (#12705): its header becomes a bar over it that keeps who is here, the
+ * saving, Comments and ⋯ in view, and names the incident; the discussion
+ * sits beside the postmortem from a laptop's width and stays in view as it
+ * scrolls. It is the same card - one tree, whose classes change - so the
+ * editor and everything in it, and a comment half written, go in and come
+ * out as they are (usePostmortemFullScreen).
  *
  * A template, an AI draft or a restored version replaces what the
  * postmortem says for everyone writing it: asked first when it says
@@ -189,6 +209,78 @@ export const POSTMORTEM_NOT_REPLACED: string = translationKey(
 export const TIMELINE_NOT_INSERTED: string = translationKey(
   "The incident's timeline was not inserted.",
 );
+// The full-screen view's name, for a screen reader: what the region is.
+export const FULL_SCREEN_POSTMORTEM: string = translationKey(
+  "Full-screen postmortem",
+);
+
+export const POSTMORTEM_SLOT_TEST_ID: string = "postmortem-slot";
+export const POSTMORTEM_VIEW_TEST_ID: string = "postmortem-view";
+export const POSTMORTEM_SCROLLER_TEST_ID: string = "postmortem-scroller";
+export const POSTMORTEM_FULL_SCREEN_BAR_TEST_ID: string =
+  "postmortem-full-screen-bar";
+export const POSTMORTEM_FULL_SCREEN_BUTTON_TEST_ID: string =
+  "postmortem-full-screen";
+export const POSTMORTEM_EXIT_FULL_SCREEN_BUTTON_TEST_ID: string =
+  "postmortem-exit-full-screen";
+
+/*
+ * Full screen (#12705): over the whole window, above the Dashboard's header
+ * and menus (z-40, below the menus and dialogs drawn over it), stopping
+ * short of Ask AI docked at the end of the window - a column of its bar and,
+ * under it, the postmortem, which scrolls by itself while the page behind
+ * stays still.
+ */
+export const POSTMORTEM_FULL_SCREEN_VIEW_CLASS_NAME: string = `fixed inset-0 ${PAGE_DOCK_END_CLASS_NAME} z-40 flex flex-col focus:outline-none`;
+
+// Its bar: one line of a fixed height, whatever it holds, so the comments can stay in view under it.
+export const POSTMORTEM_FULL_SCREEN_BAR_CLASS_NAME: string =
+  "flex h-16 shrink-0 items-center gap-3 border-b border-gray-200 bg-white px-3 md:px-6";
+
+export const POSTMORTEM_FULL_SCREEN_TITLE_CLASS_NAME: string =
+  "truncate text-base font-semibold leading-6 text-gray-900";
+
+export const POSTMORTEM_FULL_SCREEN_SCROLLER_CLASS_NAME: string =
+  "min-h-0 flex-1 overflow-y-auto overscroll-contain";
+
+/*
+ * The card in the middle of the window, as wide as what it holds: a line of
+ * reading length (max-w-3xl, 48rem) with the card's padding (3rem) and the
+ * window's (3rem) around it - and, while the comments are open beside it
+ * from a laptop's width (lg), their column (20rem) and the gap before it
+ * (2rem). 24px above the card; under it, the card's own gap (mb-5) and 4px.
+ */
+export const POSTMORTEM_FULL_SCREEN_PAGE_CLASS_NAME: string =
+  "mx-auto w-full max-w-[54rem] px-3 pb-1 pt-6 md:px-6";
+
+export const POSTMORTEM_FULL_SCREEN_PAGE_WITH_COMMENTS_CLASS_NAME: string =
+  "mx-auto w-full max-w-[54rem] px-3 pb-1 pt-6 md:px-6 lg:max-w-[76rem]";
+
+/*
+ * The postmortem and its discussion: one under the other, and side by side
+ * on a wide screen (xl), where the page beside its side menu has the room.
+ * Full screen, the window's whole width is theirs: side by side from a
+ * laptop's (lg).
+ */
+export const POSTMORTEM_COLUMNS_CLASS_NAME: string =
+  "grid gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]";
+
+export const POSTMORTEM_FULL_SCREEN_COLUMNS_CLASS_NAME: string =
+  "grid gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]";
+
+// The discussion's column: its rule between it and the postmortem, on the side the postmortem is.
+export const POSTMORTEM_COMMENTS_COLUMN_CLASS_NAME: string =
+  "min-w-0 border-t border-gray-100 pt-6 xl:border-s xl:border-t-0 xl:ps-6 xl:pt-0";
+
+/*
+ * Full screen, beside a long postmortem, the discussion stays in view as it
+ * scrolls - 24px under the bar - and scrolls by itself when it is the
+ * longer: as tall as the window less the bar (4rem) and 24px above and
+ * under it. Padded at its end for the open thread's tint, which reaches
+ * 12px past its words.
+ */
+export const POSTMORTEM_FULL_SCREEN_COMMENTS_COLUMN_CLASS_NAME: string =
+  "min-w-0 border-t border-gray-100 pt-6 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-7rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:border-s lg:border-t-0 lg:pe-3 lg:ps-6 lg:pt-0";
 
 // How long the page waits for the live postmortem before showing it as last saved.
 export const SLOW_TO_LOAD_MS: number = 8000;
@@ -286,6 +378,18 @@ const idOfComment: (comment: IncidentPostmortemComment) => string = (
   comment: IncidentPostmortemComment,
 ): string => {
   return String(comment._id || comment.id?.toString() || "").toLowerCase();
+};
+
+/*
+ * A screen worked by touch: its keyboard is drawn on the screen, over half
+ * of it, and opens only when the person taps where they write.
+ */
+const isTouchScreen: () => boolean = (): boolean => {
+  return Boolean(
+    typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(pointer: coarse)").matches,
+  );
 };
 
 const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
@@ -434,6 +538,50 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
   const isCommentsOpen: boolean =
     Boolean(pendingComment) ||
     (commentsChoice === null ? openThreadCount > 0 : commentsChoice);
+
+  // Full screen (#12705): the card's place on the page, the view over the window, what scrolls in it.
+  const slotRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+  const viewRef: React.RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+  const scrollerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const documentRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+
+  const fullScreen: PostmortemFullScreen = usePostmortemFullScreen({
+    viewRef: viewRef,
+    scrollerRef: scrollerRef,
+    slotRef: slotRef,
+    // The postmortem's words being read stay where they were on the screen.
+    getAnchor: (readingTop: number): HTMLElement | null => {
+      return getReadingAnchor(documentRef.current, readingTop);
+    },
+    /*
+     * The caret back where it was, for someone who may write: Full Screen is
+     * for writing. Without scrolling to it - the words being read stay in
+     * view; typing brings the caret into view. Not on a touch screen, where
+     * it would open the keyboard over the postmortem they came to read.
+     */
+    focusOnOpen: (): boolean => {
+      if (!editor || editor.isDestroyed || !isDocumentWritable) {
+        return false;
+      }
+
+      if (isTouchScreen()) {
+        return false;
+      }
+
+      editor.commands.focus(null, { scrollIntoView: false });
+      return true;
+    },
+    getToggle: (): HTMLElement | null => {
+      return (
+        viewRef.current?.querySelector<HTMLElement>(
+          `[data-testid="${POSTMORTEM_FULL_SCREEN_BUTTON_TEST_ID}"]`,
+        ) || null
+      );
+    },
+  });
+  const isFullScreen: boolean = fullScreen.isFullScreen;
 
   const getMarkdown: () => string = (): string => {
     if (session && syncState?.hasLoaded) {
@@ -741,8 +889,153 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
           },
           onEditor: setEditor,
           onCommentPositionsChange: setPositions,
+          // Escape in the postmortem leaves full screen, when no list of the editor's took it.
+          onEscape: fullScreen.onEditorEscape,
         }
       : null;
+
+  // Who else has it open, and whether every edit is kept: in the card's header, or its bar full screen.
+  const presence: ReactElement = (
+    <div className="flex shrink-0 items-center gap-3">
+      <DocumentPeople people={people} />
+      {syncState ? <DocumentSaveStatus state={syncState} /> : <></>}
+    </div>
+  );
+
+  const commentsToggle: ReactElement = (
+    <Button
+      key="postmortem-comments-toggle"
+      title={
+        openThreadCount > 0
+          ? translator.formatNumber(openThreadCount)
+          : undefined
+      }
+      isTitleTranslated={true}
+      icon={IconProp.ChatBubbleLeftRight}
+      buttonStyle={ButtonStyleType.NORMAL}
+      ariaLabel={translate(isCommentsOpen ? HIDE_COMMENTS : SHOW_COMMENTS)}
+      isAriaLabelTranslated={true}
+      tooltip={isCommentsOpen ? HIDE_COMMENTS : SHOW_COMMENTS}
+      ariaExpanded={isCommentsOpen}
+      ariaControls="postmortem-comments"
+      onClick={(): void => {
+        setCommentsChoice(!isCommentsOpen);
+      }}
+      dataTestId="postmortem-comments-toggle"
+    />
+  );
+
+  const moreMenu: ReactElement = (
+    <PostmortemMoreMenu
+      key="postmortem-more-menu"
+      writeGate={
+        isDocumentWritable
+          ? documentGate
+          : { ...documentGate, isAllowed: false }
+      }
+      hasTemplates={hasTemplates}
+      isAiOffered={isAiOffered}
+      onApplyTemplate={(): void => {
+        setIsPickingTemplate(true);
+      }}
+      onGenerateWithAI={(): void => {
+        setIsGeneratingWithAI(true);
+      }}
+      onInsertTimeline={
+        props.facts.timelines.length > 0
+          ? (): void => {
+              if (editor) {
+                void insertTimeline(editor);
+              }
+            }
+          : undefined
+      }
+      onOpenHistory={(): void => {
+        setIsShowingHistory(true);
+      }}
+      onCopyMarkdown={copyMarkdown}
+      onDownloadMarkdown={downloadMarkdown}
+      isFullScreen={isFullScreen}
+      onToggleFullScreen={isFullScreen ? fullScreen.exit : fullScreen.enter}
+    />
+  );
+
+  /*
+   * Full Screen, a square like the ⋯ beside it, as the dashboards' is; its
+   * words are in the ⋯ too. Full screen, the way back says its words - Exit
+   * Full Screen, with the Escape that does the same - in its place.
+   */
+  const fullScreenToggle: ReactElement = isFullScreen ? (
+    <Button
+      key="postmortem-exit-full-screen"
+      title={EXIT_FULL_SCREEN}
+      icon={IconProp.Collapse}
+      buttonStyle={ButtonStyleType.NORMAL}
+      shortcutHint="Esc"
+      ariaKeyShortcuts="Escape"
+      isTitleHiddenOnPhone={true}
+      onClick={fullScreen.exit}
+      dataTestId={POSTMORTEM_EXIT_FULL_SCREEN_BUTTON_TEST_ID}
+    />
+  ) : (
+    <Button
+      key="postmortem-full-screen"
+      icon={IconProp.Expand}
+      buttonStyle={ButtonStyleType.NORMAL}
+      ariaLabel={FULL_SCREEN}
+      tooltip={FULL_SCREEN}
+      onClick={fullScreen.enter}
+      dataTestId={POSTMORTEM_FULL_SCREEN_BUTTON_TEST_ID}
+    />
+  );
+
+  // The incident it is the postmortem of, named in the bar while the page's own header is out of sight.
+  const incidentName: string = formatInline(
+    [
+      props.facts.incident?.incidentNumberWithPrefix ||
+        (props.facts.incident?.incidentNumber
+          ? `#${props.facts.incident.incidentNumber}`
+          : ""),
+      props.facts.incident?.title || "",
+    ].filter((part: string): boolean => {
+      return part.trim() !== "";
+    }),
+    translator,
+  );
+
+  // The card's header, full screen: one bar over the postmortem, the incident named in it.
+  const renderFullScreenBar: () => ReactElement = (): ReactElement => {
+    return (
+      <div
+        className={POSTMORTEM_FULL_SCREEN_BAR_CLASS_NAME}
+        data-testid={POSTMORTEM_FULL_SCREEN_BAR_TEST_ID}
+      >
+        <div className="min-w-0 flex-1">
+          <h2
+            className={withProductText(POSTMORTEM_FULL_SCREEN_TITLE_CLASS_NAME)}
+          >
+            {translate(POSTMORTEM_TITLE)}
+          </h2>
+          {incidentName ? (
+            <p
+              className="truncate text-xs text-gray-600"
+              data-testid="postmortem-full-screen-incident"
+            >
+              {incidentName}
+            </p>
+          ) : (
+            <></>
+          )}
+        </div>
+        {presence}
+        <div className="flex shrink-0 items-center gap-2">
+          {commentsToggle}
+          {fullScreenToggle}
+          {moreMenu}
+        </div>
+      </div>
+    );
+  };
 
   const renderDocument: () => ReactElement = (): ReactElement => {
     if (editorProps) {
@@ -844,136 +1137,151 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
 
   return (
     <>
-      <Card
-        title={POSTMORTEM_TITLE}
-        rightElement={
-          <div className="flex items-center gap-3">
-            <DocumentPeople people={people} />
-            {syncState ? <DocumentSaveStatus state={syncState} /> : <></>}
-          </div>
+      {/*
+       * One box, the page's column or the whole window: going full screen
+       * and back changes only how it is drawn, so the editor, its live
+       * document and a comment half written stay as they are. Its place on
+       * the page keeps the card's height while the view covers it, so the
+       * page behind does not move. No box of its own on the page: the
+       * card's gap under it meets the next card's, as it always has.
+       */}
+      <div
+        ref={slotRef}
+        style={
+          isFullScreen && fullScreen.slotHeight !== null
+            ? { height: fullScreen.slotHeight }
+            : undefined
         }
-        buttons={[
-          <Button
-            key="postmortem-comments-toggle"
-            title={
-              openThreadCount > 0
-                ? translator.formatNumber(openThreadCount)
-                : undefined
-            }
-            isTitleTranslated={true}
-            icon={IconProp.ChatBubbleLeftRight}
-            buttonStyle={ButtonStyleType.NORMAL}
-            ariaLabel={translate(
-              isCommentsOpen ? HIDE_COMMENTS : SHOW_COMMENTS,
-            )}
-            isAriaLabelTranslated={true}
-            tooltip={isCommentsOpen ? HIDE_COMMENTS : SHOW_COMMENTS}
-            ariaExpanded={isCommentsOpen}
-            ariaControls="postmortem-comments"
-            onClick={(): void => {
-              setCommentsChoice(!isCommentsOpen);
-            }}
-            dataTestId="postmortem-comments-toggle"
-          />,
-          <PostmortemMoreMenu
-            key="postmortem-more-menu"
-            writeGate={
-              isDocumentWritable
-                ? documentGate
-                : { ...documentGate, isAllowed: false }
-            }
-            hasTemplates={hasTemplates}
-            isAiOffered={isAiOffered}
-            onApplyTemplate={(): void => {
-              setIsPickingTemplate(true);
-            }}
-            onGenerateWithAI={(): void => {
-              setIsGeneratingWithAI(true);
-            }}
-            onInsertTimeline={
-              props.facts.timelines.length > 0
-                ? (): void => {
-                    if (editor) {
-                      void insertTimeline(editor);
-                    }
-                  }
-                : undefined
-            }
-            onOpenHistory={(): void => {
-              setIsShowingHistory(true);
-            }}
-            onCopyMarkdown={copyMarkdown}
-            onDownloadMarkdown={downloadMarkdown}
-          />,
-        ]}
-        id="incident-postmortem"
+        data-testid={POSTMORTEM_SLOT_TEST_ID}
       >
-        <div className="space-y-6" data-testid="postmortem-workspace">
-          {/*
-           * Where it stands, who owns it and the facts it is written from,
-           * as one band of properties over the postmortem.
-           */}
-          <div className="space-y-4" data-testid="postmortem-properties">
-            {props.summary}
-            <PostmortemKeyFactsStrip facts={props.facts} />
-          </div>
+        <div
+          ref={viewRef}
+          className={
+            isFullScreen ? POSTMORTEM_FULL_SCREEN_VIEW_CLASS_NAME : undefined
+          }
+          style={
+            isFullScreen
+              ? { background: "var(--ou-background-primary, #f8f9fb)" }
+              : undefined
+          }
+          role={isFullScreen ? "region" : undefined}
+          aria-label={
+            isFullScreen ? translate(FULL_SCREEN_POSTMORTEM) : undefined
+          }
+          tabIndex={isFullScreen ? -1 : undefined}
+          data-testid={POSTMORTEM_VIEW_TEST_ID}
+          data-full-screen={isFullScreen ? "true" : "false"}
+        >
+          {isFullScreen ? renderFullScreenBar() : <></>}
           <div
-            className={`border-t border-gray-100 pt-6 ${
-              isCommentsOpen
-                ? "grid gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]"
-                : ""
-            }`}
+            ref={scrollerRef}
+            className={
+              isFullScreen
+                ? POSTMORTEM_FULL_SCREEN_SCROLLER_CLASS_NAME
+                : undefined
+            }
+            data-testid={POSTMORTEM_SCROLLER_TEST_ID}
           >
-            {/* A line of reading length, whatever the window's width. */}
             <div
-              className="min-w-0 max-w-3xl space-y-4"
-              data-testid="postmortem-document"
+              className={
+                isFullScreen
+                  ? isCommentsOpen
+                    ? POSTMORTEM_FULL_SCREEN_PAGE_WITH_COMMENTS_CLASS_NAME
+                    : POSTMORTEM_FULL_SCREEN_PAGE_CLASS_NAME
+                  : undefined
+              }
             >
-              {renderDocument()}
-              {renderQuickStart()}
-            </div>
-            {isCommentsOpen ? (
-              <div
-                id="postmortem-comments"
-                className="min-w-0 border-t border-gray-100 pt-6 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0"
+              <Card
+                title={POSTMORTEM_TITLE}
+                rightElement={presence}
+                buttons={[commentsToggle, fullScreenToggle, moreMenu]}
+                id="incident-postmortem"
+                // Full screen, its header is the bar over it.
+                isHeaderHidden={isFullScreen}
+                bodyClassName={isFullScreen ? "pt-6" : undefined}
               >
-                <PostmortemCommentsPanel
-                  onClose={(): void => {
-                    setCommentsChoice(false);
+                <div className="space-y-6" data-testid="postmortem-workspace">
+                  {/*
+                   * Where it stands, who owns it and the facts it is written from,
+                   * as one band of properties over the postmortem.
+                   */}
+                  <div
+                    className="space-y-4"
+                    data-testid="postmortem-properties"
+                  >
+                    {props.summary}
+                    <PostmortemKeyFactsStrip facts={props.facts} />
+                  </div>
+                  <div
+                    className={`border-t border-gray-100 pt-6 ${
+                      isCommentsOpen
+                        ? isFullScreen
+                          ? POSTMORTEM_FULL_SCREEN_COLUMNS_CLASS_NAME
+                          : POSTMORTEM_COLUMNS_CLASS_NAME
+                        : ""
+                    }`}
+                  >
+                    {/* A line of reading length, whatever the window's width. */}
+                    <div
+                      ref={documentRef}
+                      className="min-w-0 max-w-3xl space-y-4"
+                      data-testid="postmortem-document"
+                    >
+                      {renderDocument()}
+                      {renderQuickStart()}
+                    </div>
+                    {isCommentsOpen ? (
+                      <div
+                        id="postmortem-comments"
+                        className={
+                          isFullScreen
+                            ? POSTMORTEM_FULL_SCREEN_COMMENTS_COLUMN_CLASS_NAME
+                            : POSTMORTEM_COMMENTS_COLUMN_CLASS_NAME
+                        }
+                      >
+                        <PostmortemCommentsPanel
+                          onClose={(): void => {
+                            setCommentsChoice(false);
 
-                    if (pendingComment) {
-                      onPendingCommentDone(null);
-                    }
-                  }}
-                  incidentId={props.incidentId}
-                  projectId={props.projectId || new ObjectID("")}
-                  comments={comments}
-                  positions={positions}
-                  activeThreadId={activeThreadId}
-                  onSelectThread={(threadId: string | null): void => {
-                    setActiveThreadId(threadId);
+                            if (pendingComment) {
+                              onPendingCommentDone(null);
+                            }
+                          }}
+                          incidentId={props.incidentId}
+                          projectId={props.projectId || new ObjectID("")}
+                          comments={comments}
+                          positions={positions}
+                          activeThreadId={activeThreadId}
+                          onSelectThread={(threadId: string | null): void => {
+                            setActiveThreadId(threadId);
 
-                    if (threadId && editor) {
-                      revealCommentThread(editor, threadId);
-                    }
-                  }}
-                  pendingQuote={
-                    pendingComment ? { text: pendingComment.text } : null
-                  }
-                  onPendingQuoteDone={onPendingCommentDone}
-                  canComment={canComment}
-                  canResolve={canResolve}
-                  isModerator={isModerator}
-                  currentUserId={person?.id || null}
-                  getMentionCandidates={getMentionCandidates}
-                />
-              </div>
-            ) : (
-              <></>
-            )}
+                            if (threadId && editor) {
+                              revealCommentThread(editor, threadId);
+                            }
+                          }}
+                          pendingQuote={
+                            pendingComment
+                              ? { text: pendingComment.text }
+                              : null
+                          }
+                          onPendingQuoteDone={onPendingCommentDone}
+                          canComment={canComment}
+                          canResolve={canResolve}
+                          isModerator={isModerator}
+                          currentUserId={person?.id || null}
+                          getMentionCandidates={getMentionCandidates}
+                        />
+                      </div>
+                    ) : (
+                      <></>
+                    )}
+                  </div>
+                </div>
+              </Card>
+            </div>
           </div>
         </div>
-      </Card>
+      </div>
 
       {isShowingHistory && props.projectId ? (
         <PostmortemHistoryModal

@@ -22,7 +22,10 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
  *   2. For each CONNECTED cluster, hard-delete KubernetesResource
  *      rows whose last snapshot is older than the stale threshold
  *      (default 15 minutes = 3x snapshot interval; override with
- *      K8S_INVENTORY_STALE_MINUTES, minimum 5).
+ *      K8S_INVENTORY_STALE_MINUTES, minimum 5). A row whose agent says
+ *      it sends the object less often - a watched kind, resynced
+ *      hourly (refreshIntervalMinutes, #12488) - is kept three of its
+ *      intervals instead, when that is longer.
  *
  * Skipping disconnected clusters is deliberate: during a transient
  * agent outage we want to preserve the last-known inventory rather

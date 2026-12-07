@@ -31,10 +31,8 @@ import {
   ALERT_OWNERS_ADDED_ONE_ALERT,
   ALERT_OWNERS_IN_FIELD_ONE_ALERT,
 } from "../../../FeatureSet/Dashboard/src/Components/Incident/AlertOwnersOnDeclare";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ReminderStopState from "Common/Types/Reminder/ReminderStopState";
 import {
   FEED_OPTIONS_TEXT,
@@ -107,6 +105,16 @@ const LINK_DIALOG_FILE: string = path.join(
 const INCIDENT_ALERT_SERVICE_FILE: string = path.join(
   REPO_ROOT,
   "Common/Server/Services/IncidentAlertService.ts",
+);
+// How the switches move a set of linked alerts together (#12329).
+const ALERT_STATES_CHANGE_FILE: string = path.join(
+  REPO_ROOT,
+  "Common/Server/Utils/Alert/AlertStatesChange.ts",
+);
+// Where the feed entries of alerts moved together are written.
+const ALERT_FEED_SERVICE_FILE: string = path.join(
+  REPO_ROOT,
+  "Common/Server/Services/AlertFeedService.ts",
 );
 
 // "Declare Incident" in the alert header, next to the alert's state buttons.
@@ -3040,6 +3048,88 @@ describe("Incident Linked Alerts docs", () => {
       }
     });
 
+    it("says the alerts the switches move are told in their own channels, the incident counts them in one message, and a channel that hears only the alerts is told once", () => {
+      // Each alert's move is an entry in its own feed (AlertStatesChange)...
+      const statesChange: string = readSource(ALERT_STATES_CHANGE_FILE);
+      expect(statesChange).toContain(
+        "await AlertFeedService.createStateChangeFeedItems(items);",
+      );
+
+      // ...written without a post to Slack or Microsoft Teams (#12329)...
+      const feedWrite: string = sourceBetween(
+        readSource(ALERT_FEED_SERVICE_FILE),
+        "public async createStateChangeFeedItems(",
+        "\n  }\n",
+      );
+      expect(feedWrite).toContain("await this.createMany({");
+      expect(feedWrite).not.toContain("sendWorkspaceNotification");
+      expect(feedWrite).not.toContain("postToWorkspace");
+
+      // ...its move told in the alert's own channels, and no others (#12682)...
+      expect(statesChange).toContain("onlyRecordChannels: true,");
+
+      // ...and the incident's one entry counting them, posted as its change is.
+      const service: string = readSource(INCIDENT_ALERT_SERVICE_FILE);
+      expect(service).toContain("await this.createLinkedAlertsMovedFeedItem({");
+      expect(service).toContain(
+        "incidentFeedEventType: IncidentFeedEventType.IncidentStateChanged,",
+      );
+
+      expect(readPage(LINKED_ALERTS_PAGE)).toContain(
+        "The alert's owners are not sent a state-change notification for it, and the state change is posted only to the alert's own Slack or Microsoft Teams channel, if it has one. Once the alerts have moved, the incident's feed gets one entry that says how many moved and to which state, posted wherever the incident's state changes are posted: one message, not one per alert.",
+      );
+
+      /*
+       * A channel the alerts' rules name that does not hear the incident is
+       * told of them once (#12717). When an incident episode moved the
+       * incident with others, not by each incident - one message an
+       * incident - but once by the episode, for every incident's alerts
+       * (#12738).
+       */
+      expect(service).toContain("await this.tellLinkedAlertsSharedChannels({");
+      expect(service).toContain(
+        "if (data.stateChangePosting?.tellAlertsSharedChannels === false) {",
+      );
+      const incidentStatesChange: string = readSource(
+        path.join(
+          REPO_ROOT,
+          "Common/Server/Utils/Incident/IncidentStatesChange.ts",
+        ),
+      );
+      expect(incidentStatesChange).toContain(
+        "tellAlertsSharedChannels: false,",
+      );
+      expect(incidentStatesChange).toContain(
+        "public static async tellLinkedAlertsSharedChannels(data: {",
+      );
+      expect(
+        readSource(
+          path.join(
+            REPO_ROOT,
+            "Common/Server/Services/IncidentEpisodeStateTimelineService.ts",
+          ),
+        ),
+      ).toContain(
+        "await IncidentStatesChange.tellLinkedAlertsSharedChannels({",
+      );
+      expect(readPage(LINKED_ALERTS_PAGE)).toContain(
+        "A channel your alert rules post to that does not hear of the incident is told once of the alerts it moved, in one message that names them. When an incident episode moves its incidents, that is one message for the alerts of all of them.",
+      );
+      expect(readPage(LINKED_ALERTS_PAGE)).not.toContain(
+        "unless the incident's episode moved it",
+      );
+
+      // The workspace pages, whose every later update is posted, say so too.
+      for (const page of [
+        "workspace-connections/slack",
+        "workspace-connections/microsoft-teams",
+      ]) {
+        expect(readPage(page)).toContain(
+          "An alert or incident moved by its episode, or an alert moved by the incident it is linked to, is the exception: its state change is posted only to its own channel, if it has one, and the episode or incident says in one message how many moved. A channel your rules post to that hears of those records but not of the episode or incident is told of them once, in one message that names them.",
+        );
+      }
+    });
+
     it("says the linked-alert switches, not you, move alerts the incident is declared past, in every language", () => {
       const service: string = readSource(INCIDENT_ALERT_SERVICE_FILE);
 
@@ -3054,16 +3144,23 @@ describe("Incident Linked Alerts docs", () => {
         /if \(ownedBySync\.has\(key\)\) \{\s*result\.leftToLinkedAlertSyncAlertIds\.push\(alertId\);\s*continue;\s*\}/,
       );
 
-      // ...which write them credited to nobody, telling no owner, naming the incident by number.
+      /*
+       * ...which move them together as OneUptime - credited to nobody,
+       * telling no owner (AlertStatesChange, #12329) - naming the incident
+       * by number.
+       */
       const switchWrite: string = sourceBetween(
         service,
         "private async applyLinkedAlertStatePlan(",
         "\n  }\n",
       );
 
-      expect(switchWrite).toMatch(
-        /await AlertService\.changeAlertState\(\{[^}]*notifyOwners: false,/,
-      );
+      expect(switchWrite).toMatch(/await AlertStatesChange\.change\(\{/);
+      expect(switchWrite).not.toContain("changeAlertState");
+
+      const together: string = readSource(ALERT_STATES_CHANGE_FILE);
+      expect(together).toContain("row.isOwnerNotified = true;");
+      expect(together).not.toContain("createdByUserId");
       expect(switchWrite).not.toContain("createdByUserId");
       expect(switchWrite).not.toContain("isPrivate");
       expect(switchWrite).toContain(

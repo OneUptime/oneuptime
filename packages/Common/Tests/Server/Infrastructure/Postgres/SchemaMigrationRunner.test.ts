@@ -1,3 +1,6 @@
+import SchemaMigrationList, {
+  SchemaMigrationClass,
+} from "../../../../Server/Infrastructure/Postgres/SchemaMigrationList";
 import SchemaMigrationRunner, {
   LOCK_CONTENTION_ERROR_CODES,
   SchemaMigrationLockPolicy,
@@ -35,7 +38,9 @@ import { DataSource, DataSourceOptions, Migration } from "typeorm";
  *  - the retries are bounded, per migration, and the failure that ends them
  *    says which migration, how many attempts, and which settings to change;
  *  - the connection the migrations run on carries the lock bound as a
- *    startup parameter, and nothing else of the app's options changes.
+ *    startup parameter, and nothing else of the app's options changes;
+ *  - the app's options list no migrations, so the runner loads this code's:
+ *    only a process that applies them loads them (#12145).
  *
  * The real thing, against Postgres, is SchemaMigrationLockRetryPostgres.test.ts.
  */
@@ -522,14 +527,28 @@ describe("SchemaMigrationRunner", () => {
   });
 
   describe("running them on a connection of their own", () => {
-    test("opens it with the bound, applies, and closes it - also when applying fails", async () => {
-      const opened: Array<DataSourceOptions> = [];
-      const destroy: Mock<() => Promise<void>> = jest.fn<() => Promise<void>>(
-        async () => {
-          return undefined;
-        },
-      );
+    // This code's migrations, as SchemaMigrations/Index lists them.
+    class AddFirst1790000000100 {
+      public async up(): Promise<void> {
+        return undefined;
+      }
+      public async down(): Promise<void> {
+        return undefined;
+      }
+    }
+    const CODE_MIGRATIONS: Array<SchemaMigrationClass> = [
+      AddFirst1790000000100,
+    ];
 
+    let opened: Array<DataSourceOptions>;
+    let destroy: Mock<() => Promise<void>>;
+    let load: ReturnType<typeof jest.spyOn>;
+
+    beforeEach(() => {
+      opened = [];
+      destroy = jest.fn<() => Promise<void>>(async () => {
+        return undefined;
+      });
       jest
         .spyOn(DataSource.prototype, "initialize")
         .mockImplementation(async function (this: DataSource) {
@@ -537,6 +556,12 @@ describe("SchemaMigrationRunner", () => {
           return this;
         });
       jest.spyOn(DataSource.prototype, "destroy").mockImplementation(destroy);
+      load = jest
+        .spyOn(SchemaMigrationList, "loadClasses")
+        .mockResolvedValue(CODE_MIGRATIONS);
+    });
+
+    test("opens it with the bound, applies, and closes it - also when applying fails", async () => {
       const failure: Error = new Error("broken migration");
       jest
         .spyOn(SchemaMigrationRunner, "applyPendingMigrations")
@@ -562,6 +587,50 @@ describe("SchemaMigrationRunner", () => {
         (opened[0] as { extra: Record<string, unknown> }).extra["lock_timeout"],
       ).toBe(2000);
       expect(destroy).toHaveBeenCalledTimes(2);
+    });
+
+    test("the app's options list no migrations: it loads this code's, and runs those", async () => {
+      jest
+        .spyOn(SchemaMigrationRunner, "applyPendingMigrations")
+        .mockResolvedValue(["AddFirst1790000000100"]);
+      const appOptions: DataSourceOptions = {
+        type: "postgres",
+        migrationsRun: true,
+      } as DataSourceOptions;
+
+      await expect(
+        SchemaMigrationRunner.runPendingMigrations(appOptions, POLICY),
+      ).resolves.toEqual(["AddFirst1790000000100"]);
+
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(opened[0]!.migrations).toEqual(CODE_MIGRATIONS);
+      // The app's own options are left as they were.
+      expect(appOptions.migrations).toBeUndefined();
+    });
+
+    test("options that list migrations of their own run those, and load none of this code's", async () => {
+      jest
+        .spyOn(SchemaMigrationRunner, "applyPendingMigrations")
+        .mockResolvedValue([]);
+      class OfATest1790000000200 {
+        public async up(): Promise<void> {
+          return undefined;
+        }
+        public async down(): Promise<void> {
+          return undefined;
+        }
+      }
+
+      await SchemaMigrationRunner.runPendingMigrations(
+        {
+          type: "postgres",
+          migrations: [OfATest1790000000200],
+        } as DataSourceOptions,
+        POLICY,
+      );
+
+      expect(load).not.toHaveBeenCalled();
+      expect(opened[0]!.migrations).toEqual([OfATest1790000000200]);
     });
   });
 });

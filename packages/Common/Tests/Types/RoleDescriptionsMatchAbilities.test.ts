@@ -5,10 +5,10 @@ import AllModelTypes from "../../Models/DatabaseModels/Index";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import Dictionary from "../../Types/Dictionary";
 import { ALWAYS_SELECTABLE_COLUMNS } from "../../Types/HeldPermissions";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../Types/PermissionDescriptions";
 import {
   RUNBOOK_ADVANCE_PERMISSIONS,
   RUNBOOK_RUN_PERMISSIONS,
@@ -136,13 +136,13 @@ function named(role: Permission, operation: Operation, name: string): boolean {
   return table(name).lists[operation].includes(role);
 }
 
-function roleProps(): Array<PermissionProps> {
-  return PermissionHelper.getRolePermissionProps();
+function roleProps(): Array<DescribedPermissionProps> {
+  return PermissionDescriptions.getRolePermissionProps();
 }
 
-function propsOf(role: Permission): PermissionProps {
-  const props: PermissionProps | undefined = roleProps().find(
-    (candidate: PermissionProps): boolean => {
+function propsOf(role: Permission): DescribedPermissionProps {
+  const props: DescribedPermissionProps | undefined = roleProps().find(
+    (candidate: DescribedPermissionProps): boolean => {
       return candidate.permission === role;
     },
   );
@@ -155,8 +155,8 @@ function propsOf(role: Permission): PermissionProps {
 }
 
 function roleByTitle(title: string): Permission {
-  const props: PermissionProps | undefined = roleProps().find(
-    (candidate: PermissionProps): boolean => {
+  const props: DescribedPermissionProps | undefined = roleProps().find(
+    (candidate: DescribedPermissionProps): boolean => {
       return candidate.title === title;
     },
   );
@@ -799,7 +799,7 @@ describe("the descriptions", () => {
   test("every role is described here, and nothing that is not a role", () => {
     expect(
       roleProps()
-        .map((props: PermissionProps): string => {
+        .map((props: DescribedPermissionProps): string => {
           return props.permission;
         })
         .sort(),
@@ -810,7 +810,7 @@ describe("the descriptions", () => {
     "%s says what is pinned here, word for word",
     (role: string) => {
       expect(propsOf(role as Permission).description).toBe(DESCRIPTIONS[role]);
-      expect(PermissionHelper.getDescription(role as Permission)).toBe(
+      expect(PermissionDescriptions.getDescription(role as Permission)).toBe(
         DESCRIPTIONS[role],
       );
     },

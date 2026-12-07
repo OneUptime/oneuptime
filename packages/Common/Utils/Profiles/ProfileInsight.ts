@@ -90,12 +90,6 @@ export const PROFILE_INSIGHT_MAX_FINDINGS_PER_SERVICE: number = 2;
  */
 export const PROFILE_INSIGHT_CANDIDATES_PER_SERVICE: number = 5;
 
-/*
- * The scanner looks every 15 minutes; profiles are read on its first look
- * of each hour (UTC), which reads them once an hour.
- */
-export const PROFILE_INSIGHT_SCAN_MINUTE_BELOW: number = 15;
-
 export const PROFILE_INSIGHT_FINGERPRINT_PREFIX: string = "profile-hotspot";
 
 // What a look reads of one function, as the gates read it.
@@ -186,11 +180,6 @@ export function getProfileInsightFingerprint(data: {
     data.functionName,
     data.fileName,
   ].join(":");
-}
-
-// Whether a look at this moment reads profiles: once an hour.
-export function isProfileInsightScanTick(now: Date): boolean {
-  return now.getUTCMinutes() < PROFILE_INSIGHT_SCAN_MINUTE_BELOW;
 }
 
 export interface ProfileInsightWindow {

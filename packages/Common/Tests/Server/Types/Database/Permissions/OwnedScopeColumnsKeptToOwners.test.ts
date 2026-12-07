@@ -20,10 +20,8 @@ import PermissionScope from "../../../../../Types/Database/AccessControl/Permiss
 import Dictionary from "../../../../../Types/Dictionary";
 import NotAuthorizedException from "../../../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { meetsCondition } from "../../../TestingUtils/QueryConditions";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
@@ -37,6 +35,7 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A COLUMN ONLY THOSE WHO MAY CHANGE A KIND READ FOLLOWS ITS OWNERS, EVEN
@@ -238,6 +237,7 @@ function ownsOnly(id: string): void {
   jest
     .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
     .mockResolvedValue([new ObjectID(id)] as never);
+  readOwnedRecordsAsLists();
 }
 
 function runner(id: string | null, key: string): Runner {
@@ -469,6 +469,19 @@ describe("a Runner's key, read under a grant scoped to Owned", () => {
       ["Runner owned-key-upper", "owned-key-upper"],
     ]);
     expect(getOwnedIds).toHaveBeenCalledTimes(1);
+
+    // Asked of the Runners read alone, not of every one the member owns (#12191).
+    expect(
+      (getOwnedIds.mock.calls[0]![3] as Array<ObjectID | string>).map(
+        (id: ObjectID | string): string => {
+          return id.toString().toLowerCase();
+        },
+      ),
+    ).toEqual(
+      [OWNED_ID, OTHER_ID, OWNED_ID].map((id: string): string => {
+        return id.toLowerCase();
+      }),
+    );
   });
 
   test("a Runner read without its id cannot be told to be theirs: no key", async () => {

@@ -1,0 +1,201 @@
+"use strict";
+
+/**
+ * A compose install sends telemetry inserts to ClickHouse as they are, and
+ * the Helm chart sends them as zstd (#12228).
+ *
+ * Insert bodies used to be gzipped at level 6 by @clickhouse/client, on
+ * every install. They are now compressed by OneUptime itself, as
+ * packages/Common/Server/Utils/AnalyticsDatabase/InsertBodyCompression.ts
+ * reads the environment:
+ *
+ *   - CLICKHOUSE_COMPRESSION_REQUEST=false turns compression off for every
+ *     request, inserts included. Both compose files default it to false for
+ *     every container that talks to ClickHouse, because their ClickHouse
+ *     runs on the same host and the bytes never leave the machine.
+ *     config.example.env lists it empty, so the compose default applies,
+ *     and an install whose CLICKHOUSE_HOST is another machine can set it to
+ *     true.
+ *   - Otherwise inserts go as zstd at level 1, or as
+ *     CLICKHOUSE_INSERT_COMPRESSION says (gzip or none). The compose files
+ *     pass that through, empty unless config.env sets it. The Helm chart
+ *     sets neither variable, so its inserts go as zstd.
+ *
+ * Packages/Common's InsertBodyCompression.test.ts holds what each
+ * environment reads as; this suite holds the environments the shipped files
+ * give.
+ */
+
+const fs = require("fs");
+const path = require("path");
+const yaml = require("js-yaml");
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const VARIABLE = "CLICKHOUSE_COMPRESSION_REQUEST";
+const CODEC_VARIABLE = "CLICKHOUSE_INSERT_COMPRESSION";
+const COMPOSE_DEFAULT = "${CLICKHOUSE_COMPRESSION_REQUEST:-false}";
+const CODEC_PASSED_THROUGH = "${CLICKHOUSE_INSERT_COMPRESSION:-}";
+
+const COMPOSE_FILES = [
+  { file: "docker-compose.base.yml", anchor: "x-common-runtime-variables" },
+  { file: "compose.quickstart.yml", anchor: "x-common-env" },
+];
+
+/*
+ * The e2e runner names ClickHouse only to plant fixture rows, through the
+ * loopback port its host-networked container reaches; it runs no OneUptime
+ * server and sends no telemetry.
+ */
+const NOT_A_SERVER = ["e2e"];
+
+function read(relativePath) {
+  return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
+}
+
+// Every file under a directory, recursively.
+function filesUnder(relativeDirectory) {
+  const found = [];
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(path.join(REPO_ROOT, directory), {
+      withFileTypes: true,
+    })) {
+      const relative = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        walk(relative);
+      } else {
+        found.push(relative);
+      }
+    }
+  };
+  walk(relativeDirectory);
+  return found;
+}
+
+// The OneUptime servers of a compose file that talk to ClickHouse: the services whose environment names CLICKHOUSE_HOST.
+function serversTalkingToClickhouse(compose) {
+  return Object.entries(compose.services || {}).filter(([name, service]) => {
+    const environment = service && service.environment;
+    return (
+      !NOT_A_SERVER.includes(name) &&
+      environment &&
+      !Array.isArray(environment) &&
+      Object.prototype.hasOwnProperty.call(environment, "CLICKHOUSE_HOST")
+    );
+  });
+}
+
+describe.each(COMPOSE_FILES)("$file", ({ file, anchor }) => {
+  const compose = yaml.load(read(file));
+
+  test(`${anchor} defaults ${VARIABLE} to false, and passes ${CODEC_VARIABLE} through`, () => {
+    expect(compose[anchor][VARIABLE]).toBe(COMPOSE_DEFAULT);
+    expect(compose[anchor][CODEC_VARIABLE]).toBe(CODEC_PASSED_THROUGH);
+  });
+
+  test(`every OneUptime server that talks to ClickHouse gets ${VARIABLE}=false unless config.env says otherwise`, () => {
+    const services = serversTalkingToClickhouse(compose);
+
+    // It reads something: the app at least.
+    expect(
+      services.map(([name]) => {
+        return name;
+      }),
+    ).toContain("app");
+
+    for (const [name, service] of services) {
+      expect({
+        service: name,
+        request: service.environment[VARIABLE],
+        codec: service.environment[CODEC_VARIABLE],
+      }).toEqual({
+        service: name,
+        request: COMPOSE_DEFAULT,
+        codec: CODEC_PASSED_THROUGH,
+      });
+    }
+  });
+});
+
+describe("docker-compose.scale.yml", () => {
+  test(`its worker and telemetry-writer extend the app, and keep its ${VARIABLE} and ${CODEC_VARIABLE}`, () => {
+    const scale = yaml.load(read("docker-compose.scale.yml"));
+
+    for (const name of ["worker", "telemetry-writer"]) {
+      expect({ name, extends: scale.services[name].extends }).toEqual({
+        name,
+        extends: { file: "./docker-compose.base.yml", service: "app" },
+      });
+    }
+
+    expect(read("docker-compose.scale.yml")).not.toContain(VARIABLE);
+    expect(read("docker-compose.scale.yml")).not.toContain(CODEC_VARIABLE);
+  });
+});
+
+describe("config.example.env", () => {
+  const lines = read("config.example.env").split("\n");
+
+  test(`lists ${VARIABLE} and ${CODEC_VARIABLE} empty, so the compose files' defaults apply`, () => {
+    for (const variable of [VARIABLE, CODEC_VARIABLE]) {
+      expect(
+        lines.filter((line) => {
+          return line.startsWith(`${variable}=`);
+        }),
+      ).toEqual([`${variable}=`]);
+    }
+  });
+
+  test("says when to set it, beside it", () => {
+    const index = lines.indexOf(`${VARIABLE}=`);
+    const comment = lines
+      .slice(Math.max(0, index - 8), index)
+      .filter((line) => {
+        return line.startsWith("#");
+      })
+      .join(" ");
+
+    expect(comment).toContain("CLICKHOUSE_HOST");
+    expect(comment).toContain("zstd");
+  });
+});
+
+describe("the Helm chart", () => {
+  const files = filesUnder("HelmChart/Public/oneuptime").filter((file) => {
+    return /\.(ya?ml|tpl|txt)$/.test(file);
+  });
+
+  test("is read: its values and templates", () => {
+    expect(files).toEqual(
+      expect.arrayContaining([
+        path.join("HelmChart/Public/oneuptime", "values.yaml"),
+        path.join("HelmChart/Public/oneuptime", "templates", "_helpers.tpl"),
+      ]),
+    );
+  });
+
+  test(`sets neither ${VARIABLE} nor ${CODEC_VARIABLE}, so its inserts go as zstd`, () => {
+    for (const file of files) {
+      const text = read(file);
+      expect({ file, sets: text.includes(VARIABLE) }).toEqual({
+        file,
+        sets: false,
+      });
+      expect({ file, sets: text.includes(CODEC_VARIABLE) }).toEqual({
+        file,
+        sets: false,
+      });
+    }
+  });
+});
+
+describe("the code that reads them", () => {
+  const source = read(
+    "packages/Common/Server/Utils/AnalyticsDatabase/InsertBodyCompression.ts",
+  );
+
+  test(`still reads ${VARIABLE} and ${CODEC_VARIABLE}, and defaults to zstd`, () => {
+    expect(source).toContain(`"${VARIABLE}"`);
+    expect(source).toContain(`"${CODEC_VARIABLE}"`);
+    expect(source).toContain('return isZstdAvailable() ? "zstd" : "gzip";');
+  });
+});

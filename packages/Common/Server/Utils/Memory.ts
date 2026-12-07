@@ -11,7 +11,77 @@ import os from "os";
  */
 const UNLIMITED_CGROUP_THRESHOLD_BYTES: number = 2 ** 60;
 
+/*
+ * Where a container's memory limit is, in the order the images' start
+ * scripts look for it to size the Node.js heap (the `start` script of each
+ * image's package.json): the memory.max of the cgroup /proc/self/cgroup
+ * names, which is the container's own where the host shares its cgroup
+ * namespace; the memory.max at the root of /sys/fs/cgroup, which is the
+ * container's own where it has a namespace of its own; and cgroup v1's
+ * limit.
+ */
+const CGROUP_V2_ROOT: string = "/sys/fs/cgroup";
+const CGROUP_V1_LIMIT: string = "/sys/fs/cgroup/memory/memory.limit_in_bytes";
+const OWN_CGROUP_FILE: string = "/proc/self/cgroup";
+
+/*
+ * A limit as the start scripts read one: digits only, and fewer than 16 of
+ * them. "max" (cgroup v2) and cgroup v1's 9223372036854771712 both mean the
+ * container has none.
+ */
+const CGROUP_LIMIT_PATTERN: RegExp = /^[0-9]{1,15}$/;
+
+export type ReadTextFile = (path: string) => string;
+
 export default class MemoryUtil {
+  /**
+   * The memory limit of the container this process runs in, in bytes, or
+   * null when it has none - or none this process can read. Read where the
+   * images' start scripts read it, so the two agree on whether there is a
+   * limit and what it is.
+   */
+  public static getContainerMemoryLimitInBytes(
+    readTextFile: ReadTextFile = (path: string): string => {
+      return fs.readFileSync(path, "utf8");
+    },
+  ): number | null {
+    let ownCgroup: string = "";
+
+    try {
+      // "0::<path>" is the process's cgroup v2; v1 hierarchies are numbered.
+      ownCgroup =
+        readTextFile(OWN_CGROUP_FILE)
+          .split("\n")
+          .find((line: string): boolean => {
+            return line.startsWith("0::");
+          })
+          ?.slice("0::".length)
+          .trim() || "";
+    } catch {
+      // Not Linux, or no /proc: only the fixed paths below can say.
+    }
+
+    for (const path of [
+      `${CGROUP_V2_ROOT}${ownCgroup}/memory.max`,
+      `${CGROUP_V2_ROOT}/memory.max`,
+      CGROUP_V1_LIMIT,
+    ]) {
+      let value: string;
+
+      try {
+        value = readTextFile(path).trim();
+      } catch {
+        continue;
+      }
+
+      if (CGROUP_LIMIT_PATTERN.test(value) && Number(value) > 0) {
+        return Number(value);
+      }
+    }
+
+    return null;
+  }
+
   public static getHostFreeMemoryInBytes(): number {
     return os.freemem();
   }

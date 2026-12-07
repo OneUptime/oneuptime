@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 页面的简要情况：整体状态、每个资源的状态及其是否受进行中维护的影响、进行中的事件，以及进行中和即将到来的维护。 |
 | `/uptime/{statusPageId}` | `POST` | 指定日期范围内，每个资源和每个分组的可用率百分比。 |
 | `/incidents/{statusPageIdOrDomain}` | `GET`、`POST` | 页面列出的事件，以及它们的公开备注和状态变化。 |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 一个事件。 |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | 页面列出的事件片段。 |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 一个片段。 |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 一个事件。 |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | 页面列出的事件片段。 |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 一个片段。 |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | 页面列出的维护事件，以及它们的公开备注和状态变化。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 一个维护事件。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 一个维护事件。 |
 | `/announcements/{statusPageIdOrDomain}` | `GET`、`POST` | 页面列出的公告。 |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 一条公告。 |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 一条公告。 |
 
 这些端点遵循页面自身的设置，即 **状态页显示的内容** 卡片中的设置（参见[选择页面上显示什么](/docs/status-pages/index#选择页面上显示什么)）：
 
@@ -77,6 +77,8 @@ flowchart TB
 概览就是取得整个页面的一个请求。它与状态页绘制的数据相同，最多是 15 秒前的数据。
 
 除非您指定时区，否则可用率条的日期都是 UTC 日期：在 `GET` 中加上 `?timezone=Asia/Shanghai`，或将 `{"timezone": "Asia/Shanghai"}` 作为 `POST` 的请求体发送，`uptimeDailyAggregate` 和 `monitorGroupUptimeDailyAggregate` 就会按该时区的日期划分，就像状态页为每位访问者所请求的那样。服务器不认识的时区按 UTC 处理，两者都会在各自的 `timezone` 中说明是按哪个时区划分的。
+
+`monitorStatusTimelines` 包含可用率条时间范围内页面上监视器的状态变化，最新的在前，最多 10,000 条：在监视器状态频繁切换的页面上，它占了响应的大部分。状态页不会用它绘制任何内容，并会请求不含它的概览，您也可以这样做：在 `GET` 中加上 `?monitorStatusTimelines=false`，或将 `{"monitorStatusTimelines": false}` 作为 `POST` 的请求体发送。可用率条和可用率百分比读取自 `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate` 和 `monitorGroupMergedDowntime`，它们由服务器根据每一次状态变化测得。
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | 页面上每个监视器分组的当前状态，以及其中的监视器。 |
 | `notMonitoredResourceIds` | 页面显示为 **未监控** 的资源的 ID：监控已关闭的监视器，或所有监视器的监控都已关闭的监视器分组。`notMonitoredYetResourceIds` 中的资源也列在这里。它们不决定任何状态，这样的分组在 `monitorGroupCurrentStatuses` 中没有条目。 |
 | `notMonitoredYetResourceIds` | 页面显示为 **尚未监控** 的资源的 ID：尚未被检查过、仍处于每个监视器开始时的正常运行状态的监视器，或其中没有任何监视器被检查过的监视器分组。 |
-| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 绘制可用率条所用的数据，以及页面的条形颜色规则。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 绘制可用率条所用的数据，以及页面的条形颜色规则。 |
+| `monitorStatusTimelines` | 可用率条时间范围内页面上监视器的状态变化，最新的在前，最多 10,000 条。请求不含它的概览时不返回。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | 页面显示的未解决事件、它们的公开备注和状态变化，以及项目的事件状态。 |
 | `timelineIncidents` | 可用率条时间窗口内的事件（包括已解决的），用于条形的提示信息。 |
 | `timelineEpisodes` | 在显示片段但不显示事件的页面上，可用率条的提示信息和每天的对话框改为列出的内容：可用率条时间窗口内每个事件背后的片段，对于页面本来就会单独显示的它的每个事件，只带有 `declaredAt` 和页面的 `monitors`。在其他所有页面上为空。 |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## 事件、片段、维护和公告
 
-列表端点既响应 `POST`，也响应 `GET`；单个条目的端点和片段端点响应 `POST`。
+这些端点，无论是列表还是单个条目，都既响应 `POST`，也响应 `GET`。
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

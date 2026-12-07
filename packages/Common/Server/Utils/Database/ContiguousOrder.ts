@@ -2,6 +2,7 @@ import type DatabaseService from "../../Services/DatabaseService";
 import type AuditLogServiceType from "../../Services/AuditLogService";
 import RuleSetCache from "../Rules/RuleSetCache";
 import StatusPageOverviewCache from "../StatusPage/StatusPageOverviewCache";
+import TelemetryConfigVersions from "../Telemetry/TelemetryConfigVersions";
 import ModelPermission from "../../Types/Database/Permissions/Index";
 import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -337,8 +338,10 @@ export default class ContiguousOrder {
    * What a write of the rows' numbers would have every process read again,
    * as DatabaseService refreshes after an update: a project's rules, in the
    * order they are evaluated (RuleSetCache: grouping rules, alert-to-
-   * incident rules), and what its status pages show (StatusPageOverviewCache:
-   * groups, resources, header and footer links). Neither ever fails the
+   * incident rules), what its status pages show (StatusPageOverviewCache:
+   * groups, resources, header and footer links), and the order its
+   * telemetry pipelines, processors, drop filters, scrub rules and metric
+   * pipeline rules apply in (TelemetryConfigVersions). None ever fails the
    * move, which is written.
    */
   private static async refreshCachesOfList(data: {
@@ -365,6 +368,12 @@ export default class ContiguousOrder {
     });
 
     await StatusPageOverviewCache.afterUpdate({
+      tableName: data.tableName,
+      rows: rows,
+      written: written,
+    });
+
+    await TelemetryConfigVersions.afterUpdate({
       tableName: data.tableName,
       rows: rows,
       written: written,

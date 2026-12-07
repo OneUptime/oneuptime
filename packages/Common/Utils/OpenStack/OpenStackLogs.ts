@@ -10,6 +10,7 @@ import {
   scrubOpenStackSecrets,
   stripAnsiCodes,
 } from "./OpenStackLogScrub";
+import { OPENSTACK_CLOUD_LOG_ATTRIBUTE } from "../../Types/Monitor/AlertScopeAttributes";
 
 /*
  * AN OPENSTACK SERVICE'S LOG LINE, READ AS IT ARRIVES.
@@ -72,9 +73,8 @@ export enum OpenStackLogAttribute {
   Noise = "openstack.log.noise",
 }
 
-// The resource attribute the agent stamps on every record of a cloud, as logs store it.
-export const OPENSTACK_CLOUD_LOG_ATTRIBUTE: string =
-  "resource.openstack.cloud.name";
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { OPENSTACK_CLOUD_LOG_ATTRIBUTE };
 export const OPENSTACK_REGION_LOG_ATTRIBUTE: string =
   "resource.openstack.region.name";
 

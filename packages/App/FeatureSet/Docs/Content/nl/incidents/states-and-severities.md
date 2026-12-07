@@ -146,7 +146,7 @@ De volgorde wordt afgedwongen wanneer een statuswijziging wordt geschreven, niet
 
 Zet een status die je toevoegt dus waar een incident er echt doorheen zou gaan. Hem verkeerd ordenen ziet er niet alleen vreemd uit — het maakt overgangen onmogelijk. Een status later in de volgorde zetten verandert waarvoor de incidenten die er al in staan tellen, op het moment dat je hem loslaat.
 
-Een episode verplaatst haar incidenten alleen naar waar ze heen kunnen. Wanneer een episode van status verandert, gaat elk van haar incidenten alleen mee als de eigen volgorde van het incident die stap toelaat: een incident dat al in die status staat, of er voorbij is — op zichzelf opgelost, of in een eigen status na de opgeloste status — blijft waar het is.
+Een episode verplaatst haar incidenten alleen naar waar ze heen kunnen. Wanneer een episode van status verandert, gaat elk van haar incidenten alleen mee als de eigen volgorde van het incident die stap toelaat: een incident dat al in die status staat, of er voorbij is — op zichzelf opgelost, of in een eigen status na de opgeloste status — blijft waar het is. De verplaatsing van elk incident staat in zijn eigen tijdlijn en feed. In Slack en Microsoft Teams zegt de statuswijziging van de episode zelf hoeveel van haar incidenten meebewogen: één bericht, niet één per incident. Een incident met een eigen kanaal hoort daar ook van zijn verplaatsing, zoals wanneer het op zichzelf beweegt. Een kanaal waarin je incidentregels plaatsen en dat niets van de episode hoort, hoort één keer van de incidenten die ze verplaatste, in één bericht dat ze noemt.
 
 Eén stap gaat de lijst weer op: het heropenen door een groeperingsregel. Een regel die is ingesteld om recent opgeloste episodes te heropenen, heropent een opgeloste episode wanneer er binnen zijn venster een overeenkomend incident binnenkomt, en zet de episode terug naar je aanmaakstatus. Dat is een stap van OneUptime zelf — niets wat je verstuurt kan erom vragen — en het heropent de incidenten van de episode niet.
 
@@ -248,7 +248,7 @@ De pagina **Statustijdlijn** in het zijmenu van het incident is het auditspoor v
 Elke wijziging heeft twee acties:
 
 - **Oorzaak bekijken** — opent een dialoogvenster **Hoofdoorzaak** dat de Markdown toont die met die statuswijziging is vastgelegd.
-- **Logboeken bekijken** — opent een dialoogvenster dat uitlegt waarom de status veranderde, met een weergave **Incidentstatuslogboek**.
+- **Logboeken bekijken** — opent een dialoogvenster dat uitlegt waarom de status veranderde, met een weergave **Incidentstatuslogboek**. Is de wijziging ouder dan 90 dagen, dan toont de weergave alleen de samenvatting van de controle erachter, tenzij een zelfgehoste server controles langer volledig bewaart: zie [Gegevensbewaring](/docs/telemetry/data-retention).
 
 **Tijdlijn** en **Tabel**, in de kop van de kaart, wisselen tussen de tijdlijn en de tabel die de pagina vroeger was: een rij per wijziging met **Begint op**, **Eindigt op** en **Duur**, filters, opgeslagen weergaven en bulkacties. Je keuze wordt in je browser bewaard, voor elke statustijdlijn. Waarschuwingen, episodes en onderhoudsgebeurtenissen tekenen hun statustijdlijn op dezelfde manier. De **Statustijdlijn** van een monitor en van een netwerklocatie opent in plaats daarvan op de afgelopen maand, gekozen zoals elk ander tijdsbereik, met de periode ervoor en erna één klik verder.
 
@@ -264,6 +264,8 @@ In het dashboard kunnen tijdlijnrijen worden toegevoegd en verwijderd, maar niet
 Het item in het zijmenu draagt een rode badge met een teller die dezelfde query gebruikt, dus de badge en de lijst zijn het altijd eens. Is er niets te zien, dan zegt de pagina dat.
 
 Het praktische gevolg: een eigen status die je boven de opgeloste status toevoegt, houdt incidenten in deze lijst — "Mitigated" is niet "klaar" — en een status die je erna plaatst, haalt ze eruit, net als de opgeloste status. Waarschuwingen en episodes volgen dezelfde regel met hun eigen statussen, en de tellers in het zijmenu, de herinneringen, de statuspagina's en de mobiele app lezen hem allemaal.
+
+**Alle projecten**, boven aan deze lijst als je tot meer dan één project behoort, opent hem voor alle projecten waartoe je behoort tegelijk, met het project van elk incident ernaast. De meldingenbel en **Actieve incidenten** in het opdrachtpalet openen hem ook. De incidenten van elk project volgen de eigen statussen van dat project, elk incident opent in zijn eigen project en je ziet wat je in dat project zou kunnen zien: niets uit een project waar je rol geen incidenten mag lezen, of dat single sign-on vereist totdat je je daarmee aanmeldt, en een privé-incident alleen als het van jou of van een van je teams is. **Niet bevestigd** beperkt de lijst tot de incidenten die nog in de aanmaakstatus van hun project staan. Precies die telt de bel, en de bel opent de lijst daarop.
 
 ## Statuspagina-abonnees informeren over een statuswijziging
 

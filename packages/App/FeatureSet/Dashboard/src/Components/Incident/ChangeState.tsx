@@ -88,7 +88,21 @@ import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 
 export interface ComponentProps {
   incidentId: ObjectID;
-  onActionComplete: () => void;
+  /*
+   * What the page does after a state action. Awaited: when the page hands
+   * the header its states and timeline, this is the page reading the
+   * timeline again, and the header holds its buttons until it has (#12443).
+   */
+  onActionComplete: () => void | Promise<void>;
+  /*
+   * The project's incident states and this incident's state timeline, as the
+   * page read them (#12443). Handed down, the header reads neither itself -
+   * not as it mounts, not when refreshToken is bumped, not after its own
+   * state actions - and is drawn at once. Without them, as on its own, it
+   * reads both.
+   */
+  states?: Array<IncidentState> | undefined;
+  stateTimeline?: Array<IncidentStateTimeline> | undefined;
   eventNumber?: string | undefined;
   title?: string | undefined;
   eventStartsAt?: Date | undefined;
@@ -188,19 +202,31 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    * Starts true: the header has nothing honest to show (no current state, no
    * actions) until its states and timeline arrive, so it holds a same-sized
    * placeholder rather than rendering a panel that changes shape a moment
-   * later.
+   * later. Handed them by the page, it has them already (#12443).
    */
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isLoading, setIsLoading] = useState<boolean>(
+    !(props.states && props.stateTimeline),
+  );
 
-  const [incidentStates, setIncidentStates] = useState<IncidentState[]>([]);
+  const [ownIncidentStates, setIncidentStates] = useState<IncidentState[]>([]);
 
   const [selectedIncidentState, setSelectedIncidentState] = useState<
     IncidentState | undefined
   >(undefined);
 
-  const [incidentStateTimelines, setIncidentStateTimelines] = useState<
+  const [ownIncidentStateTimelines, setIncidentStateTimelines] = useState<
     IncidentStateTimeline[]
   >([]);
+
+  // The page's, when it hands them down (#12443); else the header's own.
+  const isHandedDown: boolean = Boolean(props.states && props.stateTimeline);
+  const incidentStates: IncidentState[] =
+    props.states && props.stateTimeline ? props.states : ownIncidentStates;
+  const incidentStateTimelines: IncidentStateTimeline[] =
+    props.states && props.stateTimeline
+      ? props.stateTimeline
+      : ownIncidentStateTimelines;
+
   const [incidentNoteTemplates, setIncidentNoteTemplates] = useState<
     IncidentNoteTemplate[]
   >([]);
@@ -323,6 +349,17 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   };
 
   useEffect(() => {
+    /*
+     * Handed its states and timeline, the header reads only the note
+     * templates, and is drawn without waiting for them (#12443).
+     */
+    if (isHandedDown) {
+      fetchIncidentNoteTemplates().catch(() => {
+        // Left out of the form: see fetchIncidentNoteTemplates.
+      });
+      return;
+    }
+
     loadPage().catch((err: unknown) => {
       setError(API.getFriendlyMessage(err as Exception));
     });
@@ -344,6 +381,11 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     }
 
     lastRefreshTokenRef.current = props.refreshToken;
+
+    // Handed down, the page reads it again itself and hands it down (#12443).
+    if (isHandedDown) {
+      return;
+    }
 
     fetchIncidentStateTimelines().catch(() => {
       // Kept as it was: see above.
@@ -479,13 +521,20 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
         modelType: IncidentStateTimeline,
       });
 
-      try {
-        await fetchIncidentStateTimelines();
-      } catch (err: unknown) {
-        setError(API.getFriendlyMessage(err as Exception));
+      // Handed down, the page reads it again: onActionComplete, below.
+      if (!isHandedDown) {
+        try {
+          await fetchIncidentStateTimelines();
+        } catch (err: unknown) {
+          setError(API.getFriendlyMessage(err as Exception));
+        }
       }
 
-      props.onActionComplete();
+      /*
+       * Waited for: handed down, Acknowledge stays held until the page's
+       * read again shows the incident acknowledged (#12443).
+       */
+      await props.onActionComplete();
 
       Toast.success(
         (translator.translateText("Incident acknowledged") as string) ||
@@ -778,7 +827,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
                     (translator.translateText("Severity updated") as string) ||
                       "Severity updated",
                   );
-                  props.onActionComplete();
+                  await props.onActionComplete();
                 },
               }
             : undefined
@@ -862,11 +911,14 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
             const wasResolveTarget: boolean = isResolveTarget;
             setShowModal(false);
 
-            try {
-              // refetch timelines so the panel's duration and current state are fresh.
-              await fetchIncidentStateTimelines();
-            } catch (err: unknown) {
-              setError(API.getFriendlyMessage(err as Exception));
+            // Handed down, the page reads it again: onActionComplete, below.
+            if (!isHandedDown) {
+              try {
+                // refetch timelines so the panel's duration and current state are fresh.
+                await fetchIncidentStateTimelines();
+              } catch (err: unknown) {
+                setError(API.getFriendlyMessage(err as Exception));
+              }
             }
 
             if (wasResolveTarget) {
@@ -897,7 +949,7 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
               );
             }
 
-            props.onActionComplete();
+            await props.onActionComplete();
           }}
           formProps={{
             name: "create-incident-state-timeline",

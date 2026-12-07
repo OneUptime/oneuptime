@@ -2,7 +2,8 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import ts from "typescript";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { createTranslator, Translator } from "Common/Types/Translator";
 import {
   getSessionReplayIdentityPermissionTitle,
@@ -31,7 +32,7 @@ import {
  * screen's "Watch Session Replays"). Languages translated "Edit RUM
  * Application" in some sentences and kept it in English in others. Each
  * sentence now has a {{permission}} placeholder, filled with the title
- * Common/Types/Permission.ts gives the permission the route asks for, so a
+ * Common/Types/PermissionHelper.ts gives the permission the route asks for, so a
  * project admin finds exactly that name on the roles screen, in every
  * language.
  */

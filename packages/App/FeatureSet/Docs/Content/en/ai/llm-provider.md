@@ -54,6 +54,7 @@ On a self-hosted instance, the fastest way to turn AI on for **every project at 
 | `GLOBAL_LLM_PROVIDER_API_KEY` | The API key: required for OpenAI, Azure OpenAI, Anthropic, Groq and Mistral; not needed for Ollama or a keyless OpenAI-compatible server |
 | `GLOBAL_LLM_PROVIDER_BASE_URL` | The endpoint: required for Azure OpenAI, Ollama and OpenAI-compatible servers |
 | `GLOBAL_LLM_PROVIDER_MODEL_NAME` | The model to use. Optional: left unset, OneUptime uses the provider's default model, and on an OpenAI-compatible server the first model the server lists |
+| `GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME` | A smaller model of the same provider for OneUptime AI's short calls. Optional: left unset, they use the model above |
 | `GLOBAL_LLM_PROVIDER_NAME` | An optional friendly name, shown in the dashboard |
 
 :::tabs
@@ -107,7 +108,7 @@ On **Connection**, the form asks only for what that provider uses, with its own 
 - **Base URL**: the endpoint, required for Azure OpenAI, Ollama and OpenAI Compatible; for the others, only to go through a proxy or a gateway
 - **Model Name**: the model to use, such as `gpt-5.1`, `claude-sonnet-5-5` or `llama3.1`. Left empty, OneUptime uses the provider's default model; an OpenAI-compatible server has none, so OneUptime asks it which models it serves and uses the first one it lists
 - **Name**: the provider's name until you type your own, such as "Production OpenAI" or "Local Ollama"
-- **More fields**, folded under the fields above: a **Description**, **Set as Default**, which is on for a new provider because AI features only use the project's default provider, **Additional Parameters**, an optional JSON object of extra parameters sent to the provider with every request (for example `{"temperature": 0.2}`), and **Response Timeout (Seconds)**, how long OneUptime waits for the provider to answer one request, from 10 to 3,600 seconds. Left empty, it is 120 seconds (300 for Ollama); raise it for a slow or self-hosted model
+- **More fields**, folded under the fields above: a **Description**, **Set as Default**, which is on for a new provider because AI features only use the project's default provider, **Additional Parameters**, an optional JSON object of extra parameters sent to the provider with every request (for example `{"temperature": 0.2}`), and **Response Timeout (Seconds)**, how long OneUptime waits for the provider to answer one request, from 10 to 3,600 seconds. Left empty, it is 120 seconds (300 for Ollama); raise it for a slow or self-hosted model. **Fast Model Name** is a smaller, cheaper model of the same provider for OneUptime AI's short calls; left empty, they use the **Model Name**
 
 **Who can see a provider.** A project's LLM providers are read only by its members who may read the project's settings: **Project Owner**, **Project Admin**, **Project Member**, **Viewer**, **Settings Admin**, **Settings Member**, **Settings Viewer** and **Read LLM**. A provider's **API Key** and **Additional Parameters** are read by Project Owners and Project Admins alone, because the parameters are sent to the provider with every request and can carry a token or a header just like the key. The other members see whether any parameters are saved, not what they are. Members who may edit a provider can still replace its API Key or its parameters without reading them: in the edit form those fields start empty, and leaving one blank keeps what is stored. To remove the parameters, save `{}`. Only Project Owners and Project Admins can change a provider's **Base URL**, because its API Key and Additional Parameters are sent to that address; the other members who may edit a provider can change everything else. Everyone who can read a provider can read its **Base URL**, so never put a key, a token or a password in it: use the **API Key**. The **Global LLM Providers** list on the same page - the shared providers a project falls back to - shows their name, description and price to anyone signed in, and nothing else about them.
 
@@ -115,6 +116,12 @@ On **Connection**, the form asks only for what that provider uses, with its own 
 
 **Testing a provider.** **Test**, on the provider's page or in its row's menu, sends the provider a short prompt with its **API Key**, **Model Name**, **Base URL** and **Additional Parameters**, and says whether it answered and called a tool, which OneUptime's AI features need. A failed test says what to check first, then what the provider answered. Whoever may change a provider can test it: **Project Owner**, **Project Admin**, **Project Member**, **Settings Admin**, **Settings Member** and **Edit LLM**. Everyone else who can see the provider finds **Test** locked. A Global LLM Provider is tested by a server administrator, in the Admin Dashboard under **Settings → Global LLM Providers**. OneUptime reads at most 16 MB of a provider's answer, in a test and in every AI feature. A larger answer is not read: the request fails, and the test says so.
 :::
+
+## A smaller model for short calls
+
+Some of OneUptime AI's calls are short and bounded: the confidence classification and the grade after each investigation, picking a postmortem template, titling an Ask AI conversation, and in Data Security, naming a group of issues, proposing a data store's owners and suggesting a field's data types. A provider's **Fast Model Name**, under **More fields**, sends these calls to a smaller, cheaper model of the same provider, such as `gpt-5.1-mini` or `claude-haiku-5-5`. Investigations, Ask AI's answers, drafts and code keep the **Model Name**, and so do these calls while **Fast Model Name** is empty.
+
+Each call's model is listed with its tokens and cost under **Project Settings → AI → AI Activity**. A call on the fast model counts toward the project's daily limits like any other. On a global provider it is charged at the price per million tokens the provider sets for its fast model, or at the provider's own price when it sets none. When a **Fast Model Name** is set, **Test** sends that model a short prompt too, and fails, naming the **Fast Model Name**, if the provider refuses it. On a self-hosted server, `GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME` sets it on the global provider registered from the server's settings.
 
 ## Provider-Specific Configuration
 
@@ -282,7 +289,7 @@ See the [Helm chart's vLLM guide](https://github.com/OneUptime/oneuptime/blob/ma
 - **Name providers clearly**, such as "Production OpenAI" or "Development Ollama", so a teammate knows which is which.
 - **Keep keys in the API Key field.** API keys are encrypted at rest, and only Project Owners and Project Admins read them.
 - **Test after every change**, with the provider's **Test**.
-- **Watch what AI costs.** Every call is listed with its tokens and cost under **Project Settings → AI → AI Activity**. On OneUptime Cloud, AI Logs are kept for 30 days and then deleted; self-hosted installations keep them indefinitely.
+- **Watch what AI costs.** Every call is listed with its tokens and cost under **Project Settings → AI → AI Activity**. On OneUptime Cloud, AI Logs are kept for 30 days and then deleted; a self-hosted installation keeps them for 90 days, or as long as its admin sets for run logs in the Admin Dashboard.
 
 ## Troubleshooting
 

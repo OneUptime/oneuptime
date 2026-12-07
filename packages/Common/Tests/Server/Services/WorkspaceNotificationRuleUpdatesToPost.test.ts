@@ -6,6 +6,7 @@ import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import WorkspaceUtil from "../../../Server/Utils/Workspace/Workspace";
+import WorkspacePostReads from "../../../Server/Utils/Workspace/WorkspacePostReads";
 import { WorkspaceChannel } from "../../../Server/Utils/Workspace/WorkspaceBase";
 import WorkspaceNotificationLog from "../../../Models/DatabaseModels/WorkspaceNotificationLog";
 import WorkspaceNotificationRule from "../../../Models/DatabaseModels/WorkspaceNotificationRule";
@@ -522,6 +523,7 @@ describe("a record's message carries its updates to where it is posted", () => {
       notificationFor: { incidentId: INCIDENT_ID },
       workspaceType: WorkspaceType.Slack,
       updateKinds: [PrivateNotes],
+      post: expect.any(WorkspacePostReads),
     });
 
     destinationsAsked.mockClear();
@@ -539,6 +541,7 @@ describe("a record's message carries its updates to where it is posted", () => {
       notificationFor: { incidentId: INCIDENT_ID },
       workspaceType: WorkspaceType.Slack,
       updateKinds: undefined,
+      post: expect.any(WorkspacePostReads),
     });
   });
 });

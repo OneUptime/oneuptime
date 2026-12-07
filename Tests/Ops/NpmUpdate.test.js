@@ -301,7 +301,11 @@ describe("npm run update", () => {
           );
         }
       }
-      for (const file of ["StartOutput.js", "MergeEnvTemplate.js"]) {
+      for (const file of [
+        "StartOutput.js",
+        "MergeEnvTemplate.js",
+        "MemoryBudget.js",
+      ]) {
         fs.copyFileSync(
           path.join(REPO_ROOT, "Scripts", "Install", file),
           path.join(directory, "Scripts", "Install", file),

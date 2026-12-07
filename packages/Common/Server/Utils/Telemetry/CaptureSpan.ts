@@ -1,8 +1,16 @@
 import Telemetry from "../Telemetry";
-import { Span, SpanStatusCode } from "@opentelemetry/api";
+import OpenTelemetryAPI, {
+  Context,
+  isSpanContextValid,
+  Span,
+  SpanContext,
+  SpanOptions,
+  SpanStatusCode,
+} from "@opentelemetry/api";
 import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import { DisableTelemetry } from "../../EnvironmentConfig";
+import { withAlwaysSample } from "./TraceSampling";
 
 /*
  * Mark a span OK, but never DOWNGRADE an ERROR someone else already set.
@@ -32,10 +40,52 @@ function markSpanOk(span: Span): void {
   });
 }
 
+/*
+ * A call inside a trace that is not kept (TraceSampling): it gets no span of
+ * its own. One would be a non-recording span and a context switch on every
+ * decorated call of every request and job that is not traced, for nothing.
+ *
+ * A thrown value is still reported, once, as the innermost frame of a kept
+ * trace reports it (Telemetry.recordExceptionOnSpan): logged, and counted in
+ * oneuptime.fault.count, whether or not its trace is kept. The span it is
+ * recorded on records nothing.
+ */
+function callWithoutSpan(
+  thisArg: unknown,
+  originalMethod: (...args: Array<any>) => any,
+  args: Array<any>,
+  activeSpan: Span,
+): any {
+  let result: any;
+
+  try {
+    result = originalMethod.apply(thisArg, args);
+  } catch (err) {
+    Telemetry.recordExceptionOnSpan({ span: activeSpan, exception: err });
+    throw err;
+  }
+
+  if (result instanceof Promise) {
+    return result.catch((err: unknown) => {
+      Telemetry.recordExceptionOnSpan({ span: activeSpan, exception: err });
+      throw err;
+    });
+  }
+
+  return result;
+}
+
 function CaptureSpan(data?: {
   name?: string;
   attributes?: JSONObject;
   captureArguments?: boolean;
+  /*
+   * Record this call whatever the sampling ratio. Inside a trace that is not
+   * kept, it starts a trace of its own, linked to the one it was called
+   * from. For a call whose spans are counted, not only read: OneUptime AI's
+   * own calls, whose spans are what its AI usage and cost budgets add up.
+   */
+  alwaysRecord?: boolean;
 }): (
   target: any,
   propertyKey: string,
@@ -79,6 +129,18 @@ function CaptureSpan(data?: {
       }
 
       /*
+       * Inside a trace that is not kept (TraceSampling), every span would be
+       * a non-recording one: skip it, and the context switch with it.
+       */
+      const activeSpan: Span | undefined =
+        OpenTelemetryAPI.trace.getActiveSpan();
+      const isRecording: boolean = Boolean(activeSpan?.isRecording());
+
+      if (activeSpan && !isRecording && !data?.alwaysRecord) {
+        return callWithoutSpan(this, originalMethod, args, activeSpan);
+      }
+
+      /*
        * Only pay for attribute flattening when there is something to
        * flatten — the overwhelmingly common bare @CaptureSpan() form has
        * neither captured arguments nor static attributes.
@@ -104,9 +166,36 @@ function CaptureSpan(data?: {
         }) as { [key: string]: any };
       }
 
+      let options: SpanOptions = spanAttributes
+        ? { attributes: spanAttributes }
+        : {};
+      let spanContext: Context | undefined = undefined;
+
+      if (data?.alwaysRecord && !isRecording) {
+        /*
+         * Kept whatever the ratio. Called from a trace that is not kept, it
+         * is the root of a trace of its own, linked to the call it came
+         * from: a span whose parent is never sent reads as a broken trace.
+         */
+        spanContext = withAlwaysSample(OpenTelemetryAPI.context.active());
+
+        if (activeSpan) {
+          const calledFrom: SpanContext = activeSpan.spanContext();
+
+          options = {
+            ...options,
+            root: true,
+            ...(isSpanContextValid(calledFrom)
+              ? { links: [{ context: calledFrom }] }
+              : {}),
+          };
+        }
+      }
+
       return Telemetry.startActiveSpan({
         name: name,
-        options: spanAttributes ? { attributes: spanAttributes } : {},
+        options: options,
+        context: spanContext,
         fn: (span: Span) => {
           let result: any = null;
           try {

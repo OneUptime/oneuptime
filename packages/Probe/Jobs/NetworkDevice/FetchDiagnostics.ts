@@ -33,7 +33,7 @@ import NetworkDeviceDiagnosticType from "Common/Types/NetworkDevice/NetworkDevic
 import { NetworkDeviceDiagnosticSnmpWalkResult } from "Common/Types/NetworkDevice/NetworkDeviceSnmpWalk";
 import API from "Common/Utils/API";
 import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
 
 /*
@@ -133,6 +133,17 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a ping or traceroute asked for from the dashboard (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+    (): void => {
+      runBasicCronJobNow("Probe:NetworkDeviceDiagnostics").catch(() => {});
+    },
+  );
 };
 
 /*

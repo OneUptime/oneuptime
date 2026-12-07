@@ -4,6 +4,10 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeUploadBody, {
+  ProbeUpload,
+  ProbeUploadCompression,
+} from "../../Utils/ProbeUploadBody";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_10S_MAX_MS,
 } from "../../Utils/ProbeCronJitter";
@@ -29,10 +33,8 @@ import {
 import API from "Common/Utils/API";
 import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
-import BasicCron from "Common/Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "Common/Server/Utils/BasicCron";
 import logger from "Common/Server/Utils/Logger";
-import { promisify } from "util";
-import zlib from "zlib";
 
 /*
  * The probe's half of collecting clouds without an agent, every ten seconds:
@@ -55,10 +57,6 @@ export const REPORT_UPLOAD_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
 
 // The work the work request hands out, as a busy answer names it (ServerBusy).
 const OPENSTACK_WORK: string = "OpenStack collections";
-
-const gzip: (body: Buffer) => Promise<Buffer> = promisify<Buffer, Buffer>(
-  zlib.gzip,
-);
 
 const runningCollections: Map<string, Promise<void>> = new Map();
 const runningTests: Set<string> = new Set();
@@ -196,9 +194,10 @@ export async function postCollectionReport(
 
 /*
  * One upload, gzip-compressed: a large cloud's metrics are megabytes of JSON. Without
- * blocking, because the same process runs this probe's monitors. The probe's id and key
- * travel in headers as well as in the body, so the server checks the key before it reads
- * the report (ProbeAPIRequest.getProbeKeyHeaders).
+ * blocking, the text never held whole, because the same process runs this probe's
+ * monitors (ProbeUploadBody). The probe's id and key travel in headers as well as in
+ * the body, so the server checks the key before it reads the report
+ * (ProbeAPIRequest.getProbeKeyHeaders).
  */
 async function postCollectionReportPart(
   report: OpenStackCollectionReport,
@@ -208,25 +207,20 @@ async function postCollectionReportPart(
   );
 
   try {
-    const body: Buffer = await gzip(
-      Buffer.from(
-        JSON.stringify({
-          ...ProbeAPIRequest.getDefaultRequestBody(),
-          ...(report as unknown as JSONObject),
-        }),
-      ),
+    const upload: ProbeUpload = await ProbeUploadBody.encode(
+      {
+        ...ProbeAPIRequest.getDefaultRequestBody(),
+        ...(report as unknown as JSONObject),
+      },
+      ProbeUploadCompression.Always,
     );
 
     const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
       await API.fetch<JSONObject>({
         method: HTTPMethod.POST,
         url: url,
-        data: body as unknown as JSONObject,
-        headers: {
-          "Content-Type": "application/json",
-          "Content-Encoding": "gzip",
-          ...ProbeAPIRequest.getProbeKeyHeaders(),
-        },
+        data: upload.data,
+        headers: upload.headers,
         options: {
           ...ProbeAPIRequest.getDefaultRequestOptions(url, {
             timeout: Math.max(
@@ -483,6 +477,17 @@ const InitJob: VoidFunction = (): void => {
       }
     },
   });
+
+  /*
+   * Run at once, not at the next tick, when the pending-work hints turn to
+   * "work" - a connection test, or a cloud added (#12300).
+   */
+  ProbePendingWorkGate.setWaker(
+    ProbePendingWorkFeature.OpenStackWork,
+    (): void => {
+      runBasicCronJobNow("Probe:OpenStackWork").catch(() => {});
+    },
+  );
 };
 
 export default InitJob;

@@ -34,8 +34,17 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
 import ExceptionCode from "../../../Types/Exception/ExceptionCode";
 import {
+  HOST_COLLECTOR_DISK_EXCLUSION,
+  HOST_COLLECTOR_EXCLUDED_DISK_DEVICES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
+  HOST_COLLECTOR_EXCLUDED_INTERFACES,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+  HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
+  HOST_COLLECTOR_NETWORK_EXCLUSION,
+  HOST_COLLECTOR_PIPELINE_PROCESSORS,
+  HOST_COLLECTOR_PROCESS_SERIES,
+  HOST_COLLECTOR_SENDING_QUEUE_MIB,
   getHostCollectorDefaultConfig,
 } from "../../../Utils/HostCollector/HostCollectorDefaultConfig";
 import { HostCollectorOsType } from "../../../Types/HostCollector/HostCollector";
@@ -559,6 +568,72 @@ describe("the shared collector config", () => {
     ).toBe(true);
   });
 
+  /*
+   * Loopback and the interfaces of containers, pods and VMs (#12453): one
+   * each, renamed when it restarts, carrying traffic the host's own
+   * interfaces count again; and loop devices, RAM disks and zram, which are
+   * no disks. The guide leaves them out as OneUptime's default does, word
+   * for word.
+   */
+  test("leaves virtual interfaces and loop devices out, as OneUptime's default does", () => {
+    const scrapers: YamlMap = config["receivers"]["hostmetrics"]["scrapers"];
+    const guide: string = getHostCollectorConfig({
+      oneuptimeUrl: URL,
+      apiKey: KEY,
+    });
+
+    expect(scrapers["network"]).toEqual({
+      exclude: {
+        interfaces: [...HOST_COLLECTOR_EXCLUDED_INTERFACES],
+        match_type: "regexp",
+      },
+    });
+    expect(scrapers["disk"]).toEqual({
+      exclude: {
+        devices: [...HOST_COLLECTOR_EXCLUDED_DISK_DEVICES],
+        match_type: "regexp",
+      },
+    });
+    expect(guide).toContain(
+      `      network:\n${HOST_COLLECTOR_NETWORK_EXCLUSION}\n`,
+    );
+    expect(guide).toContain(`      disk:\n${HOST_COLLECTOR_DISK_EXCLUSION}\n`);
+  });
+
+  /*
+   * Each process's series as OneUptime's default sends them (#12447): the
+   * Processes list and a process's page read CPU, memory and disk I/O and
+   * the process's pid, name, command and owner, never its CPU in seconds,
+   * its share of the host's memory, its whole command line or its path.
+   */
+  test("sends of each process what OneUptime's default does", () => {
+    const scraper: YamlMap =
+      config["receivers"]["hostmetrics"]["scrapers"]["process"];
+    const defaultProcess: YamlMap = (
+      yaml.load(
+        getHostCollectorDefaultConfig(HostCollectorOsType.Linux),
+      ) as YamlMap
+    )["receivers"]["host_metrics"]["scrapers"]["process"];
+
+    expect(scraper["metrics"]).toEqual(defaultProcess["metrics"]);
+    expect(scraper["resource_attributes"]).toEqual(
+      defaultProcess["resource_attributes"],
+    );
+    expect(scraper["metrics"]).toEqual({
+      "process.cpu.utilization": { enabled: true },
+      "process.cpu.time": { enabled: false },
+    });
+    expect(scraper["resource_attributes"]).toEqual({
+      "process.command_line": { enabled: false },
+      "process.executable.path": { enabled: false },
+    });
+    expect(
+      getHostCollectorConfig({ oneuptimeUrl: URL, apiKey: KEY }),
+    ).toContain(
+      `      process:\n        mute_process_name_error: true\n        mute_process_exe_error: true\n        mute_process_io_error: true\n${HOST_COLLECTOR_PROCESS_SERIES}\n`,
+    );
+  });
+
   test("turns on the logical CPU count the Hosts list caches", () => {
     expect(
       config["receivers"]["hostmetrics"]["scrapers"]["cpu"]["metrics"][
@@ -600,6 +675,7 @@ describe("the shared collector config", () => {
       metrics: {
         receivers: ["hostmetrics"],
         processors: [
+          "memory_limiter",
           "resourcedetection",
           "resourcedetection/cloud",
           "resource",
@@ -650,6 +726,60 @@ describe("the shared collector config", () => {
     ).toContain(`value: "${HOST_COLLECTOR_VERSION}"`);
   });
 
+  /*
+   * OneUptime's default bounds what the collector holds while OneUptime
+   * cannot be reached (#12446): the memory limiter first in every pipeline,
+   * at most HOST_COLLECTOR_SENDING_QUEUE_MIB of requests per signal, each
+   * retried for two minutes, and a batch every 5 seconds with no maximum.
+   * The guide's config does the same (#12487), so a host on it does not
+   * grow by hundreds of megabytes while OneUptime is away.
+   */
+  test("bounds the collector's memory while OneUptime is away, as OneUptime's default does", () => {
+    const defaults: YamlMap = yaml.load(
+      getHostCollectorDefaultConfig(HostCollectorOsType.Linux),
+    ) as YamlMap;
+    const exporter: YamlMap = config["exporters"]["otlphttp/oneuptime"];
+    const defaultExporter: YamlMap =
+      defaults["exporters"]["otlp_http/oneuptime"];
+
+    expect(config["processors"]["memory_limiter"]).toEqual({
+      check_interval: "1s",
+      limit_mib: HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+      spike_limit_mib: HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
+    });
+    expect(config["processors"]["memory_limiter"]).toEqual(
+      defaults["processors"]["memory_limiter"],
+    );
+    expect(exporter["sending_queue"]).toEqual({
+      enabled: true,
+      num_consumers: 4,
+      sizer: "bytes",
+      queue_size: HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024,
+    });
+    expect(exporter["sending_queue"]).toEqual(defaultExporter["sending_queue"]);
+    expect(exporter["retry_on_failure"]).toEqual(
+      defaultExporter["retry_on_failure"],
+    );
+    expect(exporter["retry_on_failure"]["max_elapsed_time"]).toBe("120s");
+    // No send_batch_max_size: OneUptime reads each request whole (HostReadingsScan).
+    expect(config["processors"]["batch"]).toEqual(
+      defaults["processors"]["batch"],
+    );
+    expect(config["processors"]["batch"]).toEqual({
+      timeout: "5s",
+      send_batch_size: 1024,
+    });
+
+    for (const [name, pipeline] of Object.entries(
+      config["service"]["pipelines"] as YamlMap,
+    )) {
+      expect([name, pipeline["processors"][0]]).toEqual([
+        name,
+        HOST_COLLECTOR_PIPELINE_PROCESSORS[0],
+      ]);
+    }
+  });
+
   test("matches what the docs site tells people editing the generated config", () => {
     /*
      * host-otel-collector.md warns that the dashboard's config names its
@@ -658,14 +788,15 @@ describe("the shared collector config", () => {
      */
     const doc: string = squash(readRepoFile(HOST_DOCS_PAGE));
     expect(doc).toContain(
-      "its processors are `resourcedetection`, `resourcedetection/cloud`, `resource` and `batch`, and its exporter is `otlphttp/oneuptime`",
+      "its processors are `memory_limiter`, `resourcedetection`, `resourcedetection/cloud`, `resource` and `batch`, and its exporter is `otlphttp/oneuptime`",
     );
     // The block it tells them to merge keeps every processor the config has.
     expect(doc).toContain(
-      "processors: [filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]",
+      "processors: [memory_limiter, filter/drop-metrics, resourcedetection, resourcedetection/cloud, resource, batch]",
     );
     expect(Object.keys(config["processors"]).sort()).toEqual([
       "batch",
+      "memory_limiter",
       "resource",
       "resourcedetection",
       "resourcedetection/cloud",
@@ -686,6 +817,8 @@ describe("every config fragment names only components that exist", () => {
   const shared: YamlMap = yaml.load(
     getHostCollectorConfig({ oneuptimeUrl: URL, apiKey: KEY }),
   ) as YamlMap;
+  const sharedProcessors: Array<string> =
+    shared["service"]["pipelines"]["metrics"]["processors"];
 
   test.each(CONFIG_FILE_METHODS)("%s", (method: HostInstallMethod) => {
     const guide: SetupGuideContent = guideFor(method);
@@ -727,14 +860,21 @@ describe("every config fragment names only components that exist", () => {
         ).toBe(true);
       }
 
-      // resourcedetection stamps host.name, which is what attaches a host.
+      /*
+       * A fragment's pipeline replaces the config's, so it keeps every
+       * processor the config's has, in its order: memory_limiter first
+       * (#12487); resourcedetection, which stamps host.name and so attaches
+       * the host; the cloud's detection, which links the host to its VM;
+       * and resource, which reports the collector's version.
+       */
       if (metrics!["processors"]) {
-        expect(metrics!["processors"][0]).toBe("resourcedetection");
-        /*
-         * A fragment's pipeline replaces the config's, so it keeps the
-         * processor that reports the collector's version.
-         */
-        expect(metrics!["processors"]).toContain("resource");
+        const processors: Array<string> = metrics!["processors"];
+        expect(processors[0]).toBe("memory_limiter");
+        expect(
+          processors.filter((processor: string): boolean => {
+            return sharedProcessors.includes(processor);
+          }),
+        ).toEqual(sharedProcessors);
       }
     }
   });
@@ -827,7 +967,7 @@ describe("the systemd receiver", () => {
   );
 
   test.each(NATIVE_LINUX)(
-    "%s adds the receiver next to hostmetrics and keeps resourcedetection",
+    "%s adds the receiver next to hostmetrics and keeps the config's processors",
     (method: HostInstallMethod) => {
       const fragment: YamlMap = yaml.load(
         codeBlocksOf(topicOf(method).markdown, "yaml")[0]!,
@@ -840,7 +980,13 @@ describe("the systemd receiver", () => {
       ).toBe(false);
       expect(fragment["service"]["pipelines"]["metrics"]).toEqual({
         receivers: ["hostmetrics", "systemd"],
-        processors: ["resourcedetection", "resource", "batch"],
+        processors: [
+          "memory_limiter",
+          "resourcedetection",
+          "resourcedetection/cloud",
+          "resource",
+          "batch",
+        ],
       });
     },
   );
@@ -1374,8 +1520,18 @@ describe("upgrading the collector", () => {
       guideFor("windows").advanced,
       "Record the serial number, make, model and firmware version",
     );
+    const processors: Array<string> = Object.keys(
+      (
+        yaml.load(
+          getHostCollectorConfig({ oneuptimeUrl: URL, apiKey: KEY }),
+        ) as YamlMap
+      )["processors"],
+    ).map((processor: string): string => {
+      return `\`${processor}:\``;
+    });
+    expect(processors).toHaveLength(5);
     expect(topic!.markdown).toContain(
-      "alongside `resourcedetection:`, `resource:` and `batch:`",
+      `alongside ${processors.slice(0, -1).join(", ")} and ${processors[processors.length - 1]}`,
     );
   });
 });

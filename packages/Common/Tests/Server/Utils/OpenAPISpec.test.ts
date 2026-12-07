@@ -6,6 +6,15 @@ import Models from "../../../Models/DatabaseModels/Index";
 import OpenAPIUtil from "../../../Server/Utils/OpenAPI";
 import { JSONObject } from "../../../Types/JSON";
 import {
+  COUNT_BY_GROUP_MAX_COLUMNS,
+  COUNT_BY_GROUP_MAX_GROUPS,
+  countByGroupResultToJSON,
+} from "../../../Types/Database/CountByGroup";
+import {
+  COUNT_BY_GROUP_REFUSED_TABLES,
+  getCountByGroupColumns,
+} from "../../../Utils/DeveloperDocs/CountByGroupFacts";
+import {
   getListOrderFacts,
   listOrderFactsToJSON,
 } from "../../../Utils/DeveloperDocs/ListOrderFacts";
@@ -554,6 +563,21 @@ describe("OpenAPI specification", () => {
   });
 
   describe("responses", () => {
+    // A response as a generator reads it: the shared one it refers to, if so.
+    const resolved: (response: unknown) => JSONObject | undefined = (
+      response: unknown,
+    ): JSONObject | undefined => {
+      const ref: unknown = (response as JSONObject | undefined)?.["$ref"];
+
+      if (typeof ref !== "string") {
+        return response as JSONObject | undefined;
+      }
+
+      return (
+        ((spec["components"] as JSONObject)["responses"] || {}) as JSONObject
+      )[ref.replace("#/components/responses/", "")] as JSONObject | undefined;
+    };
+
     it("documents responses for every operation", () => {
       const missing: Array<string> = operations
         .filter((entry: { operation: Operation }) => {
@@ -615,9 +639,9 @@ describe("OpenAPI specification", () => {
 
       const missing: Array<string> = byId
         .filter((entry: { operation: Operation }) => {
-          const notFound: JSONObject | undefined = entry.operation.responses?.[
-            "404"
-          ] as JSONObject | undefined;
+          const notFound: JSONObject | undefined = resolved(
+            entry.operation.responses?.["404"],
+          );
 
           return !String(notFound?.["description"] || "").includes(
             "may not read",
@@ -628,6 +652,84 @@ describe("OpenAPI specification", () => {
         });
 
       expect(missing).toEqual([]);
+    });
+
+    /*
+     * The error answers are the same on every endpoint: each is described
+     * once, as a response of its own that each endpoint refers to (#12677),
+     * where its words were written out on each of about 3,100 endpoints.
+     */
+    it("describes each error answer once, as a response every endpoint refers to", () => {
+      const shared: Record<string, string> = {
+        "400": "BadRequest",
+        "401": "Unauthorized",
+        "402": "PaymentRequired",
+        "403": "Forbidden",
+        "404": "NotFound",
+        "405": "ProjectNotFound",
+        "408": "RequestTimeout",
+        "415": "ServerUnreachable",
+        "422": "NotAuthorized",
+        "500": "InternalServerError",
+      };
+      const problems: Array<string> = [];
+      let notFound: number = 0;
+
+      for (const entry of operations) {
+        const responses: JSONObject = entry.operation.responses || {};
+
+        for (const [status, name] of Object.entries(shared)) {
+          // Only an endpoint that names one record by its id answers 404.
+          if (status === "404" && responses[status] === undefined) {
+            continue;
+          }
+
+          if (status === "404") {
+            notFound++;
+          }
+
+          if (
+            JSON.stringify(responses[status]) !==
+            JSON.stringify({ $ref: `#/components/responses/${name}` })
+          ) {
+            problems.push(
+              `${entry.method.toUpperCase()} ${entry.path}: ${status} ${JSON.stringify(responses[status])}`,
+            );
+          }
+        }
+
+        // An error answer of its own would be written out: there is none.
+        for (const status of Object.keys(responses)) {
+          if (Number(status) >= 400 && !shared[status]) {
+            problems.push(
+              `${entry.method.toUpperCase()} ${entry.path}: ${status} is not shared`,
+            );
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(operations.length).toBeGreaterThan(2000);
+      expect(notFound).toBeGreaterThan(300);
+
+      const responses: JSONObject = ((spec["components"] as JSONObject)[
+        "responses"
+      ] || {}) as JSONObject;
+
+      expect(Object.keys(responses).sort()).toEqual(
+        Object.values(shared).sort(),
+      );
+
+      for (const name of Object.values(shared)) {
+        expect(Object.keys(responses[name] as JSONObject)).toEqual([
+          "description",
+        ]);
+      }
+
+      expect(responses["BadRequest"]).toEqual({
+        description:
+          "Bad request. This response indicates that the request was malformed or contained invalid data.",
+      });
     });
 
     it("uses only numeric statuses or 'default' as response keys", () => {
@@ -994,9 +1096,9 @@ describe("OpenAPI specification", () => {
      * The same `type` in BaseSchema left every database model's query, sort
      * and select with no field. Each lists its fields now, a query field
      * referring to its type's filter (Tests/Utils/Schema/ModelSchemaQuery
-     * holds them to what the API takes). Records of a database table are not
-     * grouped - findBy refuses a groupBy - so their group by lists none, and
-     * no path refers to it.
+     * holds them to what the API takes). A list of a database table's
+     * records is not grouped - findBy refuses a groupBy - so its group by is
+     * a grouped count's alone (#12670, below).
      */
     it("lists the fields of every model's query, sort and select, its creation time among them", () => {
       const problems: Array<string> = [];
@@ -1024,12 +1126,12 @@ describe("OpenAPI specification", () => {
           }
         }
 
-        const groupBy: JSONObject = schemas[
+        const groupBy: JSONObject | undefined = schemas[
           `${model.tableName}GroupBySchema`
-        ] as JSONObject;
+        ] as JSONObject | undefined;
 
-        if (Object.keys((groupBy["properties"] || {}) as JSONObject).length) {
-          problems.push(`${model.tableName}GroupBySchema: has fields`);
+        if (groupBy && groupBy["type"] !== "array") {
+          problems.push(`${model.tableName}GroupBySchema: not a list of names`);
         }
       }
 
@@ -1074,7 +1176,8 @@ describe("OpenAPI specification", () => {
    * A LIST'S COUNT UP TO A CAP (#8114). A database model's list takes
    * countUpTo (BaseAPI.getCountUpTo) and answers isCountCapped when more
    * match than it counted; a telemetry list counts every row and takes
-   * neither (AnalyticsBaseAPI).
+   * neither (AnalyticsBaseAPI). Each is described once, as a schema of its
+   * own every list refers to (#12677).
    */
   describe("a list's count up to a cap", () => {
     function listOperation(path: string): JSONObject {
@@ -1135,14 +1238,16 @@ describe("OpenAPI specification", () => {
         )["isCountCapped"] as JSONObject | undefined;
 
         if (
-          !countUpTo ||
-          countUpTo["type"] !== "integer" ||
-          countUpTo["minimum"] !== 1
+          JSON.stringify(countUpTo) !==
+          JSON.stringify({ $ref: "#/components/schemas/ListCountUpTo" })
         ) {
           problems.push(`${path}: countUpTo ${JSON.stringify(countUpTo)}`);
         }
 
-        if (!isCountCapped || isCountCapped["type"] !== "boolean") {
+        if (
+          JSON.stringify(isCountCapped) !==
+          JSON.stringify({ $ref: "#/components/schemas/ListIsCountCapped" })
+        ) {
           problems.push(
             `${path}: isCountCapped ${JSON.stringify(isCountCapped)}`,
           );
@@ -1151,25 +1256,78 @@ describe("OpenAPI specification", () => {
 
       expect(problems).toEqual([]);
       expect(lists).toBeGreaterThan(100);
+      // A whole number of at least 1, and a yes or no.
+      expect(schemas["ListCountUpTo"]).toMatchObject({
+        type: "integer",
+        minimum: 1,
+      });
+      expect(schemas["ListIsCountCapped"]).toMatchObject({ type: "boolean" });
     });
 
     it("says what the cap is and what the answer says when more match", () => {
-      const operation: JSONObject = listOperation("/monitor/get-list");
-
-      expect(
-        (requestProperties(operation)["countUpTo"] as JSONObject)[
-          "description"
-        ],
-      ).toBe(
+      expect((schemas["ListCountUpTo"] as JSONObject)["description"]).toBe(
         "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
       );
-      expect(
-        (answerProperties(operation)["isCountCapped"] as JSONObject)[
-          "description"
-        ],
-      ).toBe(
+      expect((schemas["ListIsCountCapped"] as JSONObject)["description"]).toBe(
         "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact.",
       );
+    });
+
+    /*
+     * A list's limit and skip are the same on every resource's list, a
+     * telemetry table's too: described once, as schemas of their own every
+     * list refers to (#12677).
+     */
+    it("pages every list by the one limit and skip, described once", () => {
+      const problems: Array<string> = [];
+      let lists: number = 0;
+
+      for (const modelType of [...Models, ...AnalyticsModels]) {
+        const model: DatabaseBaseModel | AnalyticsBaseModel = new modelType();
+
+        if (!model.crudApiPath) {
+          continue;
+        }
+
+        const path: string = `${model.crudApiPath.toString()}/get-list`;
+
+        if (!paths[path]) {
+          continue;
+        }
+
+        lists++;
+
+        const properties: JSONObject = requestProperties(listOperation(path));
+
+        for (const [field, schemaName] of [
+          ["limit", "ListLimit"],
+          ["skip", "ListSkip"],
+        ] as const) {
+          if (
+            JSON.stringify(properties[field]) !==
+            JSON.stringify({ $ref: `#/components/schemas/${schemaName}` })
+          ) {
+            problems.push(
+              `${path}: ${field} ${JSON.stringify(properties[field])}`,
+            );
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(lists).toBeGreaterThan(100);
+      expect(schemas["ListLimit"]).toEqual({
+        type: "number",
+        description: "Maximum number of items to return. Defaults to 10.",
+        default: 10,
+        minimum: 1,
+      });
+      expect(schemas["ListSkip"]).toEqual({
+        type: "number",
+        description: "Number of items to skip for pagination. Defaults to 0.",
+        default: 0,
+        minimum: 0,
+      });
     });
 
     it("leaves both off a telemetry table's list, which counts every row", () => {
@@ -1199,6 +1357,330 @@ describe("OpenAPI specification", () => {
       }
 
       expect(problems).toEqual([]);
+    });
+  });
+
+  /*
+   * A READ OF ONLY THE FIELDS ITS CALLER MAY READ (#12183). A database
+   * model's list and get-item take readableColumnsOnly
+   * (BaseAPI.readsOnlyReadableColumns): the selected fields the caller may
+   * not read are left out of the answer, rather than the read refused for
+   * the first of them.
+   */
+  describe("a read of only the fields its caller may read", () => {
+    function requestProperty(
+      path: string,
+      name: string,
+    ): JSONObject | undefined {
+      const operation: JSONObject = ((paths[path] as JSONObject)["post"] ||
+        {}) as JSONObject;
+
+      return (
+        (
+          (
+            ((operation["requestBody"] as JSONObject)["content"] as JSONObject)[
+              "application/json"
+            ] as JSONObject
+          )["schema"] as JSONObject
+        )["properties"] as JSONObject
+      )[name] as JSONObject | undefined;
+    }
+
+    /*
+     * Described once, as a schema of its own each refers to: written out on
+     * every list and get-item, the same words were 0.2 MB of a spec held to
+     * a budget (OpenAPISpecBudget).
+     */
+    it("is one boolean, described once, that every database model's list and get-item refers to", () => {
+      const problems: Array<string> = [];
+      let reads: number = 0;
+
+      for (const modelType of Models) {
+        const model: DatabaseBaseModel = new modelType();
+
+        if (
+          !model.tableName ||
+          !model.enableDocumentation ||
+          !model.crudApiPath
+        ) {
+          continue;
+        }
+
+        for (const route of ["/get-list", "/{id}/get-item"]) {
+          const path: string = `${model.crudApiPath.toString()}${route}`;
+
+          if (!paths[path]) {
+            continue;
+          }
+
+          reads++;
+
+          const property: JSONObject | undefined = requestProperty(
+            path,
+            "readableColumnsOnly",
+          );
+
+          if (
+            !property ||
+            property["$ref"] !== "#/components/schemas/ReadableColumnsOnly"
+          ) {
+            problems.push(`${path}: ${JSON.stringify(property)}`);
+          }
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(reads).toBeGreaterThan(200);
+      expect(schemas["ReadableColumnsOnly"]).toEqual({
+        type: "boolean",
+        description:
+          "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them.",
+      });
+    });
+  });
+
+  /*
+   * A GROUPED COUNT (#12670). Every resource's API answers POST
+   * <path>/count-by-group beside /count (BaseAPI, #12436): how many of the
+   * records a query matches have each value of one to three fields, in one
+   * request. Documented for every database model an API key may read, with
+   * a field to group by, whose service answers it - not for the ones whose
+   * services keep records from some readers by reads of their own that a
+   * grouped count cannot narrow by, which refuse it
+   * (DeveloperDocs/CountByGroupFacts; CountByGroupFacts in
+   * Tests/Server/Services holds that to the services).
+   */
+  describe("a grouped count", () => {
+    const COUNT_BY_GROUP: string = "/count-by-group";
+
+    function groupedCount(model: DatabaseBaseModel): JSONObject | undefined {
+      return (
+        paths[`${model.crudApiPath?.toString()}${COUNT_BY_GROUP}`] as
+          | JSONObject
+          | undefined
+      )?.["post"] as JSONObject | undefined;
+    }
+
+    function bodyOf(operation: JSONObject): JSONObject {
+      return (
+        ((operation["requestBody"] as JSONObject)["content"] as JSONObject)[
+          "application/json"
+        ] as JSONObject
+      )["schema"] as JSONObject;
+    }
+
+    function referred(ref: unknown): JSONObject {
+      return schemas[
+        String(ref).replace("#/components/schemas/", "")
+      ] as JSONObject;
+    }
+
+    function documentedModels(): Array<DatabaseBaseModel> {
+      return Models.map((modelType: new () => DatabaseBaseModel) => {
+        return new modelType();
+      }).filter((model: DatabaseBaseModel): boolean => {
+        return Boolean(
+          model.tableName && model.enableDocumentation && model.crudApiPath,
+        );
+      });
+    }
+
+    it("is documented for every model that answers it, and for none that refuses it", () => {
+      const problems: Array<string> = [];
+      let documented: number = 0;
+
+      for (const model of documentedModels()) {
+        const answers: boolean = getCountByGroupColumns(model).length > 0;
+
+        if (answers) {
+          documented++;
+        }
+
+        if (Boolean(groupedCount(model)) !== answers) {
+          problems.push(
+            `${model.tableName}: ${answers ? "answers it, undocumented" : "refuses it, documented"}`,
+          );
+        }
+      }
+
+      expect(problems).toEqual([]);
+      expect(documented).toBeGreaterThan(400);
+
+      /*
+       * Alerts are kept from some readers by their service's own reads: they
+       * count by /count. Incidents and exception groups are too, and their
+       * services narrow a grouped count as their count (#12442): they answer.
+       */
+      for (const [table, answers] of [
+        ["Alert", false],
+        ["Incident", true],
+        ["TelemetryException", true],
+      ] as Array<[string, boolean]>) {
+        expect([table, COUNT_BY_GROUP_REFUSED_TABLES.includes(table)]).toEqual([
+          table,
+          !answers,
+        ]);
+
+        const model: DatabaseBaseModel = documentedModels().find(
+          (candidate: DatabaseBaseModel): boolean => {
+            return candidate.tableName === table;
+          },
+        )!;
+
+        expect([table, Boolean(groupedCount(model))]).toEqual([table, answers]);
+        expect(paths[`${model.crudApiPath?.toString()}/count`]).toBeDefined();
+      }
+
+      // Every path ends one of the models': none is left over.
+      const groupedPaths: Array<string> = Object.keys(paths).filter(
+        (path: string): boolean => {
+          return path.endsWith(COUNT_BY_GROUP);
+        },
+      );
+
+      expect(groupedPaths.length).toBe(documented);
+    });
+
+    it("takes a query and one to three of the model's fields to group by, each once", () => {
+      const problems: Array<string> = [];
+
+      for (const model of documentedModels()) {
+        const operation: JSONObject | undefined = groupedCount(model);
+
+        if (!operation) {
+          continue;
+        }
+
+        const body: JSONObject = bodyOf(operation);
+        const properties: JSONObject = body["properties"] as JSONObject;
+        const groupBy: JSONObject = referred(
+          (properties["groupBy"] as JSONObject)["$ref"],
+        );
+
+        const expected: JSONObject = {
+          body: {
+            type: "object",
+            required: ["groupBy"],
+            properties: {
+              query: {
+                $ref: `#/components/schemas/${model.tableName}QuerySchema`,
+              },
+              groupBy: {
+                $ref: `#/components/schemas/${model.tableName}GroupBySchema`,
+              },
+            },
+          },
+          required: true,
+          groupBy: {
+            type: "array",
+            items: { type: "string", enum: getCountByGroupColumns(model) },
+            minItems: 1,
+            maxItems: COUNT_BY_GROUP_MAX_COLUMNS,
+            uniqueItems: true,
+          },
+          operationId: `countByGroup${model.tableName}`,
+        };
+        const actual: JSONObject = {
+          body: body,
+          required: (operation["requestBody"] as JSONObject)["required"],
+          groupBy: groupBy,
+          operationId: operation["operationId"],
+        };
+
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+          problems.push(
+            `${model.tableName}: ${JSON.stringify(actual).slice(0, 300)}`,
+          );
+        }
+      }
+
+      expect(problems).toEqual([]);
+
+      // The monitors' status strip groups by these two (#12436).
+      const monitor: DatabaseBaseModel = documentedModels().find(
+        (candidate: DatabaseBaseModel): boolean => {
+          return candidate.tableName === "Monitor";
+        },
+      )!;
+      const fields: Array<string> = (
+        (schemas["MonitorGroupBySchema"] as JSONObject)["items"] as JSONObject
+      )["enum"] as Array<string>;
+
+      expect(fields).toEqual(
+        expect.arrayContaining([
+          "currentMonitorStatusId",
+          "disableActiveMonitoring",
+          "monitorType",
+          "projectId",
+        ]),
+      );
+
+      // Not its id, a field unique to it, a secret, a date or a long text.
+      for (const field of [
+        "_id",
+        "slug",
+        "serverMonitorSecretKey",
+        "createdAt",
+        "description",
+        "monitorSteps",
+      ]) {
+        expect([field, fields.includes(field)]).toEqual([field, false]);
+      }
+
+      expect(groupedCount(monitor)?.["summary"]).toBe("Count Monitor by group");
+    });
+
+    it("answers the shared CountByGroupAnswer: the largest groups first, their values and counts, and hasMore", () => {
+      const problems: Array<string> = [];
+
+      for (const model of documentedModels()) {
+        const operation: JSONObject | undefined = groupedCount(model);
+
+        if (!operation) {
+          continue;
+        }
+
+        const answer: JSONObject = (
+          ((operation["responses"] as JSONObject)["200"] as JSONObject)[
+            "content"
+          ] as JSONObject
+        )["application/json"] as JSONObject;
+
+        if (
+          JSON.stringify(answer["schema"]) !==
+          JSON.stringify({ $ref: "#/components/schemas/CountByGroupAnswer" })
+        ) {
+          problems.push(`${model.tableName}: ${JSON.stringify(answer)}`);
+        }
+      }
+
+      expect(problems).toEqual([]);
+
+      const shared: JSONObject = schemas["CountByGroupAnswer"] as JSONObject;
+      const properties: JSONObject = shared["properties"] as JSONObject;
+      const groups: JSONObject = properties["groups"] as JSONObject;
+      const group: JSONObject = groups["items"] as JSONObject;
+
+      // The answer's own fields, as the API writes them.
+      const written: JSONObject = countByGroupResultToJSON({
+        groups: [{ values: { currentMonitorStatusId: "a" }, count: 12 }],
+        hasMore: false,
+      });
+
+      expect(Object.keys(properties).sort()).toEqual(
+        Object.keys(written).sort(),
+      );
+      expect(Object.keys(group["properties"] as JSONObject).sort()).toEqual(
+        Object.keys((written["groups"] as Array<JSONObject>)[0]!).sort(),
+      );
+      expect(groups["maxItems"]).toBe(COUNT_BY_GROUP_MAX_GROUPS);
+      expect(String(shared["description"])).toContain(
+        "the largest groups first, at most 1,000 of them",
+      );
+      expect((properties["hasMore"] as JSONObject)["type"]).toBe("boolean");
+      expect(
+        ((group["properties"] as JSONObject)["count"] as JSONObject)["type"],
+      ).toBe("integer");
     });
   });
 
@@ -1354,6 +1836,8 @@ describe("OpenAPI specification", () => {
           [
             `post ${channel.crudApiPath}/get-list`,
             `post ${channel.crudApiPath}/count`,
+            // Counted by group too (#12670).
+            `post ${channel.crudApiPath}/count-by-group`,
             `post ${channel.crudApiPath}`,
             `post ${channel.crudApiPath}/{id}/get-item`,
             `put ${channel.crudApiPath}/{id}`,

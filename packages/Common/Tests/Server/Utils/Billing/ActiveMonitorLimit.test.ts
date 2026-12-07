@@ -589,3 +589,43 @@ describe("the count kept on the project", () => {
     );
   });
 });
+
+/*
+ * The count the payment provider was last told (#12340): the daily usage
+ * report visits a project the provider may still bill monitors for.
+ */
+describe("the count the payment provider was last told", () => {
+  test("is kept on the project in one statement, on the app's own connection", async () => {
+    const statements: Array<RecordedStatement> = [];
+    jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(true);
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+      manager: fakeManager(0, statements),
+    } as unknown as DataSource);
+
+    await ActiveMonitorLimit.keepReportedCount({
+      projectId: PROJECT_ID,
+      count: 12,
+    });
+
+    expect(statements).toEqual([
+      {
+        sql: ActiveMonitorLimit.KEEP_REPORTED_COUNT_STATEMENT,
+        parameters: [12, PROJECT_ID.toString()],
+      },
+    ]);
+  });
+
+  test("writes the project row only when the count told changed", () => {
+    expect(ActiveMonitorLimit.KEEP_REPORTED_COUNT_STATEMENT).toBe(
+      'UPDATE "Project" SET "paymentProviderActiveMonitorsCount" = $1 WHERE "_id" = $2 AND "paymentProviderActiveMonitorsCount" IS DISTINCT FROM $1',
+    );
+  });
+
+  test("with no database, says so", async () => {
+    jest.spyOn(PostgresAppInstance, "isConnected").mockReturnValue(false);
+
+    await expect(
+      ActiveMonitorLimit.keepReportedCount({ projectId: PROJECT_ID, count: 0 }),
+    ).rejects.toBeInstanceOf(DatabaseNotConnectedException);
+  });
+});

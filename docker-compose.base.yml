@@ -68,6 +68,11 @@ x-common-variables: &common-variables
   # exporter itself. Empty leaves its default, cumulative, and a config.env
   # without the key starts as it did.
   OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+  # Which of OneUptime's own traces are sent, from 0 to 1 (see
+  # config.example.env). Empty keeps the defaults, and a config.env without
+  # the keys starts as it did.
+  OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
+  OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
   # Record OneUptime AI's prompts and answers in that telemetry (see
   # config.example.env). Defaulted off so a config.env without the key keeps
   # them out.
@@ -115,6 +120,7 @@ x-common-runtime-variables: &common-runtime-variables
   GLOBAL_LLM_PROVIDER_TYPE: ${GLOBAL_LLM_PROVIDER_TYPE}
   GLOBAL_LLM_PROVIDER_BASE_URL: ${GLOBAL_LLM_PROVIDER_BASE_URL}
   GLOBAL_LLM_PROVIDER_MODEL_NAME: ${GLOBAL_LLM_PROVIDER_MODEL_NAME}
+  GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME: ${GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME:-}
   GLOBAL_LLM_PROVIDER_API_KEY: ${GLOBAL_LLM_PROVIDER_API_KEY}
 
   VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY}
@@ -225,6 +231,14 @@ x-common-runtime-variables: &common-runtime-variables
   # writer) inherits CLICKHOUSE_MAX_OPEN_CONNECTIONS when left empty.
   CLICKHOUSE_MAX_OPEN_CONNECTIONS: ${CLICKHOUSE_MAX_OPEN_CONNECTIONS}
   CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS: ${CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS}
+  # Telemetry inserts and other requests go to the bundled ClickHouse
+  # uncompressed. It runs on this host, so compressing them would spend CPU
+  # on both sides for bytes that never leave the machine. When CLICKHOUSE_HOST
+  # is another machine, set CLICKHOUSE_COMPRESSION_REQUEST=true in config.env:
+  # inserts then go as zstd, or as gzip with CLICKHOUSE_INSERT_COMPRESSION=gzip
+  # (#12228).
+  CLICKHOUSE_COMPRESSION_REQUEST: ${CLICKHOUSE_COMPRESSION_REQUEST:-false}
+  CLICKHOUSE_INSERT_COMPRESSION: ${CLICKHOUSE_INSERT_COMPRESSION:-}
 
   AVERAGE_SPAN_ROW_SIZE_IN_BYTES: ${AVERAGE_SPAN_ROW_SIZE_IN_BYTES}
   AVERAGE_LOG_ROW_SIZE_IN_BYTES: ${AVERAGE_LOG_ROW_SIZE_IN_BYTES}
@@ -421,11 +435,18 @@ services:
     # container (via sh -c + exec) ensures overlay files such as
     # docker-compose.low-ram.yml that override environment variables actually
     # take effect instead of being shadowed by host-side interpolation (#11754).
+    #
+    # VALKEY_APPEND_ONLY=yes keeps what Valkey holds across a restart of it, a
+    # reboot or an update: the jobs waiting to run and the telemetry already
+    # accepted, written to an append-only file in the valkey volume (at most
+    # a second of writes lost). Off by default, as before.
     command: >-
       sh -c 'exec valkey-server
       --requirepass "$$VALKEY_PASSWORD"
       --save ""
-      --appendonly no
+      --appendonly "$${VALKEY_APPEND_ONLY:-no}"
+      --appendfsync everysec
+      --dir /data
       --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"
       --maxmemory-policy noeviction
       --lazyfree-lazy-eviction yes
@@ -443,6 +464,9 @@ services:
     environment:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}
       VALKEY_MAX_MEMORY: ${VALKEY_MAX_MEMORY:-2gb}
+      VALKEY_APPEND_ONLY: ${VALKEY_APPEND_ONLY:-no}
+    volumes:
+      - valkey:/data
     healthcheck:
       # Authenticate via REDISCLI_AUTH instead of `-a` argv so the password is
       # never visible in `ps` output, and verify an actual PONG reply.
@@ -503,6 +527,10 @@ services:
       # Defaults (`:-`) ensure empty values in config.env never reach ClickHouse.
       CLICKHOUSE_MAX_CONCURRENT_QUERIES: ${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}
+      # ClickHouse's memory cap in bytes, beside the ratio above (it keeps to
+      # the smaller). 0 is no cap but the ratio's. npm start sets it in
+      # config.env on a server with less than 16 GB (#12131).
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE:-0}
       CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
       CLICKHOUSE_INDEX_MARK_CACHE_SIZE: ${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}
     networks:
@@ -522,8 +550,10 @@ services:
       # System-log retention drop-in: ClickHouse's own query_log/trace_log/… ship
       # with their TTL commented out, so without this they grow forever and eat the
       # clickhouse volume (processors_profile_log alone reached 536 GiB on the
-      # hosted deployment). Caps six system logs at 6h from event_time and removes
-      # processors_profile_log, mirroring the Helm path (values.yaml ->
+      # hosted deployment). Caps the system logs OneUptime reads at 6h from
+      # event_time, removes processors_profile_log and the ones nothing reads
+      # (trace_log, metric_log, asynchronous_metric_log, error_log) and turns the
+      # server-wide profilers off, mirroring the Helm path (values.yaml ->
       # clickhouse.configuration); Tests/Ops fails the build if the two drift.
       # The TTL keys off event_time (DateTime), NOT event_date (Date): adding
       # hours to a Date pins the expiry to 06:00 on the row's own day, which
@@ -539,8 +569,11 @@ services:
       # disable the 8 GiB uncompressed cache, bound mark caches, and raise
       # max_concurrent_queries to 10000 (matching Helm).
       - ./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml
+    # The server's own /ping over HTTP, as Helm's probes ask it: no
+    # clickhouse-client start, login or query every 10 s, and no rows in
+    # system.query_log (#12143).
     healthcheck:
-      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8123/ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -670,6 +703,13 @@ services:
     environment:
       <<: *common-runtime-variables
       PORT: ${APP_PORT}
+      # The most memory, in MB, the app's Node.js heap may take: the image's
+      # start script takes the smaller of this and three quarters of a
+      # container memory limit. Empty is 8096 MB with no container limit.
+      # npm start sets APP_NODE_MAX_HEAP_MB in config.env on a server with
+      # less than 16 GB, so that a busy moment has V8 collect harder rather
+      # than run the server out of memory (#12131).
+      NODE_MAX_HEAP_MB: ${APP_NODE_MAX_HEAP_MB:-}
       # How this server was installed: Server Setup in the Admin Dashboard
       # links the steps it can run, such as npm run backup. Not a setting:
       # the Helm chart's pods are told apart by Kubernetes itself.
@@ -689,6 +729,19 @@ services:
       # AI investigations this container runs at once — see config.example.env.
       # Empty falls back to the code default (10).
       AI_INVESTIGATION_CONCURRENCY: ${AI_INVESTIGATION_CONCURRENCY:-}
+      # New incidents' and alerts' follow-up jobs this container runs at
+      # once, and whether they are used at all — see config.example.env.
+      # Empty falls back to the code defaults (20, used).
+      RECORD_CREATED_FOLLOW_UP_CONCURRENCY: ${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-}
+      RECORD_CREATED_FOLLOW_UP_IN_QUEUE: ${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-}
+      # Audit log jobs this container stores at once, and whether audited
+      # changes queue their entries at all — see config.example.env.
+      # Empty falls back to the code defaults (50, queued).
+      AUDIT_LOG_WRITE_CONCURRENCY: ${AUDIT_LOG_WRITE_CONCURRENCY:-}
+      AUDIT_LOG_WRITE_IN_QUEUE: ${AUDIT_LOG_WRITE_IN_QUEUE:-}
+      # Percent of AI investigations that keep a recording for a replay — see
+      # config.example.env. Empty falls back to the code default (0: none).
+      AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: ${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
       # What a grouped Incoming Request monitor keeps waiting to be
@@ -762,6 +815,12 @@ services:
     restart: always
     stop_grace_period: 30s
     network_mode: host
+    # All the memory the probe may take: its Node.js process and its
+    # synthetic checks' browsers, which it fits to this limit. On a server
+    # under 16 GB npm start sets 2048m, room for one check at a time of up to
+    # 1.5 GiB (Scripts/Install/MemoryBudget.js, #12514). 0, when empty: no
+    # limit.
+    mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     # A /dev/shm larger than Docker's 64MB default. The synthetic runtime's
     # browsers do not use it: Playwright starts Chromium with
     # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
@@ -799,11 +858,17 @@ services:
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_1_NAME}
       PROBE_DESCRIPTION: ${GLOBAL_PROBE_1_DESCRIPTION}
+      # Whose settings in config.env this probe is set by. It says so to
+      # OneUptime, so OneUptime Health names this probe's own setting when
+      # it is behind - GLOBAL_PROBE_1_..., not probe-2's.
+      PROBE_CONFIG_ENV_PREFIX: GLOBAL_PROBE_1
       PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_1_MONITORING_WORKERS}
       PROBE_KEY: ${GLOBAL_PROBE_1_KEY}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}
-      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY}
-      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-1610612736}
+      # Empty: the probe fits both to its container's memory limit, if any
+      # (see config.example.env).
+      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
       PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
       # Compose installs the bundled seccomp profile above, which allows the
       # user namespace and the chroot inside it, so the Chromium sandbox can
@@ -826,6 +891,9 @@ services:
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_1_NO_PROXY:-}
       PORT: ${GLOBAL_PROBE_1_PORT}
+      # The probe's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
+      # Its synthetic monitors' browsers run beside it, outside this heap.
+      NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_1_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
       LOG_LEVEL: ${LOG_LEVEL}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
@@ -833,6 +901,8 @@ services:
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+      OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
+      OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
       interval: 15s
@@ -871,11 +941,14 @@ services:
       REGISTER_PROBE_KEY: ${REGISTER_PROBE_KEY}
       PROBE_NAME: ${GLOBAL_PROBE_2_NAME}
       PROBE_DESCRIPTION: ${GLOBAL_PROBE_2_DESCRIPTION}
+      # Whose settings in config.env this probe is set by, as on probe-1:
+      # OneUptime Health names GLOBAL_PROBE_2_..., not probe-1's.
+      PROBE_CONFIG_ENV_PREFIX: GLOBAL_PROBE_2
       PROBE_MONITORING_WORKERS: ${GLOBAL_PROBE_2_MONITORING_WORKERS}
       PROBE_KEY: ${GLOBAL_PROBE_2_KEY}
       PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}
-      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY}
-      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-1610612736}
+      PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}
+      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
       PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
       PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: ${GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}
@@ -895,6 +968,7 @@ services:
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_2_HTTPS_PROXY_URL:-${GLOBAL_PROBE_2_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_2_NO_PROXY:-}
       PORT: ${GLOBAL_PROBE_2_PORT}
+      NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_2_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
       LOG_LEVEL: ${LOG_LEVEL}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
@@ -902,6 +976,8 @@ services:
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+      OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
+      OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3875}/status/ready\" >/dev/null"]
       interval: 15s
@@ -944,9 +1020,14 @@ services:
       OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT}
       OPENTELEMETRY_EXPORTER_OTLP_HEADERS: ${OPENTELEMETRY_EXPORTER_OTLP_HEADERS}
       OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: ${OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY:-}
+      OPENTELEMETRY_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_TRACES_SAMPLE_RATIO:-}
+      OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO: ${OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO:-}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_RUNNER}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_RUNNER}
       PORT: ${GLOBAL_RUNNER_PORT:-3877}
+      # The Runner's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
+      # Its sandboxes run beside it, outside this heap.
+      NODE_MAX_HEAP_MB: ${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
       interval: 15s
@@ -1019,10 +1100,12 @@ services:
     stop_grace_period: 30s
     networks:
       - oneuptime
-    # The ingress proxies a high volume of short-lived upstream connections to a
-    # single backend. Widen the ephemeral source-port range and allow TIME_WAIT
-    # reuse so the gateway never exhausts local ports — otherwise nginx starts
-    # returning "connect() ... (99: Address not available)" 502s for every route.
+    # nginx reuses its connections to the app (NGINX_UPSTREAM_KEEPALIVE below).
+    # With that turned off, it opens a connection for every request it proxies,
+    # and each one it closes stays in TIME_WAIT for a minute. A wider ephemeral
+    # source-port range and TIME_WAIT reuse keep it from running out of local
+    # ports, when nginx would answer every route with a 502 ("connect() ...
+    # (99: Address not available)"). They stay on as a backstop either way.
     # These are per-container (network-namespace) sysctls; no privileged mode.
     sysctls:
       net.ipv4.ip_local_port_range: "1024 65535"
@@ -1036,6 +1119,13 @@ services:
       # HelmChart/Public/oneuptime/templates/nginx.yaml) so Docker healthchecks
       # can probe /status/ready deterministically.
       PORT: "7851"
+      # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
+      # nginx itself runs beside it, outside this heap.
+      NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
+      # nginx's worker processes, a number or auto. Empty: one for each CPU
+      # core the ingress may use, about 7 MiB each (run.sh).
+      # docker-compose.low-ram.yml holds it to 2.
+      NGINX_WORKER_PROCESSES: ${NGINX_WORKER_PROCESSES:-}
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
       # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only
@@ -1049,6 +1139,20 @@ services:
       # never heard of this knob keeps every ingest log line. Set it to off /
       # false / 0 / no in config.env to opt out; anything else keeps logging.
       NGINX_INGEST_ACCESS_LOG: ${NGINX_INGEST_ACCESS_LOG:-on}
+      # The status page micro-cache, on unless config.env says false, and the
+      # edge rate limit, off unless it says true (see config.example.env).
+      NGINX_STATUS_PAGE_PROXY_CACHE: ${NGINX_STATUS_PAGE_PROXY_CACHE:-true}
+      NGINX_EDGE_RATE_LIMIT: ${NGINX_EDGE_RATE_LIMIT:-false}
+      NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND: ${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND:-60}
+      NGINX_EDGE_RATE_LIMIT_BURST: ${NGINX_EDGE_RATE_LIMIT_BURST:-120}
+      # nginx keeps its connections to the app open and sends the next request
+      # on one of them, rather than open a connection for every request: up
+      # to 16 idle ones in each worker for the app's API, and as many for
+      # telemetry. It looks the app's address up again every 30 seconds, so
+      # it follows the app to a new address when its container is recreated.
+      # false in config.env opens a connection for every request instead.
+      NGINX_UPSTREAM_KEEPALIVE: ${NGINX_UPSTREAM_KEEPALIVE:-true}
+      NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-16}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_INGRESS}
       # The App applies the schema migrations at boot. The ingress's Node
       # sidecar connects to Postgres too, and applied them as well: on a first
@@ -1087,6 +1191,7 @@ volumes:
   postgres:
   clickhouse:
   clamav:
+  valkey:
 
 networks:
   oneuptime:

@@ -62,6 +62,12 @@ export default class EmailVerificationToken extends BaseModel {
     read: [],
     update: [],
   })
+  /*
+   * Deleting a user deletes their tokens (ON DELETE CASCADE), and the
+   * database finds them by this: without an index it read every token there
+   * is, inside the delete (#12212).
+   */
+  @Index()
   @TableColumn({ required: true, type: TableColumnType.ObjectID })
   @Column({
     type: ColumnType.ObjectID,
@@ -89,7 +95,6 @@ export default class EmailVerificationToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     secret: true,
     required: true,

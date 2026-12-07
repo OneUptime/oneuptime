@@ -540,7 +540,10 @@ describe("the statement", () => {
     expect(statement.query).toContain(
       "traceId AS readTraceId, spanId AS readSpanId, severityText AS readSeverity, _id AS readLogId",
     );
-    expect(statement.query).toContain("primaryEntityType = ''");
+    // A Service's lines (#12641 writes the type so its index can skip).
+    expect(statement.query).toContain(
+      "(assumeNotNull(primaryEntityType) IN ('', ",
+    );
     expect(parameterValues(statement)).toContain(8192);
     expect(statement.query).not.toContain("readAttributes");
   });

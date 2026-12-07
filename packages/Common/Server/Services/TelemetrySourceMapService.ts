@@ -1,21 +1,30 @@
 import CreateBy from "../Types/Database/CreateBy";
-import { OnCreate } from "../Types/Database/Hooks";
+import DeleteBy from "../Types/Database/DeleteBy";
+import { OnCreate, OnDelete, OnFind } from "../Types/Database/Hooks";
+import QueryHelper from "../Types/Database/QueryHelper";
 import ProjectReferencesService from "./ProjectReferencesService";
+import TelemetrySourceMapContentService, {
+  SOURCE_MAP_CONTENT_RETENTION_DAYS,
+  StoredSourceMapName,
+  storedSourceMapKey,
+} from "./TelemetrySourceMapContentService";
 import Model from "../../Models/DatabaseModels/TelemetrySourceMap";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import PositiveNumber from "../../Types/PositiveNumber";
-import QueryHelper from "../Types/Database/QueryHelper";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger from "../Utils/Logger";
 import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import SourceMapResolver, {
   MAX_FRAMES_TO_RESOLVE,
   MAX_SOURCE_MAP_SIZE_IN_BYTES,
+  ParsedBundle,
   SourceMapBundle,
 } from "../Utils/Telemetry/SourceMapResolver";
+import SourceMapCache from "../Utils/Telemetry/SourceMapCache";
+import SourceMapStorage from "../Utils/Telemetry/SourceMapStorage";
 import {
   SourceMapMaxBytesPerResolve,
   SourceMapMaxMapsPerRelease,
@@ -53,6 +62,13 @@ export const MAX_SOURCE_MAPS_PER_RELEASE: number = SourceMapMaxMapsPerRelease;
 
 // The service's two names, ID column first: a write may use either.
 const SERVICE_KEYS: Array<string> = ["serviceId", "service"];
+
+// What a create hands on from onBeforeCreate to onCreateSuccess: the map's JSON, to keep.
+interface CreateCarriedForward {
+  content: string;
+  // The service, read under either of its names.
+  serviceId: ObjectID | null;
+}
 
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
@@ -96,7 +112,7 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // The service under either of its names, kept in the ID column for the saved row.
-    RelationIdUtil.readIntoIdColumn(
+    const serviceId: ObjectID | null = RelationIdUtil.readIntoIdColumn(
       createBy.data as unknown as Record<string, unknown>,
       SERVICE_KEYS,
       "Service",
@@ -106,7 +122,277 @@ export class Service extends ProjectReferencesService<Model> {
 
     createBy.data.sizeInBytes = Buffer.byteLength(content, "utf8");
 
-    return { createBy, carryForward: null };
+    /*
+     * The row names its JSON by hash, and the JSON is kept once for the
+     * service, compressed (TelemetrySourceMapContent, #12293): by
+     * onCreateSuccess, once the row is saved, so a delete of the service's
+     * maps meanwhile never takes JSON a saved map names (see
+     * TelemetrySourceMapContentService).
+     */
+    createBy.data.contentHash = SourceMapStorage.hashOf(content);
+    delete createBy.data.content;
+
+    const carryForward: CreateCarriedForward = {
+      content: content,
+      serviceId: serviceId,
+    };
+
+    return { createBy, carryForward: carryForward };
+  }
+
+  /*
+   * Once the row is saved: its JSON, kept for the service under its hash,
+   * and on the map the create hands back, as it was given. A map whose JSON
+   * could not be kept is deleted again, and the create fails: a map that
+   * names JSON nobody kept would be listed, and never resolve a frame.
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    const carried: CreateCarriedForward | null =
+      onCreate.carryForward as CreateCarriedForward | null;
+    const content: string | undefined = carried?.content;
+    const projectId: ObjectID | undefined =
+      createdItem.projectId || onCreate.createBy.data.projectId;
+    const serviceId: ObjectID | undefined =
+      createdItem.serviceId || carried?.serviceId || undefined;
+    const contentHash: string | undefined =
+      createdItem.contentHash || onCreate.createBy.data.contentHash;
+
+    if (content === undefined || !projectId || !serviceId || !contentHash) {
+      return createdItem;
+    }
+
+    try {
+      await TelemetrySourceMapContentService.keep({
+        projectId: projectId,
+        serviceId: serviceId,
+        contentHash: contentHash,
+        content: content,
+      });
+    } catch (error) {
+      await this.hardDeleteBy({
+        query: {
+          projectId: projectId,
+          _id: createdItem.id!,
+        },
+        limit: 1,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      throw error;
+    }
+
+    createdItem.content = content;
+
+    return createdItem;
+  }
+
+  /*
+   * Before maps are deleted - by a person, or by the retention purges: the
+   * JSON each one names, for the delete's success hook to forget once no
+   * map names it. The maps are read as the delete reads them, and the
+   * delete is held to them (findRowsAndHoldDeleteToThem), so what is
+   * forgotten is what the maps it deletes named.
+   *
+   * They were read with a find of the delete's query as OneUptime, and the
+   * delete held to what that found. A find leaves out soft-deleted rows, so
+   * a hard delete - the purge of soft-deleted rows, the age purge - was
+   * held to none of the soft-deleted maps it was there to purge, and they
+   * were never deleted. And the find did not keep to the project a delete
+   * made as OneUptime or a master admin names (DeletePermission does): its
+   * window could fill with other projects' maps, and the delete, held to
+   * them and then kept to its project, removed fewer maps than it asked.
+   */
+  @CaptureSpan()
+  protected override async onBeforeDelete(
+    deleteBy: DeleteBy<Model>,
+  ): Promise<OnDelete<Model>> {
+    const rows: Array<Model> = await this.findRowsAndHoldDeleteToThem(
+      deleteBy,
+      {
+        _id: true,
+        projectId: true,
+        serviceId: true,
+        contentHash: true,
+      },
+    );
+
+    return { deleteBy, carryForward: this.contentNamesOf(rows) };
+  }
+
+  @CaptureSpan()
+  protected override async onDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    _itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    await this.forgetContent(this.contentNamesCarriedBy(onDelete));
+
+    return onDelete;
+  }
+
+  @CaptureSpan()
+  protected override async onHardDeleteSuccess(
+    onDelete: OnDelete<Model>,
+    _itemIdsBeforeDelete: Array<ObjectID>,
+  ): Promise<OnDelete<Model>> {
+    await this.forgetContent(this.contentNamesCarriedBy(onDelete));
+
+    return onDelete;
+  }
+
+  // The JSON onBeforeDelete read the deleted maps name.
+  private contentNamesCarriedBy(
+    onDelete: OnDelete<Model>,
+  ): Array<StoredSourceMapName> {
+    return Array.isArray(onDelete.carryForward)
+      ? (onDelete.carryForward as Array<StoredSourceMapName>)
+      : [];
+  }
+
+  /*
+   * The JSON deleted maps named, deleted where no map names it any more.
+   * Never fails the delete: JSON left behind goes with the daily purge,
+   * once no map has named it for SOURCE_MAP_CONTENT_RETENTION_DAYS.
+   */
+  private async forgetContent(
+    names: Array<StoredSourceMapName>,
+  ): Promise<void> {
+    if (names.length === 0) {
+      return;
+    }
+
+    try {
+      await TelemetrySourceMapContentService.forgetUnnamed(names);
+    } catch (error) {
+      logger.error(
+        `Source maps: the JSON of ${names.length} deleted map(s) was not deleted. The daily purge deletes it once no map has named it for ${SOURCE_MAP_CONTENT_RETENTION_DAYS} days: ${error}`,
+      );
+    }
+  }
+
+  // The JSON the rows name, each once: rows uploaded before #12293 name none.
+  private contentNamesOf(rows: Array<Model>): Array<StoredSourceMapName> {
+    const names: Map<string, StoredSourceMapName> = new Map<
+      string,
+      StoredSourceMapName
+    >();
+
+    for (const row of rows) {
+      if (!row.projectId || !row.serviceId || !row.contentHash) {
+        continue;
+      }
+
+      const name: StoredSourceMapName = {
+        projectId: row.projectId,
+        serviceId: row.serviceId,
+        contentHash: row.contentHash,
+      };
+
+      names.set(storedSourceMapKey(name), name);
+    }
+
+    return Array.from(names.values());
+  }
+
+  /*
+   * A read that selects the maps' JSON reads it as it always did: a map
+   * that keeps its JSON once for the service (#12293) holds none on its
+   * row, so it is read from there and put on the map. Its hash is read
+   * again as the caller, by the maps found: it has the JSON's own read
+   * permissions, so a map whose JSON the caller may not read has no hash
+   * for them either, and gets none.
+   */
+  @CaptureSpan()
+  protected override async onFindSuccess(
+    onFind: OnFind<Model>,
+    items: Array<Model>,
+  ): Promise<OnFind<Model>> {
+    const select: Record<string, unknown> | undefined = onFind.findBy.select as
+      | Record<string, unknown>
+      | undefined;
+
+    if (select?.["content"]) {
+      await this.putBackContent(onFind, items);
+    }
+
+    return { ...onFind, carryForward: items };
+  }
+
+  private async putBackContent(
+    onFind: OnFind<Model>,
+    items: Array<Model>,
+  ): Promise<void> {
+    const withoutContent: Array<Model> = items.filter(
+      (item: Model): boolean => {
+        return Boolean(item.id) && !item.content;
+      },
+    );
+
+    if (withoutContent.length === 0) {
+      return;
+    }
+
+    const named: Array<Model> = await this.findBy({
+      query: {
+        _id: QueryHelper.any(
+          withoutContent.map((item: Model): ObjectID => {
+            return item.id!;
+          }),
+        ),
+      },
+      select: {
+        _id: true,
+        projectId: true,
+        serviceId: true,
+        contentHash: true,
+      },
+      skip: 0,
+      limit: withoutContent.length,
+      props: onFind.findBy.props,
+    });
+
+    const nameOfItem: Map<string, StoredSourceMapName> = new Map<
+      string,
+      StoredSourceMapName
+    >();
+
+    for (const row of named) {
+      if (row.id && row.projectId && row.serviceId && row.contentHash) {
+        nameOfItem.set(row.id.toString(), {
+          projectId: row.projectId,
+          serviceId: row.serviceId,
+          contentHash: row.contentHash,
+        });
+      }
+    }
+
+    if (nameOfItem.size === 0) {
+      return;
+    }
+
+    const contents: Map<string, string> =
+      await TelemetrySourceMapContentService.readAll(
+        Array.from(nameOfItem.values()),
+      );
+
+    for (const item of withoutContent) {
+      const name: StoredSourceMapName | undefined = nameOfItem.get(
+        item.id!.toString(),
+      );
+      const content: string | undefined = name
+        ? contents.get(storedSourceMapKey(name))
+        : undefined;
+
+      if (content !== undefined) {
+        item.content = content;
+      }
+    }
   }
 
   /**
@@ -272,22 +558,51 @@ export class Service extends ProjectReferencesService<Model> {
     bundlePath: string;
     content: string;
   }): Promise<Model> {
-    /*
-     * Hard delete (not soft): a replaced map has no restore story, and
-     * soft-deleted rows would hold megabytes until a billing-gated sweep
-     * that self-hosted deployments never run.
-     */
-    await this.hardDeleteBy({
-      query: {
-        projectId: data.projectId,
-        serviceId: data.serviceId,
-        serviceVersion: data.serviceVersion,
-        bundlePath: data.bundlePath,
+    const bundle: {
+      projectId: ObjectID;
+      serviceId: ObjectID;
+      serviceVersion: string;
+      bundlePath: string;
+    } = {
+      projectId: data.projectId,
+      serviceId: data.serviceId,
+      serviceVersion: data.serviceVersion,
+      bundlePath: data.bundlePath,
+    };
+
+    // The JSON the replaced rows name, forgotten once the new row is saved.
+    const replaced: Array<Model> = await this.findBy({
+      query: bundle,
+      select: {
+        _id: true,
+        projectId: true,
+        serviceId: true,
+        contentHash: true,
       },
       limit: LIMIT_MAX,
       skip: 0,
       props: {
         isRoot: true,
+      },
+    });
+
+    /*
+     * Hard delete (not soft): a replaced map has no restore story, and
+     * soft-deleted rows would hold megabytes until a billing-gated sweep
+     * that self-hosted deployments never run.
+     *
+     * Without the delete hooks, which would forget the JSON the rows name
+     * at once: JSON a CI run uploads again unchanged would be deleted, then
+     * compressed and kept again for the new row. It is forgotten below,
+     * once the new row names what it keeps.
+     */
+    await this.hardDeleteBy({
+      query: bundle,
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+        ignoreHooks: true,
       },
     });
 
@@ -298,12 +613,16 @@ export class Service extends ProjectReferencesService<Model> {
     sourceMap.bundlePath = data.bundlePath;
     sourceMap.content = data.content;
 
-    return this.create({
-      data: sourceMap,
-      props: {
-        isRoot: true,
-      },
-    });
+    try {
+      return await this.create({
+        data: sourceMap,
+        props: {
+          isRoot: true,
+        },
+      });
+    } finally {
+      await this.forgetContent(this.contentNamesOf(replaced));
+    }
   }
 
   /**
@@ -331,10 +650,11 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Two-step fetch: list bundle paths first (cheap — no content), then pull
-     * content only for the bundles a frame can match, and only as many of
-     * those as the byte budget allows. Maps can be tens of megabytes each, so
-     * loading a whole release for every exception view would be a memory
-     * hazard for no benefit.
+     * content only for the bundles a frame resolves through, among those a
+     * frame can match and the byte budget allows. Maps can be tens of
+     * megabytes each, so loading a whole release for every exception view
+     * would be a memory hazard for no benefit. Each map is read once, one at
+     * a time, and kept parsed for the views after (SourceMapCache, #12288).
      *
      * The listing reads with LIMIT_MAX rather than the per-release ceiling.
      * The ceiling counts distinct bundle PATHS, while a read limit counts
@@ -356,6 +676,12 @@ export class Service extends ProjectReferencesService<Model> {
         _id: true,
         bundlePath: true,
         createdAt: true,
+        /*
+         * A kept map is its JSON (#12293), or - uploaded before, holding its
+         * JSON - the row as it was last written (SourceMapCache).
+         */
+        contentHash: true,
+        updatedAt: true,
         sizeInBytes: true,
       },
       sort: {
@@ -476,14 +802,17 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * The byte budget. This is the bound that used to be implied by the
      * per-release count and is a far tighter one, because it measures the
-     * thing that actually consumes memory. Lower-scoring maps that still fit
+     * maps' bytes rather than their rows. Lower-scoring maps that still fit
      * are kept (hence continue, not break) so a single oversized map does not
      * cost the rest of the stack trace its symbols.
      *
      * The best-scoring map is always attempted even if it alone exceeds the
      * budget: a budget configured below the per-map ceiling should degrade to
-     * "one map at a time", not to "nothing ever resolves". Peak is therefore
-     * max(SourceMapMaxBytesPerResolve, MAX_SOURCE_MAP_SIZE_IN_BYTES).
+     * "one map at a time", not to "nothing ever resolves".
+     *
+     * It bounds the maps one resolve may read, not the memory resolution
+     * holds: the maps are read one at a time, and what stays in memory is
+     * the maps SourceMapCache keeps, up to its own bound (#12288).
      */
     const matchedRows: Array<Model> = [];
     let budgetUsedInBytes: number = 0;
@@ -508,46 +837,13 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    const bundles: Array<SourceMapBundle> = [];
-
-    if (matchedRows.length > 0) {
-      const contentRows: Array<Model> = await this.findBy({
-        query: {
-          /*
-           * Tenant scoping repeated here even though ids are already
-           * tenant-scoped — defense in depth for a root query.
-           */
-          projectId: data.projectId,
-          _id: QueryHelper.any(
-            matchedRows.map((row: Model) => {
-              return new ObjectID(row.id!.toString());
-            }),
-          ),
-        },
-        select: {
-          _id: true,
-          bundlePath: true,
-          content: true,
-        },
-        limit: matchedRows.length,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
-
-      for (const row of contentRows) {
-        if (row.bundlePath && row.content) {
-          bundles.push({
-            bundlePath: row.bundlePath,
-            content: row.content,
-          });
-        }
-      }
-    }
-
     const resolvedFrames: Array<ResolvedStackFrame> =
-      SourceMapResolver.resolveFrames(data.frames, bundles);
+      await this.resolveThroughMaps({
+        projectId: data.projectId,
+        serviceId: data.serviceId,
+        frames: data.frames,
+        rows: matchedRows,
+      });
 
     return {
       frames: resolvedFrames,
@@ -567,6 +863,177 @@ export class Service extends ProjectReferencesService<Model> {
        */
       sourceMapsSkippedForSize: sourceMapsSkippedForSize,
     };
+  }
+
+  /*
+   * The frames resolved through the stored maps given, the best matches
+   * first in `rows`: each frame through the map SourceMapResolver's
+   * resolveFrames would pick for it (pickBundle), the one sharing the most
+   * trailing segments with its file, the first in `rows` of equal ones.
+   *
+   * A map is read only for the frames that resolve through it, and one map
+   * at a time (#12288). Each is read through SourceMapCache, which keeps it
+   * parsed for the resolves after, and the frames it resolves are resolved
+   * before the next map is read, so a resolve holds one map, not all of its
+   * maps at once. A map no frame resolves through - another matches each of
+   * its frames as well - is not read at all.
+   */
+  private async resolveThroughMaps(data: {
+    projectId: ObjectID;
+    serviceId: ObjectID;
+    frames: Array<MinifiedStackFrame>;
+    rows: Array<Model>;
+  }): Promise<Array<ResolvedStackFrame>> {
+    const resolved: Array<ResolvedStackFrame> = data.frames.map(
+      (frame: MinifiedStackFrame): ResolvedStackFrame => {
+        return { ...frame, resolved: false };
+      },
+    );
+    const candidates: Array<{ bundlePath: string; row: Model }> = data.rows
+      .filter((row: Model) => {
+        return Boolean(row.bundlePath && row.id);
+      })
+      .map((row: Model): { bundlePath: string; row: Model } => {
+        return { bundlePath: row.bundlePath!, row: row };
+      });
+
+    // The frames each map resolves, by their place in the stack.
+    const framesOfRow: Map<Model, Array<number>> = new Map<
+      Model,
+      Array<number>
+    >();
+
+    /*
+     * The frames past MAX_FRAMES_TO_RESOLVE pass through unresolved, as
+     * SourceMapResolver.resolveFrames leaves them.
+     */
+    const framesToResolve: number = Math.min(
+      data.frames.length,
+      MAX_FRAMES_TO_RESOLVE,
+    );
+
+    for (let index: number = 0; index < framesToResolve; index++) {
+      const frame: MinifiedStackFrame = data.frames[index]!;
+
+      if (!SourceMapResolver.canResolve(frame)) {
+        continue;
+      }
+
+      const picked: { bundlePath: string; row: Model } | null =
+        SourceMapResolver.pickBundle(frame, candidates);
+
+      if (!picked) {
+        continue;
+      }
+
+      const frameIndexes: Array<number> = framesOfRow.get(picked.row) || [];
+
+      frameIndexes.push(index);
+      framesOfRow.set(picked.row, frameIndexes);
+    }
+
+    for (const [row, frameIndexes] of framesOfRow) {
+      const parsed: ParsedBundle | null = await SourceMapCache.get(
+        this.cachedReadOf({
+          projectId: data.projectId,
+          serviceId: data.serviceId,
+          row: row,
+        }),
+      );
+
+      for (const index of frameIndexes) {
+        resolved[index] = SourceMapResolver.resolveFrameIn(
+          data.frames[index]!,
+          parsed,
+        );
+      }
+    }
+
+    return resolved;
+  }
+
+  /*
+   * How a listed map is read, and kept parsed (SourceMapCache). A map that
+   * names its JSON by hash (#12293) is read by its JSON: the maps of every
+   * release that uploaded the same JSON are read and parsed once between
+   * them. One uploaded before, which holds its JSON, is read by its row as
+   * that row was last written.
+   */
+  private cachedReadOf(data: {
+    projectId: ObjectID;
+    serviceId: ObjectID;
+    row: Model;
+  }): { key: string; read: () => Promise<SourceMapBundle | null> } {
+    const row: Model = data.row;
+
+    if (row.contentHash) {
+      const name: StoredSourceMapName = {
+        projectId: data.projectId,
+        serviceId: data.serviceId,
+        contentHash: row.contentHash,
+      };
+
+      return {
+        key: SourceMapCache.keyOfContent(name),
+        read: async (): Promise<SourceMapBundle | null> => {
+          const content: string | null =
+            await TelemetrySourceMapContentService.read(name);
+
+          return content === null
+            ? null
+            : { bundlePath: row.bundlePath!, content: content };
+        },
+      };
+    }
+
+    return {
+      key: SourceMapCache.keyOf({
+        projectId: data.projectId,
+        sourceMapId: row.id!,
+        updatedAt: row.updatedAt,
+      }),
+      read: (): Promise<SourceMapBundle | null> => {
+        return this.readSourceMap({
+          projectId: data.projectId,
+          sourceMapId: row.id!,
+        });
+      },
+    };
+  }
+
+  // One stored map uploaded before #12293, with its content; null when it is gone.
+  private async readSourceMap(data: {
+    projectId: ObjectID;
+    sourceMapId: ObjectID;
+  }): Promise<SourceMapBundle | null> {
+    const rows: Array<Model> = await this.findBy({
+      query: {
+        /*
+         * Tenant scoping repeated here even though ids are already
+         * tenant-scoped — defense in depth for a root query.
+         */
+        projectId: data.projectId,
+        _id: data.sourceMapId,
+      },
+      select: {
+        _id: true,
+        bundlePath: true,
+        content: true,
+      },
+      limit: 1,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const row: Model | undefined = rows[0];
+
+    if (!row || !row.bundlePath || !row.content) {
+      return null;
+    }
+
+    return { bundlePath: row.bundlePath, content: row.content };
   }
 }
 

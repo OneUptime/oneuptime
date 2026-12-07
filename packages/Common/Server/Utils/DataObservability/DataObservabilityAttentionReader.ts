@@ -1,5 +1,6 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
 import DataAlert from "../../../Models/DatabaseModels/DataAlert";
+import DataAsset from "../../../Models/DatabaseModels/DataAsset";
 import DataCheck from "../../../Models/DatabaseModels/DataCheck";
 import DataPipeline from "../../../Models/DatabaseModels/DataPipeline";
 import DataProduct from "../../../Models/DatabaseModels/DataProduct";
@@ -11,6 +12,13 @@ import Query from "../../../Types/BaseDatabase/Query";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import {
+  DataAssetFreshness,
+  DataAssetFreshnessResult,
+  getDataAssetFreshness,
+  getDataAssetLateBefore,
+} from "../../../Types/DataObservability/DataAssetFreshness";
+import {
+  DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION,
   DataAttentionAlert,
   DataAttentionItem,
   DataAttentionKind,
@@ -52,6 +60,8 @@ import DataPipelineService from "../../Services/DataPipelineService";
 import DataProductService from "../../Services/DataProductService";
 import DataReconciliationService from "../../Services/DataReconciliationService";
 import MonitorService from "../../Services/MonitorService";
+import { AggregateRow } from "../../Types/Database/AggregateBy";
+import AggregateResultUtil from "../../Types/Database/AggregateResultUtil";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import { applyAlertSelfPrivacyFilter } from "../Alert/AlertPrivacyFilter";
 import logger from "../Logger";
@@ -73,7 +83,10 @@ import { isFailedState } from "./OpenLineageIngest";
  * private to others is not called failing to them.
  *
  * Each source is extra to the others: one that cannot be read is left out,
- * and logged, and the Overview still says what the rest found.
+ * and logged, and the Overview still says what the rest found. They are
+ * read side by side, and the late tables by the index on DataAsset.lateAt
+ * (readLateTables) - never every table the reader may read - so the read
+ * takes tens of milliseconds for a project of 20,000 tables (#12739).
  */
 
 // The most of each record one Overview reads: far more than a project watches.
@@ -81,6 +94,39 @@ export const MAX_ATTENTION_RECORDS_READ: number = 5_000;
 
 // The most open alerts one Overview names.
 const MAX_ALERTS_READ: number = 2_000;
+
+/*
+ * The most late tables one read lists, the most overdue kept: as many as
+ * the read of every table it replaced held (#12739).
+ */
+export const MAX_LATE_TABLES_READ: number = 50_000;
+
+function timeOf(value: string | null): number {
+  const time: number = value ? new Date(value).getTime() : NaN;
+
+  return Number.isFinite(time) ? time : Number.MAX_SAFE_INTEGER;
+}
+
+/*
+ * The most overdue first; then what has been so longest, then by name - as
+ * Needs Attention orders them (sortDataAttentionItems).
+ */
+export function sortLateTables(
+  tables: Array<DataObservabilityOverviewAsset>,
+): Array<DataObservabilityOverviewAsset> {
+  return [...tables].sort(
+    (
+      a: DataObservabilityOverviewAsset,
+      b: DataObservabilityOverviewAsset,
+    ): number => {
+      return (
+        b.overdueBySeconds - a.overdueBySeconds ||
+        timeOf(a.lastChangedAt) - timeOf(b.lastChangedAt) ||
+        a.assetKey.localeCompare(b.assetKey)
+      );
+    },
+  );
+}
 
 export interface DataObservabilityAttention {
   // Every item, worst first.
@@ -156,6 +202,19 @@ function describeStop(reasons: Array<DataCircuitBreakerReason>): string | null {
   }`;
 }
 
+// A count that cannot be read counts none, and says why in the log.
+async function countOrNothing(
+  what: string,
+  count: () => Promise<number>,
+): Promise<number> {
+  try {
+    return await count();
+  } catch (error) {
+    logger.error(`Data Observability: could not count ${what}: ${error}`);
+    return 0;
+  }
+}
+
 // A source that cannot be read is left out of the answer, never the reason it fails.
 async function readOrNothing<T>(
   what: string,
@@ -175,9 +234,17 @@ export default class DataObservabilityAttentionReader {
     now: Date;
     // Whoever asked: the alerts they may see are the ones named.
     reader: DatabaseCommonInteractionProps;
-    stores: Array<DataObservabilityStoreSummary>;
-    // Every late table, as the Overview found them.
-    lateAssets: Array<DataObservabilityOverviewAsset>;
+    /*
+     * The databases, and every late table its reader may read, most overdue
+     * first (readLateTables) - or the reads bringing them, which the other
+     * sources are read beside.
+     */
+    stores:
+      | Array<DataObservabilityStoreSummary>
+      | Promise<Array<DataObservabilityStoreSummary>>;
+    lateAssets:
+      | Array<DataObservabilityOverviewAsset>
+      | Promise<Array<DataObservabilityOverviewAsset>>;
     /*
      * What the reader may read of checks and pipelines (#6553): their
      * reads narrowed as the generic routes narrow them. The whole project
@@ -189,7 +256,82 @@ export default class DataObservabilityAttentionReader {
     const scope: DataObservabilityScope =
       data.scope || DataObservabilityReadScope.wholeProject(data.projectId);
 
-    for (const store of data.stores) {
+    /*
+     * The sources are read side by side, and beside the databases and the
+     * late tables: none waits on another, so the read takes as long as the
+     * slowest of them, not all of them in a row (#12739). The items are
+     * told in the same order as ever.
+     */
+    const [
+      stores,
+      lateAssets,
+      pipelinesRead,
+      checksRead,
+      products,
+      reconciliations,
+    ]: [
+      Array<DataObservabilityStoreSummary>,
+      Array<DataObservabilityOverviewAsset>,
+      {
+        pipelines: Array<DataPipeline>;
+        readableStopTables: Set<string> | null;
+      },
+      {
+        checks: Array<DataCheck>;
+        checkHealth: Map<string, DataCheckHealthAnswer>;
+        checkCount: number;
+      },
+      Array<DataProduct>,
+      Array<DataReconciliation>,
+    ] = await Promise.all([
+      data.stores,
+      data.lateAssets,
+      this.readPipelines(scope),
+      this.readChecks({
+        projectId: data.projectId,
+        reader: data.reader,
+        scope,
+      }),
+      readOrNothing("data products", async () => {
+        return await DataProductService.findBy({
+          query: { projectId: data.projectId, status: DataProductStatus.Late },
+          select: {
+            _id: true,
+            name: true,
+            lateTableCount: true,
+            statusChangedAt: true,
+          },
+          skip: 0,
+          limit: MAX_ATTENTION_RECORDS_READ,
+          props: { isRoot: true },
+        });
+      }),
+      readOrNothing("reconciliations", async () => {
+        return await DataReconciliationService.findBy({
+          query: {
+            projectId: data.projectId,
+            status: new Includes([
+              DataReconciliationStatus.Drifted,
+              DataReconciliationStatus.Failed,
+            ]),
+          },
+          select: {
+            _id: true,
+            name: true,
+            status: true,
+            statusMessage: true,
+            statusChangedAt: true,
+          },
+          skip: 0,
+          limit: MAX_ATTENTION_RECORDS_READ,
+          props: { isRoot: true },
+        });
+      }),
+    ]);
+    const { pipelines } = pipelinesRead;
+    const { checks, checkHealth } = checksRead;
+
+    for (const store of stores) {
       if (store.isTableHealthEnabled && store.status === "Failed") {
         items.push({
           ...emptyItem(DataAttentionKind.CollectionFailed, store.name),
@@ -201,7 +343,7 @@ export default class DataObservabilityAttentionReader {
       }
     }
 
-    for (const asset of data.lateAssets) {
+    for (const asset of lateAssets) {
       items.push({
         ...emptyItem(DataAttentionKind.TableLate, asset.assetKey),
         where: asset.dataStoreName || null,
@@ -212,70 +354,14 @@ export default class DataObservabilityAttentionReader {
       });
     }
 
-    const pipelines: Array<DataPipeline> = await readOrNothing(
-      "pipelines",
-      async () => {
-        return await DataPipelineService.findBy({
-          query: scope.pipelineQuery,
-          select: {
-            _id: true,
-            jobName: true,
-            jobNamespace: true,
-            lastRunState: true,
-            lastRunStartedAt: true,
-            lastRunEndedAt: true,
-            lastFailureAt: true,
-            lastErrorMessage: true,
-            expectedRunIntervalInSeconds: true,
-            circuitBreakerStoppedAt: true,
-            circuitBreakerReasons: true,
-          },
-          skip: 0,
-          limit: MAX_ATTENTION_RECORDS_READ,
-          props: { isRoot: true },
-        });
-      },
-    );
-
     items.push(
       ...this.getPipelineItems(
         pipelines,
         data.now,
-        await this.getReadableStopTables({ pipelines, scope }),
+        pipelinesRead.readableStopTables,
       ),
     );
 
-    const checks: Array<DataCheck> = await readOrNothing("checks", async () => {
-      return await DataCheckService.findBy({
-        // A reconciliation's two checks are told of as the reconciliation.
-        query: withConditions<DataCheck>(scope.checkQuery, {
-          dataReconciliationId: QueryHelper.isNull(),
-        }),
-        select: {
-          _id: true,
-          name: true,
-          checkType: true,
-          dataAssetId: true,
-          dataStoreId: true,
-          dataAsset: { assetKey: true },
-          isEnabled: true,
-          lastRunAt: true,
-          lastRunStatus: true,
-          lastRunMessage: true,
-          monitorId: true,
-        },
-        skip: 0,
-        limit: MAX_ATTENTION_RECORDS_READ,
-        props: { isRoot: true },
-      });
-    });
-
-    const checkHealth: Map<string, DataCheckHealthAnswer> =
-      await this.getCheckHealth({
-        projectId: data.projectId,
-        reader: data.reader,
-        checks,
-      });
     let failingCheckCount: number = 0;
     const storeIdByCheckId: Map<string, string> = new Map();
 
@@ -317,24 +403,6 @@ export default class DataObservabilityAttentionReader {
       }
     }
 
-    const products: Array<DataProduct> = await readOrNothing(
-      "data products",
-      async () => {
-        return await DataProductService.findBy({
-          query: { projectId: data.projectId, status: DataProductStatus.Late },
-          select: {
-            _id: true,
-            name: true,
-            lateTableCount: true,
-            statusChangedAt: true,
-          },
-          skip: 0,
-          limit: MAX_ATTENTION_RECORDS_READ,
-          props: { isRoot: true },
-        });
-      },
-    );
-
     for (const product of products) {
       items.push({
         ...emptyItem(DataAttentionKind.DataProductLate, product.name || ""),
@@ -342,31 +410,6 @@ export default class DataObservabilityAttentionReader {
         dataProductId: product.id!.toString(),
       });
     }
-
-    const reconciliations: Array<DataReconciliation> = await readOrNothing(
-      "reconciliations",
-      async () => {
-        return await DataReconciliationService.findBy({
-          query: {
-            projectId: data.projectId,
-            status: new Includes([
-              DataReconciliationStatus.Drifted,
-              DataReconciliationStatus.Failed,
-            ]),
-          },
-          select: {
-            _id: true,
-            name: true,
-            status: true,
-            statusMessage: true,
-            statusChangedAt: true,
-          },
-          skip: 0,
-          limit: MAX_ATTENTION_RECORDS_READ,
-          props: { isRoot: true },
-        });
-      },
-    );
 
     for (const reconciliation of reconciliations) {
       items.push({
@@ -391,12 +434,253 @@ export default class DataObservabilityAttentionReader {
     return {
       items: sortDataAttentionItems(items),
       failingCheckCount,
-      checkCount: checks.filter((check: DataCheck) => {
-        return check.checkType !== DataCheckType.DbtTest;
-      }).length,
+      checkCount: checksRead.checkCount,
       pipelineCount: pipelines.length,
       storeIdByCheckId,
     };
+  }
+
+  /*
+   * The pipelines its reader may read, and of the tables their stops name,
+   * the ones they may read.
+   */
+  private static async readPipelines(scope: DataObservabilityScope): Promise<{
+    pipelines: Array<DataPipeline>;
+    readableStopTables: Set<string> | null;
+  }> {
+    const pipelines: Array<DataPipeline> = await readOrNothing(
+      "pipelines",
+      async () => {
+        return await DataPipelineService.findBy({
+          query: scope.pipelineQuery,
+          select: {
+            _id: true,
+            jobName: true,
+            jobNamespace: true,
+            lastRunState: true,
+            lastRunStartedAt: true,
+            lastRunEndedAt: true,
+            lastFailureAt: true,
+            lastErrorMessage: true,
+            expectedRunIntervalInSeconds: true,
+            circuitBreakerStoppedAt: true,
+            circuitBreakerReasons: true,
+          },
+          skip: 0,
+          limit: MAX_ATTENTION_RECORDS_READ,
+          props: { isRoot: true },
+        });
+      },
+    );
+
+    return {
+      pipelines,
+      readableStopTables: await this.getReadableStopTables({
+        pipelines,
+        scope,
+      }),
+    };
+  }
+
+  /*
+   * The checks its reader may read that can need someone, how each stands
+   * now, and how many checks a person made. Only a check with an alert - its
+   * monitor - or whose last run failed or errored can be failing or unable
+   * to run (canDataCheckNeedAttention), so only those are read (#12988): the
+   * rest are passing, waiting or off for every reader, and are counted.
+   */
+  private static async readChecks(data: {
+    projectId: ObjectID;
+    reader: DatabaseCommonInteractionProps;
+    scope: DataObservabilityScope;
+  }): Promise<{
+    checks: Array<DataCheck>;
+    checkHealth: Map<string, DataCheckHealthAnswer>;
+    checkCount: number;
+  }> {
+    // A reconciliation's two checks are told of as the reconciliation.
+    const readCandidates: (
+      conditions: Query<DataCheck>,
+    ) => Promise<Array<DataCheck>> = async (
+      conditions: Query<DataCheck>,
+    ): Promise<Array<DataCheck>> => {
+      return await readOrNothing("checks", async () => {
+        return await DataCheckService.findBy({
+          query: withConditions<DataCheck>(data.scope.checkQuery, {
+            dataReconciliationId: QueryHelper.isNull(),
+            ...conditions,
+          }),
+          select: {
+            _id: true,
+            name: true,
+            checkType: true,
+            dataAssetId: true,
+            dataStoreId: true,
+            dataAsset: { assetKey: true },
+            isEnabled: true,
+            lastRunAt: true,
+            lastRunStatus: true,
+            lastRunMessage: true,
+            monitorId: true,
+          },
+          skip: 0,
+          limit: MAX_ATTENTION_RECORDS_READ,
+          props: { isRoot: true },
+        });
+      });
+    };
+
+    const [withAlert, withFailedRun, checkCount]: [
+      Array<DataCheck>,
+      Array<DataCheck>,
+      number,
+    ] = await Promise.all([
+      readCandidates({ monitorId: QueryHelper.notNull() }),
+      readCandidates({
+        monitorId: QueryHelper.isNull(),
+        lastRunStatus: new Includes([
+          ...DATA_CHECK_RUN_STATUSES_NEEDING_ATTENTION,
+        ]),
+      }),
+      // The checks a person made, for the Overview's setup: dbt's tests are dbt's.
+      countOrNothing("checks", async () => {
+        return (
+          await DataCheckService.countBy({
+            query: withConditions<DataCheck>(data.scope.checkQuery, {
+              dataReconciliationId: QueryHelper.isNull(),
+              checkType: QueryHelper.notEquals(DataCheckType.DbtTest),
+            }),
+            props: { isRoot: true },
+          })
+        ).toNumber();
+      }),
+    ]);
+    // In the order one read of every check had them: by id.
+    const checks: Array<DataCheck> = [...withAlert, ...withFailedRun].sort(
+      (a: DataCheck, b: DataCheck): number => {
+        const left: string = a.id?.toString().toLowerCase() || "";
+        const right: string = b.id?.toString().toLowerCase() || "";
+
+        return left < right ? -1 : left > right ? 1 : 0;
+      },
+    );
+
+    return {
+      checks,
+      checkHealth: await this.getCheckHealth({
+        projectId: data.projectId,
+        reader: data.reader,
+        checks,
+      }),
+      checkCount,
+    };
+  }
+
+  /*
+   * THE LATE TABLES ITS READER MAY READ, MOST OVERDUE FIRST (#12739).
+   *
+   * Each table keeps when it goes late (DataAsset.lateAt, written with its
+   * last change and its usual interval), so the late ones are asked for by
+   * the index on it - the tables a whole second past their lateAt, not
+   * dropped - and none of the rest is read: 2,000 rows of a project of
+   * 20,000 tables, where every table was read before. How late each is is
+   * worked out from its own last change and interval, by the rule its page
+   * shows (getDataAssetFreshness).
+   */
+  public static async readLateTables(data: {
+    scope: DataObservabilityScope;
+    now: Date;
+  }): Promise<Array<DataObservabilityOverviewAsset>> {
+    const assets: Array<DataAsset> = await DataAssetService.findBy({
+      query: withConditions<DataAsset>(data.scope.assetQuery, {
+        isDropped: false,
+        lateAt: QueryHelper.lessThanEqualTo(getDataAssetLateBefore(data.now)),
+      }),
+      select: {
+        _id: true,
+        assetKey: true,
+        assetKind: true,
+        dataStoreId: true,
+        dataStoreName: true,
+        lastChangedAt: true,
+        updateIntervalInSeconds: true,
+      },
+      // The most overdue first: what a read of the most keeps.
+      sort: { lateAt: SortOrder.Ascending },
+      skip: 0,
+      limit: MAX_LATE_TABLES_READ,
+      props: { isRoot: true },
+    });
+    const lateTables: Array<DataObservabilityOverviewAsset> = [];
+
+    for (const asset of assets) {
+      if (!asset.id) {
+        continue;
+      }
+
+      const result: DataAssetFreshnessResult = getDataAssetFreshness({
+        kind: asset.assetKind,
+        lastChangedAt: asset.lastChangedAt,
+        updateIntervalInSeconds: asset.updateIntervalInSeconds,
+        now: data.now,
+      });
+
+      if (result.freshness !== DataAssetFreshness.Late) {
+        continue;
+      }
+
+      lateTables.push({
+        dataAssetId: asset.id.toString(),
+        assetKey: asset.assetKey || "",
+        dataStoreId: asset.dataStoreId?.toString() || null,
+        dataStoreName: asset.dataStoreName || "",
+        lastChangedAt: asset.lastChangedAt
+          ? OneUptimeDate.fromString(asset.lastChangedAt).toISOString()
+          : null,
+        updateIntervalInSeconds: asset.updateIntervalInSeconds ?? null,
+        overdueBySeconds: result.overdueBySeconds,
+      });
+    }
+
+    return sortLateTables(lateTables);
+  }
+
+  /*
+   * How many late tables each database holds, of the ones its reader may
+   * read: counted by the same index, without reading a table (#12739).
+   */
+  public static async countLateTablesByStore(data: {
+    scope: DataObservabilityScope;
+    now: Date;
+  }): Promise<Map<string, number>> {
+    const rows: Array<AggregateRow> = await DataAssetService.aggregateBy({
+      query: withConditions<DataAsset>(data.scope.assetQuery, {
+        isDropped: false,
+        lateAt: QueryHelper.lessThanEqualTo(getDataAssetLateBefore(data.now)),
+      }),
+      select: [{ expression: "COUNT(*)", alias: "lateTableCount" }],
+      groupBy: [
+        { expression: `"DataAsset"."dataStoreId"`, alias: "dataStoreId" },
+      ],
+      props: { isRoot: true },
+    });
+    const counts: Map<string, number> = new Map();
+
+    for (const row of rows) {
+      const storeId: string | null = AggregateResultUtil.toStringOrNull(
+        row,
+        "dataStoreId",
+      );
+
+      if (storeId) {
+        counts.set(
+          storeId.toLowerCase(),
+          AggregateResultUtil.toNumber(row, "lateTableCount"),
+        );
+      }
+    }
+
+    return counts;
   }
 
   /*
@@ -707,27 +991,30 @@ export default class DataObservabilityAttentionReader {
       });
     }
 
-    const rows: Array<DataAlert> = [];
-
-    for (const subject of subjects) {
-      rows.push(
-        ...(await readOrNothing("data alerts", async () => {
-          return await DataAlertService.findBy({
-            query: { projectId: data.projectId, ...subject },
-            select: {
-              alertId: true,
-              dataAssetId: true,
-              dataPipelineId: true,
-              dataStoreId: true,
-            },
-            sort: { createdAt: SortOrder.Descending },
-            skip: 0,
-            limit: MAX_ALERTS_READ,
-            props: { isRoot: true },
-          });
-        })),
-      );
-    }
+    // Each kind of subject read side by side, their rows kept in this order.
+    const rows: Array<DataAlert> = (
+      await Promise.all(
+        subjects.map(
+          async (subject: Query<DataAlert>): Promise<Array<DataAlert>> => {
+            return await readOrNothing("data alerts", async () => {
+              return await DataAlertService.findBy({
+                query: { projectId: data.projectId, ...subject },
+                select: {
+                  alertId: true,
+                  dataAssetId: true,
+                  dataPipelineId: true,
+                  dataStoreId: true,
+                },
+                sort: { createdAt: SortOrder.Descending },
+                skip: 0,
+                limit: MAX_ALERTS_READ,
+                props: { isRoot: true },
+              });
+            });
+          },
+        ),
+      )
+    ).flat();
 
     const alertIds: Array<string> = Array.from(
       new Set(

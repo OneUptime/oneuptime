@@ -86,6 +86,12 @@ const TARGET: CloudCostWriteTarget = {
 };
 
 const BASIS_KEYS: Array<string> = ["amortizedCost", "netCost"];
+// Added after the bases (#12585): a table made before the bases had neither.
+const USD_KEYS: Array<string> = [
+  "costInUsd",
+  "amortizedCostInUsd",
+  "netCostInUsd",
+];
 
 // What the stand-in database tells the generators: this suite's own.
 const testDatabase: ClickhouseDatabase = {
@@ -215,13 +221,15 @@ integration("each cost on every basis, against ClickHouse", () => {
 
     /*
      * The table as it was before the bases: the model's columns without
-     * the two, one plain MergeTree under the name the app reads and writes
-     * through.
+     * the two - nor the US dollars kept since - one plain MergeTree under
+     * the name the app reads and writes through.
      */
     const model: CloudCost = new CloudCost();
     const before: Array<AnalyticsTableColumn> = model.tableColumns.filter(
       (column: AnalyticsTableColumn): boolean => {
-        return !BASIS_KEYS.includes(column.key);
+        return (
+          !BASIS_KEYS.includes(column.key) && !USD_KEYS.includes(column.key)
+        );
       },
     );
     const columns: Statement = generator().toColumnsCreateStatement(before);
@@ -299,7 +307,7 @@ integration("each cost on every basis, against ClickHouse", () => {
     }).map((row: JSONObject): JSONObject => {
       const old: JSONObject = { ...row };
 
-      for (const key of BASIS_KEYS) {
+      for (const key of [...BASIS_KEYS, ...USD_KEYS]) {
         delete old[key];
       }
 
@@ -325,6 +333,22 @@ integration("each cost on every basis, against ClickHouse", () => {
       ]);
 
       expect(definition.query).toContain("DEFAULT cost");
+      await client.command({
+        query: `ALTER TABLE ${database}.CloudCostV1 ADD COLUMN IF NOT EXISTS ${definition.query}`,
+        query_params: definition.query_params,
+      });
+    }
+
+    // Then the US dollars' (#12585), as a later boot adds them.
+    for (const key of USD_KEYS) {
+      const definition: Statement = generator().toColumnsCreateStatement([
+        new CloudCost().tableColumns.find(
+          (item: AnalyticsTableColumn): boolean => {
+            return item.key === key;
+          },
+        )!,
+      ]);
+
       await client.command({
         query: `ALTER TABLE ${database}.CloudCostV1 ADD COLUMN IF NOT EXISTS ${definition.query}`,
         query_params: definition.query_params,

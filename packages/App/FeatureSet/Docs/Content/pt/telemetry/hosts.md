@@ -1,6 +1,6 @@
 # Hosts
 
-Adicione uma máquina Linux, Windows ou macOS ao OneUptime com um único comando. O comando instala o OpenTelemetry Collector no host, e o OneUptime envia ao coletor a configuração dele e a mantém atualizada: não há `config.yaml` para escrever, copiar para cada host ou manter em sincronia. Para mudar o que seus hosts coletam, edite uma configuração do coletor uma vez, e cada host ao qual ela se aplica recebe a mudança em até um minuto.
+Adicione uma máquina Linux, Windows ou macOS ao OneUptime com um único comando. O comando instala o OpenTelemetry Collector no host, e o OneUptime envia ao coletor a configuração dele e a mantém atualizada: não há `config.yaml` para escrever, copiar para cada host ou manter em sincronia. Para mudar o que seus hosts coletam, edite uma configuração do coletor uma vez, e cada host ao qual ela se aplica recebe a mudança em até dois minutos.
 
 :::cards
 - [Adicionar um host](#adicionar-um-host): Um comando no Linux, Windows ou macOS.
@@ -17,13 +17,13 @@ O comando instala dois programas das versões publicadas do OpenTelemetry Collec
 ```mermaid title="Um comando, e o OneUptime mantém o host configurado"
 flowchart TB
     command["O comando de instalação<br/>no host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"pede a configuração<br/>a cada 30 segundos"| oneuptime["OneUptime"]
+    supervisor -->|"pede a configuração<br/>a cada 2 minutos"| oneuptime["OneUptime"]
     oneuptime -->|"a configuração<br/>que o host executa"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP via HTTPS"| oneuptime
 ```
 
-O supervisor pede ao OneUptime a configuração do host a cada 30 segundos, aproximadamente, com a sua chave de ingestão, e informa qual configuração o host executa e se ela iniciou. O host é registrado em **Hosts** quando o supervisor se conecta pela primeira vez, com o nome da máquina, e as páginas dele se preenchem à medida que chegam as métricas e os logs.
+O supervisor pede ao OneUptime a configuração do host a cada 2 minutos, aproximadamente, com a sua chave de ingestão, e informa qual configuração o host executa e se ela iniciou. O host é registrado em **Hosts** quando o supervisor se conecta pela primeira vez, com o nome da máquina, e as páginas dele se preenchem à medida que chegam as métricas e os logs.
 
 Cada host executa uma configuração, escolhida nesta ordem:
 
@@ -76,7 +76,7 @@ Cada instância do OneUptime fornece os próprios instaladores, então uma inst�
 
 ### Aguarde o host
 
-A última etapa da caixa de diálogo informa quando o host se conecta, com um link para ele. Na lista, ele aparece como **Iniciando** até chegarem as primeiras métricas, geralmente em até um minuto, e depois com a integridade dele, **Íntegro** quando nada nele precisa de atenção, e o coletor **Em execução**. A página **Topologia** do host desenha em um único mapa o que roda nele, o que o chama e o que ele chama: veja [Topologia](/docs/telemetry/topology#abrir-o-mapa-próprio-de-um-recurso).
+A última etapa da caixa de diálogo acompanha o host: informa quando o host se conecta e quando chegam os primeiros dados, geralmente em até um minuto, com um link para o host. Se o coletor do host relatar um problema, como uma configuração que não iniciou, a etapa diz qual é, com um link para a página **Coletor** do host. Se depois de alguns minutos o host não tiver se conectado ou enviado dados, a etapa diz o que verificar, com o comando que lê o log do coletor no host. Na lista, ele aparece como **Iniciando** até chegarem as primeiras métricas, e depois com a integridade dele, **Íntegro** quando nada nele precisa de atenção, e o coletor **Em execução**. A página **Topologia** do host desenha em um único mapa o que roda nele, o que o chama e o que ele chama: veja [Topologia](/docs/telemetry/topology#abrir-o-mapa-próprio-de-um-recurso).
 :::
 
 ## O que conta como host
@@ -144,10 +144,12 @@ Na página da configuração, selecione **Editar configuração**, mude o YAML e
 
 ### Acompanhe a chegada aos hosts
 
-Cada alteração salva é uma nova versão, e os hosts aos quais ela se aplica a recebem em até um minuto. A aba **Hosts** da configuração mostra cada host, o estado do coletor dele e a versão que ele executa.
+Cada alteração salva é uma nova versão, e os hosts aos quais ela se aplica a recebem em até dois minutos. A aba **Hosts** da configuração mostra cada host, o estado do coletor dele e a versão que ele executa.
 :::
 
 Um host executa a primeira configuração da lista que se aplica a ele: arraste as linhas em **Configurações do coletor** para mudar a ordem. Coloque primeiro as configurações mais específicas, como uma para servidores web com `env:production`, e as amplas, como uma para todos os hosts Linux, depois delas. Cada linha diz quantos hosts executam a configuração e em quantos ela falhou. O cartão **Padrões do OneUptime** abaixo da lista mostra o que um host executa quando nenhuma configuração se aplica, e quantos hosts o executam. Para mudar isso em um sistema, selecione **Ver configuração** no padrão dele e depois **Criar uma configuração a partir dele**.
+
+O padrão do OneUptime para Windows lê do log de eventos Security apenas os eventos que [Eventos de segurança](/docs/telemetry/security-events) lê: logins, processos iniciados, alterações em contas, grupos, serviços, tarefas agendadas e na política de auditoria, e o log limpo. Os logons de rede e de serviço, os logoffs e os tickets do Kerberos, a maior parte do log de um controlador de domínio ou de um servidor de arquivos, ficam no host. Para enviar o log inteiro, crie uma configuração a partir do padrão do Windows e, no receiver `windows_event_log/security` dela, coloque `channel: Security` no lugar da `query`: o receiver aceita um ou outro, não os dois.
 
 ### Versões e restauração
 
@@ -218,6 +220,7 @@ Execute o comando de novo para mudar qualquer uma destas opções, ou para passa
 | `--version VERSION` | `-Version VERSION` | A versão do coletor a instalar, 0.165.0 por padrão. |
 | `--download-url URL` | `-DownloadUrl URL` | Baixa as versões de um espelho com a mesma estrutura de pastas do GitHub. |
 | `--proxy URL` | `-Proxy URL` | Envia os downloads e todo o tráfego do coletor por um proxy HTTP. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | A memória máxima que o coletor pode usar, em MiB: 1024 por padrão, pelo menos 512, ou 0 para nenhum limite. No Linux, o coletor é reiniciado se usar mais. |
 | `--replace-existing` | `-ReplaceExisting` | Para e desativa um coletor instalado manualmente. |
 | `--uninstall` | `-Uninstall` | Remove o coletor e tudo o que o comando instalou. |
 
@@ -252,6 +255,10 @@ HTTP `404`: o endereço em que o coletor pede a configuração dele, a URL do se
 
 :::details O host não aparece
 Verifique se o host consegue alcançar a URL do seu OneUptime por HTTPS e depois leia o log do coletor com o comando do sistema dele em [Verificar o coletor de um host](#verificar-o-coletor-de-um-host).
+:::
+
+:::details O host se conecta, mas nenhum dado chega
+O coletor se conecta na URL do seu OneUptime seguida de `/telemetry/opamp/v1`, mas envia os dados para a URL do seu OneUptime seguida de `/otlp`. Se houver um proxy, firewall ou balanceador de carga entre o host e o OneUptime, faça com que ele deixe passar `/otlp` também. O log do coletor diz o que ele não conseguiu enviar: veja [Verificar o coletor de um host](#verificar-o-coletor-de-um-host).
 :::
 
 :::details O host diz que a configuração dele falhou

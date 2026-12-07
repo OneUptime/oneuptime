@@ -1259,6 +1259,78 @@ import { AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488 } from 
 import { AddAdminUserProfileAndPhoneVerificationPolicy1809188400000 } from "./1809188400000-AddAdminUserProfileAndPhoneVerificationPolicy";
 import { AddEmailRollupPendingFlushIndex1809188410000 } from "./1809188410000-AddEmailRollupPendingFlushIndex";
 import { AddCollaborativePostmortems1809188420000 } from "./1809188420000-AddCollaborativePostmortems";
+import { AddProjectMeteredBillingStartsAt1809188430000 } from "./1809188430000-AddProjectMeteredBillingStartsAt";
+import { AddNotificationAndRunLogRetention1809188440000 } from "./1809188440000-AddNotificationAndRunLogRetention";
+import { AddKubernetesInventoryFingerprints1809188450000 } from "./1809188450000-AddKubernetesInventoryFingerprints";
+import { AddProjectPaymentProviderIdIndexes1809188460000 } from "./1809188460000-AddProjectPaymentProviderIdIndexes";
+import { SetKubernetesInventoryFillfactor1809188470000 } from "./1809188470000-SetKubernetesInventoryFillfactor";
+import { AddProjectKeptPaymentMethod1809188480000 } from "./1809188480000-AddProjectKeptPaymentMethod";
+import { AddKubernetesClusterComplianceSummaryDueAt1809188490000 } from "./1809188490000-AddKubernetesClusterComplianceSummaryDueAt";
+import { AddKubernetesClusterComplianceSummaryDueIndex1809188500000 } from "./1809188500000-AddKubernetesClusterComplianceSummaryDueIndex";
+import { AddFullCheckRetention1809188510000 } from "./1809188510000-AddFullCheckRetention";
+import { AddAlertCreatedAtIndex1809188520000 } from "./1809188520000-AddAlertCreatedAtIndex";
+import { AddIncidentSlaOpenIndex1809188530000 } from "./1809188530000-AddIncidentSlaOpenIndex";
+import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-AddTelemetryUsageBillingReportId";
+import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
+import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
+import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
+import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
+import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
+import { DropMonitorProbeMonitorProjectIndex1809188600000 } from "./1809188600000-DropMonitorProbeMonitorProjectIndex";
+import { AddProbeMonitorSteps1809188610000 } from "./1809188610000-AddProbeMonitorSteps";
+import { AddProjectPaymentProviderActiveMonitorsCount1809188620000 } from "./1809188620000-AddProjectPaymentProviderActiveMonitorsCount";
+import { AddTelemetryUsageBillingVisitIndexes1809188630000 } from "./1809188630000-AddTelemetryUsageBillingVisitIndexes";
+import { AddProjectCallMessageTemplate1809188640000 } from "./1809188640000-AddProjectCallMessageTemplate";
+import { CompressInvestigationRecordings1809188650000 } from "./1809188650000-CompressInvestigationRecordings";
+import { AddLlmProviderFastModelName1809188660000 } from "./1809188660000-AddLlmProviderFastModelName";
+import { AddFixPullRequestNextSyncAt1809188670000 } from "./1809188670000-AddFixPullRequestNextSyncAt";
+import { AddGitHubRunsAwaitingReportIndex1809188680000 } from "./1809188680000-AddGitHubRunsAwaitingReportIndex";
+import { AddDataStoreWatchedTables1809188692552 } from "./1809188692552-AddDataStoreWatchedTables";
+import { AddRunbookExecutionStuckAfter1809188701570 } from "./1809188701570-AddRunbookExecutionStuckAfter";
+import { AddRunbookExecutionStuckAfterIndex1809188701571 } from "./1809188701571-AddRunbookExecutionStuckAfterIndex";
+import { AddKubernetesInventoryResourceVersions1809188710000 } from "./1809188710000-AddKubernetesInventoryResourceVersions";
+import { AddSecurityEventConnectionRunInFlightIndex1809188720000 } from "./1809188720000-AddSecurityEventConnectionRunInFlightIndex";
+import { AddDataSecurityScanRequestsMade1809188730000 } from "./1809188730000-AddDataSecurityScanRequestsMade";
+import { AddCloudResourceLowerIdentifierAndNameIndexes1809188740000 } from "./1809188740000-AddCloudResourceLowerIdentifierAndNameIndexes";
+import { DropIndexesRepeatingAUniqueKey1809188760000 } from "./1809188760000-DropIndexesRepeatingAUniqueKey";
+import { DropRedundantTimelineAndFeedIndexes1809188770000 } from "./1809188770000-DropRedundantTimelineAndFeedIndexes";
+import { DropIndexesLeadingAnotherIndex1809188780000 } from "./1809188780000-DropIndexesLeadingAnotherIndex";
+import { AddNetworkDeviceRoleTopologyIcon1809188792555 } from "./1809188792555-AddNetworkDeviceRoleTopologyIcon";
+import { AddAIHistoryRetention1809188800000 } from "./1809188800000-AddAIHistoryRetention";
+import { AddAIHistoryBrinIndexes1809188810000 } from "./1809188810000-AddAIHistoryBrinIndexes";
+import { DropManagedDeviceLastCheckInAtIndex1809188823590 } from "./1809188823590-DropManagedDeviceLastCheckInAtIndex";
+import { SetManagedDeviceFillfactor1809188823600 } from "./1809188823600-SetManagedDeviceFillfactor";
+import { DropIndexesOnMarkdownAndCiphertext1809188830000 } from "./1809188830000-DropIndexesOnMarkdownAndCiphertext";
+import { AddMetricAndTraceRecordingRuleComputedUntil1809188840000 } from "./1809188840000-AddMetricAndTraceRecordingRuleComputedUntil";
+import { AddNetworkSiteNextRollupDueAt1809188850000 } from "./1809188850000-AddNetworkSiteNextRollupDueAt";
+import { AddNetworkSiteNextRollupDueIndex1809188860000 } from "./1809188860000-AddNetworkSiteNextRollupDueIndex";
+import { MergeDuplicateMetricTypesAndAddUniqueName1809188870000 } from "./1809188870000-MergeDuplicateMetricTypesAndAddUniqueName";
+import { IndexOnlyRowsStillToNotify1809188880000 } from "./1809188880000-IndexOnlyRowsStillToNotify";
+import { AddRolledUpSeriesFingerprints1809188890000 } from "./1809188890000-AddRolledUpSeriesFingerprints";
+import { AddTelemetrySourceMapContent1809188900000 } from "./1809188900000-AddTelemetrySourceMapContent";
+import { AddTelemetrySourceMapContentHashIndex1809188910000 } from "./1809188910000-AddTelemetrySourceMapContentHashIndex";
+import { AddLlmProviderFastModelCost1809188920000 } from "./1809188920000-AddLlmProviderFastModelCost";
+import { AddSecurityBlockDestinationConfirmation1809188930000 } from "./1809188930000-AddSecurityBlockDestinationConfirmation";
+import { AddEpisodeOnCallPoliciesStartedAt1809188940000 } from "./1809188940000-AddEpisodeOnCallPoliciesStartedAt";
+import { AddDataSecurityScanAccountScope1809188950000 } from "./1809188950000-AddDataSecurityScanAccountScope";
+import { AddMonitorProbeLastCheckTimes1809188960000 } from "./1809188960000-AddMonitorProbeLastCheckTimes";
+import { DropWhoDidItKeysToUser1809189200000 } from "./1809189200000-DropWhoDidItKeysToUser";
+import { KeepExceptionsOfADeletedAssignee1809189210000 } from "./1809189210000-KeepExceptionsOfADeletedAssignee";
+import { IndexEveryKeyToUser1809189220000 } from "./1809189220000-IndexEveryKeyToUser";
+import { IndexWhatCrossProjectSweepsRead1809189230000 } from "./1809189230000-IndexWhatCrossProjectSweepsRead";
+import { MarkIncidentEpisodePublicNotesAsTold1809189240000 } from "./1809189240000-MarkIncidentEpisodePublicNotesAsTold";
+import { IndexIncidentEpisodePublicNotesStillToTell1809189250000 } from "./1809189250000-IndexIncidentEpisodePublicNotesStillToTell";
+import { AddInventoryCoarseLastSeenAt1809189400000 } from "./1809189400000-AddInventoryCoarseLastSeenAt";
+import { SwapInventoryLastSeenIndexes1809189410000 } from "./1809189410000-SwapInventoryLastSeenIndexes";
+import { DropOpenStackResourceLastSeenIndex1809189420000 } from "./1809189420000-DropOpenStackResourceLastSeenIndex";
+import { SetOpenStackResourceFillfactor1809189430000 } from "./1809189430000-SetOpenStackResourceFillfactor";
+import { DropCloudAppLastSeenIndex1809189440000 } from "./1809189440000-DropCloudAppLastSeenIndex";
+import { AddMonitorStatusHistoryRetention1809189450000 } from "./1809189450000-AddMonitorStatusHistoryRetention";
+import { IndexMonitorFeedCreatedAt1809189460000 } from "./1809189460000-IndexMonitorFeedCreatedAt";
+import { AddHolidayCalendars1809189480000 } from "./1809189480000-AddHolidayCalendars";
+import { AddHolidayCalendarKeys1809189490000 } from "./1809189490000-AddHolidayCalendarKeys";
+import { ReplacePurgeBrinIndexesWithBTrees1809189500000 } from "./1809189500000-ReplacePurgeBrinIndexesWithBTrees";
+import { IndexDataAssetLateTables1809189510000 } from "./1809189510000-IndexDataAssetLateTables";
 
 export default [
   InitialMigration,
@@ -2522,4 +2594,76 @@ export default [
   AddAdminUserProfileAndPhoneVerificationPolicy1809188400000,
   AddEmailRollupPendingFlushIndex1809188410000,
   AddCollaborativePostmortems1809188420000,
+  AddProjectMeteredBillingStartsAt1809188430000,
+  AddNotificationAndRunLogRetention1809188440000,
+  AddKubernetesInventoryFingerprints1809188450000,
+  AddProjectPaymentProviderIdIndexes1809188460000,
+  SetKubernetesInventoryFillfactor1809188470000,
+  AddProjectKeptPaymentMethod1809188480000,
+  AddKubernetesClusterComplianceSummaryDueAt1809188490000,
+  AddKubernetesClusterComplianceSummaryDueIndex1809188500000,
+  AddFullCheckRetention1809188510000,
+  AddAlertCreatedAtIndex1809188520000,
+  AddIncidentSlaOpenIndex1809188530000,
+  AddTelemetryUsageBillingReportId1809188540000,
+  AddTwoFactorAndForeignKeyIndexes1809188550000,
+  AddCoveredAlertsToInvestigations1809188560000,
+  AddIncidentPostmortemDocumentEditLog1809188570000,
+  MakeSparseLogKeyIndexesPartial1809188580000,
+  AddOnCallPoliciesStartedAt1809188590000,
+  DropMonitorProbeMonitorProjectIndex1809188600000,
+  AddProbeMonitorSteps1809188610000,
+  AddProjectPaymentProviderActiveMonitorsCount1809188620000,
+  AddTelemetryUsageBillingVisitIndexes1809188630000,
+  AddProjectCallMessageTemplate1809188640000,
+  CompressInvestigationRecordings1809188650000,
+  AddLlmProviderFastModelName1809188660000,
+  AddFixPullRequestNextSyncAt1809188670000,
+  AddGitHubRunsAwaitingReportIndex1809188680000,
+  AddDataStoreWatchedTables1809188692552,
+  AddRunbookExecutionStuckAfter1809188701570,
+  AddRunbookExecutionStuckAfterIndex1809188701571,
+  AddKubernetesInventoryResourceVersions1809188710000,
+  AddSecurityEventConnectionRunInFlightIndex1809188720000,
+  AddDataSecurityScanRequestsMade1809188730000,
+  AddCloudResourceLowerIdentifierAndNameIndexes1809188740000,
+  DropIndexesRepeatingAUniqueKey1809188760000,
+  DropRedundantTimelineAndFeedIndexes1809188770000,
+  DropIndexesLeadingAnotherIndex1809188780000,
+  AddNetworkDeviceRoleTopologyIcon1809188792555,
+  AddAIHistoryRetention1809188800000,
+  AddAIHistoryBrinIndexes1809188810000,
+  DropManagedDeviceLastCheckInAtIndex1809188823590,
+  SetManagedDeviceFillfactor1809188823600,
+  DropIndexesOnMarkdownAndCiphertext1809188830000,
+  AddMetricAndTraceRecordingRuleComputedUntil1809188840000,
+  AddNetworkSiteNextRollupDueAt1809188850000,
+  AddNetworkSiteNextRollupDueIndex1809188860000,
+  MergeDuplicateMetricTypesAndAddUniqueName1809188870000,
+  IndexOnlyRowsStillToNotify1809188880000,
+  AddRolledUpSeriesFingerprints1809188890000,
+  AddTelemetrySourceMapContent1809188900000,
+  AddTelemetrySourceMapContentHashIndex1809188910000,
+  AddLlmProviderFastModelCost1809188920000,
+  AddSecurityBlockDestinationConfirmation1809188930000,
+  AddEpisodeOnCallPoliciesStartedAt1809188940000,
+  AddDataSecurityScanAccountScope1809188950000,
+  AddMonitorProbeLastCheckTimes1809188960000,
+  DropWhoDidItKeysToUser1809189200000,
+  KeepExceptionsOfADeletedAssignee1809189210000,
+  IndexEveryKeyToUser1809189220000,
+  IndexWhatCrossProjectSweepsRead1809189230000,
+  MarkIncidentEpisodePublicNotesAsTold1809189240000,
+  IndexIncidentEpisodePublicNotesStillToTell1809189250000,
+  AddInventoryCoarseLastSeenAt1809189400000,
+  SwapInventoryLastSeenIndexes1809189410000,
+  DropOpenStackResourceLastSeenIndex1809189420000,
+  SetOpenStackResourceFillfactor1809189430000,
+  DropCloudAppLastSeenIndex1809189440000,
+  AddMonitorStatusHistoryRetention1809189450000,
+  IndexMonitorFeedCreatedAt1809189460000,
+  AddHolidayCalendars1809189480000,
+  AddHolidayCalendarKeys1809189490000,
+  ReplacePurgeBrinIndexesWithBTrees1809189500000,
+  IndexDataAssetLateTables1809189510000,
 ];

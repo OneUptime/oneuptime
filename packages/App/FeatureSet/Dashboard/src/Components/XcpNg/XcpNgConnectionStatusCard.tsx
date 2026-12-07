@@ -28,6 +28,7 @@ import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -121,44 +122,51 @@ const XcpNgConnectionStatusCard: FunctionComponent<ComponentProps> = (
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string>("");
 
+  // The connection, with everything the card says about it.
+  const readConnection: () => Promise<XcpNgConnection | null> =
+    (): Promise<XcpNgConnection | null> => {
+      return ModelAPI.getItem({
+        modelType: XcpNgConnection,
+        id: props.modelId,
+        select: {
+          name: true,
+          connectionType: true,
+          address: true,
+          username: true,
+          isOpenMetricsSecretSet: true,
+          isApiTokenSet: true,
+          apiTokenExpiresAt: true,
+          isPasswordSet: true,
+          credentialsUpdatedAt: true,
+          trustedCertificateFingerprint: true,
+          collectionIntervalInMinutes: true,
+          collectionStatus: true,
+          collectionErrorCode: true,
+          collectionError: true,
+          presentedCertificate: true,
+          collectionSummary: true,
+          lastCollectionAt: true,
+          lastSuccessfulCollectionAt: true,
+          xapiMasterAddress: true,
+          // What decides whether a probe may read it (XcpNgCollectionStop).
+          projectId: true,
+          nextCollectionAt: true,
+          collectionProbeId: true,
+          collectionProbe: {
+            name: true,
+            isGlobalProbe: true,
+            projectId: true,
+            connectionStatus: true,
+          },
+        },
+      });
+    };
+
+  // The connection, and the probes its edit form offers.
   const load: () => Promise<void> = async (): Promise<void> => {
     const [item, allProbes]: [XcpNgConnection | null, Array<Probe>] =
       await Promise.all([
-        ModelAPI.getItem({
-          modelType: XcpNgConnection,
-          id: props.modelId,
-          select: {
-            name: true,
-            connectionType: true,
-            address: true,
-            username: true,
-            isOpenMetricsSecretSet: true,
-            isApiTokenSet: true,
-            apiTokenExpiresAt: true,
-            isPasswordSet: true,
-            credentialsUpdatedAt: true,
-            trustedCertificateFingerprint: true,
-            collectionIntervalInMinutes: true,
-            collectionStatus: true,
-            collectionErrorCode: true,
-            collectionError: true,
-            presentedCertificate: true,
-            collectionSummary: true,
-            lastCollectionAt: true,
-            lastSuccessfulCollectionAt: true,
-            xapiMasterAddress: true,
-            // What decides whether a probe may read it (XcpNgCollectionStop).
-            projectId: true,
-            nextCollectionAt: true,
-            collectionProbeId: true,
-            collectionProbe: {
-              name: true,
-              isGlobalProbe: true,
-              projectId: true,
-              connectionStatus: true,
-            },
-          },
-        }),
+        readConnection(),
         ProbeUtil.getAllProbes().catch((): Array<Probe> => {
           // The edit form then offers no probe, and says how to add one.
           return [];
@@ -193,22 +201,25 @@ const XcpNgConnectionStatusCard: FunctionComponent<ComponentProps> = (
       )
     : null;
 
-  // Ask again while the probe has the new settings and has not answered yet.
-  useEffect(() => {
-    if (!view?.isPending) {
-      return undefined;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      load().catch(() => {
-        // A failed background read keeps what the card shows.
-      });
-    }, XCP_NG_STATUS_POLL_INTERVAL_IN_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [view?.isPending]);
+  /*
+   * Ask again every ten seconds while the probe has the new settings and has
+   * not answered yet - the connection alone: the probes its edit form offers
+   * were read with it, and nothing pending changes them. Paused while the tab
+   * is hidden, once on coming back, and never on top of a read still running
+   * (#12692).
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return readConnection()
+        .then((item: XcpNgConnection | null) => {
+          setConnection(item);
+        })
+        .catch(() => {
+          // A failed background read keeps what the card shows.
+        });
+    },
+    view?.isPending ? XCP_NG_STATUS_POLL_INTERVAL_IN_MS : null,
+  );
 
   /*
    * An API token's expiry notice links here with ?edit=connection

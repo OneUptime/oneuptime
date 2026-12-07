@@ -147,6 +147,11 @@ describe("App Platforms' lists", () => {
       skip: 0,
       limit: 10,
     } as never);
+    // All Environments' Cloud Account chip counts its accounts in one grouped read (#12685).
+    getJestSpyOn(ModelAPI, "countByGroup").mockResolvedValue({
+      groups: [],
+      hasMore: false,
+    } as never);
   });
 
   afterEach(() => {

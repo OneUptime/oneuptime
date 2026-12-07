@@ -2,7 +2,6 @@ import IncidentPostmortemDocumentService from "./IncidentPostmortemDocumentServi
 import IncidentService from "./IncidentService";
 import ProjectReferencesService from "./ProjectReferencesService";
 import Incident from "../../Models/DatabaseModels/Incident";
-import IncidentPostmortemDocument from "../../Models/DatabaseModels/IncidentPostmortemDocument";
 import Model from "../../Models/DatabaseModels/IncidentPostmortemVersion";
 import CountBy from "../Types/Database/CountBy";
 import CreateBy from "../Types/Database/CreateBy";
@@ -86,6 +85,9 @@ export const normalizeVersionName: (value: unknown) => string | undefined = (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
   }
@@ -122,15 +124,14 @@ export class Service extends ProjectReferencesService<Model> {
    */
   @CaptureSpan()
   public async readPostmortemMarkdown(incidentId: ObjectID): Promise<string> {
-    const document: IncidentPostmortemDocument | null =
-      await IncidentPostmortemDocumentService.findOneBy({
-        query: { incidentId: incidentId },
-        select: { state: true },
-        props: { isRoot: true },
+    // The document's state with the edits waiting in its log (#12174).
+    const state: string | null =
+      await IncidentPostmortemDocumentService.readDocumentState({
+        incidentId: incidentId,
       });
 
-    if (document?.state) {
-      return yDocToMarkdown(createYDocFromState(document.state));
+    if (state) {
+      return yDocToMarkdown(createYDocFromState(state));
     }
 
     const incident: Incident | null = await IncidentService.findOneById({

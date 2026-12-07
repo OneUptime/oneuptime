@@ -15,6 +15,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import PublicNoteApprovalEngine, {
   PublicNoteApprovalDelete,
@@ -41,6 +42,9 @@ import IncidentOwnerUserService from "./IncidentOwnerUserService";
 import IncidentStateService from "./IncidentStateService";
 import IncidentPostmortemStatusService from "./IncidentPostmortemStatusService";
 import IncidentStateTimelineService from "./IncidentStateTimelineService";
+import IncidentEpisodeService from "./IncidentEpisodeService";
+import IncidentEpisodeMemberService from "./IncidentEpisodeMemberService";
+import IncidentEpisodeMember from "../../Models/DatabaseModels/IncidentEpisodeMember";
 import IncidentMeasurementValueService from "./IncidentMeasurementValueService";
 import MonitorService from "./MonitorService";
 import MonitorStatusService from "./MonitorStatusService";
@@ -166,6 +170,8 @@ import {
   getNoOnCallRulesPaging,
 } from "../Utils/OnCall/OnCallRulePageAs";
 import OnCallObserverPaging from "../Utils/OnCall/OnCallObserverPaging";
+import OnCallPolicyStartFailures from "../Utils/OnCall/OnCallPolicyStartFailures";
+import CreateChainsInFlight from "../Utils/CreateChainsInFlight";
 import IncidentRulesOnChange, {
   IncidentRuleInputChange,
 } from "../Utils/Incident/IncidentRulesOnChange";
@@ -231,6 +237,23 @@ import {
   INCIDENT_DECLARED_BY_ALERT_INCIDENT_RULE_KEY,
 } from "../../Types/Incident/IncidentAlertLink";
 import OnCallNotRunOnCreate from "../Utils/OnCall/OnCallNotRunOnCreate";
+import OnCallPoliciesStart, {
+  OnCallPoliciesStarted,
+} from "../Utils/OnCall/OnCallPoliciesStart";
+import RecordCreatedFollowUp, {
+  CreatedRecordType,
+  HandOverResult,
+  RecordCreatedFollowUpHandle,
+} from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
+import CreatedFollowUpSteps, {
+  CreatedFollowUpProgress,
+} from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import MonitorCreateAdditionsUtil, {
+  MONITOR_ADDITIONS_STEP,
+  MonitorCreateAdditions,
+} from "../Utils/Monitor/MonitorCreateAdditions";
+import RunbookExecutionService from "./RunbookExecutionService";
+import RunbookTriggerType from "../../Types/Runbook/RunbookTriggerType";
 import StartingStageUtil, {
   StartingStage,
   StartingStageCarryForward,
@@ -441,6 +464,29 @@ type IncidentUpdatePayload = {
   incidentSeverity?: unknown;
   [key: string]: unknown;
 };
+
+/*
+ * What an incident's follow-up job keeps from its create
+ * (RecordCreatedFollowUp, #12323), as its steps read it back.
+ */
+interface IncidentCreatedFollowUpContext {
+  startingStage: StartingStage;
+  feedStartsAt: Date | undefined;
+  apiKeyActor: FeedApiKeyActor;
+  // OneUptime's own create, which the job may act for.
+  isCreatedAsRoot: boolean;
+  // Its state and severity as it was declared, for "Incident Created".
+  createdStateName: string;
+  createdSeverityName: string;
+  // For a take-over: the owners its first steps add from its create.
+  declaredFromAlertIds: Array<ObjectID>;
+  carriesOverAlertOwners: boolean;
+  ownerUserIds: Array<ObjectID>;
+  ownerTeamIds: Array<ObjectID>;
+  notifyOwners: boolean;
+  // And what the monitor that opened it handed over (MonitorCreateAdditions).
+  monitorCreateAdditions: MonitorCreateAdditions | null;
+}
 
 export class Service extends ProjectReferencesService<Model> {
   // countBy applies the exact same applyIncidentSelfPrivacyFilter as onBeforeFind.
@@ -720,6 +766,18 @@ export class Service extends ProjectReferencesService<Model> {
       countBy.props,
     );
     return super.countBy(countBy);
+  }
+
+  /*
+   * A grouped count of incidents (the Postmortems list's tiles, by
+   * postmortem status) leaves out the private incidents the reader does not
+   * own, as onBeforeFind and countBy above do (#12442).
+   */
+  protected override async narrowGroupedCountQuery(
+    query: Query<Model>,
+    props: DatabaseCommonInteractionProps,
+  ): Promise<Query<Model>> {
+    return applyIncidentSelfPrivacyFilter(query, props);
   }
 
   /*
@@ -2921,24 +2979,24 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * An incident gets its owners after it is written: from
-     * onCreateSuccess's chain (the owners handed over with the create and
-     * the project's owner rules, before its Slack / Microsoft Teams channels
-     * are opened), from its create as it returns (its creator), and from the
-     * code that made it once the create returns (a monitor's criteria, the
-     * network device the monitor watches). The owners' "Incident Created"
-     * notification is sent by a job that runs every minute and takes every
-     * incident not yet marked as notified: run in between, it would find no
-     * owners, tell the project's owners instead, and mark the incident
-     * done, and its owners would hear nothing of it ("owner added" is off
-     * by default). So every incident is written as notified already, and is
-     * marked not notified once all of its owners are in
-     * (CreatedNotificationHold, releaseCreatedNotificationHeldForOwners):
-     * the job then tells them - or, should it have no owner at all, the
-     * project's owners, as before. When the hold began is written with it,
-     * so that a hold nobody lets go - this process stopped - ends by itself
-     * (findCreatedNotificationsDue). A create that says it was notified
-     * already is written as it says, with no hold: only this hook writes
-     * one.
+     * onCreateSuccess's chain (the owners handed over with the create - a
+     * monitor's criteria's and those of the network device it watches, an
+     * SLO rule's, among them - and the project's owner rules, before its
+     * Slack / Microsoft Teams channels are opened), from its create as it
+     * returns (its creator), and from any code that adds them once the
+     * create returns. The owners' "Incident Created" notification is sent by a
+     * job that runs every minute and takes every incident not yet marked as
+     * notified: run in between, it would find no owners, tell the project's
+     * owners instead, and mark the incident done, and its owners would hear
+     * nothing of it ("owner added" is off by default). So every incident is
+     * written as notified already, and is marked not notified once all of
+     * its owners are in (CreatedNotificationHold,
+     * releaseCreatedNotificationHeldForOwners): the job then tells them -
+     * or, should it have no owner at all, the project's owners, as before.
+     * When the hold began is written with it, so that a hold nobody lets go
+     * - this process stopped - ends by itself (findCreatedNotificationsDue).
+     * A create that says it was notified already is written as it says,
+     * with no hold: only this hook writes one.
      */
     if (createBy.data.isOwnerNotifiedOfResourceCreation !== true) {
       createBy.data.isOwnerNotifiedOfResourceCreation = true;
@@ -3790,22 +3848,6 @@ export class Service extends ProjectReferencesService<Model> {
     const isOngoing: boolean = StartingStageUtil.isOngoing(startingStage);
 
     /*
-     * Whether an AI investigation run was enqueued for this incident — set
-     * by the investigation step below and read by the auto-remediation step
-     * after it: an enqueued investigation DEFERS remediation until the run
-     * settles (RCA-first ordering, see RemediationHandoff).
-     */
-    let aiInvestigationEnqueued: boolean = false;
-
-    /*
-     * Who could not be added to the incident's new Slack channels: set by
-     * the workspace step, told in those channels right after "Incident
-     * Created" (ChannelMembersNotAddedNotice), so a channel opens on the
-     * incident rather than on who is missing from it.
-     */
-    let membersNotAddedToNewChannels: Array<ChannelMembersNotAdded> = [];
-
-    /*
      * What the incident's on-call rules page (OnCallRulePageAs): the
      * responder policies they added, the policies they page as observers,
      * and the holds of those that may not page yet - a rule that pages only
@@ -3870,6 +3912,26 @@ export class Service extends ProjectReferencesService<Model> {
     await WorkspaceCreatedMessageFirst.hold({ incidentId: createdItem.id });
 
     /*
+     * The incident's follow-up job (RecordCreatedFollowUp, #12323), queued
+     * beside its first steps - nothing waits for it - before the create
+     * returns. The steps after its first steps run in it, at a bounded rate
+     * on each worker. Should this server stop before its first steps below
+     * are done, the job takes them over - its pages among them. Without
+     * Valkey there is none, and every step runs here, as it always did.
+     */
+    const followUp: RecordCreatedFollowUpHandle = RecordCreatedFollowUp.begin({
+      recordType: CreatedRecordType.Incident,
+      recordId: createdItem.id,
+      projectId: createdItem.projectId,
+      context: this.getCreatedFollowUpContext({
+        onCreate: onCreate,
+        incident: incident,
+        startingStage: startingStage,
+        feedStartsAt: feedStartsAt,
+      }),
+    });
+
+    /*
      * The alerts it is declared from are linked once the privacy rules have
      * run (linkAlertsDeclaredWithIncident): waited for before this hook
      * returns, and by the first state of an incident declared already
@@ -3883,7 +3945,7 @@ export class Service extends ProjectReferencesService<Model> {
     );
 
     // Execute operations sequentially with error handling
-    privacyRulesApplied
+    const createChain: Promise<void> = privacyRulesApplied
       .then(async () => {
         /*
          * Declared from alerts: the alerts are announced once, here,
@@ -3999,19 +4061,37 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
+         * What the monitor that opened it handed over with the create
+         * (MonitorCreateAdditions): what the rules on an OpenStack project
+         * or domain add, who is to be told of it, and its criteria's member
+         * roles. Ahead of the owners below, as the monitor added them, and
+         * here, in its first steps, so that a server that stops before they
+         * are in loses none of it: the follow-up job adds them then (#12533).
+         */
+        await this.addMonitorCreateAdditions({
+          onCreate: onCreate,
+          createdItem: createdItem,
+          followUp: followUp,
+        });
+      })
+      .then(async () => {
+        /*
          * Owners handed over with the create: a template's owners, from the
-         * dashboard's Declare Incident page or from an incident form. Added
-         * here, in the chain - before its channels are opened and
-         * "Incident Created" is posted, so its rules match on them and the
-         * channels' setup invites them - rather than by the caller once the
-         * create returns, when its channels may be opening already.
+         * dashboard's Declare Incident page or from an incident form, and
+         * the owners a monitor's criteria name with those of the network
+         * device it watches (MonitorIncident). Added here, in the chain -
+         * before its channels are opened and "Incident Created" is posted,
+         * so its rules match on them and the channels' setup invites them -
+         * rather than by the caller once the create returns, when its
+         * channels may be opening already, and when a server that stops
+         * loses them (#12533).
          *
          * Whether they are notified is the caller's to say, but only an
-         * internal (root) caller's: an incident form asks for its
-         * template's owners to be notified - they are the people a report
-         * through it is meant to reach. A user's request cannot: the
-         * dashboard's declare has always added them quietly, and misc data
-         * is whatever the request body says.
+         * internal (root) caller's: an incident form and a monitor ask for
+         * theirs to be notified - they are the people the incident is meant
+         * to reach. A user's request cannot: the dashboard's declare has
+         * always added them quietly, and misc data is whatever the request
+         * body says.
          */
         try {
           if (
@@ -4100,162 +4180,18 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * Its rules are matched from here on, on what it ends up with: the
-         * owners and labels this chain adds are in. Those its creator and
-         * the code that made it add - a monitor's criteria's - are waited
-         * for a moment, in a project with a rule that asks who owns an
-         * incident (WorkspaceRuleOwnersOnCreate). Never throws.
-         */
-        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
-          createBy: onCreate.createBy,
-          projectId: createdItem.projectId!,
-          eventType: NotificationRuleEventType.Incident,
-          recordId: createdItem.id!,
-        });
-      })
-      .then(async () => {
-        /*
-         * No channel is opened for an incident declared resolved. Its
-         * created feed entry still goes to the channels the workspace rules
-         * name.
-         */
-        try {
-          if (createdItem.projectId && createdItem.id && isOngoing) {
-            membersNotAddedToNewChannels =
-              await this.handleIncidentWorkspaceOperationsAsync(createdItem);
-          }
-          return Promise.resolve();
-        } catch (error) {
-          logger.error(
-            `Workspace operations failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        try {
-          return await this.createIncidentFeedAsync(
-            incident,
-            FeedApiKeyActorUtil.fromProps(onCreate.createBy.props),
-            feedStartsAt,
-          );
-        } catch (error) {
-          logger.error(
-            `Create incident feed failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        // Under "Incident Created": who could not be added to the new channels.
-        await ChannelMembersNotAddedNotice.noteAll({
-          projectId: createdItem.projectId,
-          membersNotAdded: membersNotAddedToNewChannels,
-        });
-      })
-      .then(async () => {
-        /*
-         * Then what waited for "Incident Created", in the order it was
-         * made: the alerts it was declared from, the owners added above -
-         * "Added team Platform to the Incident as the owner" - and anything
-         * else posted about the incident meanwhile. Never throws.
-         */
-        await WorkspaceCreatedMessageFirst.postHeld({
-          incidentId: createdItem.id!,
-        });
-      })
-      .then(() => {
-        /*
-         * The video calls the workspace rules ask for, posted after
-         * "Incident Created" in the channels the rules just created. Not
-         * waited on: a meeting provider that is slow to answer must never
-         * hold up paging the on-call below. No call for an incident declared
-         * resolved.
-         */
-        if (createdItem.projectId && createdItem.id && isOngoing) {
-          VideoCallRuleExecutor.startCallsForIncident({
-            projectId: createdItem.projectId,
-            incidentId: createdItem.id,
-          }).catch((error: unknown) => {
-            logger.error(
-              `Starting video calls failed in IncidentService.onCreateSuccess: ${error}`,
-              {
-                projectId: createdItem.projectId?.toString(),
-                incidentId: createdItem.id?.toString(),
-              } as LogAttributes,
-            );
-          });
-        }
-      })
-      .then(async () => {
-        /*
-         * An incident declared resolved leaves its monitors' status alone:
-         * only resolving puts them back, and it is resolved already, so
-         * nothing ever would. In turn its first state - resolved - gives
-         * them nothing back (handleIncidentStateChangeAsync), so a status a
-         * monitor holds for another reason stays.
-         */
-        try {
-          if (
-            createdItem.changeMonitorStatusToId &&
-            createdItem.projectId &&
-            isOngoing
-          ) {
-            return await this.handleMonitorStatusChangeAsync(
-              createdItem,
-              onCreate,
-            );
-          }
-          return Promise.resolve();
-        } catch (error) {
-          logger.error(
-            `Monitor status change failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        /*
-         * Nor does it pause their monitoring: nothing would ever resume it,
-         * since only resolving the incident does.
-         */
-        if (!isOngoing) {
-          return Promise.resolve();
-        }
-
-        try {
-          return await this.disableActiveMonitoringIfManualIncident(
-            createdItem.id!,
-          );
-        } catch (error) {
-          logger.error(
-            `Disable active monitoring failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        /*
+         * Paging comes first, once the owners and labels are in, before
+         * this incident's channels are opened, its "Incident Created" is
+         * posted and its monitors change status (#12324). Paging does not
+         * need any of those, and a slow Slack, Microsoft Teams or
+         * Mattermost, or an incident on a hundred monitors, must not hold
+         * up a page. The people paged join the channels a rule opens below
+         * (WorkspaceRecordPeople). The pages' own messages wait for
+         * "Incident Created" and follow it, as every message about the
+         * incident does (WorkspaceCreatedMessageFirst). Its on-call rules
+         * match on its labels and monitors, never on its owners, so they
+         * do not wait for the owners its notification rules wait for below.
+         *
          * Apply on-call rules: match incident against IncidentOnCallRule rows
          * and merge their on-call policies into createdItem.onCallDutyPolicies
          * before the fan-out below picks up the merged list.
@@ -4341,7 +4277,9 @@ export class Service extends ProjectReferencesService<Model> {
          * declared resolved: it is over. One declared already acknowledged
          * may join an episode that is open, but never opens or reopens one
          * (GroupingOptions): a new episode runs its own on-call policies, and
-         * would page for the incident after all.
+         * would page for the incident after all. So it runs with paging,
+         * ahead of the channels below: an episode it opens pages without
+         * waiting for this incident's Slack or Microsoft Teams (#12324).
          */
         if (!isOngoing) {
           return;
@@ -4364,126 +4302,69 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * Create SLA record for incident if a matching rule exists. An
-         * incident declared resolved has nothing left to respond to or
-         * resolve in time: it starts none. One declared acknowledged was
-         * responded to when it was declared, so its response deadline cannot
-         * be missed for it.
+         * Its rules are matched from here on, on what it ends up with: the
+         * owners and labels this chain adds are in - those handed over with
+         * the create among them. Those its creator and any code that made it
+         * add once the create returns are waited for a moment, in a project
+         * with a rule that asks who owns an incident
+         * (WorkspaceRuleOwnersOnCreate). Never throws.
          */
-        if (!isOngoing) {
-          return;
-        }
-
-        try {
-          if (
-            createdItem.projectId &&
-            createdItem.id &&
-            createdItem.declaredAt
-          ) {
-            await IncidentSlaService.createSlaForIncident({
-              incidentId: createdItem.id,
-              projectId: createdItem.projectId,
-              declaredAt: createdItem.declaredAt,
-              ...(startingStage === StartingStage.Acknowledged
-                ? { respondedAt: createdItem.declaredAt }
-                : {}),
-            });
-          }
-        } catch (error) {
-          logger.error(
-            `SLA creation failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
-        // Schedule reminder notifications for incident if a matching reminder rule exists
-        try {
-          if (createdItem.projectId && createdItem.id) {
-            await this.refreshReminderSchedule({
-              incidentId: createdItem.id,
-              projectId: createdItem.projectId,
-            });
-          }
-        } catch (error) {
-          logger.error(
-            `Reminder scheduling failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-              userId: createdItem.createdByUserId?.toString(),
-            } as LogAttributes,
-          );
-        }
+        await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
+          createBy: onCreate.createBy,
+          projectId: createdItem.projectId!,
+          eventType: NotificationRuleEventType.Incident,
+          recordId: createdItem.id!,
+        });
       })
       .then(async () => {
         /*
-         * AI (AI SRE): automatically investigate the new incident and post
-         * a cited root cause analysis to the incident timeline + Slack/Teams.
-         * Runs last so the workspace channels already exist, and is gated per
-         * project (opt-in) + requires a configured LLM provider. Read-only.
+         * The rest - its channels, "Incident Created" and what waited for
+         * it, video calls, its SLA, reminders, the AI investigation and
+         * remediation - runs in the incident's follow-up job
+         * (RecordCreatedFollowUp, #12323), out of this server and a bounded
+         * number at a time on each worker, so a storm's Slack and Microsoft
+         * Teams traffic never piles up here. Without the job it runs here,
+         * in the order it always did (followUpCreated).
          */
-        try {
-          if (createdItem.projectId && createdItem.id) {
-            /*
-             * An incident declared resolved was over before it was declared:
-             * nothing to investigate. The runner records why on its AI card -
-             * after what stops OneUptime AI for the whole project, such as AI
-             * being off, which the card then names instead.
-             */
-            aiInvestigationEnqueued =
-              await AIIncidentInvestigationRunner.investigateNewIncident({
-                incidentId: createdItem.id,
-                projectId: createdItem.projectId,
-                createdResolved: !isOngoing,
-              });
-          }
-        } catch (error) {
-          logger.error(
-            `AI incident investigation failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        }
-      })
-      .then(async () => {
-        /*
-         * Auto-remediation runs LAST — and only when NO AI investigation
-         * was enqueued above. RCA-first ordering: when an investigation is
-         * in flight, remediation is deferred until that run settles
-         * (RemediationHandoff releases it on any terminal outcome), so the
-         * remediation planner always has the posted root cause analysis as
-         * input instead of racing it. Without an investigation (opt-out,
-         * gates, budget) remediation fires here immediately — it must
-         * never silently depend on the AI lane being enabled. Deferred, the
-         * Remediation card says it waits for the analysis
-         * (AutoRemediationRuleEngineService.onIncidentCreated/onAlertCreated).
-         */
-        // Nothing is left to remediate for an incident declared resolved.
-        if (!isOngoing) {
-          return;
-        }
+        const handedOver: HandOverResult = await followUp.handOver();
 
-        try {
-          await AutoRemediationRuleEngineService.onIncidentCreated({
-            incident: createdItem,
-            isInvestigationQueued: aiInvestigationEnqueued,
+        if (handedOver !== HandOverResult.RunHere) {
+          /*
+           * What waits for "Incident Created" waits where every server sees
+           * it, for the job to let go wherever it runs. Never throws.
+           */
+          await WorkspaceCreatedMessageFirst.handOver({
+            incidentId: createdItem.id!,
           });
-        } catch (error) {
-          logger.error(
-            `Apply AI rules failed in IncidentService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              incidentId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
+
+          /*
+           * Its monitors' status and their paused monitoring stay here:
+           * they are done for whoever declared it, with their permissions,
+           * and the job acts as OneUptime.
+           */
+          await this.changeMonitorsForCreatedIncident({
+            createdItem: createdItem,
+            onCreate: onCreate,
+            isOngoing: isOngoing,
+          });
+          return;
         }
+
+        await this.followUpCreated({
+          createdItem: createdItem,
+          incident: incident,
+          startingStage: startingStage,
+          feedStartsAt: feedStartsAt,
+          apiKeyActor: FeedApiKeyActorUtil.fromProps(onCreate.createBy.props),
+          steps: CreatedFollowUpSteps.here(),
+          monitorSteps: (): Promise<void> => {
+            return this.changeMonitorsForCreatedIncident({
+              createdItem: createdItem,
+              onCreate: onCreate,
+              isOngoing: isOngoing,
+            });
+          },
+        });
       })
       .catch((error: Error) => {
         logger.error(
@@ -4502,18 +4383,988 @@ export class Service extends ProjectReferencesService<Model> {
         );
 
         /*
-         * Maybe of "Incident Created" too: what waited for it goes out now,
-         * rather than once its hold runs out. Never throws.
+         * Maybe of the hand-over too: the rest goes to the job now, which
+         * opens its channels and posts "Incident Created", then lets go what
+         * waited for it. With no job, what waited for "Incident Created"
+         * goes out now, rather than once its hold runs out. Never throws.
          */
-        void WorkspaceCreatedMessageFirst.postHeld({
-          incidentId: createdItem.id!,
-        });
+        void followUp
+          .handOver()
+          .then((handedOver: HandOverResult): Promise<void> => {
+            if (handedOver !== HandOverResult.RunHere) {
+              return WorkspaceCreatedMessageFirst.handOver({
+                incidentId: createdItem.id!,
+              });
+            }
+
+            return WorkspaceCreatedMessageFirst.postHeld({
+              incidentId: createdItem.id!,
+            });
+          });
       });
+
+    /*
+     * The create answers before the chain has run, so a server shutting
+     * down waits for it, its pages among it, before it closes the database
+     * (CreateChainsInFlight).
+     */
+    CreateChainsInFlight.track(
+      {
+        type: NotificationTriggerType.Incident,
+        id: createdItem.id,
+        projectId: createdItem.projectId,
+      },
+      createChain,
+    );
 
     // The page the declarer lands on lists the alerts it was declared from.
     await alertsLinked;
 
     return createdItem;
+  }
+
+  /*
+   * THE REST OF A NEW INCIDENT'S STEPS, once its first steps - its rules,
+   * owners and labels, its pages, grouping - are done: its channels,
+   * "Incident Created" and the messages that waited for it, video calls, its
+   * SLA, reminders, the AI investigation and remediation.
+   *
+   * Run by the incident's follow-up job (RecordCreatedFollowUp, #12323), or
+   * where the incident was made when there is no job, in the order they
+   * always ran. Each step catches what it throws, so one that fails never
+   * stops the next. Each runs once (CreatedFollowUpSteps): a later run of the
+   * job starts at the first step not done.
+   *
+   * `monitorSteps` changes its monitors' status and pauses their monitoring,
+   * for whoever declared it. It is handed in only where the incident was
+   * made; the job leaves both to that server
+   * (changeMonitorsForCreatedIncident).
+   */
+  @CaptureSpan()
+  public async followUpCreated(data: {
+    // The incident, as its steps read it.
+    createdItem: Model;
+    // The incident, as its "Incident Created" entry describes it.
+    incident: Model;
+    startingStage: StartingStage;
+    feedStartsAt: Date | undefined;
+    // The API key that declared it, named on its feed's first entries.
+    apiKeyActor: FeedApiKeyActor;
+    steps: CreatedFollowUpSteps;
+    monitorSteps?: (() => Promise<void>) | undefined;
+    /*
+     * False when its job found it resolved by the time it ran
+     * (runCreatedFollowUpJob): it opens no channel then.
+     */
+    opensChannels?: boolean | undefined;
+  }): Promise<void> {
+    const createdItem: Model = data.createdItem;
+    const startingStage: StartingStage = data.startingStage;
+    const isOngoing: boolean = StartingStageUtil.isOngoing(startingStage);
+    const steps: CreatedFollowUpSteps = data.steps;
+
+    /*
+     * Who could not be added to the incident's new Slack channels: set by
+     * the channels step, told in those channels right after "Incident
+     * Created" (ChannelMembersNotAddedNotice), so a channel opens on the
+     * incident rather than on who is missing from it.
+     */
+    let membersNotAddedToNewChannels: Array<ChannelMembersNotAdded> = [];
+
+    await steps.run("channels", async () => {
+      /*
+       * No channel is opened for an incident declared resolved, nor by a
+       * job that found it resolved already. Its created feed entry still
+       * goes to the channels the workspace rules name.
+       */
+      try {
+        if (
+          createdItem.projectId &&
+          createdItem.id &&
+          isOngoing &&
+          data.opensChannels !== false
+        ) {
+          membersNotAddedToNewChannels =
+            await this.handleIncidentWorkspaceOperationsAsync(createdItem);
+        }
+      } catch (error) {
+        logger.error(
+          `Workspace operations failed in IncidentService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.id?.toString(),
+            userId: createdItem.createdByUserId?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("created feed", async () => {
+      try {
+        await this.createIncidentFeedAsync(
+          data.incident,
+          data.apiKeyActor,
+          data.feedStartsAt,
+        );
+      } catch (error) {
+        logger.error(
+          `Create incident feed failed in IncidentService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.id?.toString(),
+            userId: createdItem.createdByUserId?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("members not added", async () => {
+      // Under "Incident Created": who could not be added to the new channels.
+      await ChannelMembersNotAddedNotice.noteAll({
+        projectId: createdItem.projectId,
+        membersNotAdded: membersNotAddedToNewChannels,
+      });
+    });
+
+    await steps.run("held messages", async () => {
+      /*
+       * Then what waited for "Incident Created", in the order it was made:
+       * the alerts it was declared from, the owners added by its first steps
+       * - "Added team Platform to the Incident as the owner" - and anything
+       * else posted about the incident meanwhile. Never throws.
+       */
+      await WorkspaceCreatedMessageFirst.postHeld({
+        incidentId: createdItem.id!,
+      });
+    });
+
+    await steps.run("video calls", async () => {
+      /*
+       * The video calls the workspace rules ask for, posted after "Incident
+       * Created" in the channels the rules just created. Not waited on: a
+       * meeting provider that is slow to answer must never hold up the steps
+       * below. No call for an incident declared resolved.
+       */
+      if (createdItem.projectId && createdItem.id && isOngoing) {
+        VideoCallRuleExecutor.startCallsForIncident({
+          projectId: createdItem.projectId,
+          incidentId: createdItem.id,
+        }).catch((error: unknown) => {
+          logger.error(
+            `Starting video calls failed in IncidentService.followUpCreated: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              incidentId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        });
+      }
+    });
+
+    if (data.monitorSteps) {
+      await steps.run("monitors", data.monitorSteps);
+    }
+
+    await steps.run("sla", async () => {
+      /*
+       * Create SLA record for incident if a matching rule exists. An incident
+       * declared resolved has nothing left to respond to or resolve in time:
+       * it starts none. One declared acknowledged was responded to when it
+       * was declared, so its response deadline cannot be missed for it.
+       */
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        if (createdItem.projectId && createdItem.id && createdItem.declaredAt) {
+          await IncidentSlaService.createSlaForIncident({
+            incidentId: createdItem.id,
+            projectId: createdItem.projectId,
+            declaredAt: createdItem.declaredAt,
+            ...(startingStage === StartingStage.Acknowledged
+              ? { respondedAt: createdItem.declaredAt }
+              : {}),
+          });
+        }
+      } catch (error) {
+        logger.error(
+          `SLA creation failed in IncidentService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.id?.toString(),
+            userId: createdItem.createdByUserId?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("reminders", async () => {
+      // Schedule reminder notifications for incident if a matching reminder rule exists
+      try {
+        if (createdItem.projectId && createdItem.id) {
+          await this.refreshReminderSchedule({
+            incidentId: createdItem.id,
+            projectId: createdItem.projectId,
+          });
+        }
+      } catch (error) {
+        logger.error(
+          `Reminder scheduling failed in IncidentService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.id?.toString(),
+            userId: createdItem.createdByUserId?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("ai investigation", async () => {
+      /*
+       * AI (AI SRE): automatically investigate the new incident and post a
+       * cited root cause analysis to the incident timeline + Slack/Teams.
+       * Runs last so the workspace channels already exist, and is gated per
+       * project (opt-in) + requires a configured LLM provider. Read-only.
+       */
+      try {
+        if (createdItem.projectId && createdItem.id) {
+          /*
+           * An incident declared resolved was over before it was declared:
+           * nothing to investigate. The runner records why on its AI card -
+           * after what stops OneUptime AI for the whole project, such as AI
+           * being off, which the card then names instead.
+           */
+          steps.set(
+            "aiInvestigationEnqueued",
+            await AIIncidentInvestigationRunner.investigateNewIncident({
+              incidentId: createdItem.id,
+              projectId: createdItem.projectId,
+              createdResolved: !isOngoing,
+            }),
+          );
+        }
+      } catch (error) {
+        logger.error(
+          `AI incident investigation failed in IncidentService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.id?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+
+    await steps.run("remediation", async () => {
+      /*
+       * Auto-remediation runs LAST — and only when NO AI investigation was
+       * enqueued above. RCA-first ordering: when an investigation is in
+       * flight, remediation is deferred until that run settles
+       * (RemediationHandoff releases it on any terminal outcome), so the
+       * remediation planner always has the posted root cause analysis as
+       * input instead of racing it. Without an investigation (opt-out,
+       * gates, budget) remediation fires here immediately — it must never
+       * silently depend on the AI lane being enabled. Deferred, the
+       * Remediation card says it waits for the analysis
+       * (AutoRemediationRuleEngineService.onIncidentCreated/onAlertCreated).
+       */
+      // Nothing is left to remediate for an incident declared resolved.
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        await AutoRemediationRuleEngineService.onIncidentCreated({
+          incident: createdItem,
+          isInvestigationQueued: steps.get("aiInvestigationEnqueued") === true,
+        });
+      } catch (error) {
+        logger.error(
+          `Apply AI rules failed in IncidentService.followUpCreated: ${error}`,
+          {
+            projectId: createdItem.projectId?.toString(),
+            incidentId: createdItem.id?.toString(),
+          } as LogAttributes,
+        );
+      }
+    });
+  }
+
+  /*
+   * A new incident's monitors take the status it was declared with, and
+   * their monitoring pauses when it pauses monitoring. Both are done for
+   * whoever declared it, with their permissions (`onCreate`), so they run
+   * where the incident was made, never in the job, which acts as OneUptime.
+   * Never throws.
+   */
+  private async changeMonitorsForCreatedIncident(data: {
+    createdItem: Model;
+    onCreate: OnCreate<Model>;
+    isOngoing: boolean;
+  }): Promise<void> {
+    const createdItem: Model = data.createdItem;
+    const isOngoing: boolean = data.isOngoing;
+
+    /*
+     * An incident declared resolved leaves its monitors' status alone: only
+     * resolving puts them back, and it is resolved already, so nothing ever
+     * would. In turn its first state - resolved - gives them nothing back
+     * (handleIncidentStateChangeAsync), so a status a monitor holds for
+     * another reason stays.
+     */
+    try {
+      if (
+        createdItem.changeMonitorStatusToId &&
+        createdItem.projectId &&
+        isOngoing
+      ) {
+        await this.handleMonitorStatusChangeAsync(createdItem, data.onCreate);
+      }
+    } catch (error) {
+      logger.error(
+        `Monitor status change failed in IncidentService.onCreateSuccess: ${error}`,
+        {
+          projectId: createdItem.projectId?.toString(),
+          incidentId: createdItem.id?.toString(),
+          userId: createdItem.createdByUserId?.toString(),
+        } as LogAttributes,
+      );
+    }
+
+    /*
+     * Nor does it pause their monitoring: nothing would ever resume it, since
+     * only resolving the incident does.
+     */
+    if (!isOngoing) {
+      return;
+    }
+
+    try {
+      await this.disableActiveMonitoringIfManualIncident(createdItem.id!);
+    } catch (error) {
+      logger.error(
+        `Disable active monitoring failed in IncidentService.onCreateSuccess: ${error}`,
+        {
+          projectId: createdItem.projectId?.toString(),
+          incidentId: createdItem.id?.toString(),
+          userId: createdItem.createdByUserId?.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * What the incident's follow-up job keeps from its create
+   * (RecordCreatedFollowUp, #12323): what its steps need that the incident
+   * itself does not keep. Read back by readCreatedFollowUpContext.
+   */
+  private getCreatedFollowUpContext(data: {
+    onCreate: OnCreate<Model>;
+    incident: Model;
+    startingStage: StartingStage;
+    feedStartsAt: Date | undefined;
+  }): JSONObject {
+    const props: DatabaseCommonInteractionProps = data.onCreate.createBy.props;
+    const apiKeyActor: FeedApiKeyActor = FeedApiKeyActorUtil.fromProps(props);
+    const miscDataProps: JSONObject =
+      (data.onCreate.createBy.miscDataProps as JSONObject | undefined) || {};
+
+    const idsOf: (value: unknown) => Array<string> = (
+      value: unknown,
+    ): Array<string> => {
+      return (Array.isArray(value) ? value : [])
+        .map((id: unknown): string => {
+          return id ? String(id) : "";
+        })
+        .filter((id: string): boolean => {
+          return Boolean(id);
+        });
+    };
+
+    return {
+      startingStage: data.startingStage,
+      ...(data.feedStartsAt
+        ? { feedStartsAt: data.feedStartsAt.toISOString() }
+        : {}),
+      ...(apiKeyActor.apiKeyId
+        ? {
+            apiKeyId: apiKeyActor.apiKeyId.toString(),
+            apiKeyName: apiKeyActor.apiKeyName || "",
+          }
+        : {}),
+      // OneUptime's own create: the job may do for it what it did.
+      isCreatedAsRoot: props.isRoot === true,
+      // As it read when it was declared, for its "Incident Created" entry.
+      createdStateName: data.incident.currentIncidentState?.name || "",
+      createdSeverityName: data.incident.incidentSeverity?.name || "",
+      // For a take-over: the owners its first steps add from its create.
+      declaredFromAlertIds: this.getAlertIdsDeclaredWith(data.onCreate).map(
+        (alertId: ObjectID): string => {
+          return alertId.toString();
+        },
+      ),
+      carriesOverAlertOwners: this.carriesOverAlertOwners(data.onCreate),
+      ownerUserIds: idsOf(miscDataProps["ownerUsers"]),
+      ownerTeamIds: idsOf(miscDataProps["ownerTeams"]),
+      notifyOwners:
+        props.isRoot === true && miscDataProps["notifyOwners"] === true,
+      ...this.getMonitorCreateAdditionsForFollowUp(data.onCreate),
+    };
+  }
+
+  /*
+   * What the monitor that opened the incident handed over with its create
+   * (MonitorCreateAdditions): kept with its follow-up job, for a take-over.
+   */
+  private getMonitorCreateAdditionsForFollowUp(
+    onCreate: OnCreate<Model>,
+  ): JSONObject {
+    const additions: MonitorCreateAdditions | null =
+      MonitorCreateAdditionsUtil.fromCreate({
+        miscDataProps: onCreate.createBy.miscDataProps,
+        props: onCreate.createBy.props,
+      });
+
+    return additions
+      ? { monitorCreateAdditions: additions as unknown as JSONObject }
+      : {};
+  }
+
+  /*
+   * Adds what the monitor that opened the incident handed over with its
+   * create, as one of its first steps here. Once that is done, its follow-up
+   * job is told, so a job that takes over from this server adds none of it a
+   * second time; until then, the job adds it (takeOverCreated). Never
+   * throws.
+   */
+  private async addMonitorCreateAdditions(data: {
+    onCreate: OnCreate<Model>;
+    createdItem: Model;
+    followUp: RecordCreatedFollowUpHandle;
+  }): Promise<void> {
+    const logAttributes: LogAttributes = {
+      projectId: data.createdItem.projectId?.toString(),
+      incidentId: data.createdItem.id?.toString(),
+    } as LogAttributes;
+
+    try {
+      const additions: MonitorCreateAdditions | null =
+        MonitorCreateAdditionsUtil.fromCreate({
+          miscDataProps: data.onCreate.createBy.miscDataProps,
+          props: data.onCreate.createBy.props,
+        });
+
+      if (!additions) {
+        return;
+      }
+
+      const steps: CreatedFollowUpSteps = new CreatedFollowUpSteps({
+        save: async (progress: CreatedFollowUpProgress): Promise<void> => {
+          await data.followUp.saveFirstStepsProgress(progress);
+        },
+        logAttributes: logAttributes,
+      });
+
+      await steps.run(MONITOR_ADDITIONS_STEP, async () => {
+        await MonitorCreateAdditionsUtil.applyToIncident({
+          projectId: data.createdItem.projectId!,
+          incidentId: data.createdItem.id!,
+          additions: additions,
+        });
+      });
+    } catch (error) {
+      logger.error(
+        `Adding what a monitor handed over with an incident's create failed in IncidentService.onCreateSuccess: ${error}`,
+        logAttributes,
+      );
+    }
+  }
+
+  private readCreatedFollowUpContext(
+    context: JSONObject,
+  ): IncidentCreatedFollowUpContext {
+    const text: (key: string) => string = (key: string): string => {
+      return typeof context[key] === "string" ? (context[key] as string) : "";
+    };
+
+    const ids: (key: string) => Array<ObjectID> = (
+      key: string,
+    ): Array<ObjectID> => {
+      const value: unknown = context[key];
+
+      return (Array.isArray(value) ? value : [])
+        .filter((id: unknown): id is string => {
+          return typeof id === "string" && Boolean(id);
+        })
+        .map((id: string): ObjectID => {
+          return new ObjectID(id);
+        });
+    };
+
+    const feedStartsAt: Date | undefined = text("feedStartsAt")
+      ? new Date(text("feedStartsAt"))
+      : undefined;
+
+    return {
+      startingStage: StartingStageUtil.fromCarryForward({
+        startingStage: text("startingStage"),
+      }),
+      feedStartsAt:
+        feedStartsAt && !isNaN(feedStartsAt.getTime())
+          ? feedStartsAt
+          : undefined,
+      apiKeyActor: text("apiKeyId")
+        ? {
+            apiKeyId: new ObjectID(text("apiKeyId")),
+            apiKeyName: text("apiKeyName") || undefined,
+          }
+        : {},
+      isCreatedAsRoot: context["isCreatedAsRoot"] === true,
+      createdStateName: text("createdStateName"),
+      createdSeverityName: text("createdSeverityName"),
+      declaredFromAlertIds: ids("declaredFromAlertIds"),
+      carriesOverAlertOwners: context["carriesOverAlertOwners"] === true,
+      ownerUserIds: ids("ownerUserIds"),
+      ownerTeamIds: ids("ownerTeamIds"),
+      notifyOwners: context["notifyOwners"] === true,
+      monitorCreateAdditions: MonitorCreateAdditionsUtil.read(
+        context["monitorCreateAdditions"],
+      ),
+    };
+  }
+
+  /*
+   * The incident as its follow-up job's steps read it: every column its
+   * rules match on, and what its steps write about it. Null when it is gone.
+   */
+  private async readCreatedIncidentForFollowUp(
+    incidentId: ObjectID,
+  ): Promise<Model | null> {
+    return await this.findOneById({
+      id: incidentId,
+      select: {
+        ...IncidentOwnerRuleEngineService.resourceSelectForRuleRun,
+        onCallDutyPolicies: { _id: true },
+        incidentNumber: true,
+        incidentNumberWithPrefix: true,
+        isPrivate: true,
+        createdAt: true,
+        declaredAt: true,
+        currentIncidentStateId: true,
+        changeMonitorStatusToId: true,
+        rootCause: true,
+        createdStateLog: true,
+        shouldStatusPageSubscribersBeNotifiedOnIncidentCreated: true,
+        createdNotificationHeldAt: true,
+        isCreatedAutomatically: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  /*
+   * The incident as its "Incident Created" entry describes it, as its create
+   * read it back: its state and severity as it was declared with them.
+   */
+  private async readCreatedIncidentForFeed(
+    incidentId: ObjectID,
+    context: { createdStateName: string; createdSeverityName: string },
+  ): Promise<Model | null> {
+    const incident: Model | null = await this.findOneById({
+      id: incidentId,
+      select: {
+        projectId: true,
+        incidentNumber: true,
+        incidentNumberWithPrefix: true,
+        title: true,
+        description: true,
+        incidentSeverity: {
+          name: true,
+        },
+        rootCause: true,
+        createdByUserId: true,
+        createdByUser: {
+          _id: true,
+          name: true,
+          email: true,
+        },
+        remediationNotes: true,
+        currentIncidentState: {
+          name: true,
+        },
+        labels: {
+          name: true,
+        },
+        isScopedToStatusPages: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (incident && context.createdStateName) {
+      const state: IncidentState = new IncidentState();
+      state.name = context.createdStateName;
+      incident.currentIncidentState = state;
+    }
+
+    if (incident && context.createdSeverityName) {
+      const severity: IncidentSeverity = new IncidentSeverity();
+      severity.name = context.createdSeverityName;
+      incident.incidentSeverity = severity;
+    }
+
+    return incident;
+  }
+
+  /*
+   * THE INCIDENT'S FOLLOW-UP JOB (RecordCreatedFollowUp, #12323), handed its
+   * create's context.
+   *
+   * Normally the server that declared the incident ran its first steps and
+   * handed the rest over: the job runs the rest (followUpCreated). When that
+   * server stopped first, the job takes over every step
+   * (takeOverCreated). Throws when the incident cannot be read, so the job
+   * runs again later. One that is gone needs nothing more.
+   */
+  @CaptureSpan()
+  public async runCreatedFollowUpJob(data: {
+    incidentId: ObjectID;
+    context: JSONObject;
+    isTakeOver: boolean;
+    steps: CreatedFollowUpSteps;
+  }): Promise<void> {
+    const createdItem: Model | null = await this.readCreatedIncidentForFollowUp(
+      data.incidentId,
+    );
+
+    if (!createdItem) {
+      logger.info(
+        `Incident ${data.incidentId.toString()} is gone, so its create's follow-up job has nothing left to do.`,
+      );
+      return;
+    }
+
+    /*
+     * The job may run a while after the incident was declared - behind a
+     * storm's jobs, or once its server stopped. One resolved by then gets
+     * no channel of its own: its resolve archived the channels it had, and
+     * one opened now would stay open.
+     */
+    const opensChannels: boolean = !(await this.isIncidentResolved({
+      incidentId: data.incidentId,
+    }));
+
+    if (data.isTakeOver) {
+      await this.takeOverCreated({
+        createdItem: createdItem,
+        context: data.context,
+        steps: data.steps,
+        opensChannels: opensChannels,
+      });
+      return;
+    }
+
+    const context: IncidentCreatedFollowUpContext =
+      this.readCreatedFollowUpContext(data.context);
+
+    await this.followUpCreated({
+      createdItem: createdItem,
+      incident:
+        (await this.readCreatedIncidentForFeed(data.incidentId, context)) ||
+        createdItem,
+      startingStage: context.startingStage,
+      feedStartsAt: context.feedStartsAt,
+      apiKeyActor: context.apiKeyActor,
+      steps: data.steps,
+      opensChannels: opensChannels,
+    });
+  }
+
+  /*
+   * EVERY STEP OF A NEW INCIDENT, TAKEN OVER BY ITS FOLLOW-UP JOB (#12323):
+   * the server that declared it stopped before its first steps were done,
+   * and the job's lease ran out.
+   *
+   * Its first steps run again, as they ran there, and each may have run
+   * already. None repeats itself:
+   *
+   *   - its rules add no owner or label it has, and change nothing they
+   *     changed already;
+   *   - its first state is written only when it has none;
+   *   - what the monitor that opened it handed over adds no owner, member
+   *     role or notice it has (MonitorCreateAdditions, #12533), and is
+   *     skipped when that server told the job it was in;
+   *   - runbooks start only when no rule started one for it;
+   *   - its on-call policies were claimed before any was paged, so only
+   *     those that have not run for it are paged (OnCallPoliciesStart). A
+   *     failed paging step is not done: it throws, and the job runs again
+   *     from it;
+   *   - grouping leaves an incident that has an episode alone.
+   *
+   * What only its creator could do is left undone: the entry naming the
+   * alerts it was declared from, which was the creator's to write, and its
+   * monitors' status and paused monitoring when a person or an API key
+   * declared it - the job never acts with their permissions.
+   *
+   * Then the rest of its steps, as the job always runs them.
+   */
+  @CaptureSpan()
+  public async takeOverCreated(data: {
+    createdItem: Model;
+    context: JSONObject;
+    steps: CreatedFollowUpSteps;
+    // False when it was resolved by the time the job ran: no channel then.
+    opensChannels?: boolean | undefined;
+  }): Promise<void> {
+    const createdItem: Model = data.createdItem;
+    const steps: CreatedFollowUpSteps = data.steps;
+    const context: IncidentCreatedFollowUpContext =
+      this.readCreatedFollowUpContext(data.context);
+    const startingStage: StartingStage = context.startingStage;
+    const isOngoing: boolean = StartingStageUtil.isOngoing(startingStage);
+    const logAttributes: LogAttributes = {
+      projectId: createdItem.projectId?.toString(),
+      incidentId: createdItem.id?.toString(),
+    } as LogAttributes;
+
+    logger.warn(
+      `Incident ${createdItem.id?.toString()}'s follow-up job is taking over its create's steps: the server that declared it stopped before they were done.`,
+      logAttributes,
+    );
+
+    await steps.run("privacy", async () => {
+      try {
+        await IncidentPrivacyRuleEngineService.applyRulesToIncident(
+          createdItem,
+        );
+      } catch (error) {
+        logger.error(
+          `Apply incident privacy rules failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("first state", async () => {
+      try {
+        const states: PositiveNumber =
+          await IncidentStateTimelineService.countBy({
+            query: { incidentId: createdItem.id! },
+            props: { isRoot: true },
+          });
+
+        if (states.toNumber() === 0) {
+          await this.handleIncidentStateChangeAsync(
+            createdItem,
+            context.apiKeyActor,
+          );
+        }
+      } catch (error) {
+        logger.error(
+          `Handle incident state change failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    /*
+     * What the monitor that opened it handed over with its create, unless
+     * the server that declared it added that before it stopped
+     * (addMonitorCreateAdditions told the job so).
+     */
+    await steps.run(MONITOR_ADDITIONS_STEP, async () => {
+      if (!context.monitorCreateAdditions) {
+        return;
+      }
+
+      await MonitorCreateAdditionsUtil.applyToIncident({
+        projectId: createdItem.projectId!,
+        incidentId: createdItem.id!,
+        additions: context.monitorCreateAdditions,
+      });
+    });
+
+    await steps.run("owners", async () => {
+      try {
+        if (
+          context.declaredFromAlertIds.length > 0 &&
+          context.carriesOverAlertOwners
+        ) {
+          await IncidentAlertService.copyAlertOwnersToIncident({
+            projectId: createdItem.projectId!,
+            incidentId: createdItem.id!,
+            alertIds: context.declaredFromAlertIds,
+          });
+        }
+
+        if (
+          context.ownerUserIds.length > 0 ||
+          context.ownerTeamIds.length > 0
+        ) {
+          await this.addOwners(
+            createdItem.projectId!,
+            createdItem.id!,
+            context.ownerUserIds,
+            context.ownerTeamIds,
+            context.notifyOwners,
+            { isRoot: true },
+            true,
+          );
+        }
+      } catch (error) {
+        logger.error(
+          `Add owners failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("owner rules", async () => {
+      try {
+        await IncidentOwnerRuleEngineService.applyRulesToIncident(createdItem);
+      } catch (error) {
+        logger.error(
+          `Apply incident owner rules failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+
+      // Its owners are in: their "Incident Created" notification may go out.
+      await this.releaseCreatedNotificationHeldForOwners({
+        incident: createdItem,
+        heldAt: createdItem.createdNotificationHeldAt,
+      });
+    });
+
+    await steps.run("label rules", async () => {
+      try {
+        await IncidentLabelRuleEngineService.applyRulesToIncident(createdItem);
+      } catch (error) {
+        logger.error(
+          `Apply incident label rules failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("runbooks", async () => {
+      // No runbook is started for an incident declared resolved.
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        const started: PositiveNumber = await RunbookExecutionService.countBy({
+          query: {
+            incidentId: createdItem.id!,
+            triggerType: RunbookTriggerType.Rule,
+          },
+          props: { isRoot: true },
+        });
+
+        if (started.toNumber() === 0) {
+          await RunbookRuleEngineService.applyRulesToIncident(createdItem);
+        }
+      } catch (error) {
+        logger.error(
+          `Apply runbook rules failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    /*
+     * Its on-call rules first, which say what it pages, then the pages, as
+     * where it was made: one step, so a later run of the job works out the
+     * rules' paging again. Not caught: a paging step that fails throws, and
+     * the job runs again from it, paging only what has not run.
+     */
+    await steps.run("paging", async () => {
+      let onCallRulesPaging: OnCallRulesPaging = getNoOnCallRulesPaging();
+
+      try {
+        onCallRulesPaging =
+          (await IncidentOnCallRuleEngineService.applyRulesToIncident(
+            createdItem,
+          )) || onCallRulesPaging;
+      } catch (error) {
+        logger.error(
+          `Apply incident on-call rules failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+
+      // Many records opening at once look like an outage (AiFirstResponder).
+      if (createdItem.projectId && isOngoing) {
+        await AiFirstResponder.onRecordCreated({
+          projectId: createdItem.projectId,
+        });
+      }
+
+      await OnCallPageTiming.runAsRecordIsCreated(
+        { recordCreatedAt: createdItem.createdAt },
+        (): Promise<void> => {
+          return this.executeOnCallDutyPoliciesAsync(
+            createdItem,
+            startingStage,
+            onCallRulesPaging,
+          );
+        },
+      );
+    });
+
+    await steps.run("grouping", async () => {
+      if (!isOngoing) {
+        return;
+      }
+
+      try {
+        await IncidentGroupingEngineService.processIncident(createdItem, {
+          mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
+        });
+      } catch (error) {
+        logger.error(
+          `Incident grouping failed in IncidentService.takeOverCreated: ${error}`,
+          logAttributes,
+        );
+      }
+    });
+
+    await steps.run("monitors", async () => {
+      if (!context.isCreatedAsRoot) {
+        if (createdItem.changeMonitorStatusToId) {
+          logger.warn(
+            `Incident ${createdItem.id?.toString()}'s monitors were not given the status it was declared with: whoever declared it stopped before it did, and its follow-up job does not act for them.`,
+            logAttributes,
+          );
+        }
+        return;
+      }
+
+      await this.changeMonitorsForCreatedIncident({
+        createdItem: createdItem,
+        onCreate: {
+          createBy: { data: createdItem, props: { isRoot: true } },
+          carryForward: null,
+        },
+        isOngoing: isOngoing,
+      });
+    });
+
+    await this.followUpCreated({
+      createdItem: createdItem,
+      incident:
+        (await this.readCreatedIncidentForFeed(createdItem.id!, context)) ||
+        createdItem,
+      startingStage: startingStage,
+      feedStartsAt: context.feedStartsAt,
+      apiKeyActor: context.apiKeyActor,
+      steps: steps,
+      opensChannels: data.opensChannels,
+    });
   }
 
   // When the incident's feed starts, as onBeforeCreate handed it over.
@@ -4800,21 +5651,17 @@ export class Service extends ProjectReferencesService<Model> {
     select: Select<Model>;
     now: Date;
   }): Promise<Array<Model>> {
-    const due: CreatedNotificationsDue = CreatedNotificationHold.getDue(
-      data.now,
-    );
-
     const select: Select<Model> = {
       ...data.select,
       isOwnerNotifiedOfResourceCreation: true,
       createdNotificationHeldAt: true,
     };
 
+    const [letGoQuery, heldTooLongQuery]: [Query<Model>, Query<Model>] =
+      this.getCreatedNotificationsDueQueries(data.now);
+
     const letGo: Array<Model> = await this.findAllBy({
-      query: {
-        isOwnerNotifiedOfResourceCreation: false,
-        createdAt: QueryHelper.lessThanEqualTo(due.createdBefore),
-      },
+      query: letGoQuery,
       select: select,
       skip: 0,
       props: {
@@ -4823,9 +5670,7 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     const heldTooLong: Array<Model> = await this.findAllBy({
-      query: {
-        createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore),
-      },
+      query: heldTooLongQuery,
       select: select,
       skip: 0,
       props: {
@@ -4834,6 +5679,28 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     return CreatedNotificationHold.oncePerRecord([...letGo, ...heldTooLong]);
+  }
+
+  /*
+   * What findCreatedNotificationsDue reads, run at `now`: the incidents let go
+   * long enough ago, and those held too long (CreatedNotificationHold
+   * .getDue). Also what the owner notification jobs' dispatcher looks for,
+   * to run IncidentOwner:SendCreatedResourceEmail only when one is due (#12153).
+   */
+  public getCreatedNotificationsDueQueries(
+    now: Date,
+  ): [Query<Model>, Query<Model>] {
+    const due: CreatedNotificationsDue = CreatedNotificationHold.getDue(now);
+
+    return [
+      {
+        isOwnerNotifiedOfResourceCreation: false,
+        createdAt: QueryHelper.lessThanEqualTo(due.createdBefore),
+      },
+      {
+        createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore),
+      },
+    ];
   }
 
   /*
@@ -4858,6 +5725,27 @@ export class Service extends ProjectReferencesService<Model> {
           incident.isOwnerNotifiedOfResourceCreation === true,
         createdNotificationHeldAt: (incident.createdNotificationHeldAt ||
           null) as unknown as Date,
+      },
+    });
+  }
+
+  /*
+   * Marks that the incident's on-call policies started (OnCallPoliciesStart,
+   * #12323), in one write that sets onCallPoliciesStartedAt only while it is
+   * empty: true when this call set it, false when an earlier run of the
+   * incident's create steps had.
+   */
+  @CaptureSpan()
+  public async claimOnCallPoliciesStart(
+    incidentId: ObjectID,
+  ): Promise<boolean> {
+    return await this.compareAndSetColumnsByIdWithoutHooks({
+      id: incidentId,
+      data: {
+        onCallPoliciesStartedAt: OneUptimeDate.getCurrentDate(),
+      },
+      expectedData: {
+        onCallPoliciesStartedAt: null as unknown as Date,
       },
     });
   }
@@ -5180,7 +6068,28 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
         return;
       }
 
+      /*
+       * Claimed before anything is paged (OnCallPoliciesStart, #12323): a
+       * later run of the incident's create steps - the follow-up job taking
+       * over from a server that stopped - pages only what has not run.
+       */
+      const started: OnCallPoliciesStarted = await OnCallPoliciesStart.claim({
+        claim: (): Promise<boolean> => {
+          return this.claimOnCallPoliciesStart(createdItem.id!);
+        },
+        record: { triggeredByIncidentId: createdItem.id! },
+        logAttributes: {
+          projectId: createdItem.projectId?.toString(),
+          incidentId: createdItem.id?.toString(),
+        },
+      });
+
       if (!StartingStageUtil.pagesOnCall(startingStage)) {
+        // Its feed said so when they were first started.
+        if (started.startedBefore) {
+          return;
+        }
+
         await OnCallNotRunOnCreate.createFeedItem({
           record: { incidentId: createdItem.id! },
           projectId: createdItem.projectId!,
@@ -5197,10 +6106,24 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
         createdItem.onCallDutyPolicies?.length &&
         createdItem.onCallDutyPolicies?.length > 0
       ) {
+        /*
+         * Not the ones an earlier start of this record already ran
+         * (OnCallPoliciesStart); the results below line up with these ids.
+         */
+        const policyIds: Array<ObjectID> = createdItem.onCallDutyPolicies
+          .filter((policy: OnCallDutyPolicy): boolean => {
+            return !OnCallPoliciesStart.hasRun(
+              started,
+              policy["_id"] as string,
+            );
+          })
+          .map((policy: OnCallDutyPolicy): ObjectID => {
+            return new ObjectID(policy["_id"] as string);
+          });
+
         // Execute all on-call policies in parallel
-        const policyPromises: Promise<void>[] =
-          createdItem.onCallDutyPolicies.map((policy: OnCallDutyPolicy) => {
-            const policyId: ObjectID = new ObjectID(policy["_id"] as string);
+        const policyPromises: Promise<void>[] = policyIds.map(
+          (policyId: ObjectID) => {
             const hold: OnCallRulePagingHold | undefined = pagingHolds?.get(
               policyId.toString(),
             );
@@ -5217,15 +6140,30 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
                   }
                 : {}),
             });
-          });
+          },
+        );
 
-        await Promise.allSettled(policyPromises);
+        /*
+         * A start that failed wrote no run, so its policy paged nobody:
+         * logged with the incident and the policy, and counted, rather
+         * than lost without a trace (OnCallPolicyStartFailures).
+         */
+        OnCallPolicyStartFailures.reportSettled({
+          projectId: createdItem.projectId,
+          record: { triggeredByIncidentId: createdItem.id! },
+          policyIds: policyIds,
+          results: await Promise.allSettled(policyPromises),
+        });
       }
 
       // Then those paged as observers, kept informed. Never throws.
       await OnCallObserverPaging.pagePolicies({
         projectId: createdItem.projectId!,
-        policyIds: paging.observerPolicyIds,
+        policyIds: paging.observerPolicyIds.filter(
+          (policyId: string): boolean => {
+            return !OnCallPoliciesStart.hasRun(started, policyId);
+          },
+        ),
         holds: pagingHolds,
         record: {
           triggeredByIncidentId: createdItem.id!,
@@ -7410,6 +8348,31 @@ ${incidentSeverity.name}
     monitors: Array<Monitor>,
     startsAt?: Date | undefined,
   ): Promise<void> {
+    const giveBackEachMonitor: () => Promise<void> = (): Promise<void> => {
+      return this.giveBackEachMonitor(projectId, monitors, startsAt);
+    };
+
+    /*
+     * Many monitors given back at once are followed up together once all
+     * are: their network devices stamped at once, and each Slack and
+     * Microsoft Teams channel told once of the monitors it would have heard
+     * of (MonitorService.followUpStatusChangesTogether, #12330).
+     */
+    if (monitors.length > 1) {
+      return await MonitorService.followUpStatusChangesTogether(
+        giveBackEachMonitor,
+      );
+    }
+
+    return await giveBackEachMonitor();
+  }
+
+  // Each monitor given back, one at a time (markMonitorsActiveForMonitoring).
+  private async giveBackEachMonitor(
+    projectId: ObjectID,
+    monitors: Array<Monitor>,
+    startsAt?: Date | undefined,
+  ): Promise<void> {
     if (monitors.length === 0) {
       return;
     }
@@ -7545,6 +8508,7 @@ ${incidentSeverity.name}
       {
         _id: true,
         projectId: true,
+        incidentEpisodeId: true,
         monitors: {
           _id: true,
         },
@@ -7556,6 +8520,7 @@ ${incidentSeverity.name}
       deleteBy,
       carryForward: {
         incidents: incidents,
+        episodeIds: await this.findEpisodesOfIncidents(incidents),
         /*
          * The chat copies of the approval messages of their public notes,
          * which the database deletes with them: replaced once they are gone.
@@ -7566,6 +8531,58 @@ ${incidentSeverity.name}
         }),
       },
     };
+  }
+
+  /*
+   * The episodes the incidents are members of. The database takes the
+   * incidents out of them as it deletes them, so each is counted again once
+   * they are gone (onDeleteSuccess): an episode's count only goes up as
+   * members are added (IncidentEpisodeService.countIncidentsAdded, #12325).
+   * Read only for incidents in an episode - an incident names its latest
+   * one.
+   */
+  private async findEpisodesOfIncidents(
+    incidents: Array<Model>,
+  ): Promise<Array<ObjectID>> {
+    const incidentIdsInEpisodes: Array<ObjectID> = incidents
+      .filter((incident: Model): boolean => {
+        return Boolean(incident.id && incident.incidentEpisodeId);
+      })
+      .map((incident: Model): ObjectID => {
+        return incident.id!;
+      });
+
+    if (incidentIdsInEpisodes.length === 0) {
+      return [];
+    }
+
+    const members: Array<IncidentEpisodeMember> =
+      await IncidentEpisodeMemberService.findBy({
+        query: {
+          incidentId: QueryHelper.any(incidentIdsInEpisodes),
+        },
+        select: {
+          incidentEpisodeId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    const episodeIds: Map<string, ObjectID> = new Map();
+
+    for (const member of members) {
+      if (member.incidentEpisodeId) {
+        episodeIds.set(
+          member.incidentEpisodeId.toString(),
+          member.incidentEpisodeId,
+        );
+      }
+    }
+
+    return Array.from(episodeIds.values());
   }
 
   @CaptureSpan()
@@ -7639,6 +8656,23 @@ ${incidentSeverity.name}
             primaryEntityType: ServiceType.Incident,
             allMeasurementMetricNames: measurementMetricNames,
           });
+        }
+      }
+    }
+
+    // Their episodes, counted again without them (findEpisodesOfIncidents).
+    if (deletedIds.length > 0) {
+      for (const episodeId of (onDelete.carryForward?.episodeIds ||
+        []) as Array<ObjectID>) {
+        try {
+          await IncidentEpisodeService.updateIncidentCount(episodeId);
+        } catch (error) {
+          logger.error(
+            `Counting the incidents of episode ${episodeId.toString()} again, after incidents in it were deleted, failed: ${error}`,
+            {
+              incidentEpisodeId: episodeId.toString(),
+            } as LogAttributes,
+          );
         }
       }
     }

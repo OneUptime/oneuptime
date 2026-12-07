@@ -19,6 +19,7 @@ import Email from "../../../Types/Email";
 import JSONWebTokenData from "../../../Types/JsonWebTokenData";
 import ObjectID from "../../../Types/ObjectID";
 import { PlanType } from "../../../Types/Billing/SubscriptionPlan";
+import readOwnedRecordsAsLists from "../TestingUtils/OwnedRecordsAsLists";
 import Permission, {
   UserGlobalAccessPermission,
   UserTenantAccessPermission,
@@ -497,7 +498,12 @@ describe("POST /status-page/test-email-report authorization", () => {
       isSubscriptionUnpaid: false,
     });
 
-    // Ownership lookups made by the Owned permission scope.
+    /*
+     * Ownership lookups made by the Owned permission scope: the owned pages
+     * as a list of ids, read through the owner services below - the fake
+     * page read answers no subquery over the owner tables.
+     */
+    readOwnedRecordsAsLists();
     jest
       .spyOn(StatusPageOwnerUserService, "findBy")
       .mockImplementation(async (findBy: any): Promise<Array<any>> => {

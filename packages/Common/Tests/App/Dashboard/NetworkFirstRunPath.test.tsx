@@ -18,6 +18,12 @@ import {
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The Network Overview of a project with nothing on it: the first-run path.
@@ -269,6 +275,8 @@ afterEach(() => {
   cleanup();
   navigateSpy.mockRestore();
   jest.useRealTimers();
+  jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 describe("the first-run path", () => {
@@ -706,6 +714,7 @@ describe("the probe step, with a probe added but not running", () => {
 
   test("asks again every few seconds, and turns green on its own when the probe starts", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "queueMicrotask"] });
+    tickOnTheInterval();
     await renderOverview();
 
     expect(screen.queryByTestId("network-first-run-step-done")).toBeNull();
@@ -729,6 +738,70 @@ describe("the probe step, with a probe added but not running", () => {
     expect(
       within(step("probe")).getByTestId("network-first-run-step-done"),
     ).toBeInTheDocument();
+  });
+
+  /*
+   * #12692: the probes are asked about every few seconds only while the
+   * tab is shown - none while it is hidden, one on coming back - and never
+   * on top of a look still running.
+   */
+  test("hidden for an hour it asks nothing; shown again, once at once, and again ten seconds later", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "queueMicrotask"] });
+    tickOnTheInterval();
+    await renderOverview();
+
+    const asked: number = projectProbesMock.mock.calls.length;
+
+    await setTabVisibility("hidden");
+    await advance(60 * 60 * 1000);
+    expect(projectProbesMock.mock.calls.length).toBe(asked);
+
+    await setTabVisibility("visible");
+    expect(projectProbesMock.mock.calls.length).toBe(asked + 1);
+
+    await advance(PROBE_WAITING_POLL_INTERVAL_IN_MS - 1);
+    expect(projectProbesMock.mock.calls.length).toBe(asked + 1);
+    await advance(1);
+    expect(projectProbesMock.mock.calls.length).toBe(asked + 2);
+  });
+
+  test("a look that outlasts the interval is left to land: no look starts on top of it", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "queueMicrotask"] });
+    tickOnTheInterval();
+    await renderOverview();
+
+    // From now on the probes are read only when the test lets them answer.
+    const answers: Array<() => void> = [];
+    projectProbesMock.mockImplementation((() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push(() => {
+          resolve({
+            data: [probeRow({ id: WAITING_PROBE_ID, name: "Office probe" })],
+            count: 1,
+          });
+        });
+      });
+    }) as never);
+
+    const asked: number = projectProbesMock.mock.calls.length;
+
+    await advance(PROBE_WAITING_POLL_INTERVAL_IN_MS);
+    expect(projectProbesMock.mock.calls.length).toBe(asked + 1);
+
+    // A minute goes by while it runs: not a look among them.
+    await advance(6 * PROBE_WAITING_POLL_INTERVAL_IN_MS);
+    expect(projectProbesMock.mock.calls.length).toBe(asked + 1);
+
+    await act(async () => {
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    });
+    await flush();
+
+    // The next look comes on the next tick, not the six it skipped.
+    await advance(PROBE_WAITING_POLL_INTERVAL_IN_MS);
+    expect(projectProbesMock.mock.calls.length).toBe(asked + 2);
   });
 });
 

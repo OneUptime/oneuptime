@@ -44,7 +44,10 @@ import {
   SecurityBlockChallengeDestination,
   getSecurityBlockActionAt,
 } from "../../../Types/SecurityBlocklist/SecurityBlockChallenge";
-import { SecurityBlockEnforcementState } from "../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
+import {
+  SecurityBlockEnforcementState,
+  getSecurityBlockEnforcementConfirmedAt,
+} from "../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
 import { SecurityBlocklistFeedEntry } from "../../../Types/SecurityBlocklist/SecurityBlocklistFeed";
 import {
   SECURITY_PROTECTED_RECORD_SOURCES,
@@ -67,11 +70,14 @@ import {
  *
  * The project's active blocks are what every destination should hold; the
  * reconciler makes it so, the way a Kubernetes controller keeps a resource,
- * on every pass - every minute (ReconcileSecurityBlocklist) and as soon as a
- * block changes (SecurityBlocklistJobs) - for each destination in turn:
+ * on every pass - as soon as anything about the blocklist changes
+ * (SecurityBlocklistJobs), and when something is due (#12162: a retry, a
+ * read-back every five minutes, the sweep's every ten; see queueDueProjects)
+ * - for each destination in turn:
  *
  *   1. it takes the destination's lock, so one reconciler at a time writes
- *      it (a destination busy with another pass is left to that pass);
+ *      it (a destination busy with another pass is tried again a minute
+ *      later);
  *   2. it reads what the destination holds of OneUptime's (readBack) and
  *      how much it holds (capacity);
  *   3. it removes what no active block wants any more - a lifted or expired
@@ -96,7 +102,10 @@ import {
  *
  * A case's timeline hears when a destination first holds its block and
  * when one does not apply it, once each; a pass that changes nothing writes
- * nothing.
+ * no block's row, only the destination's confirmation (#12499): when it
+ * was last read back and found to hold its blocks, kept once for the
+ * destination (SecurityBlockEnforcementService.confirmDestination) and
+ * read as each Applied row's confirmation.
  *
  * What each destination is asked to do with a block is the block's action
  * at that destination (getSecurityBlockActionAt, #10350): an automatic
@@ -108,7 +117,8 @@ import {
  * up on it, a probe checks in from it: it was checked when it was made, and
  * is checked again on every pass against everything the project protects,
  * as a blocklist feed checks what it serves (SecurityBlocklistFeedProtection,
- * read whole and kept a minute). It is taken off every destination that
+ * read whole and kept a minute) - so within the five minutes of the next
+ * read-back, or the sweep's ten. It is taken off every destination that
  * holds it, its rows say why ("Held back: ..."), and its case hears it
  * once. When what the project protects cannot be read, a block held back
  * stays held back and nothing else is held back new: the next pass reads
@@ -136,18 +146,60 @@ export const SECURITY_BLOCKLIST_FIRST_RETRY_IN_MS: number = 60 * 1000;
 export const SECURITY_BLOCKLIST_LONGEST_RETRY_IN_MS: number = 30 * 60 * 1000;
 
 /*
- * How stale a confirmation may get before a pass writes it again: rows
- * confirmed every minute are written every few, while a confirmation is
- * read as holding for ten (SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS).
+ * How often a destination is read back while nothing about its blocks
+ * changes (#12162): to put back what someone removed at the provider, and
+ * to confirm what it holds. The first every-minute pass after its
+ * confirmation is this old reads it, so every five or six minutes, as the
+ * pass that confirmed it ran just after its minute. Half of how long a
+ * confirmation holds (SECURITY_BLOCK_CONFIRMATION_MAX_AGE_IN_MS), so a
+ * block stays confirmed while its destination answers, through a failed
+ * read and its retries.
  */
-export const SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS: number =
-  4 * 60 * 1000;
+export const SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS: number =
+  5 * 60 * 1000;
+
+/*
+ * How far a destination's confirmation must move before a pass writes it
+ * again (#12366, #12499): a pass a minute after the last writes nothing.
+ */
+export const SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS: number = 60 * 1000;
+
+/*
+ * How far a feed's last fetch may run ahead of its rows' confirmation
+ * before the every-minute pass reconciles its project: a firewall that
+ * fetches every minute has its blocks confirmed every three or four, well
+ * within the ten a confirmation holds.
+ */
+export const SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS: number =
+  3 * 60 * 1000;
+
+/*
+ * How long a row Pending or Removing is looked at every minute from when it
+ * last changed: a provider that applies a write later (Front Door's
+ * provisioning, a web ACL waiting for its rule) is read again each minute
+ * for this long, and after it at the sweep.
+ */
+export const SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS: number = 15 * 60 * 1000;
+
+/*
+ * Every project with something to keep gets a whole pass at least this
+ * often, in minutes (the sweep): a tenth of them each minute, by project
+ * id. It reads what nothing else asks about - a rule turned off at the
+ * provider and back on - and a project whose reconcile was never queued.
+ */
+export const SECURITY_BLOCKLIST_SWEEP_MINUTES: number = 10;
 
 // The most active blocks of one project one pass reads.
 export const SECURITY_BLOCKLIST_MAX_ACTIVE_BLOCKS: number = 20000;
 
-// The most projects one every-minute pass queues.
-export const SECURITY_BLOCKLIST_MAX_PROJECTS_PER_PASS: number = 1000;
+/*
+ * Projects the every-minute pass reads and queues at once (#12379): it
+ * reads page after page, to the end, so none is left out.
+ */
+export const SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE: number = 1000;
+
+// A destination another pass holds is tried again this much later.
+export const SECURITY_BLOCKLIST_LOCKED_RETRY_IN_MS: number = 60 * 1000;
 
 export function getSecurityBlocklistRetryDelayInMs(
   failedAttempts: number,
@@ -158,6 +210,42 @@ export function getSecurityBlocklistRetryDelayInMs(
     SECURITY_BLOCKLIST_LONGEST_RETRY_IN_MS,
     SECURITY_BLOCKLIST_FIRST_RETRY_IN_MS * Math.pow(2, attempts - 1),
   );
+}
+
+// The project ids the sweep reaches in one minute: from `from`, up to and not including `to`; null is no bound.
+export interface SecurityBlocklistSweepRange {
+  from: string | null;
+  to: string | null;
+}
+
+/*
+ * This minute's tenth of the project ids, in the uuids' order, which is
+ * Postgres's: each minute the next, so the sweep reaches every project once
+ * in SECURITY_BLOCKLIST_SWEEP_MINUTES. Project ids are random, so each
+ * tenth holds about a tenth of the projects.
+ */
+export function getSecurityBlocklistSweepRange(
+  now: Date,
+): SecurityBlocklistSweepRange {
+  const slices: number = SECURITY_BLOCKLIST_SWEEP_MINUTES;
+  const slice: number = Math.floor(now.getTime() / (60 * 1000)) % slices;
+
+  const boundary: (index: number) => string | null = (
+    index: number,
+  ): string | null => {
+    if (index <= 0 || index >= slices) {
+      return null;
+    }
+
+    // The first 32 bits of the id, the rest zero: 19999999-0000-0000-0000-000000000000 for the first.
+    const prefix: string = Math.floor((index * 0x100000000) / slices)
+      .toString(16)
+      .padStart(8, "0");
+
+    return `${prefix}-0000-0000-0000-000000000000`;
+  };
+
+  return { from: boundary(slice), to: boundary(slice + 1) };
 }
 
 /*
@@ -578,6 +666,9 @@ export function planSecurityBlocklistDestination(data: {
   };
 }
 
+// The rows a pass confirms that had no confirmation of their own, by when they were confirmed (in ms).
+type SecurityBlockConfirmations = Map<number, Array<ObjectID>>;
+
 // What a row is to be, before it is compared with what it is.
 interface RowTarget {
   state: SecurityBlockEnforcementState;
@@ -593,60 +684,169 @@ interface RowTarget {
 
 export interface SecurityBlocklistPassResult {
   destinations: number;
-  // Destinations left alone this pass: locked by another pass, or waiting for their retry.
+  // Destinations left alone this pass: locked by another pass, nothing due, or waiting for their retry.
   skipped: number;
   failed: number;
 }
 
+// What one destination's turn in a pass came to.
+type SecurityBlocklistDestinationOutcome =
+  | "done"
+  | "skipped"
+  | "failed"
+  // Another pass holds its lock: tried again a minute later.
+  | "locked";
+
 export default class SecurityBlocklistReconciler {
   /*
-   * Queues a reconcile of every project with something to keep: an active
-   * block, or a block's row still to settle. Returns how many were queued.
+   * The every-minute pass (#12162, #12379): queues the reconciles that are
+   * due, and returns how many. Every source is read a page at a time to its
+   * end, so no project is left out however many there are:
+   *
+   *   1. the sweep - a whole pass for this minute's tenth of the projects
+   *      with something to keep (an active block, or a block's row still to
+   *      settle), so each is reconciled whole every
+   *      SECURITY_BLOCKLIST_SWEEP_MINUTES;
+   *   2. the projects with a row due (findProjectIdsDue): a retry, a
+   *      confirmation SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS old, a row
+   *      Pending or Removing, a feed fetched since - a pass of what is due;
+   *   3. the projects whose destinations have work of their own: blocking
+   *      turned on with no block yet, a setup to check, a removal to finish
+   *      - a pass of what is due.
+   *
+   * A project in none of them is not reconciled this minute: its blocks
+   * hold where they were confirmed, and a change to one queues it at once.
+   * Returns how many reconciles were queued. Nothing is queued while no
+   * kind of destination exists.
    */
   @CaptureSpan()
-  public static async queueDueProjects(): Promise<number> {
+  public static async queueDueProjects(
+    now: Date = OneUptimeDate.getCurrentDate(),
+  ): Promise<number> {
     if (!SecurityBlockDestinations.hasSources()) {
       return 0;
     }
 
-    const projectIds: Map<string, ObjectID> = new Map();
+    const queued: Set<string> = new Set();
+    const sweep: SecurityBlocklistSweepRange =
+      getSecurityBlocklistSweepRange(now);
+    let count: number = 0;
 
-    for (const projectId of await SecurityBlockService.findProjectIdsWithWork({
-      limit: SECURITY_BLOCKLIST_MAX_PROJECTS_PER_PASS,
-    })) {
-      projectIds.set(projectId.toString(), projectId);
+    count += await this.queueEveryPage({
+      source: "the sweep",
+      queued,
+      onlyDue: false,
+      readPage: (after: ObjectID | null): Promise<Array<ObjectID>> => {
+        return SecurityBlockService.findProjectIdsWithWork({
+          from: sweep.from,
+          to: sweep.to,
+          after,
+          limit: SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
+        });
+      },
+    });
+
+    count += await this.queueEveryPage({
+      source: "the rows due",
+      queued,
+      onlyDue: true,
+      readPage: (after: ObjectID | null): Promise<Array<ObjectID>> => {
+        return SecurityBlockEnforcementService.findProjectIdsDue({
+          now,
+          readBackBefore: new Date(
+            now.getTime() - SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS,
+          ),
+          pendingSince: new Date(
+            now.getTime() - SECURITY_BLOCKLIST_PENDING_WATCH_IN_MS,
+          ),
+          feedConfirmationLagInMs:
+            SECURITY_BLOCKLIST_FEED_CONFIRMATION_LAG_IN_MS,
+          after,
+          limit: SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
+        });
+      },
+    });
+
+    count += await this.queueEveryPage({
+      source: "the destinations' own work",
+      queued,
+      onlyDue: true,
+      readPage: (after: ObjectID | null): Promise<Array<ObjectID>> => {
+        return SecurityBlockDestinations.findProjectIdsWithWork({
+          after,
+          limit: SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE,
+          now,
+        });
+      },
+    });
+
+    return count;
+  }
+
+  /*
+   * One source of projects, page after page by project id, each page
+   * queued in one round trip; a project queued already this minute is not
+   * queued again. A source that cannot be read is logged, and the next is
+   * read: what it leaves out, the next minute's pass reaches. Returns how
+   * many reconciles were queued.
+   */
+  private static async queueEveryPage(data: {
+    source: string;
+    queued: Set<string>;
+    onlyDue: boolean;
+    readPage: (after: ObjectID | null) => Promise<Array<ObjectID>>;
+  }): Promise<number> {
+    let after: ObjectID | null = null;
+    let count: number = 0;
+
+    try {
+      for (;;) {
+        const page: Array<ObjectID> = await data.readPage(after);
+
+        const fresh: Array<ObjectID> = page.filter(
+          (projectId: ObjectID): boolean => {
+            return !data.queued.has(projectId.toString());
+          },
+        );
+
+        for (const projectId of fresh) {
+          data.queued.add(projectId.toString());
+        }
+
+        count += await SecurityBlocklistJobs.queueReconciles(fresh, {
+          onlyDue: data.onlyDue,
+        });
+
+        if (page.length < SECURITY_BLOCKLIST_PROJECTS_PAGE_SIZE) {
+          return count;
+        }
+
+        after = page[page.length - 1]!;
+      }
+    } catch (error) {
+      logger.error(
+        `SecurityBlocklistReconciler: could not read ${data.source} to queue its projects; the next minute's pass reads it again: ${this.errorText(error)}`,
+      );
     }
 
-    /*
-     * And those whose destinations have work of their own: blocking turned
-     * on with no block yet, a setup to check, a removal to finish.
-     */
-    for (const projectId of await SecurityBlockDestinations.findProjectIdsWithWork(
-      SECURITY_BLOCKLIST_MAX_PROJECTS_PER_PASS,
-    )) {
-      projectIds.set(projectId.toString(), projectId);
-    }
-
-    const queued: Array<ObjectID> = Array.from(projectIds.values()).slice(
-      0,
-      SECURITY_BLOCKLIST_MAX_PROJECTS_PER_PASS,
-    );
-
-    for (const projectId of queued) {
-      await SecurityBlocklistJobs.queueReconcile(projectId);
-    }
-
-    return queued.length;
+    return count;
   }
 
   /*
    * One pass over a project's destinations. Never throws for a destination
    * that fails: its rows say why, and the next pass tries it again.
+   *
+   * A whole pass - as a change asks for - reads back every destination not
+   * waiting for its retry. With onlyDue - as the every-minute pass and a
+   * feed's fetch ask for - only those with something due are read
+   * (isDue): a destination that holds what it should, and was confirmed in
+   * the last SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS, is left alone.
    */
   @CaptureSpan()
   public static async reconcileProject(data: {
     projectId: ObjectID;
     now?: Date | undefined;
+    onlyDue?: boolean | undefined;
   }): Promise<SecurityBlocklistPassResult> {
     const now: Date = data.now || OneUptimeDate.getCurrentDate();
     const found: SecurityBlockDestinationsFound =
@@ -690,13 +890,25 @@ export default class SecurityBlocklistReconciler {
       }),
     );
 
-    const rows: Array<SecurityBlockEnforcement> =
-      await SecurityBlockEnforcementService.findForReconcile({
+    /*
+     * The rows as they are written - each with its own confirmation - and
+     * when each destination was last read back, which an Applied row's
+     * confirmation is the later of (#12499).
+     */
+    const [rows, destinationConfirmations]: [
+      Array<SecurityBlockEnforcement>,
+      Map<string, Date>,
+    ] = await Promise.all([
+      SecurityBlockEnforcementService.findForReconcile({
         projectId: data.projectId,
         activeBlockIds: blocks.map((block: SecurityBlock): ObjectID => {
           return block.id!;
         }),
-      });
+      }),
+      SecurityBlockEnforcementService.findDestinationConfirmations(
+        data.projectId,
+      ),
+    ]);
 
     // The ended blocks whose rows are still to settle, for their values.
     const endedIds: Array<ObjectID> = Array.from(
@@ -731,6 +943,8 @@ export default class SecurityBlocklistReconciler {
         ? await this.findHeldBack({ projectId: data.projectId, blocks, now })
         : new Map();
 
+    let isAnyLocked: boolean = false;
+
     for (const destination of found.destinations) {
       /*
        * Only the blocks it is asked to hold: an endpoint product holds an
@@ -743,7 +957,7 @@ export default class SecurityBlocklistReconciler {
         return isSecurityBlockForDestination({ destination, block });
       };
 
-      const outcome: "done" | "skipped" | "failed" =
+      const outcome: SecurityBlocklistDestinationOutcome =
         await this.reconcileDestination({
           projectId: data.projectId,
           destination,
@@ -752,21 +966,39 @@ export default class SecurityBlocklistReconciler {
           rows: rows.filter((row: SecurityBlockEnforcement): boolean => {
             return row.destinationKey === destination.key;
           }),
+          destinationConfirmedAt:
+            destinationConfirmations.get(destination.key) || null,
           now,
           heldBack,
+          onlyDue: data.onlyDue,
         });
 
-      if (outcome === "skipped") {
+      if (outcome === "skipped" || outcome === "locked") {
         result.skipped++;
       } else if (outcome === "failed") {
         result.failed++;
       }
+
+      isAnyLocked = isAnyLocked || outcome === "locked";
     }
 
     await this.settleGoneDestinations({ found, rows, now });
 
     // Each kind's work beside its destinations: a Cloudflare connection turned off takes its lists away.
     await SecurityBlockDestinations.settle(data.projectId, now);
+
+    /*
+     * A destination another pass held is tried again a minute later, by a
+     * pass of the same kind: nothing else may come for it - a block made
+     * while another project's pass held a shared lock has no row the
+     * every-minute pass would find.
+     */
+    if (isAnyLocked) {
+      await SecurityBlocklistJobs.queueReconcile(data.projectId, {
+        onlyDue: data.onlyDue === true,
+        delayInMs: SECURITY_BLOCKLIST_LOCKED_RETRY_IN_MS,
+      });
+    }
 
     return result;
   }
@@ -806,9 +1038,9 @@ export default class SecurityBlocklistReconciler {
   }
 
   /*
-   * One destination, under its lock. "skipped" when another pass holds it
-   * or it waits for its retry; "failed" when the provider could not be
-   * read or written.
+   * One destination, under its lock. "skipped" when it has nothing due or
+   * waits for its retry, "locked" when another pass holds it; "failed" when
+   * the provider could not be read or written.
    */
   @CaptureSpan()
   public static async reconcileDestination(data: {
@@ -817,10 +1049,14 @@ export default class SecurityBlocklistReconciler {
     blocks: Array<SecurityBlock>;
     ended: Array<SecurityBlock>;
     rows: Array<SecurityBlockEnforcement>;
+    // When the destination was last read back and found to hold its blocks (#12499); null: never.
+    destinationConfirmedAt?: Date | null | undefined;
     now: Date;
     // The blocks held back as protected now, with why (#10640); null: could not be read.
     heldBack?: Map<string, SecurityBlockHeldBack> | null | undefined;
-  }): Promise<"done" | "skipped" | "failed"> {
+    // Read back only when something is due (isDue); every destination not waiting otherwise.
+    onlyDue?: boolean | undefined;
+  }): Promise<SecurityBlocklistDestinationOutcome> {
     const { destination, now } = data;
 
     const rowsByBlock: Map<string, SecurityBlockEnforcement> = new Map();
@@ -845,12 +1081,15 @@ export default class SecurityBlocklistReconciler {
 
     if (
       !this.isDue({
+        destination,
         blocks: data.blocks,
         ended: endedWithRows,
         rowsByBlock,
+        destinationConfirmedAt: data.destinationConfirmedAt,
         now,
-      }) &&
-      !destination.hasWorkOfItsOwn?.(now)
+        heldBack: data.heldBack,
+        onlyDue: data.onlyDue === true,
+      })
     ) {
       return "skipped";
     }
@@ -868,9 +1107,9 @@ export default class SecurityBlocklistReconciler {
       });
     } catch (error) {
       logger.debug(
-        `SecurityBlocklistReconciler: ${destination.key} is being reconciled by another pass. ${String(error)}`,
+        `SecurityBlocklistReconciler: ${destination.key} is being reconciled by another pass; tried again in a minute. ${String(error)}`,
       );
-      return "skipped";
+      return "locked";
     }
 
     try {
@@ -891,30 +1130,65 @@ export default class SecurityBlocklistReconciler {
   }
 
   /*
-   * Whether a destination has work this pass: a block it has no row for
-   * yet, or one whose row was removed (a destination that came back), an
-   * ended block it may still hold, or a row due - every row but those
-   * waiting for a retry, so a destination that is not failing is read back
-   * every pass, and drift found within a minute.
+   * Whether a destination has work this pass. In any pass: work of its own
+   * (a setup to make or check), a block it has no row for yet or whose row
+   * was removed (a destination that came back), an ended block it may still
+   * hold. In a whole pass, any row not waiting for its retry. In a pass of
+   * what is due (onlyDue), a row of an active block that is due
+   * (isRowDue). A row waiting for its retry waits either way.
+   *
+   * What the every-minute pass finds due (findProjectIdsDue) is due here
+   * too, so a project it queues has its rows brought up to date, and is not
+   * queued again the next minute for the same row.
    */
   private static isDue(data: {
+    destination: SecurityBlockDestination;
     blocks: Array<SecurityBlock>;
     ended: Array<SecurityBlock>;
     rowsByBlock: Map<string, SecurityBlockEnforcement>;
+    destinationConfirmedAt?: Date | null | undefined;
     now: Date;
+    heldBack?: Map<string, SecurityBlockHeldBack> | null | undefined;
+    onlyDue: boolean;
   }): boolean {
-    const rows: Array<SecurityBlockEnforcement> = [];
+    if (data.destination.hasWorkOfItsOwn?.(data.now)) {
+      return true;
+    }
+
+    const isWaiting: (row: SecurityBlockEnforcement) => boolean = (
+      row: SecurityBlockEnforcement,
+    ): boolean => {
+      return Boolean(
+        row.retryAt && new Date(row.retryAt).getTime() > data.now.getTime(),
+      );
+    };
 
     for (const block of data.blocks) {
-      const row: SecurityBlockEnforcement | undefined = data.rowsByBlock.get(
-        block.id!.toString(),
-      );
+      const id: string = block.id!.toString();
+      const row: SecurityBlockEnforcement | undefined =
+        data.rowsByBlock.get(id);
 
       if (!row || row.state === SecurityBlockEnforcementState.Removed) {
         return true;
       }
 
-      rows.push(row);
+      if (isWaiting(row)) {
+        continue;
+      }
+
+      if (
+        !data.onlyDue ||
+        this.isRowDue({
+          destination: data.destination,
+          row,
+          destinationConfirmedAt: data.destinationConfirmedAt,
+          heldBack: data.heldBack,
+          id,
+          now: data.now,
+        })
+      ) {
+        return true;
+      }
     }
 
     for (const block of data.ended) {
@@ -922,20 +1196,82 @@ export default class SecurityBlocklistReconciler {
         block.id!.toString(),
       );
 
-      if (row) {
-        rows.push(row);
+      if (row && !isWaiting(row)) {
+        return true;
       }
     }
 
-    if (rows.length === 0) {
+    return false;
+  }
+
+  /*
+   * Whether an active block's row, not waiting for a retry, asks for its
+   * destination to be read back:
+   *
+   *   - its retry is due;
+   *   - its destination is read back from OneUptime alone (a feed: what a
+   *     firewall fetched last), which costs no provider a call;
+   *   - it is Pending or Removing, waiting on the provider;
+   *   - the block is held back now and its row does not say so, or says so
+   *     and it is not (#10640) - unless what the project protects could not
+   *     be read;
+   *   - it is Applied, and was confirmed
+   *     SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS ago or more - at the
+   *     later of its own confirmation and its destination's (#12499) - or
+   *     never: read back, so what someone removed at the provider is put
+   *     back and what holds stays confirmed.
+   *
+   * Not a row Failed for good - a block the destination cannot hold, does
+   * not fit, or holds with its rule turned off: a change, or the sweep,
+   * reads it again.
+   */
+  private static isRowDue(data: {
+    destination: SecurityBlockDestination;
+    row: SecurityBlockEnforcement;
+    destinationConfirmedAt?: Date | null | undefined;
+    heldBack?: Map<string, SecurityBlockHeldBack> | null | undefined;
+    id: string;
+    now: Date;
+  }): boolean {
+    const { row } = data;
+
+    if (row.retryAt || data.destination.readsBackFromOneUptime) {
+      return true;
+    }
+
+    if (
+      row.state === SecurityBlockEnforcementState.Pending ||
+      row.state === SecurityBlockEnforcementState.Removing
+    ) {
+      return true;
+    }
+
+    if (data.heldBack !== null) {
+      const isHeldBack: boolean = Boolean(data.heldBack?.has(data.id));
+      const saysHeldBack: boolean =
+        row.state === SecurityBlockEnforcementState.Failed &&
+        (row.error || "").startsWith(SECURITY_BLOCK_HELD_BACK_PREFIX);
+
+      if (isHeldBack !== saysHeldBack) {
+        return true;
+      }
+    }
+
+    if (row.state !== SecurityBlockEnforcementState.Applied) {
       return false;
     }
 
-    return rows.some((row: SecurityBlockEnforcement): boolean => {
-      return (
-        !row.retryAt || new Date(row.retryAt).getTime() <= data.now.getTime()
-      );
+    const confirmedAt: Date | null = getSecurityBlockEnforcementConfirmedAt({
+      state: row.state,
+      lastConfirmedAt: row.lastConfirmedAt,
+      destinationConfirmedAt: data.destinationConfirmedAt,
     });
+
+    return (
+      !confirmedAt ||
+      data.now.getTime() - confirmedAt.getTime() >=
+        SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS
+    );
   }
 
   private static async reconcileLocked(data: {
@@ -1100,6 +1436,17 @@ export default class SecurityBlocklistReconciler {
   }): Promise<void> {
     const { destination, now, plan } = data;
 
+    // The rows with no confirmation of their own that this read-back confirms, by when: written together at the end (#12366).
+    const confirmations: SecurityBlockConfirmations = new Map();
+
+    /*
+     * The rows this read-back found and left Applied, and the earliest of
+     * their confirmations: what the destination's confirmation stands for
+     * (#12499).
+     */
+    const confirmedIds: Array<ObjectID> = [];
+    let confirmedAt: Date | null = null;
+
     const confirmedByKey: Map<string, SecurityBlockHeldItem> = new Map(
       (data.confirmed || []).map(
         (item: SecurityBlockHeldItem): [string, SecurityBlockHeldItem] => {
@@ -1222,7 +1569,9 @@ export default class SecurityBlocklistReconciler {
               /*
                * Held, but what enforces it was turned off or deleted at the
                * provider: not enforced, and why, until someone puts it back.
-               * Nothing to try again: each pass reads it back.
+               * Nothing to try again: a whole pass reads it back - after a
+               * change, and the sweep's every ten minutes - or a read-back
+               * of the destination's other blocks.
                */
               state: SecurityBlockEnforcementState.Failed,
               error: item.notInForceReason,
@@ -1290,14 +1639,30 @@ export default class SecurityBlocklistReconciler {
         };
       }
 
-      await this.writeRow({
+      const rowId: ObjectID | null = await this.writeRow({
         projectId: data.projectId,
         destination,
         block,
         row,
         target,
         now,
+        confirmations,
       });
+
+      if (
+        rowId &&
+        target.state === SecurityBlockEnforcementState.Applied &&
+        target.lastConfirmedAt
+      ) {
+        confirmedIds.push(rowId);
+
+        if (
+          !confirmedAt ||
+          target.lastConfirmedAt.getTime() < confirmedAt.getTime()
+        ) {
+          confirmedAt = target.lastConfirmedAt;
+        }
+      }
     }
 
     for (const block of data.ended) {
@@ -1366,6 +1731,33 @@ export default class SecurityBlocklistReconciler {
         row,
         target,
         now,
+        confirmations,
+      });
+    }
+
+    for (const [time, ids] of confirmations) {
+      await SecurityBlockEnforcementService.confirmByIds({
+        ids,
+        confirmedAt: new Date(time),
+      });
+    }
+
+    /*
+     * One row for the destination, not one per block (#12499): read back,
+     * it was found holding every block whose row the pass left Applied, as
+     * of the earliest of their confirmations - for a feed, the fetch they
+     * were all in. Any other Applied row of it is no longer confirmed by
+     * it. Last, once every row is written: a pass that stops part way
+     * leaves the destination's confirmation where it was. Nothing when the
+     * read failed, or found none of its blocks.
+     */
+    if (data.confirmed !== null && confirmedAt && confirmedIds.length > 0) {
+      await SecurityBlockEnforcementService.confirmDestination({
+        projectId: data.projectId,
+        destinationKey: destination.key,
+        confirmedIds,
+        confirmedAt,
+        refreshInMs: SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS,
       });
     }
   }
@@ -1483,9 +1875,16 @@ export default class SecurityBlocklistReconciler {
 
   /*
    * One row as it is to be: created when the block has none here, written
-   * when anything it says changed (or its confirmation went stale), and the
-   * case's timeline told when the destination first holds the block or
-   * first does not apply it.
+   * when anything it says changed, and the case's timeline told when the
+   * destination first holds the block or first does not apply it. Its own
+   * confirmation is written when it changes state or has none (#12499):
+   * an Applied row that keeps its state is confirmed by its destination's
+   * confirmation (recordPass), and takes a newer one of its own along only
+   * when it is written anyway, once that moved by
+   * SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS. A row whose only change
+   * is a confirmation is handed to `confirmations`, when given, to be
+   * written with the destination's other rows in one statement (#12366).
+   * Returns the row's id.
    */
   private static async writeRow(data: {
     projectId: ObjectID;
@@ -1494,8 +1893,10 @@ export default class SecurityBlocklistReconciler {
     row: SecurityBlockEnforcement | undefined;
     target: RowTarget;
     now: Date;
-  }): Promise<void> {
+    confirmations?: SecurityBlockConfirmations | undefined;
+  }): Promise<ObjectID | null> {
     const { destination, block, row, target, now } = data;
+    let rowId: ObjectID | null = row?.id || null;
 
     if (!row) {
       const created: SecurityBlockEnforcement = new SecurityBlockEnforcement();
@@ -1536,10 +1937,13 @@ export default class SecurityBlocklistReconciler {
         created.retryAt = target.retryAt;
       }
 
-      await SecurityBlockEnforcementService.create({
-        data: created,
-        props: { isRoot: true },
-      });
+      const saved: SecurityBlockEnforcement =
+        await SecurityBlockEnforcementService.create({
+          data: created,
+          props: { isRoot: true },
+        });
+
+      rowId = saved?.id || null;
     } else {
       const changes: Record<string, unknown> = {};
       const sameTime: (
@@ -1587,21 +1991,6 @@ export default class SecurityBlocklistReconciler {
         changes["appliedAt"] = target.appliedAt;
       }
 
-      if (target.lastConfirmedAt) {
-        const last: number | null = row.lastConfirmedAt
-          ? new Date(row.lastConfirmedAt).getTime()
-          : null;
-
-        if (
-          changes["state"] !== undefined ||
-          last === null ||
-          target.lastConfirmedAt.getTime() - last >=
-            SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS
-        ) {
-          changes["lastConfirmedAt"] = target.lastConfirmedAt;
-        }
-      }
-
       if ((row.failedAttempts || 0) !== target.failedAttempts) {
         changes["failedAttempts"] = target.failedAttempts;
       }
@@ -1610,7 +1999,41 @@ export default class SecurityBlocklistReconciler {
         changes["retryAt"] = target.retryAt;
       }
 
-      if (Object.keys(changes).length > 0 && row.id) {
+      if (target.lastConfirmedAt) {
+        const last: number | null = row.lastConfirmedAt
+          ? new Date(row.lastConfirmedAt).getTime()
+          : null;
+
+        if (
+          changes["state"] !== undefined ||
+          last === null ||
+          (Object.keys(changes).length > 0 &&
+            target.lastConfirmedAt.getTime() - last >=
+              SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS)
+        ) {
+          changes["lastConfirmedAt"] = target.lastConfirmedAt;
+        }
+      }
+
+      const changed: Array<string> = Object.keys(changes);
+
+      if (
+        data.confirmations &&
+        row.id &&
+        changed.length === 1 &&
+        changed[0] === "lastConfirmedAt"
+      ) {
+        const confirmedAt: number = target.lastConfirmedAt!.getTime();
+        let ids: Array<ObjectID> | undefined =
+          data.confirmations.get(confirmedAt);
+
+        if (!ids) {
+          ids = [];
+          data.confirmations.set(confirmedAt, ids);
+        }
+
+        ids.push(row.id);
+      } else if (changed.length > 0 && row.id) {
         await SecurityBlockEnforcementService.updateColumnsByIdWithoutHooks({
           id: row.id,
           data: changes as unknown as PartialEntity<SecurityBlockEnforcement>,
@@ -1656,6 +2079,8 @@ export default class SecurityBlocklistReconciler {
         postedAt: now,
       });
     }
+
+    return rowId;
   }
 
   private static errorText(error: unknown): string {

@@ -282,6 +282,15 @@ export interface TerraformAttribute {
    *     and a list keeps the entries OneUptime added.
    */
   serverOwned?: TerraformServerOwned | undefined;
+  /*
+   * OneUptime rewrites the value as the record runs - a heartbeat's time,
+   * the latest request a monitor received, a count an agent reports (the
+   * spec's x-oneuptime-volatile, from the model's TableColumnMetadata
+   * .volatile). No resource keeps a read-only one in state, so a plan or a
+   * drift check never reports OneUptime's activity as a change (#12470);
+   * data sources still read it.
+   */
+  volatile?: boolean;
   forceNew?: boolean;
   default?: any;
   apiFieldName?: string; // Original OpenAPI field name for API requests

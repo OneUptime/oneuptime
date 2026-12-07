@@ -46,6 +46,7 @@ import {
   CLOUD_INSTANCE_LIVE_WINDOW_MINUTES,
   isCloudInstanceLive,
 } from "./CloudResourceTelemetryScope";
+import { SET_UP_CLOUD_LOGS } from "../../../Components/Cloud/Connect/CloudCollectionWords";
 
 /*
  * WHAT AN APP PLATFORMS APP SENDS, AND WHAT ITS PAGE CAN SHOW FROM IT
@@ -138,6 +139,14 @@ export const CLOUD_APP_SEND_WITH_OTEL_HINT: string = translationKey(
 );
 export const CLOUD_APP_SERVICE_LOGS_HINT: string = translationKey(
   "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs: in Cloud > Connect, choose Stream metrics and logs in its subscription's row.",
+);
+/*
+ * The same, once a connection reads the app's site: its row's Set up logs
+ * opens that connection's streaming on its logs (#12549), so the way there
+ * is no longer said in words.
+ */
+export const CLOUD_APP_SERVICE_STREAM_LOGS_HINT: string = translationKey(
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.",
 );
 export const CLOUD_APP_INSTANCES_HINT: string = translationKey(
   "The app's telemetry names no instance, so its instances can't be counted. Turn on its platform's resource detector, or set service.instance.id in its resource attributes.",
@@ -642,6 +651,8 @@ export enum CloudAppSetupAction {
   OpenConnections = "open-connections",
   // The steps that send the app's traces, metrics and logs.
   SetUpTelemetry = "set-up-telemetry",
+  // Cloud > Connect, on the streaming of the connection that reads the app, on its logs.
+  SetUpLogs = "set-up-logs",
 }
 
 export const CLOUD_APP_SETUP_ACTION_LABELS: Readonly<
@@ -650,7 +661,28 @@ export const CLOUD_APP_SETUP_ACTION_LABELS: Readonly<
   [CloudAppSetupAction.ConnectCloud]: translationKey("Connect a cloud account"),
   [CloudAppSetupAction.OpenConnections]: CLOUD_APP_OPEN_CONNECTIONS,
   [CloudAppSetupAction.SetUpTelemetry]: CLOUD_APP_SET_UP_TELEMETRY,
+  [CloudAppSetupAction.SetUpLogs]: SET_UP_CLOUD_LOGS,
 };
+
+/*
+ * The connection whose stream would bring an App Service app's own logs:
+ * the one that reads its site, while it does (the Azure Monitor row says
+ * Connected) - null otherwise, when that row says what to fix first.
+ */
+export function getCloudAppLogsConnectionId(
+  lookup: CloudAppAzureMonitorLookup | undefined,
+): string | null {
+  if (
+    !lookup ||
+    lookup.status !== "read" ||
+    getCloudAppAzureMonitorState(lookup.link) !==
+      CloudAppAzureMonitorState.Connected
+  ) {
+    return null;
+  }
+
+  return lookup.link.connection?.id?.toString() || null;
+}
 
 export interface CloudAppSetupRow {
   key: CloudAppSetupRowKey;
@@ -1391,6 +1423,10 @@ export function getCloudAppSetupRows(
 
   // Its logs: the app's own, or its site's that Azure's diagnostic settings stream.
   const appLogsAt: Date | null = latest(CloudAppTelemetrySignal.Logs);
+  // The connection that would stream the site's logs: Set up logs, straight to it.
+  const logsConnectionId: string | null = isAppService
+    ? getCloudAppLogsConnectionId(input.azureMonitor)
+    : null;
   const azureLogsAt: Date | null = input.diagnosticLogsLastReceivedAt || null;
   const logsAt: Date | null = newestOf(appLogsAt, azureLogsAt);
 
@@ -1408,10 +1444,14 @@ export function getCloudAppSetupRows(
           : isAppService
             ? CLOUD_APP_LOGS_LATEST_FROM_APP
             : CLOUD_APP_ROW_LATEST,
-      hint: isAppService
-        ? CLOUD_APP_SERVICE_LOGS_HINT
-        : CLOUD_APP_SEND_WITH_OTEL_HINT,
-      action: CloudAppSetupAction.SetUpTelemetry,
+      hint: logsConnectionId
+        ? CLOUD_APP_SERVICE_STREAM_LOGS_HINT
+        : isAppService
+          ? CLOUD_APP_SERVICE_LOGS_HINT
+          : CLOUD_APP_SEND_WITH_OTEL_HINT,
+      action: logsConnectionId
+        ? CloudAppSetupAction.SetUpLogs
+        : CloudAppSetupAction.SetUpTelemetry,
       now,
       translator,
     }),

@@ -17,10 +17,8 @@ import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import RunbookExecutionStatus from "Common/Types/Runbook/RunbookExecutionStatus";
 import RunbookRuleTriggerEntity from "Common/Types/Runbook/RunbookRuleTriggerEntity";
 import { getRunbookRuleCriteriaProblem } from "Common/Types/Runbook/RunbookRuleCriteria";

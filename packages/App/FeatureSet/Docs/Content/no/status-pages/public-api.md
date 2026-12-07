@@ -54,13 +54,13 @@ Der en sti nedenfor sier `{statusPageIdOrDomain}`, kan du sende ID-en til siden 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Siden i korte trekk: den samlede statusen, statusen til hver ressurs og om pågående vedlikehold berører den, de aktive hendelsene, og det pågående og kommende vedlikeholdet. |
 | `/uptime/{statusPageId}` | `POST` | Oppetidsprosenter per ressurs og per gruppe, for et datointervall. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Hendelsene siden viser, med offentlige notater og tilstandsendringer. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Én hendelse. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Hendelsesepisodene siden viser. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Én episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Én hendelse. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Hendelsesepisodene siden viser. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Én episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Vedlikeholdshendelsene siden viser, med offentlige notater og tilstandsendringer. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Én vedlikeholdshendelse. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Én vedlikeholdshendelse. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Kunngjøringene siden viser. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Én kunngjøring. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Én kunngjøring. |
 
 Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din viser** (se [Å velge hva som vises på siden](/docs/status-pages/index#å-velge-hva-som-vises-på-siden)):
 
@@ -77,6 +77,8 @@ Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din v
 Oversikten er én request for hele siden. Det er de samme dataene statussiden tegner, og de er høyst 15 sekunder gamle.
 
 Dagene i oppetidsstolpene er UTC-dager med mindre du oppgir en tidssone: legg til `?timezone=Asia/Shanghai` i en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` opp i dagene i den sonen, slik statussiden ber om for hver besøkende. En sone serveren ikke kjenner, er UTC, og begge sier i sin `timezone` hvilken sone de ble delt opp i.
+
+`monitorStatusTimelines` inneholder statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000: på en side der monitorene flakser, mesteparten av svaret. Statussiden tegner ingenting ut fra dem og ber om oversikten uten dem, og det kan du også: legg til `?monitorStatusTimelines=false` i en `GET`, eller send `{"monitorStatusTimelines": false}` som body i en `POST`. Stolpene og oppetidsprosentene leses fra `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` og `monitorGroupMergedDowntime`, som serveren måler ut fra hver statusendring.
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ Den samlede statusen er den verste nåværende statusen blant monitorene og moni
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Nåværende status for hver monitorgruppe på siden, og monitorene i den. |
 | `notMonitoredResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket**: en monitor med overvåking slått av, eller en monitorgruppe der alle monitorene har den slått av. Listen tar også med ressursene i `notMonitoredYetResourceIds`. De avgjør ingen status, og en slik gruppe har ingen oppføring i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket ennå**: en monitor som ingenting har sjekket ennå, fortsatt med statusen i drift som hver monitor starter med, eller en monitorgruppe der ingen av monitorene er sjekket ennå. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. |
+| `monitorStatusTimelines` | Statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000. Utelates når du ber om oversikten uten dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De uløste hendelsene siden viser, deres offentlige notater og tilstandsendringer, og prosjektets hendelsestilstander. |
 | `timelineIncidents` | Hendelsene i tidsvinduet til oppetidsstolpene, løste hendelser medregnet, for verktøytipsene til stolpene. |
 | `timelineEpisodes` | På en side som viser episoder, men ikke hendelser, det som verktøytipsene til stolpene og dialogen for hver dag viser i stedet: hver episode bak en hendelse i tidsvinduet til oppetidsstolpene, med bare `declaredAt` og sidens `monitors` for hver av hendelsene i den som siden ville vise uavhengig av episoden. Tom på alle andre sider. |
@@ -343,7 +346,7 @@ Tid teller som nedetid når monitorstatusen er en av sidens statuser under **Tel
 
 ## Hendelser, episoder, vedlikehold og kunngjøringer
 
-Listeendepunktene svarer på `GET` i tillegg til `POST`; endepunktene for enkeltoppføringer og episodeendepunktene svarer på `POST`.
+Hvert av disse endepunktene, både listene og enkeltoppføringene, svarer på `GET` i tillegg til `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Listeendepunktene svarer på `GET` i tillegg til `POST`; endepunktene for enkelt
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

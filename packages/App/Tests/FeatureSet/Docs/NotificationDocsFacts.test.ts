@@ -76,7 +76,8 @@ import {
   PROJECT_NOTIFICATION_CHANNEL_UPDATE_PERMISSIONS,
   WHO_MAY_TURN_THEM_ON,
 } from "Common/Utils/Project/NotificationChannels";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import Project from "Common/Models/DatabaseModels/Project";
 import UserCall from "Common/Models/DatabaseModels/UserCall";
@@ -94,6 +95,7 @@ import {
   getOnCallPageTapToAcknowledge,
 } from "Common/Types/OnCallDutyPolicy/OnCallPageWords";
 import { getServerTranslator } from "Common/Server/Utils/ServerTranslation";
+import { isPhoneNotificationMethodUsableForDelivery } from "Common/Types/UserNotification/AdminPhoneVerificationPolicy";
 import { describe, expect, it } from "@jest/globals";
 import crypto from "crypto";
 import fs from "fs";
@@ -1986,7 +1988,214 @@ describe("personal on-call rules", () => {
       ),
     ).toContain("getPagingLadderFromDefault({");
     expect(rules).toContain(
-      "To follow it yourself, click **Start From the Project's Default**, beside **Different for Some Severities**. Your steps become the default's, with your own verified methods: a way you have not verified is left out and named, and you keep your own steps in its place. Nothing changes until you click **Save Changes**.",
+      "To follow it yourself, click **Start From the Project's Default**, beside **Different for Some Severities**. Your steps become the default's, with your own verified methods, or a number marked **Unverified** where your server allows it: a way that cannot reach you yet is left out and named, and you keep your own steps in its place. Nothing changes until you click **Save Changes**.",
+    );
+  });
+
+  /*
+   * A self-hosted server may page an SMS or call number an admin added
+   * before its owner verifies it (#11265), and How to Reach Me then offers
+   * it, marked Unverified (#12627). The page says so wherever it says a
+   * step takes a verified method, and the words hold to the code: what a
+   * page reaches is one predicate, off whenever billing is on (Cloud).
+   */
+  it("offers an SMS or call number an admin added before it is verified, marked Unverified, only where the server pages it (#12627)", () => {
+    const flat: (source: string) => string = (source: string): string => {
+      return source.replace(/\s+/g, " ");
+    };
+    const ladder: string = "Components/NotificationRule/PagingLadder/";
+    const parts: string = flat(
+      readDashboardSource(`${ladder}PagingLadderParts.tsx`),
+    );
+    const index: string = english(REACHING_YOU);
+
+    // What a page reaches: verified, or admin-added with the server's switch on.
+    expect(
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: true,
+        isAddedByAdmin: false,
+        allowUnverifiedAdminPhoneNotifications: false,
+      }),
+    ).toBe(true);
+    expect(
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: false,
+        isAddedByAdmin: true,
+        allowUnverifiedAdminPhoneNotifications: true,
+      }),
+    ).toBe(true);
+    expect(
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: false,
+        isAddedByAdmin: true,
+        allowUnverifiedAdminPhoneNotifications: false,
+      }),
+    ).toBe(false);
+    // A number its owner added waits for its code, switch or not.
+    expect(
+      isPhoneNotificationMethodUsableForDelivery({
+        isVerified: false,
+        isAddedByAdmin: false,
+        allowUnverifiedAdminPhoneNotifications: true,
+      }),
+    ).toBe(false);
+    // Added by admin: by anyone but the number's owner.
+    expect(
+      flat(
+        readCommonSource(
+          "Server/Services/UserNotificationMethodAdminService.ts",
+        ),
+      ),
+    ).toContain(
+      "model.isAddedByAdmin = !data.actorUserId || data.actorUserId.toString() !== data.userId.toString();",
+    );
+    // Never on Cloud: the switch reads off while billing is on.
+    expect(
+      flat(readCommonSource("Server/Services/GlobalConfigService.ts")),
+    ).toContain(
+      "public async getAllowUnverifiedAdminPhoneNotifications( isBillingEnabled: boolean = IsBillingEnabled, ): Promise<boolean> { if (isBillingEnabled) { return false; }",
+    );
+
+    // Every picker offers a method a page reaches, and nothing else.
+    expect(
+      flat(
+        readDashboardSource(
+          "Components/NotificationRule/NotificationMethodChoice.ts",
+        ),
+      ),
+    ).toContain(
+      "return method.isVerified || Boolean(method.isUsableUnverified);",
+    );
+    expect(
+      flat(readDashboardSource(`${ladder}PagingLadderMethods.ts`)),
+    ).toContain(
+      "return data.choices.filter((choice: PagingMethodChoice): boolean => { if (!isPagedMethodChoice(choice)) { return false; }",
+    );
+    expect(
+      flat(readDashboardSource("Components/NotificationRule/HowToReachMe.tsx")),
+    ).toContain(
+      "getPagingLadderDefaultStart({ defaultSteps: data.defaultSteps || [], methods: methods .filter((choice: PagingMethodChoice): boolean => { return isPagedMethodChoice(choice); })",
+    );
+    expect(flat(table)).toContain(
+      "return Boolean( isPagedMethod(method) && method.methodId && getForeignKeyColumn(method.methodType), );",
+    );
+    // Phone for People on Call counts such a number, as Readiness does.
+    expect(flat(readDashboardSource(`${ladder}AddWaysToReach.tsx`))).toContain(
+      "PHONE_COLUMNS.includes(method.methodColumn) && isPagedMethodChoice(method)",
+    );
+
+    // Marked Unverified where it is picked and in its step, and in the dropdown.
+    expect(parts).toContain(
+      'export const UNVERIFIED: string = translationKey("Unverified");',
+    );
+    expect(parts).toContain(
+      "tone={isPaged ? PillTone.Info : PillTone.Warning}",
+    );
+    expect(flat(table)).toContain(
+      'const UNVERIFIED_BUT_PAGED_OPTION_DESCRIPTION: string = translationKey( "Added by admin · Active (Unverified)", );',
+    );
+    // A step the server would not send says why, in its step.
+    expect(parts).toContain(
+      'userSmsId: translationKey( "SMS not sent because this phone number is not verified.", ),',
+    );
+    expect(parts).toContain(
+      'userCallId: translationKey( "Call not made because this phone number is not verified.", ),',
+    );
+    expect(
+      flat(readDashboardSource(`${ladder}PagingLadderEditor.tsx`)),
+    ).toContain("<UnverifiedMark choice={choice} isReasonShown={true} />");
+
+    // No code goes to it when it is added, with the switch on.
+    for (const service of ["UserSmsService", "UserCallService"]) {
+      expect(flat(readCommonSource(`Server/Services/${service}.ts`))).toContain(
+        "const skipMandatoryVerificationCode: boolean = Boolean(createdItem.isAddedByAdmin) && (await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications()); if (!skipMandatoryVerificationCode) {",
+      );
+    }
+
+    expect(rules).toContain(
+      "A number or an address still waiting for its code is listed under **Not verified yet**, with **Verify**. An SMS or call number an admin added for you can go on a step before you verify it, marked **Unverified**, where your server allows it: see [Rules for a teammate](#rules-for-a-teammate).",
+    );
+    expect(rules).toContain(
+      "**Phone for People on Call**, beside it, asks everyone on call to have a verified SMS, phone call or WhatsApp number, or an SMS or call number marked **Unverified** where your server allows it.",
+    );
+    expect(rules).toContain(
+      "In **Notification Method**, pick one of your verified methods; a method you have not verified is not offered, except an SMS or call number an admin added where your server allows it, which reads **Added by admin · Active (Unverified)** under its name.",
+    );
+    expect(rules).toContain(
+      "They can also add an SMS or call number for someone, under **Notification Methods** beside it. Only its owner can verify it, but a self-hosted server's admin can let a page reach it before that: see [Verify team members' phone numbers](/docs/self-hosted/twilio-integration#5-verify-team-members-phone-numbers). The number can then go on a step without waiting, marked **Unverified** where it is picked and in its step, and once its owner verifies it, the mark goes and the steps that name it stay as they are. With that setting off, as it always is on OneUptime Cloud, a page reaches a number only once it is verified, and a step that still names an unverified one is marked **Unverified** too, with why it is not sent.",
+    );
+    // A step is a time and the methods that go out then, verified or not.
+    expect(rules).toContain(
+      "Each step is a time, such as at once or after 5 minutes, and the methods that go out together then.",
+    );
+    expect(rules).not.toContain(
+      "and the verified methods that go out together then",
+    );
+    expect(index).toContain(
+      "On a self-hosted server whose admin allows it, no code is sent to an SMS or call number they add, and it can page you before you verify it, marked **Unverified** in How to Reach Me: see [Rules for a teammate](/docs/notifications/on-call-rules#rules-for-a-teammate).",
+    );
+  });
+
+  /*
+   * Readiness, Apply Default Ladder and Ask AI's How to Reach Me read a
+   * person's methods as a page reaches them, so where the server pages an
+   * admin-added number before it is verified, each counts it as verified
+   * (#11911, #12627). Their pages say "verified" throughout, and say so.
+   */
+  it("says Readiness, Apply Default Ladder and Ask AI count a number the server pages before it is verified (#12627)", () => {
+    const flat: (source: string) => string = (source: string): string => {
+      return source.replace(/\s+/g, " ");
+    };
+    const readiness: string = flat(
+      readCommonSource("Server/Services/OnCallReadinessService.ts"),
+    );
+    const ladderService: string = flat(
+      readCommonSource("Server/Services/PagingLadderService.ts"),
+    );
+    const applyStart: number = ladderService.indexOf(
+      "public async applyDefaultLadder(",
+    );
+    const applyDefault: string = ladderService.slice(
+      applyStart,
+      ladderService.indexOf("@CaptureSpan()", applyStart),
+    );
+
+    // Readiness: verified, or a number a page reaches before it is verified.
+    expect(readiness).toContain(
+      "const verifiedMethods: Array<ReadinessMethod> = methods.filter( (method: ReadinessMethod): boolean => { return method.isVerified || Boolean(method.isUsableUnverified); }, );",
+    );
+    // No phone method reads the same list.
+    expect(readiness).toContain(
+      "isMissingRequiredPhoneMethod({ isRequired: inputs.projectSettings.isPhoneMethodRequired, verifiedChannels: verifiedMethods.map(",
+    );
+
+    // A ladder's methods: with the switch on, each phone row is asked what a page asks.
+    expect(ladderService).toContain(
+      "const isReadWhole: boolean = Boolean( table.isPagedUnverifiedWhenAdminAdded && allowUnverifiedAdminPhoneNotifications, );",
+    );
+    expect(ladderService).toContain(
+      "isReadWhole && !isPhoneNotificationMethodUsableForDelivery({",
+    );
+    // Apply Default Ladder and Ask AI's ladder both take those methods.
+    expect(applyStart).toBeGreaterThan(-1);
+    expect(applyDefault).toContain(
+      "this.getUsableMethods({ projectId: data.projectId, userId: data.targetUserId, })",
+    );
+    expect(
+      flat(readCommonSource("Server/Utils/AI/Toolbox/SetupLadderTools.ts")),
+    ).toContain(
+      "PagingLadderService.getUsableMethods({ projectId: ctx.projectId, userId: userId, })",
+    );
+
+    expect(english("on-call/readiness")).toContain(
+      "Where a self-hosted server pages an SMS or call number an admin added before it is verified, Readiness counts that number as a verified method, and so does **Apply Default Ladder**: see [Verify team members' phone numbers](/docs/self-hosted/twilio-integration#5-verify-team-members-phone-numbers).",
+    );
+    expect(english("ai/ask-ai")).toContain(
+      "A way you haven't verified is left out, and the card says where to verify it. An SMS or call number an admin added for you counts as verified here where your server pages it before you verify it.",
+    );
+    // The same action, called from an MCP client.
+    expect(english("ai/mcp-server")).toContain(
+      "It replaces your How to Reach Me, and uses only the methods you have verified. An SMS or call number an admin added for you counts as verified here where your server pages it before you verify it",
     );
   });
 

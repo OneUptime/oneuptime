@@ -7,6 +7,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import Protocol from "Common/Types/API/Protocol";
 import Hostname from "Common/Types/API/Hostname";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
+import { COUNT_BY_GROUP_ROUTE } from "Common/Types/Database/CountByGroup";
 
 export type ApiOperation =
   | "create"
@@ -14,7 +15,8 @@ export type ApiOperation =
   | "list"
   | "update"
   | "delete"
-  | "count";
+  | "count"
+  | "count-by-group";
 
 export interface ApiRequestOptions {
   apiUrl: string;
@@ -28,6 +30,8 @@ export interface ApiRequestOptions {
   skip?: number | undefined;
   limit?: number | undefined;
   sort?: JSONObject | undefined;
+  // A grouped count's fields: from one to three (Types/Database/CountByGroup).
+  groupBy?: Array<string> | undefined;
   /*
    * What a create sends beside its data: a team member named by an
    * address nobody in the project has is invited by it (`email`), as the
@@ -43,6 +47,53 @@ export interface ApiRequestOptions {
    * #10136).
    */
   onAnswerHeaders?: ((headers: Headers) => void) | undefined;
+}
+
+/*
+ * An answer the server refused: its status, and the Retry-After it sent, for
+ * a caller that waits and asks again (`oneuptime logs --follow` on a 429,
+ * #12464). Its message is the one every command has always printed.
+ */
+export class ApiRequestError extends Error {
+  public readonly statusCode: number;
+  public readonly retryAfter: string | undefined;
+
+  public constructor(data: {
+    statusCode: number;
+    message: string;
+    retryAfter?: string | undefined;
+  }) {
+    super(`API error (${data.statusCode}): ${data.message || "Unknown error"}`);
+    this.statusCode = data.statusCode;
+    this.retryAfter = data.retryAfter;
+  }
+}
+
+/*
+ * A header's value, whatever the case of its name (the first, of a header
+ * the answer repeats).
+ */
+export function readAnswerHeader(
+  headers: Record<string, unknown> | undefined,
+  name: string,
+): string | undefined {
+  const wanted: string = name.toLowerCase();
+
+  for (const key of Object.keys(headers || {})) {
+    if (key.toLowerCase() === wanted) {
+      const value: unknown = (headers as Record<string, unknown>)[key];
+
+      if (typeof value === "string") {
+        return value;
+      }
+
+      return Array.isArray(value) && typeof value[0] === "string"
+        ? value[0]
+        : undefined;
+    }
+  }
+
+  return undefined;
 }
 
 function buildApiRoute(
@@ -66,6 +117,9 @@ function buildApiRoute(
       break;
     case "count":
       fullPath = `/api${apiPath}/count`;
+      break;
+    case "count-by-group":
+      fullPath = `/api${apiPath}${COUNT_BY_GROUP_ROUTE}`;
       break;
     case "list":
       fullPath = `/api${apiPath}/get-list`;
@@ -111,6 +165,11 @@ function buildRequestData(options: ApiRequestOptions): JSONObject | undefined {
     case "read":
       return {
         select: options.select || {},
+      } as JSONObject;
+    case "count-by-group":
+      return {
+        query: options.query || {},
+        groupBy: options.groupBy || [],
       } as JSONObject;
     /*
      * A delete sends a body only when it says something besides the
@@ -251,6 +310,7 @@ export async function executeApiRequest(
     case "count":
     case "list":
     case "read":
+    case "count-by-group":
       response = await API.post(data ? { ...baseOptions, data } : baseOptions);
       break;
     case "update":
@@ -266,9 +326,11 @@ export async function executeApiRequest(
   }
 
   if (response instanceof HTTPErrorResponse) {
-    throw new Error(
-      `API error (${response.statusCode}): ${response.message || "Unknown error"}`,
-    );
+    throw new ApiRequestError({
+      statusCode: response.statusCode,
+      message: response.message,
+      retryAfter: readAnswerHeader(response.headers, "retry-after"),
+    });
   }
 
   options.onAnswerHeaders?.(response.headers || {});

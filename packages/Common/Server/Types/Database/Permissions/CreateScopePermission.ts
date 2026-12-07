@@ -21,6 +21,7 @@ import Dictionary from "../../../../Types/Dictionary";
 import HeldPermissionsUtil, {
   HeldPermissions,
 } from "../../../../Types/HeldPermissions";
+import PermissionRefusalUtil from "../../../../Types/PermissionRefusal";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../../Types/Permission";
 import {
@@ -28,7 +29,6 @@ import {
   resolveReferenceId,
   resolveReferenceIds,
 } from "../../../Utils/Database/ProjectScopedReferenceRefusal";
-import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 
 /*
  * The labels each of `ids` - records of `modelType`, a model that carries
@@ -137,7 +137,6 @@ export interface CreateScope {
  * create permissions are checked, on the record as it will be saved.
  */
 export default class CreateScopePermission {
-  @CaptureSpan()
   public static async checkCreateScope<TBaseModel extends BaseModel>(data: {
     modelType: { new (): TBaseModel };
     data: TBaseModel;
@@ -196,7 +195,7 @@ export default class CreateScopePermission {
           props: data.props,
         });
 
-        const clause: string = HeldPermissionsUtil.formatBlockRefusalClause({
+        const clause: string = PermissionRefusalUtil.formatBlockRefusalClause({
           permission: block.permission,
           teamName: block.teamName,
         });
@@ -702,7 +701,6 @@ export default class CreateScopePermission {
    * than what they own, are not asked. Root and master admin callers are
    * left alone.
    */
-  @CaptureSpan()
   public static async checkOwnedUpdate<TBaseModel extends BaseModel>(data: {
     modelType: { new (): TBaseModel };
     // What the update writes.
@@ -809,10 +807,12 @@ export default class CreateScopePermission {
       return true;
     }
 
+    // Who owns this parent: its owner rows alone (#12191).
     const ownedIds: Array<ObjectID> = await OwnedScopePermission.getOwnedIds(
       data.modelType,
       data.props,
       data.teamIds,
+      [parentId],
     );
 
     return ownedIds.some((ownedId: ObjectID): boolean => {

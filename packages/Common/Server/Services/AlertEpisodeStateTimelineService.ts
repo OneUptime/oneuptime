@@ -27,19 +27,27 @@ import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
-import NotificationRuleUpdates from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import NotificationRuleUpdates, {
+  NotificationRuleUpdateKind,
+} from "../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import AlertStatesChange, {
+  AlertMovedTogether,
+} from "../Utils/Alert/AlertStatesChange";
 import { AlertEpisodeFeedEventType } from "../../Models/DatabaseModels/AlertEpisodeFeed";
 import { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import StateChangeLock from "../Utils/StateChangeLock";
 import StateChangeFollowOn from "../Utils/StateChangeFollowOn";
 import Exception from "../../Types/Exception/Exception";
-import AlertEpisodeService from "./AlertEpisodeService";
+import AlertEpisodeService, { MemberAlertsMoved } from "./AlertEpisodeService";
 import AlertEpisodeInternalNote from "../../Models/DatabaseModels/AlertEpisodeInternalNote";
 import AlertEpisodeInternalNoteService from "./AlertEpisodeInternalNoteService";
 import { JSONObject } from "../../Types/JSON";
 import StateChangeNote from "../Utils/StateChangeNote";
 import StateChangeFeedEmoji from "../Utils/StateChangeFeedEmoji";
-import FeedMarkdown, { mdText } from "../../Utils/Markdown/FeedMarkdown";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../Utils/Markdown/FeedMarkdown";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
@@ -49,6 +57,9 @@ import CountBy from "../Types/Database/CountBy";
 import { applyAlertEpisodeRelatedRecordPrivacyFilter } from "../Utils/AlertEpisode/AlertEpisodePrivacyFilter";
 
 export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   /*
    * The creates that reopen a recently resolved episode for its grouping
    * rule's reopen window (createReopen): OneUptime's own move, and the one
@@ -430,6 +441,13 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
         alertStateId: createdItem.alertStateId,
       });
 
+    /*
+     * Its alerts that moved with it: its own change says how many, once,
+     * wherever it is posted (#12682), and the channels their rules name
+     * that do not hear of it are told of them after it (#12717).
+     */
+    let alertsMoved: MemberAlertsMoved = { count: 0, together: [] };
+
     // Update episode's current state if this is the latest timeline entry
     if (!createdItem.endsAt) {
       const updateData: {
@@ -478,16 +496,16 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
         props: StateChangeFollowOn.getEventWriteProps(onCreate.createBy.props),
       });
 
-      // Cascade state change to all member alerts
+      /*
+       * Its alerts move with it, together, as OneUptime
+       * (AlertStatesChange, #12329).
+       */
       if (createdItem.projectId) {
         try {
-          await AlertEpisodeService.cascadeStateToMemberAlerts({
+          alertsMoved = await AlertEpisodeService.cascadeStateToMemberAlerts({
             projectId: createdItem.projectId,
             episodeId: createdItem.alertEpisodeId,
             alertStateId: createdItem.alertStateId,
-            props: {
-              isRoot: true,
-            },
           });
         } catch (error) {
           logger.error(
@@ -571,8 +589,12 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
       projectId: createdItem.projectId!,
       alertEpisodeFeedEventType: AlertEpisodeFeedEventType.EpisodeStateChanged,
       displayColor: alertState?.color,
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed **Episode ${episodeDisplayNumber} State** to **${stateName}**`.toString(),
+      feedInfoInMarkdown: this.getStateChangeFeedInfo({
+        stateEmoji: stateEmoji,
+        episodeDisplayNumber: episodeDisplayNumber,
+        stateName: stateName,
+        alertsMoved: alertsMoved.count,
+      }),
       moreInformationInMarkdown: createdItem.rootCause
         ? mdText`**Cause:** \n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         : undefined,
@@ -603,6 +625,31 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
         ],
       },
     });
+
+    /*
+     * The channels its alerts' rules name that do not hear of the episode -
+     * #alerts, with no episode rule - told once of the alerts it moved
+     * (#12717). In the background: it never delays or fails the change.
+     */
+    if (alertsMoved.together.length > 0 && createdItem.projectId) {
+      this.tellAlertsSharedChannelsInBackground({
+        projectId: createdItem.projectId,
+        episodeId: createdItem.alertEpisodeId,
+        alertStateId: createdItem.alertStateId,
+        alerts: alertsMoved.together,
+        episodeDisplayNumber: episodeDisplayNumber,
+        isPosted: WorkspaceStateChangePosting.postsToWorkspace({
+          stateBeforeThis: onCreate.carryForward.statusTimelineBeforeThisStatus,
+          stateAfterThis: onCreate.carryForward.statusTimelineAfterThisStatus,
+        }),
+        updateKinds: [
+          NotificationRuleUpdates.getStateChangeKind({
+            isResolved: isResolvedState,
+            wasResolved: wasResolved,
+          }),
+        ],
+      });
+    }
 
     if (
       !createdItem.endsAt &&
@@ -691,6 +738,80 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
     }
 
     return createdItem;
+  }
+
+  /*
+   * The channels the episode's alerts' rules name that do not hear the
+   * episode's own change - which counts the alerts - told of the alerts it
+   * moved together (AlertStatesChange.tellSharedChannels, #12717). In the
+   * background, after the change is saved and posted: it never delays or
+   * fails it, and what fails is logged.
+   */
+  private tellAlertsSharedChannelsInBackground(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+    alertStateId: ObjectID;
+    alerts: Array<AlertMovedTogether>;
+    episodeDisplayNumber: string;
+    // Whether the episode's change is posted, and as which updates.
+    isPosted: boolean;
+    updateKinds: Array<NotificationRuleUpdateKind>;
+  }): void {
+    const tell: () => Promise<void> = async (): Promise<void> => {
+      await AlertStatesChange.tellSharedChannels({
+        projectId: data.projectId,
+        alertStateId: data.alertStateId,
+        alerts: data.alerts,
+        movedWith: {
+          notificationFor: { alertEpisodeId: data.episodeId },
+          displayName: `Episode ${data.episodeDisplayNumber}`,
+          link: (
+            await AlertEpisodeService.getEpisodeLinkInDashboard(
+              data.projectId,
+              data.episodeId,
+            )
+          ).toString(),
+          postedAs: data.isPosted ? { updateKinds: data.updateKinds } : null,
+        },
+      });
+    };
+
+    tell().catch((error: Error) => {
+      logger.error(
+        `Could not tell the channels that hear of the alerts episode ${data.episodeId.toString()} moved: ${error}`,
+        {
+          projectId: data.projectId.toString(),
+          alertEpisodeId: data.episodeId.toString(),
+        } as LogAttributes,
+      );
+    });
+  }
+
+  /*
+   * An episode's state change, as its feed and its channels read it: the
+   * state it moved into and - when it moved any - how many of its alerts
+   * moved with it (#12682). A channel that hears of the episode and of its
+   * alerts hears of them all in this one line: each alert's move is posted
+   * only to its own channels (AlertStatesChange).
+   *
+   *   ✅ Changed **Episode #12 State** to **Resolved**. **1000 alerts** in
+   *   it moved to **Resolved** too.
+   */
+  public getStateChangeFeedInfo(data: {
+    stateEmoji: string;
+    episodeDisplayNumber: string;
+    stateName: string;
+    alertsMoved: number;
+  }): string {
+    const change: MarkdownText = mdText`${data.stateEmoji} Changed **Episode ${data.episodeDisplayNumber} State** to **${data.stateName}**`;
+
+    if (data.alertsMoved <= 0) {
+      return change.toString();
+    }
+
+    return mdText`${change}. **${data.alertsMoved} ${
+      data.alertsMoved === 1 ? "alert" : "alerts"
+    }** in it moved to **${data.stateName}** too.`.toString();
   }
 
   /*

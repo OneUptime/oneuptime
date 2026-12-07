@@ -1,7 +1,6 @@
 import CreateBy from "../Types/Database/CreateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
-import DatabaseService from "./DatabaseService";
-import IncidentService from "./IncidentService";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import OnCallDutyPolicyExecutionLogTimelineService from "./OnCallDutyPolicyExecutionLogTimelineService";
 import OnCallNotificationAlertingService from "./OnCallNotificationAlertingService";
 import ProjectService from "./ProjectService";
@@ -17,6 +16,7 @@ import { getRepeatClaimKey } from "../../Types/NotificationRule/NotificationRepe
 import ObjectID from "../../Types/ObjectID";
 import { FindWhereProperty } from "../../Types/BaseDatabase/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
+import Select from "../Types/Database/Select";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import OnCallDutyExecutionLogTimelineStatus from "../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import PositiveNumber from "../../Types/PositiveNumber";
@@ -28,12 +28,10 @@ import User from "../../Models/DatabaseModels/User";
 import UserNotificationRule from "../../Models/DatabaseModels/UserNotificationRule";
 import Model from "../../Models/DatabaseModels/UserOnCallLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import Alert from "../../Models/DatabaseModels/Alert";
-import AlertService from "./AlertService";
 import AlertEpisode from "../../Models/DatabaseModels/AlertEpisode";
-import AlertEpisodeService from "./AlertEpisodeService";
 import IncidentEpisode from "../../Models/DatabaseModels/IncidentEpisode";
-import IncidentEpisodeService from "./IncidentEpisodeService";
 import OneUptimeDate from "../../Types/Date";
 import { JSONObject } from "../../Types/JSON";
 import logger from "../Utils/Logger";
@@ -140,6 +138,89 @@ export const notOptOutRuleQuery: NotOptOutRuleQueryFunction =
   };
 
 /*
+ * What a page's start reads of the person's rules (onCreateSuccess):
+ * whether there are any, and which send now. Each is read again by its id
+ * as it is sent (executeNotificationRuleItem).
+ */
+const PAGING_RULE_SELECT: Select<UserNotificationRule> = {
+  _id: true,
+  notifyAfterMinutes: true,
+};
+
+// The wait of a rule that sends as the page starts.
+export const IMMEDIATE_RULE_DELAY: number = 0;
+
+/*
+ * The severity a person's rules are read by for a page: the incident's (or
+ * incident episode's), or the alert's (or alert episode's). A key left out,
+ * or undefined, reads every severity. An episode whose severity was never
+ * set gives null, typed as an id as its readers cast it: that reads the
+ * rules with no severity (QueryUtil), as it always did.
+ */
+export interface PagingRuleSeverity {
+  incidentSeverityId?: ObjectID | undefined;
+  alertSeverityId?: ObjectID | undefined;
+}
+
+/*
+ * Whether two severities read the same rules: each key alike - both read
+ * every severity, or both the same one. Null - rules with no severity - is
+ * like nothing but itself, whatever it is typed as.
+ */
+export function isSamePagingRuleCell(
+  a: PagingRuleSeverity | null,
+  b: PagingRuleSeverity | null,
+): boolean {
+  if (!a || !b) {
+    return a === b;
+  }
+
+  for (const key of ["incidentSeverityId", "alertSeverityId"] as const) {
+    const first: ObjectID | null | undefined = a[key];
+    const second: ObjectID | null | undefined = b[key];
+
+    if (first === undefined || second === undefined) {
+      if (first !== second) {
+        return false;
+      }
+
+      continue;
+    }
+
+    if (first === null || second === null) {
+      if (first !== second) {
+        return false;
+      }
+
+      continue;
+    }
+
+    if (first.toString().toLowerCase() !== second.toString().toLowerCase()) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/*
+ * Whether a rule sends as its page starts (notifyAfterMinutes 0), as the
+ * page's start used to read those rules apart: a rule read without its
+ * wait is not one.
+ */
+export function isImmediateRule(
+  rule: Pick<UserNotificationRule, "notifyAfterMinutes">,
+): boolean {
+  const delay: unknown = rule.notifyAfterMinutes;
+
+  if (delay === null || delay === undefined || delay === "") {
+    return false;
+  }
+
+  return Number(delay) === IMMEDIATE_RULE_DELAY;
+}
+
+/*
  * Whether an `UPDATE ... RETURNING` sent through TypeORM's query() wrote a
  * row. TypeORM's postgres query() answers a top-level UPDATE with
  * [rows, rowCount] - an array of two whether or not anything matched - so
@@ -174,6 +255,14 @@ export class Service extends DatabaseService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
+
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
   }
 
   /**
@@ -765,164 +854,105 @@ export class Service extends DatabaseService<Model> {
     const notificationRuleType: NotificationRuleType =
       this.getNotificationRuleType(createdItem.userNotificationEventType!);
 
-    let ruleCount: PositiveNumber = new PositiveNumber(0);
+    /*
+     * The severity the person's rules are read by: the record's - the last
+     * one read, for a log that names more than one, as the rules were
+     * counted. Null for a log that names none: it has no rules to read.
+     */
+    let ruleSeverity: PagingRuleSeverity | null = null;
 
     let incident: Incident | null = null;
     let alert: Alert | null = null;
     let alertEpisode: AlertEpisode | null = null;
 
     if (createdItem.triggeredByIncidentId) {
-      incident = await IncidentService.findOneById({
-        id: createdItem.triggeredByIncidentId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          incidentSeverityId: true,
-          /*
-           * The severity NAME is only ever read on the no-rule path, where every
-           * message the responder or the operator sees has to say which severity
-           * had no rule ("no rule configured for Sev4"). It rides along on this
-           * lookup rather than being fetched separately because the join is free
-           * next to a second round trip, and because the no-rule path is already
-           * the slow, unhappy one.
-           */
-          incidentSeverity: {
-            name: true,
-          },
-        },
-      });
+      /*
+       * The incident as the page's messages read it, with its severity
+       * (UserNotificationRuleService.readIncidentOfAPage): one read for the
+       * person's start and each of their rules, and for everybody one level
+       * pages (#12333). The severity NAME is only ever read on the no-rule
+       * path, where every message the responder or the operator sees has to
+       * say which severity had no rule ("no rule configured for Sev4").
+       */
+      incident = await UserNotificationRuleService.readIncidentOfAPage(
+        createdItem.triggeredByIncidentId,
+      );
 
-      // Check if there are any rules .
-      ruleCount = await UserNotificationRuleService.countBy({
-        query: {
-          userId: this.userIdWhileMember(createdItem),
-          projectId: createdItem.projectId!,
-          ruleType: notificationRuleType,
-          incidentSeverityId: incident?.incidentSeverityId as ObjectID,
-          /*
-           * An opt-out row would otherwise be counted as a rule here, and a
-           * count of 1 sends this log down the "you have rules, execute them"
-           * path where the only thing it can find to execute is the opt-out
-           * row itself: nothing is sent and the timeline says Alert Sent. See
-           * notOptOutRuleQuery above for the full consequence.
-           */
-          isOptOut: notOptOutRuleQuery(),
-        },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        props: {
-          isRoot: true,
-        },
-      });
+      ruleSeverity = {
+        incidentSeverityId: incident?.incidentSeverityId as ObjectID,
+      };
     }
 
-    // get rule count for alerts.
     if (createdItem.triggeredByAlertId) {
-      alert = await AlertService.findOneById({
-        id: createdItem.triggeredByAlertId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          alertSeverityId: true,
-          alertSeverity: {
-            name: true,
-          },
-        },
-      });
+      alert = await UserNotificationRuleService.readAlertOfAPage(
+        createdItem.triggeredByAlertId,
+      );
 
-      ruleCount = await UserNotificationRuleService.countBy({
-        query: {
-          userId: this.userIdWhileMember(createdItem),
-          projectId: createdItem.projectId!,
-          ruleType: notificationRuleType,
-          alertSeverityId: alert?.alertSeverityId as ObjectID,
-          // Opt-out rows are not rules. See notOptOutRuleQuery above.
-          isOptOut: notOptOutRuleQuery(),
-        },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        props: {
-          isRoot: true,
-        },
-      });
+      ruleSeverity = { alertSeverityId: alert?.alertSeverityId as ObjectID };
     }
 
-    // get rule count for alert episodes.
     if (createdItem.triggeredByAlertEpisodeId) {
-      alertEpisode = await AlertEpisodeService.findOneById({
-        id: createdItem.triggeredByAlertEpisodeId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          alertSeverityId: true,
-          alertSeverity: {
-            name: true,
-          },
-        },
-      });
+      alertEpisode = await UserNotificationRuleService.readAlertEpisodeOfAPage(
+        createdItem.triggeredByAlertEpisodeId,
+      );
 
-      ruleCount = await UserNotificationRuleService.countBy({
-        query: {
-          userId: this.userIdWhileMember(createdItem),
-          projectId: createdItem.projectId!,
-          ruleType: notificationRuleType,
-          alertSeverityId: alertEpisode?.alertSeverityId as ObjectID,
-          // Opt-out rows are not rules. See notOptOutRuleQuery above.
-          isOptOut: notOptOutRuleQuery(),
-        },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        props: {
-          isRoot: true,
-        },
-      });
+      ruleSeverity = {
+        alertSeverityId: alertEpisode?.alertSeverityId as ObjectID,
+      };
     }
 
-    // get rule count for incident episodes.
     let incidentEpisode: IncidentEpisode | null = null;
     if (createdItem.triggeredByIncidentEpisodeId) {
-      incidentEpisode = await IncidentEpisodeService.findOneById({
-        id: createdItem.triggeredByIncidentEpisodeId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          incidentSeverityId: true,
-          incidentSeverity: {
-            name: true,
-          },
-        },
-      });
+      incidentEpisode =
+        await UserNotificationRuleService.readIncidentEpisodeOfAPage(
+          createdItem.triggeredByIncidentEpisodeId,
+        );
 
-      ruleCount = await UserNotificationRuleService.countBy({
-        query: {
-          userId: this.userIdWhileMember(createdItem),
-          projectId: createdItem.projectId!,
-          ruleType: notificationRuleType,
-          incidentSeverityId: incidentEpisode?.incidentSeverityId as ObjectID,
-          // Opt-out rows are not rules. See notOptOutRuleQuery above.
-          isOptOut: notOptOutRuleQuery(),
-        },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        props: {
-          isRoot: true,
-        },
-      });
+      ruleSeverity = {
+        incidentSeverityId: incidentEpisode?.incidentSeverityId as ObjectID,
+      };
     }
+
+    /*
+     * The person's rules for the page's kind and severity: one read says
+     * whether they have any and which of them send now, where a count and a
+     * second read of the ones that send now were two (#12333). Read in the
+     * cell the count was read in, so the no-rule path is taken exactly when
+     * it was.
+     */
+    const rules: Array<UserNotificationRule> = ruleSeverity
+      ? await UserNotificationRuleService.findBy({
+          query: {
+            userId: this.userIdWhileMember(createdItem),
+            projectId: createdItem.projectId!,
+            ruleType: notificationRuleType,
+            ...ruleSeverity,
+            /*
+             * An opt-out row would otherwise be counted as a rule here, and
+             * a count of 1 sends this log down the "you have rules, execute
+             * them" path where the only thing it can find to execute is the
+             * opt-out row itself: nothing is sent and the timeline says
+             * Alert Sent. See notOptOutRuleQuery above for the full
+             * consequence.
+             */
+            isOptOut: notOptOutRuleQuery(),
+          },
+          select: PAGING_RULE_SELECT,
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: {
+            isRoot: true,
+          },
+        })
+      : [];
 
     /*
      * Determine the alertSeverityId - can come from alert or alertEpisode
      * Determine the incidentSeverityId - can come from incident or incidentEpisode
      *
-     * Resolved here, above the zero-rule branch, because BOTH paths need the
-     * same answer: the immediate-rule lookup below queries on it, and the
-     * no-rule handling has to look for an opt-out row against exactly the same
-     * (ruleType x severity) cell the count just came up empty for. Resolving it
-     * twice would be an invitation for the two to drift apart.
+     * Resolved here, above the zero-rule branch: the no-rule handling has to
+     * look for an opt-out row against exactly the (ruleType x severity) cell
+     * the read above just came up empty for.
      */
     const alertSeverityIdForQuery: ObjectID | undefined =
       alert && alert.alertSeverityId
@@ -952,9 +982,9 @@ export class Service extends DatabaseService<Model> {
       alertEpisode?.alertSeverity?.name ||
       "this severity";
 
-    if (ruleCount.toNumber() === 0) {
+    if (rules.length === 0) {
       /*
-       * The counts above find no rules for somebody who is not a member of
+       * The reads above find no rules for somebody who is not a member of
        * the project. That is not "no rule configured": nothing is sent, and
        * no fallback reaches for their methods.
        */
@@ -980,34 +1010,51 @@ export class Service extends DatabaseService<Model> {
       return createdItem;
     }
 
-    // find immediate notification rule and alert the user.
+    /*
+     * The rules that send now: the rules read that wait for nothing, in the
+     * order they were read. They used to be read apart, by the severity of
+     * the incident or alert before any episode's (incidentSeverityIdForQuery,
+     * alertSeverityIdForQuery): for a log of one record with a severity, the
+     * cell the rules were just read in. A log where it is another cell - its
+     * record has no severity, or it names two records - reads them apart, as
+     * it did; so does a person with more rules in the cell than one read
+     * holds, whose immediate ones might not all be in it.
+     *
+     * The opt-out predicate matters most here: an opt-out row has
+     * notifyAfterMinutes 0 like any immediate rule, so without it this would
+     * be the row that exists to send nothing, handed to
+     * executeNotificationRuleItem, and the unconditional "Alert Sent" write
+     * below would report a page that was never dispatched.
+     */
+    const immediateSeverity: PagingRuleSeverity = {
+      incidentSeverityId: incidentSeverityIdForQuery,
+      alertSeverityId: alertSeverityIdForQuery,
+    };
+
     const immediateNotificationRule: Array<UserNotificationRule> =
-      await UserNotificationRuleService.findBy({
-        query: {
-          userId: this.userIdWhileMember(createdItem),
-          projectId: createdItem.projectId!,
-          notifyAfterMinutes: 0,
-          ruleType: notificationRuleType,
-          incidentSeverityId: incidentSeverityIdForQuery,
-          alertSeverityId: alertSeverityIdForQuery,
-          /*
-           * The predicate matters most here. An opt-out row has
-           * notifyAfterMinutes 0 like any immediate rule, so without it this
-           * lookup returns the row that exists to send nothing, hands it to
-           * executeNotificationRuleItem, and the unconditional "Alert Sent"
-           * write below then reports a page that was never dispatched.
-           */
-          isOptOut: notOptOutRuleQuery(),
-        },
-        select: {
-          _id: true,
-        },
-        skip: 0,
-        limit: LIMIT_PER_PROJECT,
-        props: {
-          isRoot: true,
-        },
-      });
+      isSamePagingRuleCell(ruleSeverity, immediateSeverity) &&
+      rules.length < LIMIT_PER_PROJECT
+        ? rules.filter((rule: UserNotificationRule): boolean => {
+            return isImmediateRule(rule);
+          })
+        : await UserNotificationRuleService.findBy({
+            query: {
+              userId: this.userIdWhileMember(createdItem),
+              projectId: createdItem.projectId!,
+              notifyAfterMinutes: IMMEDIATE_RULE_DELAY,
+              ruleType: notificationRuleType,
+              ...immediateSeverity,
+              isOptOut: notOptOutRuleQuery(),
+            },
+            select: {
+              _id: true,
+            },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: {
+              isRoot: true,
+            },
+          });
 
     try {
       for (const immediateNotificationRuleItem of immediateNotificationRule) {

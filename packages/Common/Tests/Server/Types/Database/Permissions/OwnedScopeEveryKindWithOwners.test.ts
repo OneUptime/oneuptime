@@ -50,10 +50,8 @@ import { TableColumnMetadata } from "../../../../../Types/Database/TableColumn";
 import TableColumnType from "../../../../../Types/Database/TableColumnType";
 import Dictionary from "../../../../../Types/Dictionary";
 import ObjectID from "../../../../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../../../../Types/Permission";
+import Permission, { UserPermission } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
 import UserType from "../../../../../Types/UserType";
 import { meetsCondition } from "../../../TestingUtils/QueryConditions";
 import { ON_HIGHEST_PLAN } from "../../../TestingUtils/RequestPlan";
@@ -71,6 +69,7 @@ import {
   test,
 } from "@jest/globals";
 import PrivateRecordPermission from "../../../../../Server/Types/Database/Permissions/PrivateRecordPermission";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A write of an incident, an alert or an episode - or of a part of one - is
@@ -482,6 +481,7 @@ function ownsOnly(id: string): void {
   jest
     .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
     .mockResolvedValue([new ObjectID(id)] as never);
+  readOwnedRecordsAsLists();
 }
 
 beforeEach(() => {

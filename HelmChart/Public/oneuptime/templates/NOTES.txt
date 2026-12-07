@@ -230,6 +230,24 @@ cluster gives pods default requests itself, such as a LimitRange or GKE
 Autopilot, autoscaling already works and you can ignore this.
 {{- end }}
 {{- /*
+  A Node.js service without a memory limit sizes its heap to 8096 MB, and
+  has no ceiling before its node runs short of memory. The stock defaults
+  give each one a limit (oneuptime.stockResources, #12133), so this lists
+  only services whose resources were set without one
+  (oneuptime.unlimitedNodeServiceWarnings, tests/stock-resources_test.yaml).
+*/}}
+{{- $unlimitedNodeServices := include "oneuptime.unlimitedNodeServiceWarnings" . }}
+{{- if $unlimitedNodeServices }}
+
+WARNING: some Node.js services run without a memory limit:
+{{ $unlimitedNodeServices }}
+
+Each sizes its Node.js heap to three quarters of its memory limit, and to
+8096 MB without one, whatever its node has: it can grow until the node runs
+short of memory, and the kubelet then evicts pods to make room. Set the limits
+listed, at least twice what the service uses, and run helm upgrade.
+{{- end }}
+{{- /*
   Utilization is measured against a pod's CPU request, and a Node.js process
   uses at most one CPU, so a pod that requests 2 CPUs shows at most 50%: a
   target above 100 / requests.cpu is never reached, the service never scales,
@@ -251,6 +269,62 @@ reaches a higher target. The autoscaler then does not scale the service while
 its pods are saturated, and the liveness probe restarts them. Lower the target
 to the value shown, or request less CPU per pod and run more pods, then run
 helm upgrade.
+{{- end }}
+{{- /*
+  The two sums docs/production-checklist.md asked for by hand - Postgres
+  connections and ClickHouse inserts at full scale-out - done with the chart's
+  own numbers. Only a warning, so installs that work today keep upgrading
+  (oneuptime.capacityBudgetWarnings, tests/capacity-budget-warnings_test.yaml).
+*/}}
+{{- $overBudget := include "oneuptime.capacityBudgetWarnings" . }}
+{{- if $overBudget }}
+
+WARNING: at full scale-out OneUptime could ask its databases for more than they accept:
+{{ $overBudget }}
+
+These are ceilings: they are reached only when every autoscaled service runs
+its most pods at once, as it does under a burst of traffic, which is when
+running out hurts most. Past them Postgres refuses new connections and
+ClickHouse refuses queries, and requests and ingest fail until load drops.
+Change one of the settings named above and run helm upgrade.
+{{- end }}
+{{- /*
+  The data volumes of the chart's StatefulSets, when the values ask for a size
+  other than the one a volume already has (oneuptime.persistence.state,
+  templates/storage-grow.yaml, tests/storage-grow_test.yaml).
+*/}}
+{{- range $volume := ((include "oneuptime.persistence.volumes" . | fromYaml).volumes) }}
+{{- $state := include "oneuptime.persistence.state" (dict "Root" $ "Service" $volume.service) | fromYaml }}
+{{- if $state.grow }}
+
+Storage: {{ $volume.service }}'s volume grows to {{ $state.desired }} ({{ $volume.sizeKey }}): this {{ ternary "install" "upgrade" $.Release.IsInstall }} asked for {{ join ", " $state.grow }} to grow, in place. kubectl get pvc shows the new capacity once the storage driver is done; with some drivers, once the pod restarts.
+{{- end }}
+{{- if $state.held }}
+
+Note: the {{ include "oneuptime.scale" $ }} profile gives {{ $volume.service }} a {{ $state.held }} volume, and this install's is {{ $state.live }}. A profile sizes new volumes only, since a bigger disk costs more and cannot be shrunk again. To grow it, set {{ $volume.sizeKey }}: {{ $state.held }} and run helm upgrade: the chart grows it in place.
+{{- end }}
+{{- if $state.shrink }}
+
+Note: {{ $volume.sizeKey }} is {{ $state.shrink }}, below the {{ $state.live }} {{ $volume.service }}'s volume already has. A volume cannot shrink, so it stays {{ $state.live }}.
+{{- end }}
+{{- end }}
+{{- if (.Values.sizing).report }}
+
+Sizing - what this configuration runs, from the chart's own numbers (sizing.report: true).
+These are ceilings it is set up for, not measured throughput: see docs/sizing.md.
+
+{{ include "oneuptime.sizingReport" . }}
+{{- end }}
+{{- /*
+  A floating image tag. The published chart pins image.tag to its own version
+  (the release workflow stamps it), so this shows for an install that sets
+  `release` or `latest` itself, or renders the chart from the repository
+  (tests/image-tag-floating-note_test.yaml).
+*/}}
+{{- $imageTag := toString (.Values.image.tag | default "release") }}
+{{- if has (trimPrefix "enterprise-" $imageTag) (list "release" "latest") }}
+
+Note: image.tag is {{ $imageTag }}, which moves to every new OneUptime release. A pod that restarts - a node drain, an eviction - can come back on a newer version than the others before helm upgrade has run that version's migrations, and helm rollback cannot take the code back. To change versions only when you run helm upgrade, set image.tag to a version (the published chart sets the one it was released with) and image.pullPolicy: IfNotPresent.
 {{- end }}
 {{- /*
   The gateway's Service is one visitors reach from outside the cluster, and

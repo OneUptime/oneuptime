@@ -11,7 +11,9 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  *
  * GET /api/openapi/spec serves one document that describes every resource
  * the API has: its JSON, gzipped (OpenAPIUtil.getOpenAPISpecResponse). The
- * App builds it at boot, before it serves requests. Every SDK generator,
+ * App builds it in a thread of its own a few seconds after it starts
+ * (OpenAPISpecThread), with OpenAPIUtil.buildOpenAPISpecResponse, which
+ * these measure. Every SDK generator,
  * the Terraform and OpenTofu provider generator (Scripts/TerraformProvider)
  * and the API reference read the whole of it.
  *
@@ -59,6 +61,36 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  * as schemas of their own every resource refers to
  * (ModelSchema.BASE_COLUMN_SCHEMA_NAMES), where they were written out 5,321
  * times: 24,467,439 bytes. This leaves room for about 2.2% more.
+ *
+ * Kept on 2026-12-03, when the spec had reached 25,011,388 bytes: every
+ * database model's list and get-item came to take readableColumnsOnly
+ * (#12183), its type and words written out on each of 1,087 - 0.21 MB.
+ * It is now described once, as a schema of its own each refers to
+ * (OpenAPI.ts, READABLE_COLUMNS_ONLY_SCHEMA_NAME): 24,882,228 bytes. This
+ * leaves room for about 0.5% more.
+ *
+ * Kept on 2026-12-04, when the spec had reached 24,888,126 bytes: a list's
+ * limit, skip and countUpTo, and its answer's isCountCapped, are now
+ * described once too, as schemas of their own every list refers to
+ * (OpenAPI.ts, SHARED_FIELD_SCHEMAS), where each was written out on every
+ * list (#12677): 24,628,552 bytes. This leaves room for about 1.5% more.
+ *
+ * Kept on 2026-12-04, too, when the error answers were described once
+ * (#12677): the same nine on each of 3,104 endpoints, and a 404 on the
+ * 1,488 that name a record by its id, had their words written out on
+ * each - 3.8 MB. Each is now a response of its own, published once, that
+ * every endpoint refers to (OpenAPI.ts, GENERIC_ERROR_RESPONSES):
+ * 22,426,066 bytes. This leaves room for about 11% more, within
+ * MAX_HEADROOM, so the budget stays.
+ *
+ * Kept on 2026-12-04, too, when the grouped count came to be documented
+ * (#12670): POST <path>/count-by-group on the 476 resources that answer
+ * it, 0.6 MB, each referring to one answer described once
+ * (CountByGroupAnswer) and to its resource's group by schema, which now
+ * lists the fields it groups by. That schema had been an empty object no
+ * path referred to, on every database model; a model that answers no
+ * grouped count has none now. 23,101,897 bytes: this leaves room for about
+ * 8% more.
  */
 const MAX_SPEC_BYTES: number = 25_000_000;
 
@@ -77,6 +109,24 @@ const MAX_SPEC_BYTES: number = 25_000_000;
  * Kept on 2026-11-28: 1,185,619 bytes gzipped, and 1,164,060 with the
  * columns every record has described once (above). This leaves room for
  * about 3.1% more.
+ *
+ * Kept on 2026-12-03: 1,174,980 bytes gzipped, and 1,175,896 with
+ * readableColumnsOnly described once (above) - its words, the same 1,087
+ * times, had compressed well. This leaves room for about 2% more.
+ *
+ * Kept on 2026-12-04: 1,177,331 bytes gzipped, and 1,173,515 with a list's
+ * limit, skip, countUpTo and isCountCapped described once (above). This
+ * leaves room for about 2.3% more.
+ *
+ * Kept on 2026-12-04, too: 1,148,489 bytes gzipped with the error answers
+ * described once (above) - their words, the same on every endpoint, had
+ * compressed well. This leaves room for about 4.5% more.
+ *
+ * Kept on 2026-12-04, too: 1,173,651 bytes gzipped with the grouped count
+ * documented (#12670, above). Its endpoints take 18,930 bytes of that and
+ * the fields 23,003; the empty group by schemas they replaced had taken
+ * about 13,000, and a resource's fields sit beside its sort schema, which
+ * names them too. This leaves room for about 2.2% more.
  */
 const MAX_SPEC_GZIP_BYTES: number = 1_200_000;
 
@@ -211,13 +261,27 @@ function withSchema(
   };
 }
 
+/*
+ * The spec as the App's thread builds it, built once here for every check:
+ * the build is seven to ten seconds of CPU.
+ */
+let builtResponse: OpenAPISpecResponse | null = null;
+
+function builtSpecResponse(): OpenAPISpecResponse {
+  if (!builtResponse) {
+    builtResponse = OpenAPIUtil.buildOpenAPISpecResponse();
+  }
+
+  return builtResponse;
+}
+
 describe("the OpenAPI spec's size", () => {
   let response: OpenAPISpecResponse;
   let spec: JSONObject = {};
   let size: SpecSize = { bytes: 0, gzipBytes: 0 };
 
   beforeAll(() => {
-    response = OpenAPIUtil.getOpenAPISpecResponse();
+    response = builtSpecResponse();
     spec = JSON.parse(
       zlib.gunzipSync(response.gzip).toString("utf8"),
     ) as JSONObject;
@@ -266,9 +330,7 @@ describe("the budget, as a control", () => {
 
   beforeAll(() => {
     spec = JSON.parse(
-      zlib
-        .gunzipSync(OpenAPIUtil.getOpenAPISpecResponse().gzip)
-        .toString("utf8"),
+      zlib.gunzipSync(builtSpecResponse().gzip).toString("utf8"),
     ) as JSONObject;
     size = sizeOf(spec);
   }, 180000);

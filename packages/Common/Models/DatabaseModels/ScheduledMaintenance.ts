@@ -103,6 +103,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @CrudApiEndpoint(new Route("/scheduled-maintenance"))
 @SlugifyColumn("title", "slug")
+/*
+ * The rows not yet told of, oldest first, as the job that tells of them
+ * reads them: only those - the index stays a few pages however many rows
+ * were told of before - in the job's order, so its page needs no sort
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "ScheduledMaintenance",
 })
@@ -203,7 +212,6 @@ export default class ScheduledMaintenance extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -306,7 +314,6 @@ export default class ScheduledMaintenance extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -380,8 +387,7 @@ export default class ScheduledMaintenance extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -2075,7 +2081,6 @@ export default class ScheduledMaintenance extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -2166,6 +2171,7 @@ export default class ScheduledMaintenance extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2173,7 +2179,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description: "When will the next notification to subscribers be sent out?",
     serverOwned: ServerOwned.Always,
   })
-  @Index()
   @Column({
     type: ColumnType.Date,
     nullable: true,
@@ -2415,6 +2420,7 @@ export default class ScheduledMaintenance extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2443,6 +2449,7 @@ export default class ScheduledMaintenance extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     isDefaultValueColumn: false,

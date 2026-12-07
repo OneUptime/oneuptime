@@ -32,7 +32,7 @@ import {
   SiteCsvParseResult,
   parseSiteCsv,
 } from "../../../FeatureSet/Dashboard/src/Utils/NetworkSiteCsv";
-import { readPage } from "./DocsContentSupport";
+import { TRANSLATED_LANGUAGES, readPage } from "./DocsContentSupport";
 import {
   NETWORK_DEVICE_PAGE,
   NETWORK_SITES_PAGE,
@@ -86,7 +86,8 @@ import {
   SiteHealthRollupPolicy,
   getSiteHealthRollupPolicyLabel,
 } from "Common/Types/NetworkSite/SiteHealthRollupPolicy";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { DEFAULT_SYSLOG_RECEIVER_PORT } from "Common/Types/Syslog/SyslogReceiverDefaults";
 import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import TemplateVariablesCatalog, {
@@ -574,6 +575,37 @@ describe("the Network Device Monitor page: polling", () => {
       "Off; on for devices discovery imports",
     );
   });
+
+  /*
+   * Neighbours and the hardware identity are kept on the probe between a
+   * device's polls (#12307, SnmpInventoryCache): read once an hour, and at
+   * once after a restart or when another device answers.
+   */
+  it("reads neighbours and the hardware identity as often as the probe keeps them", () => {
+    const cache: string = readSource("Probe/Utils/Snmp/SnmpInventoryCache.ts");
+    const monitor: string = readSource(
+      "Probe/Utils/Monitors/MonitorTypes/SnmpMonitor.ts",
+    );
+
+    expect(cache).toContain(
+      "export const SNMP_INVENTORY_REFRESH_MS: number = 60 * 60 * 1000;",
+    );
+    // A restart, and another device: sysUpTime gone back, sysObjectID, sysName or sysDescr changed.
+    expect(cache).toContain("sysUpTimeSeconds >= entry.sysUpTimeSeconds &&");
+    expect(cache).toContain(`systemInfo?.sysObjectId || "",`);
+    expect(cache).toContain(`systemInfo?.sysName || "",`);
+    expect(cache).toContain(`systemInfo?.sysDescr || "",`);
+    expect(DEVICE).toContain(
+      "so the probe reads them at a device's first poll, then once an hour, and again at the first poll after the device restarts or answers with another system name, description or `sysObjectID`; the polls in between keep what it last read.",
+    );
+
+    expect(monitor).toContain(
+      "const readsEndpoints: boolean = options.collectEndpoints === true;",
+    );
+    expect(DEVICE).toContain(
+      "A device with **Collect Connected Endpoints** on reads its neighbours on every poll.",
+    );
+  });
 });
 
 describe("the Network Device Monitor page: OIDs and SNMP tables", () => {
@@ -929,6 +961,52 @@ describe("the Network Device Monitor page: receivers on the probe", () => {
       `The probe takes SNMP traps on UDP ${probeDefault("PROBE_SNMP_TRAP_RECEIVER_PORT")}, syslog on UDP and TCP ${DEFAULT_SYSLOG_RECEIVER_PORT}, and flow records on UDP ${DEFAULT_NETFLOW_COLLECTOR_PORT}, ${DEFAULT_IPFIX_COLLECTOR_PORT} and ${DEFAULT_SFLOW_COLLECTOR_PORT}`,
     );
   });
+});
+
+/*
+ * A trap's log row is telemetry, and the evaluation of the monitors that
+ * watch for it is monitoring (#12637). With telemetry ingestion off, the
+ * trap ingest keeps no trap history, and still hands the trap to its
+ * monitors.
+ */
+describe("the Network Device Monitor page: traps with telemetry ingestion off", () => {
+  const INGESTION_OFF: string =
+    "On a self-hosted server with telemetry ingestion switched off (`DISABLE_TELEMETRY_INGESTION=true`), traps are not logged, but the monitors still evaluate them and raise incidents and alerts.";
+
+  it("says traps are not logged but still raise incidents and alerts, as the trap ingest does", () => {
+    const ingest: string = readSource(
+      "App/FeatureSet/Telemetry/Jobs/ProbeIngest/ProcessProbeIngest.ts",
+    );
+
+    expect(ingest).toContain(
+      "if (!TelemetryIngestionDisabled.isDisabled()) {\n    await keepSnmpTrapHistory({",
+    );
+    expect(ingest).toContain(
+      "await MonitorResourceUtil.monitorResource(trapResponse);",
+    );
+    expect(DEVICE).toContain(INGESTION_OFF);
+
+    // In the step that says what happens to a trap that matched.
+    const step: string | undefined = DEVICE.split("\n").find(
+      (line: string): boolean => {
+        return line.startsWith("3. The trap is logged");
+      },
+    );
+
+    expect(step).toContain(INGESTION_OFF);
+  });
+
+  it.each(TRANSLATED_LANGUAGES)(
+    "says so in %s too, with the setting as it is set",
+    (language: string) => {
+      const page: string = readPage(language, NETWORK_DEVICE_PAGE);
+
+      expect({
+        language,
+        says: page.includes("`DISABLE_TELEMETRY_INGESTION=true`"),
+      }).toEqual({ language, says: true });
+    },
+  );
 });
 
 describe("the Network Device Monitor page: discovery", () => {

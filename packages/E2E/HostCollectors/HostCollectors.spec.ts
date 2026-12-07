@@ -20,7 +20,8 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  * HostCollectorConfigPolicy when it is saved, as the server checks it.
  *
  *   - Add Host: the one command for each system, with the project's key;
- *     the last step waits for the host and says when it connected.
+ *     the last step follows the host until its first data, says why when
+ *     its config did not start, and what to check when a stage is late.
  *   - Collector Configs, in the side menu's Configuration section: how a
  *     host gets its config, how many hosts run each config and each of
  *     OneUptime's defaults, a new config from scratch or from a default.
@@ -234,6 +235,28 @@ async function register(
   );
 }
 
+// That host's first data arrives, its config started.
+async function report(page: Page, name: string): Promise<void> {
+  await page.evaluate((hostName: string): void => {
+    (
+      window as unknown as {
+        __hostCollectorsFixture: { report: (name: string) => void };
+      }
+    ).__hostCollectorsFixture.report(hostName);
+  }, name);
+}
+
+// The config OneUptime sent that host did not start.
+async function failConfig(page: Page, name: string): Promise<void> {
+  await page.evaluate((hostName: string): void => {
+    (
+      window as unknown as {
+        __hostCollectorsFixture: { failConfig: (name: string) => void };
+      }
+    ).__hostCollectorsFixture.failConfig(hostName);
+  }, name);
+}
+
 function card(page: Page, title: string): Locator {
   return page.getByTestId("card").filter({
     has: page
@@ -427,14 +450,16 @@ test("the last step waits for the host and says when it connected; the list show
   await register(page, "web-09");
   await page.clock.runFor(WATCH_MS + 1);
 
+  // Connected: the step keeps looking, for its first data.
   const connected: Locator = page.getByTestId("host-connection-connected");
   await expect(connected).toBeVisible();
   await expect(connected).toContainText(
-    "web-09 is connected. Its metrics and logs arrive within a minute.",
+    "web-09 is connected. Waiting for its first data.",
   );
   await expect(
     connected.getByRole("link", { name: "View host" }),
   ).toHaveAttribute("href", new RegExp(`${HOSTS}/${uuid("30000000", 105)}$`));
+  await expect(connected.getByTestId("host-connection-help")).toHaveCount(0);
   await dialogScreenshot(page, "add-host-connected", connected);
 
   await addHost.getByRole("button", { name: "Done" }).click();
@@ -457,6 +482,141 @@ test("the last step waits for the host and says when it connected; the list show
   await expect(newHost.getByText("Starting", { exact: true })).toHaveCount(2);
   await expect(newHost.getByTestId("host-collector-state-waiting")).toHaveText(
     "Starting",
+  );
+});
+
+test("its first data turns the last step green, and the list behind it stops saying Starting", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, HOSTS);
+  await headerButton(card(page, "Hosts"), "Add Host").click();
+
+  await register(page, "web-09");
+  await page.clock.runFor(WATCH_MS + 1);
+  await expect(page.getByTestId("host-connection-connected")).toBeVisible();
+  const newHost: Locator = row(card(page, "Hosts"), "web-09");
+  await expect(newHost.getByTestId("host-status")).toHaveText("Starting");
+
+  // Its metrics arrive: the step says so, in green.
+  await report(page, "web-09");
+  await page.clock.runFor(WATCH_MS + 1);
+  const reporting: Locator = page.getByTestId("host-connection-reporting");
+  await expect(reporting).toContainText(
+    "web-09 is connected and sending data.",
+  );
+  await expect(page.getByTestId("host-connection-connected")).toHaveCount(0);
+  await expect(
+    reporting.getByRole("link", { name: "View host" }),
+  ).toHaveAttribute("href", new RegExp(`${HOSTS}/${uuid("30000000", 105)}$`));
+  await dialogScreenshot(page, "add-host-reporting", reporting);
+
+  // The list read the host again: it reports, it is not starting.
+  await dialog(page).getByRole("button", { name: "Done" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(newHost.getByTestId("host-status")).not.toHaveText("Starting");
+  await expect(
+    newHost.getByTestId("host-status").getByTestId("pill-dot"),
+  ).not.toHaveAttribute("data-pulsing", "true");
+});
+
+test("a step that should have moved on says what to check, with the log command for the host's system", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, HOSTS);
+  await headerButton(card(page, "Hosts"), "Add Host").click();
+  const waiting: Locator = page.getByTestId("host-connection-waiting");
+
+  // Four minutes without a host: still only waiting.
+  await page.clock.runFor(4 * 60 * 1000);
+  await expect(waiting).toBeVisible();
+  await expect(page.getByTestId("host-connection-help")).toHaveCount(0);
+
+  // Five: the command's last lines, and the collector's log on the host.
+  await page.clock.runFor(60 * 1000 + WATCH_MS);
+  const help: Locator = waiting.getByTestId("host-connection-help");
+  await expect(help).toContainText(
+    "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:",
+  );
+  await expect(help.getByTestId("host-connection-log-command")).toContainText(
+    "sudo journalctl -u oneuptime-collector -n 50",
+  );
+  await dialogScreenshot(page, "add-host-no-host-yet", help);
+
+  // The system picked above decides which command reads the log.
+  await page.getByTestId("setup-guide-option-windows").click();
+  await expect(help.getByTestId("host-connection-log-command")).toContainText(
+    "Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'oneuptime-collector' } -MaxEvents 50",
+  );
+
+  // Connected: no help until its data is a few minutes late.
+  await register(page, "win-09", "windows");
+  await page.clock.runFor(WATCH_MS + 1);
+  const connected: Locator = page.getByTestId("host-connection-connected");
+  await expect(connected).toContainText(
+    "win-09 is connected. Waiting for its first data.",
+  );
+  await expect(page.getByTestId("host-connection-help")).toHaveCount(0);
+
+  // No data three minutes on: the address a proxy or firewall must let through.
+  await page.clock.runFor(3 * 60 * 1000 + WATCH_MS);
+  const dataHelp: Locator = connected.getByTestId("host-connection-help");
+  await expect(dataHelp).toContainText(
+    `No data after a few minutes? A proxy or firewall between the host and OneUptime must let ${ONEUPTIME_URL}/otlp through too. The collector's log says what it could not send:`,
+  );
+  await expect(page.getByTestId("host-connection-otlp-address")).toHaveText(
+    `${ONEUPTIME_URL}/otlp`,
+  );
+  await expect(
+    dataHelp.getByTestId("host-connection-log-command"),
+  ).toContainText("Get-WinEvent -FilterHashtable");
+  await dialogScreenshot(page, "add-host-no-data-yet", dataHelp);
+
+  // The data arrives: the help gives way to the green line.
+  await report(page, "win-09");
+  await page.clock.runFor(WATCH_MS + 1);
+  await expect(page.getByTestId("host-connection-reporting")).toBeVisible();
+  await expect(page.getByTestId("host-connection-help")).toHaveCount(0);
+});
+
+test("a config that did not start: the last step says why, and opens the host's Collector page", async ({
+  page,
+}: {
+  page: Page;
+}) => {
+  await open(page, HOSTS);
+  await headerButton(card(page, "Hosts"), "Add Host").click();
+
+  await register(page, "web-09");
+  await page.clock.runFor(WATCH_MS + 1);
+  await expect(page.getByTestId("host-connection-connected")).toBeVisible();
+
+  await failConfig(page, "web-09");
+  await page.clock.runFor(WATCH_MS + 1);
+
+  // Red, as its Collector pill: why, in one line, not the generic help.
+  const problem: Locator = page.getByTestId("host-connection-problem");
+  await expect(problem).toHaveAttribute("data-tone", "danger");
+  await expect(problem).toContainText(
+    "web-09 is connected, but the config OneUptime sent did not start.",
+  );
+  await expect(problem.getByTestId("host-connection-error")).toHaveText(
+    'cannot start pipelines: failed to start "filelog/nginx" receiver: open /var/log/nginx/access.log: permission denied',
+  );
+  await page.clock.runFor(3 * 60 * 1000 + WATCH_MS);
+  await expect(page.getByTestId("host-connection-help")).toHaveCount(0);
+  await dialogScreenshot(page, "add-host-config-failed", problem);
+
+  // The page that says it in full, with Try again.
+  await problem.getByRole("link", { name: "Open the Collector page" }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`${collectorPage(uuid("30000000", 105))}$`),
+  );
+  await expect(page.getByTestId("host-collector-error")).toContainText(
+    "permission denied",
   );
 });
 
@@ -1563,15 +1723,42 @@ test("on a phone the pages fit", async ({ page }: { page: Page }) => {
    * host goes under it, lined up with it, instead of squeezing it into a
    * column a word or two wide.
    */
-  await register(page, "web-09.eu-central-1.compute.internal");
+  const name: string = "web-09.eu-central-1.compute.internal";
+  await register(page, name);
   await page.clock.runFor(WATCH_MS + 1);
   const connected: Locator = page.getByTestId("host-connection-connected");
   await expect(connected).toBeVisible();
-  const sentence: Locator = connected.getByText(
-    "is connected. Its metrics and logs arrive within a minute.",
-    { exact: false },
+  await expectViewHostUnderSentence(
+    connected,
+    "is connected. Waiting for its first data.",
   );
-  const link: Locator = connected.getByRole("link", { name: "View host" });
+  await dialogScreenshot(page, "add-host-connected-phone", connected);
+
+  // Its data late: the address and the log command fit the box.
+  await page.clock.runFor(3 * 60 * 1000 + WATCH_MS);
+  await expect(connected.getByTestId("host-connection-help")).toBeVisible();
+  await expectNoSidewaysScroll(page, { tolerance: 1 });
+  await dialogScreenshot(page, "add-host-no-data-yet-phone", connected);
+
+  // Its data in: the green line, the same shape.
+  await report(page, name);
+  await page.clock.runFor(WATCH_MS + 1);
+  const reporting: Locator = page.getByTestId("host-connection-reporting");
+  await expect(reporting).toBeVisible();
+  await expectViewHostUnderSentence(
+    reporting,
+    "is connected and sending data.",
+  );
+  await dialogScreenshot(page, "add-host-reporting-phone", reporting);
+});
+
+// The sentence keeps the box's width; View host goes under it, lined up with it.
+async function expectViewHostUnderSentence(
+  box: Locator,
+  sentenceText: string,
+): Promise<void> {
+  const sentence: Locator = box.getByText(sentenceText, { exact: false });
+  const link: Locator = box.getByRole("link", { name: "View host" });
   const [sentenceBox, linkBox] = (await boxesInOneFrame([sentence, link])) as [
     FrameBox,
     FrameBox,
@@ -1581,8 +1768,7 @@ test("on a phone the pages fit", async ({ page }: { page: Page }) => {
     sentenceBox.y + sentenceBox.height - 1,
   );
   expect(Math.abs(linkBox.x - sentenceBox.x)).toBeLessThanOrEqual(1);
-  await dialogScreenshot(page, "add-host-connected-phone", connected);
-});
+}
 
 test("in German, Add Host is German throughout", async ({
   page,
@@ -1630,6 +1816,26 @@ test("in German, Add Host is German throughout", async ({
     ),
   ).toBeVisible();
   await dialogScreenshot(page, "add-host-de");
+
+  // The last step follows the host in German too.
+  await register(page, "web-09", "windows");
+  await page.clock.runFor(WATCH_MS + 1);
+  const connected: Locator = page.getByTestId("host-connection-connected");
+  await expect(connected).toContainText(
+    "web-09 ist verbunden. Warten auf seine ersten Daten.",
+  );
+  await expect(
+    connected.getByRole("link", { name: "Host anzeigen" }),
+  ).toBeVisible();
+  await page.clock.runFor(3 * 60 * 1000 + WATCH_MS);
+  await expect(connected.getByTestId("host-connection-help")).toContainText(
+    `Nach ein paar Minuten noch keine Daten? Ein Proxy oder eine Firewall zwischen dem Host und OneUptime muss auch ${ONEUPTIME_URL}/otlp durchlassen.`,
+  );
+  await report(page, "web-09");
+  await page.clock.runFor(WATCH_MS + 1);
+  await expect(page.getByTestId("host-connection-reporting")).toContainText(
+    "web-09 ist verbunden und sendet Daten.",
+  );
 });
 
 test("in German, the Collector page and a config's versions are translated", async ({
@@ -1757,6 +1963,21 @@ test("in the dark theme", async ({ page }: { page: Page }) => {
     page.getByTestId("host-collector-default-hosts-windows"),
   ).toHaveText("1 host");
   await screenshot(page, "collector-configs-dark");
+
+  // Add Host's last step: connected with its data late, then green.
+  await open(page, HOSTS, "theme=dark");
+  await headerButton(card(page, "Hosts"), "Add Host").click();
+  await register(page, "web-09");
+  await page.clock.runFor(WATCH_MS + 1);
+  await page.clock.runFor(3 * 60 * 1000 + WATCH_MS);
+  const help: Locator = page.getByTestId("host-connection-help");
+  await expect(help).toBeVisible();
+  await dialogScreenshot(page, "add-host-no-data-yet-dark", help);
+  await report(page, "web-09");
+  await page.clock.runFor(WATCH_MS + 1);
+  const reporting: Locator = page.getByTestId("host-connection-reporting");
+  await expect(reporting).toBeVisible();
+  await dialogScreenshot(page, "add-host-reporting-dark", reporting);
 });
 
 /*

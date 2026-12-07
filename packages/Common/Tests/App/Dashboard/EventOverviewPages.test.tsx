@@ -203,7 +203,30 @@ jest.mock(
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/AI/InvestigationPanel",
   () => {
-    return stubModule("InvestigationPanel");
+    const stub: ReturnType<typeof stubModule> =
+      stubModule("InvestigationPanel");
+
+    return {
+      ...stub,
+      // The card's own anchor, which the header's "View report" goes to.
+      default: (props: Record<string, unknown>): ReactElement => {
+        return React.createElement(
+          "div",
+          { id: "ai-investigation", tabIndex: -1 },
+          stub.default(props),
+        );
+      },
+    };
+  },
+);
+/*
+ * Until "Telemetry & AI" is opened, the header's AI status comes from its
+ * own read (#12512); the AI card mounts with its tab.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/AI/InvestigationHeaderReader",
+  () => {
+    return stubModule("InvestigationHeaderReader");
   },
 );
 jest.mock(
@@ -404,6 +427,10 @@ jest.mock(
 import IncidentView from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Index";
 import AlertView from "../../../../App/FeatureSet/Dashboard/src/Pages/Alerts/View/Index";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import {
+  AI_INVESTIGATION_OPEN_REPORT_EVENT,
+  AI_INVESTIGATION_PANEL_ID,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/AI/AIInvestigationStatus";
 import { EventStatusFact } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel";
 import { ResourceOwnerEntry } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerEntry";
 import { EventRolesSnapshot } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventPeople";
@@ -411,6 +438,7 @@ import { getEventStartTileText } from "../../../../App/FeatureSet/Dashboard/src/
 import { EventAddOwners } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventPeopleFacts";
 import IncidentMember from "../../../Models/DatabaseModels/IncidentMember";
 import ProjectUtil from "../../../UI/Utils/Project";
+import ModelListCache from "../../../UI/Utils/ModelListCache";
 
 // The project a role is given in: the header's Assign writes it on the row.
 const ASSIGN_PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
@@ -438,6 +466,7 @@ import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
 import IncidentVideoCall from "../../../Models/DatabaseModels/IncidentVideoCall";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import DataAlert from "../../../Models/DatabaseModels/DataAlert";
 import Probe from "../../../Models/DatabaseModels/Probe";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
 import AIRunHumanVerdict from "../../../Types/AI/AIRunHumanVerdict";
@@ -556,15 +585,33 @@ interface ChangeStateProps {
   aiInvestigationStatus?: AIRunStatus | null;
   aiInvestigationSummary?: string | null;
   aiInvestigationVerdict?: AIRunHumanVerdict | null;
-  onActionComplete: () => void;
+  onActionComplete: () => void | Promise<void>;
+  // What the page read, handed down so the header reads neither (#12443).
+  states?: Array<IncidentState | AlertState>;
+  stateTimeline?: Array<IncidentStateTimeline | AlertStateTimeline>;
 }
 
+/*
+ * The AI card's, and the header's own read's (#12512): the page hands both
+ * the same callbacks.
+ */
 interface InvestigationPanelProps {
   subjectType: string;
+  subjectId: ObjectID;
+  isRecordResolved?: boolean;
   onStatusChange: (status: AIRunStatus | null) => void;
   onReportSummaryChange: (summary: string | null) => void;
   onVerdictChange: (verdict: AIRunHumanVerdict | null) => void;
-  onAnalysisAvailable: () => void;
+  onAnalysisAvailable: (runId: string) => void;
+}
+
+// What feeds the header until "Telemetry & AI" is opened.
+function headerReader(): InvestigationPanelProps {
+  return latestProps<InvestigationPanelProps>("InvestigationHeaderReader");
+}
+
+function aiCard(): InvestigationPanelProps {
+  return latestProps<InvestigationPanelProps>("InvestigationPanel");
 }
 
 interface DetailFieldProps {
@@ -853,17 +900,31 @@ const factLabelsOf: (pageCase: PageCase) => Array<string> = (
 
 type WaitForPageFunction = () => Promise<void>;
 
+/*
+ * The page is drawn: its tabs and the header's own read of the AI status,
+ * which mounts with the page in "Telemetry & AI" (#12512). The AI card
+ * waits for that tab to be opened.
+ */
 const waitForPage: WaitForPageFunction = async (): Promise<void> => {
-  await screen.findByTestId("stub-InvestigationPanel");
+  await screen.findByTestId("stub-InvestigationHeaderReader");
   /*
    * The stub counts its mount in a passive effect, which can land after the
    * DOM query resolves on a loaded machine. Wait for it so mount-count
    * assertions never race the effect.
    */
   await waitFor(() => {
-    expect(mountCounts["InvestigationPanel"]).toBeGreaterThanOrEqual(1);
+    expect(mountCounts["InvestigationHeaderReader"]).toBeGreaterThanOrEqual(1);
   });
 };
+
+// Opens "Telemetry & AI": its AI card is drawn the first time (#12512).
+async function openTelemetryAndAiTab(): Promise<void> {
+  fireEvent.click(screen.getByRole("tab", { name: "Telemetry & AI" }));
+  await screen.findByTestId("stub-InvestigationPanel");
+  await waitFor(() => {
+    expect(mountCounts["InvestigationPanel"]).toBeGreaterThanOrEqual(1);
+  });
+}
 
 async function flush(): Promise<void> {
   await act(async () => {
@@ -999,6 +1060,8 @@ function factNamed(
 
 beforeEach(() => {
   currentEventId = EVENT_ID;
+  // The project's states are read through the cache (#12443): each test opens a page afresh.
+  ModelListCache.invalidateAll();
   currentPermissions = [Permission.ProjectMember];
   ownersAnswer = undefined;
   mayAddOwners = true;
@@ -1055,8 +1118,8 @@ describe.each([
       const skeleton: HTMLElement = screen.getByRole("status");
 
       expect(skeleton).toHaveTextContent(`Loading ${pageCase.noun}`);
-      expect(screen.queryByTestId("stub-InvestigationPanel")).toBeNull();
-      expect(mountCounts["InvestigationPanel"]).toBeUndefined();
+      expect(screen.queryByTestId("stub-InvestigationHeaderReader")).toBeNull();
+      expect(mountCounts["InvestigationHeaderReader"]).toBeUndefined();
       expect(document.querySelector(".mt-52")).toBeNull();
 
       await act(async () => {
@@ -1067,8 +1130,10 @@ describe.each([
 
       expect(screen.queryByText(`Loading ${pageCase.noun}`)).toBeNull();
       // Mounted once: the page no longer renders its cards and then unmounts them.
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
       expect(mountCounts["Feed"]).toBe(1);
+      // The AI card waits for its tab (#12512).
+      expect(mountCounts["InvestigationPanel"]).toBeUndefined();
     });
 
     test("reads the timeline, the states, the video calls and the row in parallel", async () => {
@@ -1304,17 +1369,18 @@ describe.each([
       pageCase.renderPage();
       await waitForPage();
 
-      const panel: InvestigationPanelProps =
-        latestProps<InvestigationPanelProps>("InvestigationPanel");
+      // The header's own read, until "Telemetry & AI" is opened (#12512).
+      const reader: InvestigationPanelProps = headerReader();
 
-      expect(panel.subjectType).toBe(pageCase.noun);
+      expect(reader.subjectType).toBe(pageCase.noun);
+      expect(reader.subjectId.toString()).toBe(EVENT_ID);
       expect(
         latestProps<ChangeStateProps>(pageCase.changeStateKey)
           .aiInvestigationStatus,
       ).toBeNull();
 
       act(() => {
-        panel.onStatusChange(AIRunStatus.Running);
+        reader.onStatusChange(AIRunStatus.Running);
       });
 
       expect(
@@ -1323,12 +1389,10 @@ describe.each([
       ).toBe(AIRunStatus.Running);
 
       act(() => {
-        latestProps<InvestigationPanelProps>(
-          "InvestigationPanel",
-        ).onStatusChange(AIRunStatus.Completed);
-        latestProps<InvestigationPanelProps>(
-          "InvestigationPanel",
-        ).onReportSummaryChange("Pool exhaustion in checkout-api.");
+        headerReader().onStatusChange(AIRunStatus.Completed);
+        headerReader().onReportSummaryChange(
+          "Pool exhaustion in checkout-api.",
+        );
       });
 
       let header: ChangeStateProps = latestProps<ChangeStateProps>(
@@ -1341,9 +1405,7 @@ describe.each([
       );
 
       act(() => {
-        latestProps<InvestigationPanelProps>(
-          "InvestigationPanel",
-        ).onReportSummaryChange(null);
+        headerReader().onReportSummaryChange(null);
       });
 
       header = latestProps<ChangeStateProps>(pageCase.changeStateKey);
@@ -1352,17 +1414,179 @@ describe.each([
       expect(header.aiInvestigationVerdict).toBeNull();
 
       act(() => {
-        latestProps<InvestigationPanelProps>(
-          "InvestigationPanel",
-        ).onVerdictChange(AIRunHumanVerdict.Rejected);
+        headerReader().onVerdictChange(AIRunHumanVerdict.Rejected);
       });
 
       expect(
         latestProps<ChangeStateProps>(pageCase.changeStateKey)
           .aiInvestigationVerdict,
       ).toBe(AIRunHumanVerdict.Rejected);
-      // Status, summary and verdict changes never remount the panel.
+      // Status, summary and verdict changes never remount the reader.
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
+      // Nor draw the AI card, which waits for its tab.
+      expect(mountCounts["InvestigationPanel"]).toBeUndefined();
+    });
+
+    test("once Telemetry & AI is opened, the AI card keeps the header's status, summary and verdict, handed the same callbacks", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+      await waitForPage();
+
+      act(() => {
+        headerReader().onStatusChange(AIRunStatus.Completed);
+        headerReader().onReportSummaryChange("Pool exhaustion.");
+        headerReader().onVerdictChange(AIRunHumanVerdict.Confirmed);
+      });
+
+      await openTelemetryAndAiTab();
+
+      const card: InvestigationPanelProps = aiCard();
+      const reader: InvestigationPanelProps = headerReader();
+
+      expect(card.subjectType).toBe(pageCase.noun);
+      expect(card.subjectId.toString()).toBe(EVENT_ID);
+      expect(card.onStatusChange).toBe(reader.onStatusChange);
+      expect(card.onReportSummaryChange).toBe(reader.onReportSummaryChange);
+      expect(card.onVerdictChange).toBe(reader.onVerdictChange);
+      expect(card.onAnalysisAvailable).toBe(reader.onAnalysisAvailable);
+
+      // Drawing the card left the header as the reader had it.
+      let header: ChangeStateProps = latestProps<ChangeStateProps>(
+        pageCase.changeStateKey,
+      );
+      expect(header.aiInvestigationStatus).toBe(AIRunStatus.Completed);
+      expect(header.aiInvestigationSummary).toBe("Pool exhaustion.");
+      expect(header.aiInvestigationVerdict).toBe(AIRunHumanVerdict.Confirmed);
+
+      act(() => {
+        aiCard().onStatusChange(AIRunStatus.Running);
+        aiCard().onReportSummaryChange(null);
+        aiCard().onVerdictChange(null);
+      });
+
+      header = latestProps<ChangeStateProps>(pageCase.changeStateKey);
+      expect(header.aiInvestigationStatus).toBe(AIRunStatus.Running);
+      expect(header.aiInvestigationSummary).toBeNull();
+      expect(header.aiInvestigationVerdict).toBeNull();
+
+      // Back on the overview, the card stays drawn, and the reader mounted.
+      fireEvent.click(screen.getByRole("tab", { name: "Overview & Timeline" }));
+      await flush();
+
       expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
+    });
+
+    test("the feed reads again once per run whose report is out, whether the reader or the AI card saw it first", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      const RUN_ID: string = "33333333-3333-4333-8333-333333333333";
+      const NEXT_RUN_ID: string = "44444444-4444-4444-8444-444444444444";
+      const feedToken: () => number = (): number => {
+        return latestProps<{ refreshToken: number }>("Feed").refreshToken;
+      };
+      const feedTokenBefore: number = feedToken();
+
+      act(() => {
+        headerReader().onAnalysisAvailable(RUN_ID);
+      });
+      await flush();
+
+      expect(feedToken()).toBe(feedTokenBefore + 1);
+
+      await openTelemetryAndAiTab();
+
+      // The card sees the same run's report: the feed already has it.
+      act(() => {
+        aiCard().onAnalysisAvailable(RUN_ID);
+        headerReader().onAnalysisAvailable(RUN_ID);
+      });
+      await flush();
+
+      expect(feedToken()).toBe(feedTokenBefore + 1);
+
+      // A new run's report is a new entry.
+      act(() => {
+        aiCard().onAnalysisAvailable(NEXT_RUN_ID);
+      });
+      await flush();
+
+      expect(feedToken()).toBe(feedTokenBefore + 2);
+    });
+
+    /*
+     * The AI card is drawn when its tab is first opened, so the header's
+     * "View report" opens the tab and goes to a card drawn in the same pass:
+     * its anchor is there, and it is listening for its report to be opened.
+     */
+    test("the header's View report opens Telemetry & AI and goes to the AI card drawn there, its report opened", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      const scrolledTo: Array<Element> = [];
+      Object.defineProperty(Element.prototype, "scrollIntoView", {
+        configurable: true,
+        writable: true,
+        value: function (this: Element): void {
+          scrolledTo.push(this);
+        },
+      });
+      let reportOpenings: number = 0;
+      const countReportOpening: () => void = (): void => {
+        reportOpenings++;
+      };
+      window.addEventListener(
+        AI_INVESTIGATION_OPEN_REPORT_EVENT,
+        countReportOpening,
+      );
+
+      try {
+        pageCase.renderPage();
+        await waitForPage();
+        /*
+         * The tabs tell the page which tab they opened on in an effect,
+         * which React may have scheduled outside the test's act: let it
+         * run, as it has long before a reader can click anything.
+         */
+        await act(async () => {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, 20);
+          });
+        });
+
+        expect(mountCounts["InvestigationPanel"]).toBeUndefined();
+
+        act(() => {
+          latestProps<{ onViewAIInvestigation: () => void }>(
+            pageCase.changeStateKey,
+          ).onViewAIInvestigation();
+        });
+        await waitFor(() => {
+          expect(scrolledTo).toHaveLength(1);
+        });
+
+        expect(
+          screen.getByRole("tab", { name: "Telemetry & AI" }),
+        ).toHaveAttribute("aria-selected", "true");
+        expect(mountCounts["InvestigationPanel"]).toBe(1);
+        expect(scrolledTo).toEqual([
+          document.getElementById(AI_INVESTIGATION_PANEL_ID),
+        ]);
+        expect(scrolledTo[0]).toContainElement(
+          screen.getByTestId("stub-InvestigationPanel"),
+        );
+        expect(reportOpenings).toBe(1);
+      } finally {
+        window.removeEventListener(
+          AI_INVESTIGATION_OPEN_REPORT_EVENT,
+          countReportOpening,
+        );
+        delete (Element.prototype as unknown as { scrollIntoView?: unknown })
+          .scrollIntoView;
+      }
     });
   });
 
@@ -1453,7 +1677,10 @@ describe.each([
       const statBar: HTMLElement = screen.getByRole("group", {
         name: pageCase.statBarName,
       });
-      const panel: HTMLElement = screen.getByTestId("stub-InvestigationPanel");
+      // In the tabs' panels, below.
+      const panel: HTMLElement = screen.getByTestId(
+        "stub-InvestigationHeaderReader",
+      );
 
       expect(
         header.compareDocumentPosition(statBar) &
@@ -1505,10 +1732,12 @@ describe.each([
 
       expect(screen.queryByTestId("stub-Remediation")).toBeNull();
       expect(screen.queryByText("What auto-remediation did")).toBeNull();
-      expect(
-        latestProps<{ isRecordResolved?: boolean }>("InvestigationPanel")
-          .isRecordResolved,
-      ).toBe(false);
+      // The header's own read is told too: it reads no more on a resolved one.
+      expect(headerReader().isRecordResolved).toBe(false);
+
+      await openTelemetryAndAiTab();
+
+      expect(aiCard().isRecordResolved).toBe(false);
 
       serve(pageCase, {
         timeline: [...REOPENED_TIMELINE, [RESOLVED_STATE_ID, 100]],
@@ -1522,13 +1751,12 @@ describe.each([
       });
 
       await waitFor(() => {
-        expect(
-          latestProps<{ isRecordResolved?: boolean }>("InvestigationPanel")
-            .isRecordResolved,
-        ).toBe(true);
+        expect(aiCard().isRecordResolved).toBe(true);
       });
+      expect(headerReader().isRecordResolved).toBe(true);
       // The same card, told the record is resolved: never unmounted.
       expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
     });
 
     test("What happened shows the event's own description and root cause, and a save refreshes in place", async () => {
@@ -1586,7 +1814,7 @@ describe.each([
         feedTokenBefore + 1,
       );
       expect(mountCounts["WhatHappened"]).toBe(1);
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
     });
 
     test("an event nobody wrote anything about hands the card nothing to show", async () => {
@@ -1844,9 +2072,9 @@ describe.each([
         latestProps<MeasurementsProps>("Measurements").refreshKey;
 
       act(() => {
-        latestProps<InvestigationPanelProps>(
-          "InvestigationPanel",
-        ).onAnalysisAvailable();
+        headerReader().onAnalysisAvailable(
+          "33333333-3333-4333-8333-333333333333",
+        );
       });
       await flush();
 
@@ -1868,6 +2096,127 @@ describe.each([
       expect(latestProps<MeasurementsProps>("Measurements").refreshKey).toBe(
         key,
       );
+    });
+  });
+
+  /*
+   * #12443: the page reads the project's states once - on a first load,
+   * through the cache - and the timeline once, and hands both to its header,
+   * which reads neither again. A state action reads the timeline again, not
+   * the states, and the header waits for that read.
+   */
+  describe("what it reads, and hands its header", () => {
+    const listReadsOf: (model: unknown) => number = (
+      model: unknown,
+    ): number => {
+      return getListMock.mock.calls.filter((call: Array<unknown>): boolean => {
+        return (call[0] as { modelType: unknown }).modelType === model;
+      }).length;
+    };
+
+    test("opening it reads the states once and the timeline once, and hands both to the header", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+      expect(listReadsOf(pageCase.timelineModel)).toBe(1);
+
+      const header: ChangeStateProps = latestProps<ChangeStateProps>(
+        pageCase.changeStateKey,
+      );
+      expect(
+        (header.states || []).map(
+          (state: IncidentState | AlertState): string | undefined => {
+            return state.id?.toString();
+          },
+        ),
+      ).toEqual([CREATED_STATE_ID, ACKNOWLEDGED_STATE_ID, RESOLVED_STATE_ID]);
+      expect(header.stateTimeline).toHaveLength(REOPENED_TIMELINE.length);
+    });
+
+    test("a state action reads the timeline again, not the states, and the header waits for that read", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      // The timeline's read again answers when the test says.
+      const timelineAgain: Deferred<unknown> = createDeferred<unknown>();
+      const answer: (...args: Array<unknown>) => unknown =
+        getListMock.getMockImplementation() as (
+          ...args: Array<unknown>
+        ) => unknown;
+      getListMock.mockImplementation((...args: Array<unknown>) => {
+        if (
+          (args[0] as { modelType: unknown }).modelType ===
+          pageCase.timelineModel
+        ) {
+          return timelineAgain.promise;
+        }
+        return answer(...args);
+      });
+
+      let isDone: boolean = false;
+      let done: Promise<void> = Promise.resolve();
+
+      act(() => {
+        done = Promise.resolve(
+          latestProps<ChangeStateProps>(
+            pageCase.changeStateKey,
+          ).onActionComplete(),
+        ).then((): void => {
+          isDone = true;
+        });
+      });
+      await flush();
+
+      // Read again, and waited for: the states are not read again.
+      expect(isDone).toBe(false);
+      expect(listReadsOf(pageCase.timelineModel)).toBe(2);
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+
+      await act(async () => {
+        timelineAgain.resolve(
+          listResult(
+            pageCase.buildTimeline([
+              ...REOPENED_TIMELINE,
+              [RESOLVED_STATE_ID, 100],
+            ]),
+          ),
+        );
+        await done;
+      });
+
+      expect(isDone).toBe(true);
+      expect(
+        latestProps<ChangeStateProps>(pageCase.changeStateKey).stateTimeline,
+      ).toHaveLength(REOPENED_TIMELINE.length + 1);
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+    });
+
+    test("another one opened within the minute reads no states again", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      const view: RenderResult = pageCase.renderPage();
+      await waitForPage();
+      await flush();
+
+      currentEventId = OTHER_EVENT_ID;
+      view.rerender(pageCase.pageElement());
+
+      await waitFor(() => {
+        expect(listReadsOf(pageCase.timelineModel)).toBe(2);
+      });
+      await flush();
+
+      expect(listReadsOf(pageCase.stateModel)).toBe(1);
+      expect(
+        latestProps<ChangeStateProps>(pageCase.changeStateKey).states,
+      ).toHaveLength(3);
     });
   });
 
@@ -1918,7 +2267,7 @@ describe.each([
 
       expect(countItemReads()).toBe(readsBefore + 1);
       expect(skeletonSeen).toEqual([]);
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
       expect(mountCounts["Feed"]).toBe(1);
       expect(mountCounts[pageCase.changeStateKey]).toBe(1);
       // The state change is a new feed entry.
@@ -1964,7 +2313,7 @@ describe.each([
       expect(latestProps<{ refreshToken: number }>("Feed").refreshToken).toBe(
         feedTokenBefore + 1,
       );
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
     });
 
     test("a failed refresh keeps the page and says so, with a working retry", async () => {
@@ -1988,8 +2337,10 @@ describe.each([
       expect(banner).toHaveTextContent(
         `Could not refresh this ${pageCase.noun}. Gateway timeout`,
       );
-      expect(screen.getByTestId("stub-InvestigationPanel")).toBeInTheDocument();
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(
+        screen.getByTestId("stub-InvestigationHeaderReader"),
+      ).toBeInTheDocument();
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
 
       fireEvent.click(
         within(banner).getByRole("button", { name: "Try again" }),
@@ -2111,7 +2462,7 @@ describe.each([
       await waitForPage();
       await flush();
 
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
 
       const otherItem: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
@@ -2127,7 +2478,7 @@ describe.each([
       expect(screen.getByRole("status")).toHaveTextContent(
         `Loading ${pageCase.noun}`,
       );
-      expect(screen.queryByTestId("stub-InvestigationPanel")).toBeNull();
+      expect(screen.queryByTestId("stub-InvestigationHeaderReader")).toBeNull();
       expect(
         screen.queryByTestId(`stub-${pageCase.changeStateKey}`),
       ).toBeNull();
@@ -2145,7 +2496,7 @@ describe.each([
       );
       // No card rendered (and so none fetched) for the new id yet.
       expect(stubsRenderedWithId(OTHER_EVENT_ID)).toEqual([]);
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
 
       await act(async () => {
         otherItem.resolve(pageCase.buildEvent("Payments failing"));
@@ -2160,12 +2511,12 @@ describe.each([
       await flush();
 
       // Exactly one mount per event: the first one's and the next one's.
-      expect(mountCounts["InvestigationPanel"]).toBe(2);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(2);
       expect(mountCounts["Feed"]).toBe(2);
       expect(mountCounts[pageCase.changeStateKey]).toBe(2);
       expect(
         (
-          latestProps<{ subjectId: ObjectID }>("InvestigationPanel")
+          latestProps<{ subjectId: ObjectID }>("InvestigationHeaderReader")
             .subjectId as ObjectID
         ).toString(),
       ).toBe(OTHER_EVENT_ID);
@@ -2247,7 +2598,7 @@ describe.each([
           },
         ),
       ).not.toContain("Stale title");
-      expect(mountCounts["InvestigationPanel"]).toBe(2);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(2);
     });
 
     test("a responder's verdict stays with the event it was given on", async () => {
@@ -2268,7 +2619,7 @@ describe.each([
       ): void => {
         act(() => {
           latestProps<InvestigationPanelProps>(
-            "InvestigationPanel",
+            "InvestigationHeaderReader",
           ).onVerdictChange(verdict);
         });
       };
@@ -2281,7 +2632,7 @@ describe.each([
       reportVerdict(AIRunHumanVerdict.Confirmed);
       expect(verdictInHeader()).toBe(AIRunHumanVerdict.Confirmed);
 
-      // A repeated report changes nothing, and nothing remounts the panel.
+      // A repeated report changes nothing, and nothing remounts the header's reader.
       const headerRenders: number = propsHistory<ChangeStateProps>(
         pageCase.changeStateKey,
       ).length;
@@ -2289,7 +2640,7 @@ describe.each([
       expect(
         propsHistory<ChangeStateProps>(pageCase.changeStateKey).length,
       ).toBe(headerRenders);
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
 
       const otherItem: Deferred<Incident | Alert> = createDeferred<
         Incident | Alert
@@ -2326,7 +2677,7 @@ describe.each([
       expect(verdictsForOther.length).toBeGreaterThan(0);
       expect(new Set(verdictsForOther)).toEqual(new Set([null]));
 
-      // Its own panel reports its own verdict.
+      // Its own reader reports its own verdict.
       reportVerdict(AIRunHumanVerdict.Rejected);
       expect(verdictInHeader()).toBe(AIRunHumanVerdict.Rejected);
     });
@@ -2363,7 +2714,7 @@ describe.each([
       expect(screen.getByRole("status")).toHaveTextContent(
         `Loading ${pageCase.noun}`,
       );
-      expect(mountCounts["InvestigationPanel"]).toBeUndefined();
+      expect(mountCounts["InvestigationHeaderReader"]).toBeUndefined();
 
       await act(async () => {
         otherItem.resolve(pageCase.buildEvent("Payments failing"));
@@ -2377,7 +2728,7 @@ describe.each([
       // Let the mount effects of that render run before counting mounts.
       await flush();
 
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
       expect(
         propsHistory<ChangeStateProps>(pageCase.changeStateKey).map(
           (props: ChangeStateProps) => {
@@ -2405,7 +2756,7 @@ describe.each([
       expect(
         await screen.findByText("The database is asleep"),
       ).toBeInTheDocument();
-      expect(screen.queryByTestId("stub-InvestigationPanel")).toBeNull();
+      expect(screen.queryByTestId("stub-InvestigationHeaderReader")).toBeNull();
       expect(stubsRenderedWithId(OTHER_EVENT_ID)).toEqual([]);
 
       serve(pageCase, {
@@ -2482,12 +2833,14 @@ describe.each([
       const view: RenderResult = pageCase.renderPage();
       await waitForPage();
 
-      const previousPanel: InvestigationPanelProps =
-        latestProps<InvestigationPanelProps>("InvestigationPanel");
+      const previousReader: InvestigationPanelProps =
+        latestProps<InvestigationPanelProps>("InvestigationHeaderReader");
 
       act(() => {
-        previousPanel.onStatusChange(AIRunStatus.Completed);
-        previousPanel.onReportSummaryChange("Pool exhaustion in checkout-api.");
+        previousReader.onStatusChange(AIRunStatus.Completed);
+        previousReader.onReportSummaryChange(
+          "Pool exhaustion in checkout-api.",
+        );
       });
 
       const otherItem: Deferred<Incident | Alert> = createDeferred<
@@ -3237,7 +3590,7 @@ describe("incident-only behaviour", () => {
     });
     expect(createOrUpdateMock).not.toHaveBeenCalled();
     expect(countItemReads()).toBe(readsBefore);
-    expect(mountCounts["InvestigationPanel"]).toBe(1);
+    expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
   });
 
   test("resending to every status page asks the server to, and re-reads only the details card", async () => {
@@ -3507,8 +3860,10 @@ describe("incident-only behaviour", () => {
     // It is the only alert: the page's refresh banner did not claim it.
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.queryByText(/Could not refresh this incident/)).toBeNull();
-    expect(screen.getByTestId("stub-InvestigationPanel")).toBeInTheDocument();
-    expect(mountCounts["InvestigationPanel"]).toBe(1);
+    expect(
+      screen.getByTestId("stub-InvestigationHeaderReader"),
+    ).toBeInTheDocument();
+    expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
   });
 
   test("a successful page refresh keeps the resend error, and a successful resend clears it", async () => {
@@ -3592,7 +3947,9 @@ describe("incident-only behaviour", () => {
 
     await waitFor(() => {
       expect(
-        stubsRenderedWithId(OTHER_EVENT_ID).includes("InvestigationPanel"),
+        stubsRenderedWithId(OTHER_EVENT_ID).includes(
+          "InvestigationHeaderReader",
+        ),
       ).toBe(true);
     });
 
@@ -4332,7 +4689,7 @@ describe("alert-only behaviour", () => {
       );
       // One background read of the page's own row, and nothing remounted.
       expect(countItemReads()).toBe(readsBefore + 1);
-      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
       expect(mountCounts["Feed"]).toBe(1);
     });
   });
@@ -4661,3 +5018,128 @@ describe("alert-only behaviour", () => {
     });
   });
 });
+
+/*
+ * #12429: the Telemetry & AI and Runbooks tabs. The page keeps every tab's
+ * panel mounted, so the AI investigation on Telemetry & AI keeps the
+ * header's status live while the reader is on the overview. That mounted
+ * the rest of the hidden tabs too, on every open of an incident or an
+ * alert: the monitor's telemetry and summary, an alert's data lineage and
+ * the runbooks list, each reading what it shows for tabs most responders
+ * never open. They mount when their tab is first opened, and stay.
+ */
+describe.each([
+  ["incident", INCIDENT_CASE],
+  ["alert", ALERT_CASE],
+])(
+  "the %s overview's Telemetry & AI and Runbooks tabs",
+  (_name: string, pageCase: PageCase) => {
+    const dataAlertReads: () => number = (): number => {
+      return getListMock.mock.calls.filter((call: Array<unknown>): boolean => {
+        return (call[0] as { modelType: unknown }).modelType === DataAlert;
+      }).length;
+    };
+
+    test("opening the page mounts the header's own read of the AI status, and nothing else of the hidden tabs - not the AI card", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+
+      await waitForPage();
+      await flush();
+
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
+      // Mounted, and hidden with its tab.
+      expect(
+        screen.getByTestId("stub-InvestigationHeaderReader"),
+      ).not.toBeVisible();
+      expect(headerReader().subjectType).toBe(pageCase.noun);
+      // The AI card, with its events, report and evidence, waits (#12512).
+      expect(mountCounts["InvestigationPanel"]).toBeUndefined();
+      expect(screen.queryByTestId("stub-InvestigationPanel")).toBeNull();
+      expect(mountCounts["MonitorSummary"]).toBeUndefined();
+      expect(mountCounts["Runbooks"]).toBeUndefined();
+      expect(screen.queryByTestId("stub-MonitorSummary")).toBeNull();
+      expect(screen.queryByTestId("stub-Runbooks")).toBeNull();
+      // An alert's data lineage reads its data alerts only on its tab.
+      expect(dataAlertReads()).toBe(0);
+    });
+
+    test("each tab's cards mount when it is first opened, and stay mounted, without reading again, as the reader moves between tabs", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+
+      pageCase.renderPage();
+
+      await waitForPage();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Telemetry & AI" }));
+      await flush();
+
+      // The AI card first, then what the monitor read.
+      expect(screen.getByTestId("stub-InvestigationPanel")).toBeVisible();
+      expect(
+        screen
+          .getByTestId("stub-InvestigationPanel")
+          .compareDocumentPosition(screen.getByTestId("stub-MonitorSummary")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(screen.getByTestId("stub-MonitorSummary")).toBeVisible();
+      expect(mountCounts["MonitorSummary"]).toBe(1);
+      expect(mountCounts["Runbooks"]).toBeUndefined();
+
+      const lineageReads: number = dataAlertReads();
+      expect(lineageReads).toBe(pageCase.noun === "alert" ? 2 : 0);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Runbooks" }));
+      await flush();
+
+      expect(screen.getByTestId("stub-Runbooks")).toBeVisible();
+      expect(mountCounts["Runbooks"]).toBe(1);
+
+      for (const tabName of [
+        "Overview & Timeline",
+        "Telemetry & AI",
+        "Runbooks",
+        "Telemetry & AI",
+      ]) {
+        fireEvent.click(screen.getByRole("tab", { name: tabName }));
+        await flush();
+      }
+
+      expect(screen.getByTestId("stub-MonitorSummary")).toBeVisible();
+      expect(screen.getByTestId("stub-Runbooks")).not.toBeVisible();
+      expect(mountCounts["MonitorSummary"]).toBe(1);
+      expect(mountCounts["Runbooks"]).toBe(1);
+      expect(mountCounts["InvestigationPanel"]).toBe(1);
+      expect(mountCounts["InvestigationHeaderReader"]).toBe(1);
+      expect(dataAlertReads()).toBe(lineageReads);
+    });
+
+    test("a page opened on Telemetry & AI draws the AI card at once", async () => {
+      serve(pageCase, { timeline: REOPENED_TIMELINE, title: "Checkout slow" });
+      // A link straight to the tab, or a refresh on it.
+      window.history.replaceState(null, "", "/?tab=telemetry-ai");
+
+      try {
+        pageCase.renderPage();
+
+        await waitForPage();
+
+        /*
+         * The tabs pick the address's tab in an effect, and the card counts
+         * its mount in one: wait for both, as waitForPage does.
+         */
+        expect(
+          await screen.findByTestId("stub-InvestigationPanel"),
+        ).toBeVisible();
+        await waitFor(() => {
+          expect(mountCounts["InvestigationPanel"]).toBe(1);
+        });
+        expect(aiCard().subjectType).toBe(pageCase.noun);
+      } finally {
+        window.history.replaceState(null, "", "/");
+      }
+    });
+  },
+);

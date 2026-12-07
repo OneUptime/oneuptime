@@ -149,6 +149,7 @@ Poster og antall går til standard utdata, og feil og advarsler til standard fei
 | En `list` som ikke finner noe | `No results found.` | `[]` |
 | En `get` eller en `create` | En rad per felt | Posten |
 | En `count` | Tallet | Tallet |
+| En `count-by-group` | En rad per gruppe, med antallet | `groups` og `hasMore` |
 | En `update` | En tom linje | `{}` |
 | En `delete` | `Monitor <id> deleted successfully.` | `_id` til posten og `"deleted": true` |
 | En `acknowledge`, `resolve`, `start` eller `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | `_id` til posten, `action`, om den ble endret (`changed`), og `state` |

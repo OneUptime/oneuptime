@@ -10,6 +10,8 @@ import IncidentEpisodeOnCallRuleEngineService from "../../../Server/Services/Inc
 import IncidentEpisodeOwnerRuleEngineService from "../../../Server/Services/IncidentEpisodeOwnerRuleEngineService";
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
+import WorkspaceCreatedMessageFirst from "../../../Server/Utils/Workspace/WorkspaceCreatedMessageFirst";
+import { WorkspaceRecord } from "../../../Server/Utils/Workspace/WorkspaceRecordPeople";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
 import Semaphore, {
   SemaphoreMutex,
@@ -477,10 +479,25 @@ describePostgres(
           .mockResolvedValue(undefined as never);
         jest
           .spyOn(kind.episodeService, "executeEpisodeOnCallDutyPoliciesAsync")
-          .mockImplementation((async () => {
-            chain.ended();
-          }) as never);
+          .mockResolvedValue(undefined as never);
       }
+      /*
+       * The chain's last step: what waited for Episode Created goes out. Its
+       * pages come before its channels and Episode Created (#12324).
+       */
+      const postHeld: (record: WorkspaceRecord) => Promise<void> =
+        WorkspaceCreatedMessageFirst.postHeld.bind(
+          WorkspaceCreatedMessageFirst,
+        );
+      jest
+        .spyOn(WorkspaceCreatedMessageFirst, "postHeld")
+        .mockImplementation(async (record: WorkspaceRecord): Promise<void> => {
+          await postHeld(record);
+
+          if (record.incidentEpisodeId || record.alertEpisodeId) {
+            chain.ended();
+          }
+        });
       posts = jest
         .spyOn(
           WorkspaceNotificationRuleService,

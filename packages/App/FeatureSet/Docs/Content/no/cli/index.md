@@ -107,7 +107,7 @@ Listen viser hver type post du kan jobbe med, og kommandoen dens, for eksempel `
 | `oneuptime data-checks apply` | Får prosjektets datasjekker til å samsvare med en fil i repositoriet ditt | [Kommandoreferanse](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Sender artefaktene til et dbt-prosjekt etter et bygg til Dataobserverbarhet | [Kommandoreferanse](/docs/cli/command-reference#oneuptime-dbt-upload) |
 | `oneuptime dsym upload <paths...>` | Sender dSYM-ene til en iOS-app etter et bygg, så krasj og heng i den kan leses etter funksjon | [Mobiloppsett](/docs/rum/mobile-setup#last-opp-dsym-filene-dine) |
-| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count` | Jobber med én type post | [Ressursoperasjoner](/docs/cli/resource-operations) |
+| `oneuptime <resource> list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group` | Jobber med én type post | [Ressursoperasjoner](/docs/cli/resource-operations) |
 | `oneuptime <resource> fields` | Lister feltene til en ressurs og flaggene som setter dem | [Ressursoperasjoner](/docs/cli/resource-operations#se-feltene-til-en-ressurs) |
 | `oneuptime <resource> acknowledge`, `resolve`, `start`, `end`, `add-note` | Gjør det knappene i dashbordet gjør på hendelser, varsler og planlagt vedlikehold | [Ressursoperasjoner](/docs/cli/resource-operations#bekreft-løs-og-legg-til-notater) |
 | `oneuptime <resource> breakdown`, `export` | Deler opp skyforbruket i en periode, eller eksporterer det som en FOCUS 1.2-fil, for `cloud-cost` | [Rapporter og eksporter](/docs/telemetry/cloud-costs#rapporter-og-eksporter) |

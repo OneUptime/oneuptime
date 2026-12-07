@@ -156,7 +156,11 @@ describe("GUARD: the rules a create runs are read through RuleSetCache", () => {
       update.lastIndexOf("this.onUpdateSuccess("),
     );
 
-    // Both deletes: in the finally, after their hooks.
+    /*
+     * Both deletes: whose rules the DELETE changes read before it, while
+     * the rules still name the rows (#12188), and handed on in the finally,
+     * after their hooks.
+     */
     for (const [signature, hook] of [
       [/\n {2}private async _deleteBy\(/, "this.onDeleteSuccess("],
       [/\n {2}public async hardDeleteBy\(/, "this.onHardDeleteSuccess("],
@@ -165,16 +169,45 @@ describe("GUARD: the rules a create runs are read through RuleSetCache", () => {
 
       expect(remove).toMatch(/rowsOfDelete = items;/);
       expect(remove).toMatch(
-        /\} finally \{[\s\S]*await RuleSetCache\.afterDelete\(\{\s*tableName: this\.model\.tableName,\s*rows: rowsOfDelete,/,
+        /\} finally \{[\s\S]*await RuleSetCache\.afterDelete\(\{\s*tableName: this\.model\.tableName,\s*rows: rowsOfDelete,\s*changed: rulesChangedByDelete,\s*\}\);/,
       );
       expect(remove.lastIndexOf("RuleSetCache.afterDelete(")).toBeGreaterThan(
         remove.lastIndexOf(hook),
       );
+
+      // Read once, after the rows are, and before the DELETE.
+      const readChanged: Array<RegExpMatchArray> = Array.from(
+        remove.matchAll(
+          /rulesChangedByDelete = await this\.readRulesChangedByDelete\(items\);/g,
+        ),
+      );
+
+      expect(readChanged).toHaveLength(1);
+      expect(readChanged[0]!.index).toBeGreaterThan(
+        remove.indexOf("rowsOfDelete = items;"),
+      );
+      expect(readChanged[0]!.index).toBeLessThan(
+        remove.indexOf("await this.deleteSwitchingOffEmptiedRules("),
+      );
     }
+
+    // The read: the table's and the rows' own, with the service's connection.
+    const readRulesChanged: string = methodBody(
+      source,
+      /\n {2}private async readRulesChangedByDelete\(/,
+    );
+
+    expect(readRulesChanged).toMatch(
+      /RuleSetCache\.beforeDelete\(\{\s*tableName: this\.model\.tableName,\s*rows: items,\s*query: async \(/,
+    );
+    expect(readRulesChanged).toMatch(
+      /this\.getRepository\(\)\.manager\.query\(sql, parameters\)/,
+    );
 
     // Every write that skips the hooks, after its statement.
     for (const writer of [
       "updateColumnsByIdWithoutHooks",
+      "updateManyByIdWithoutHooks",
       "compareAndSetColumnsByIdWithoutHooks",
       "updateColumnsByIdIfUnlockedWithoutHooks",
       "atomicAddToColumnsByIdWithoutHooks",

@@ -16,6 +16,7 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import OneUptimeDate from "Common/Types/Date";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import { StorageArrayCollectionReportOutcome } from "Common/Server/Utils/StorageArray/StorageArrayProbeCollectionStore";
 import StorageArrayProbeMetrics, {
@@ -147,6 +148,7 @@ export async function queueStorageArrayCollectionMetrics(data: {
     body: { resourceMetrics: payload.resourceMetrics },
     headers: {},
     productType: ProductType.Metrics,
+    bodyIsPlainJson: true,
   } as unknown as TelemetryRequest);
 
   return payload.resourceCount;
@@ -200,6 +202,9 @@ router.post(
        * collection could only be thrown away: none is handed out. Tests
        * still run - they ingest nothing.
        */
+      // Before the claims read anything: see ProbePendingWorkState.
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const collections: Array<StorageArrayCollectionJob> =
         TelemetryIngestionDisabled.isDisabled()
           ? []
@@ -216,16 +221,29 @@ router.post(
         });
 
       const hasWork: boolean = collections.length > 0 || tests.length > 0;
-      if (
-        hasWork ||
-        collectionClaimLimit > 0 ||
-        TelemetryIngestionDisabled.isDisabled()
-      ) {
+      if (hasWork || TelemetryIngestionDisabled.isDisabled()) {
         ProbePendingWorkHints.recordPollOutcome(
           probeId,
           ProbePendingWorkFeature.StorageArray,
           hasWork,
+          { pollStartedAt: pollStartedAt },
         ).catch(() => {});
+      } else if (collectionClaimLimit > 0) {
+        /*
+         * Nothing to do: the hints say when the next array comes due, so
+         * the probe asks then, not only at its fallback poll (#12300).
+         */
+        ProbePendingWorkHints.recordEmptyPoll({
+          probeId: probeId,
+          feature: ProbePendingWorkFeature.StorageArray,
+          pollStartedAt: pollStartedAt,
+          readNextDueAt: async (): Promise<Date | null> => {
+            return await StorageArrayConnectionService.getNextCollectionDueAt({
+              probeId: probeId,
+              after: pollStartedAt,
+            });
+          },
+        }).catch(() => {});
       }
 
       return Response.sendJsonObjectResponse(req, res, {

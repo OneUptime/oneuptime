@@ -52,7 +52,7 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | 内置的全局 Runner，为所有项目运行运行手册的 JavaScript 步骤和 OneUptime AI 的代码修复。 |
 | `postgres` | `postgres:15` | 配置和状态：监视器、事件、用户。保存在 `postgres` 卷中。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
-| `valkey` | `valkey/valkey:9.1-alpine` | 缓存和队列。它不在磁盘上保存任何数据。 |
+| `valkey` | `valkey/valkey:9.1-alpine` | 缓存和队列。除非设置 `VALKEY_APPEND_ONLY=yes`，它不在磁盘上保存任何数据；设置后，排队的作业和已接收的遥测数据会保存在 `valkey` 卷中，重启后仍然保留。 |
 
 > [!NOTE]
 > `valkey` 服务运行 [Valkey](https://valkey.io)，即 Redis 7.2 的 BSD 许可分支，通过 `config.env` 中的 `VALKEY_*` 设置进行配置。任何支持 Redis 协议的服务器都可以使用——如果你愿意，可以把 `VALKEY_HOST` 指向托管的 Redis。这些设置在 13.0.0 之前名为 `REDIS_*`；旧名称仍然会被读取，容器仍然响应主机名 `redis`，而且 `npm run update` 不会改写它们，因此较旧的 `config.env` 无需修改。
@@ -491,31 +491,51 @@ MQTT_INGEST_ENABLED=false
 | 设置 | 作用 |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | 每个项目提供监视器、事件、值班、状态页面和计划维护。 |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime 不保存发送给它的任何日志、指标、追踪或性能剖析数据。日志、指标、追踪、性能配置文件和异常显示为已关闭。 |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime 不保存发送给它的任何日志、指标、追踪或性能剖析数据。探测器转发的 SNMP Trap 也不会作为日志保存，但仍会通过监视它们的监视器产生事件和警报。日志、指标、追踪、性能配置文件和异常显示为已关闭。 |
 | `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` 服务不会启动。只有运行手册和 OneUptime AI 的代码修复会用到它。 |
 | `MQTT_INGEST_ENABLED=false` | 关闭 IoT 设备发送数据所用的 MQTT 监听器。 |
 
 仍有六个服务在运行：`ingress`、`app`、`probe-1`、`postgres`、`clickhouse` 和 `valkey`。ClickHouse 会保留，因为监视器把结果和日志保存在其中。在 Kubernetes 上，请在 Helm values 中设置 `products.onThisServer: monitoring-and-status-pages`、`telemetry.disableIngestion: true` 和 `globalRunner.enabled: false`。
 
-**所需资源。** 在 15.0.0 版本上用 Docker Compose 测量，每个服务都限制在相同的 4 个 CPU 核心上，与 4 核服务器相同。内存为 `docker stats` 报告的值，取间隔 30 秒的五次读数的平均值：
+**所需资源。** 在 18.3.0 版本上用 Docker Compose 测量，每个服务都限制在相同的 4 个 CPU 核心上，与 4 核服务器相同。内存为 `docker stats` 报告的值，取间隔 30 秒的五次读数的平均值：
 
 | 服务 | 空闲时 | 100 个监视器 |
 | --- | --- | --- |
-| `ingress` | 304 MiB | 302 MiB |
-| `app` | 782 MiB | 849 MiB |
-| `probe-1` | 286 MiB | 231 MiB |
-| `postgres` | 228 MiB | 269 MiB |
-| `clickhouse` | 661 MiB | 818 MiB |
-| `valkey` | 13 MiB | 17 MiB |
-| 合计 | 2,274 MiB | 2,486 MiB |
+| `ingress` | 397 MiB | 389 MiB |
+| `app` | 623 MiB | 659 MiB |
+| `probe-1` | 196 MiB | 173 MiB |
+| `postgres` | 186 MiB | 198 MiB |
+| `clickhouse` | 550 MiB | 574 MiB |
+| `valkey` | 12 MiB | 13 MiB |
+| 合计 | 1,964 MiB | 2,006 MiB |
 
-空闲时是指 OneUptime 就绪 10 分钟后、没有任何监视器时。100 个监视器是指添加 100 个每分钟检查一次的 Website 监视器和一个显示它们的公开状态页面 30 分钟后。OneUptime 启动期间，各服务会在一两分钟内用得更多：合计最多 3,584 MiB。空闲时，没有哪个服务使用超过十分之一个 CPU 核心。
+空闲时是指 OneUptime 就绪 10 分钟后、没有任何监视器时。100 个监视器是指添加 100 个每分钟检查一次的 Website 监视器和一个显示它们的公开状态页面 30 分钟后。OneUptime 启动期间，各服务会在一两分钟内用得更多：合计最多 3,639 MiB。空闲时，没有哪个服务使用超过十分之一个 CPU 核心。
 
-这 30 分钟后，PostgreSQL 的数据占用 163 MiB，ClickHouse 的数据占用 452 MiB，几乎全是 ClickHouse 自己的日志：监视器的检查结果占用不到 2 MiB。
+这 30 分钟后，PostgreSQL 的数据占用 189 MiB，ClickHouse 的数据占用 322 MiB，几乎全是 ClickHouse 自己的日志：监视器的检查结果占用不到 2 MiB。
 
-因此，这个配置方案可以运行在 4 个 CPU 核心、6 GB 内存的服务器上，还为系统、Docker 和更新留有余量。`ingress` 中的 nginx 为每个核心启动一个 worker，因此在核心更多的服务器上会用得更多：32 核时约 510 MiB。
+因此，这个配置方案可以运行在 4 个 CPU 核心、6 GB 内存的服务器上，还为系统、Docker 和更新留有余量。`ingress` 中的 nginx 为每个核心启动一个 worker，因此在核心更多的服务器上会用得更多：32 核时约 655 MiB。
 
-在默认设置下，一个探测器一次最多检查 50 个监视器：5 个 worker（`GLOBAL_PROBE_1_MONITORING_WORKERS`），每个检查 10 个监视器（`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`）。它一有空位就请求更多，因此每分钟不限于 50 个监视器：用 252 个每分钟检查一次的网站、API 和端口监视器测量时，它每分钟都检查了其中每一个。版本 15.0.0 的探测器每分钟只请求一次，所以每分钟最多检查 50 个监视器：为了让 100 个监视器每分钟都被检查，上面的测量在 `config.env` 中设置了 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`。落后的探测器会在管理员仪表板的 OneUptime 健康状况中提示：在 `config.env` 中调高其中任一设置，让它一次检查更多。
+在默认设置下，一个探测器一次最多检查 50 个监视器：5 个 worker（`GLOBAL_PROBE_1_MONITORING_WORKERS`），每个检查 10 个监视器（`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`）。它一有空位就请求更多，因此每分钟不限于 50 个监视器：用 252 个每分钟检查一次的网站、API 和端口监视器测量时，它每分钟都检查了其中每一个。上面的测量保留了这些默认设置：探测器每分钟都检查了 100 个监视器中的每一个。落后的探测器会在管理员仪表板的 OneUptime 健康状况中提示：在 `config.env` 中调高其中任一设置，让它一次检查更多。
+
+## 内存上限
+
+在 Docker 可用内存少于 16 GB 的服务器上，`npm start` 会为每个服务设定各自的内存上限，并写入 `config.env`。这样，在负载高峰时，单个服务会在自己的上限内运行，而不会耗尽整台服务器的内存。连同 PostgreSQL 的共享缓冲区，这些上限合计约占内存的五分之四，`npm start` 会输出它设定的值。
+
+| 设置 | 限制的对象 | 占内存的比例 | 至少 |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆，单位 MB | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，单位字节 | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆，单位 MB | 1/16 | 384 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | 整个 `probe-1`：它的 Node.js 进程和合成运行所用的浏览器 | — | 2048 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
+
+`GLOBAL_PROBE_1_MEMORY_LIMIT` 在每台设定它的服务器上都是 2048 MB：足够容纳探测器和一次最多 1.5 GiB 的合成运行，因此 `probe-1` 一次只进行一次合成运行，启动时日志会说明这一点。它不计入那五分之四，因为一次运行的浏览器通常占用 600 到 900 MiB，且只在运行期间占用内存。只要 `config.env` 设定了 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 或 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`，`npm start` 就不给 `probe-1` 设定上限，并在每次启动时提示：18.3.0 及更早版本的 `config.env` 将它们设为 `4` 和 `1610612736`，即同时进行四次运行、每次最多 1.5 GiB，2048 MB 容纳不下。清空这两项即可设定该上限。
+
+`npm start` 只填写为空或缺失的设置：你设定的值会保留，你清空的设置会在下次启动时重新计算。内存在 16 GB 及以上时，它不设定任何值，每个服务保留自己的默认值。使用低内存覆盖配置时它也不设定，因为该覆盖配置会自行限制每个容器。在这些设置出现之前安装的实例，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 会保留它：当它提示上限合计占内存过多时，请清空该设置。
+
+需要超出上限内存的 Node.js 服务会在日志中留下 `JavaScript heap out of memory` 并停止，然后重新启动。如果它反复重启，`npm run doctor` 会指出需要调高的设置。ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。扩展覆盖配置中的 `worker` 和 `telemetry-writer` 服务以及 `probe-2` 读取 `WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB` 和 `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`，`npm start` 不会设置它们，由你自行决定。
 
 ## 低内存与扩展配置档
 
@@ -528,6 +548,8 @@ MQTT_INGEST_ENABLED=false
 ```bash
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
+
+该覆盖配置把 `ingress` 限制在 512 MiB，并把其中的 nginx 限制为两个 worker，而不是每个核心一个，因此在核心更多的服务器上也不需要更多内存。如需其他数量，请在 `config.env` 中设置 `NGINX_WORKER_PROCESSES`，然后再次运行上面的命令：每个 worker 约占 7 MiB，在 18.3.0 版本上使用四个 worker 时，`ingress` 用了 359 MiB。
 
 ### 扩展覆盖配置与可选配置档（16+ GB 服务器）
 
@@ -544,6 +566,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `worker` | 专用 BullMQ 队列工作进程（`WORKER_REPLICAS`，默认为 `2`）。 | 设置 `DISABLE_QUEUE_WORKERS=true`，让 `app` 仅处理 API、界面与数据采集。 |
 | `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
 | `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
+
+`worker` 容器只启动队列工作进程（`APP_ROLE=worker`），`telemetry-writer` 容器只启动遥测端点（`APP_ROLE=telemetry-writer`）：两者都不提供 API、界面或文档，也不监听基于 gRPC 的 OTLP 或 MQTT。如需让其中之一同时启动 API、界面和文档，请在 `config.env` 中设置 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。
 
 你也可以通过 `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` 和 `VALKEY_MAX_MEMORY` 在 `config.env` 中直接微调数据存储限制。
 

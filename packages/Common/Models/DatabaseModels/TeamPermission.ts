@@ -234,7 +234,6 @@ export default class TeamPermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     // Every permission is a team's: TeamPermissionService refuses one without.
@@ -280,8 +279,7 @@ export default class TeamPermission extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

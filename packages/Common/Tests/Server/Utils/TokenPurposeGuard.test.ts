@@ -56,7 +56,10 @@ const READERS: Record<string, Array<string>> = {
      * Admin Dashboard's page, the image routes and the realtime join.
      */
     "UserSession",
-    // getSsoTokens, getGlobalSsoTokenData, getStatelessValidProjectScopedSsoSignIn.
+    /*
+     * decodeSsoSignIn, for getSsoTokens, getGlobalSsoTokenData and
+     * getStatelessValidProjectScopedSsoSignIn (once per request, #12171).
+     */
     "SsoSignIn",
   ],
   // Who extended a trial or adjusted a balance, behind the master-admin gate.

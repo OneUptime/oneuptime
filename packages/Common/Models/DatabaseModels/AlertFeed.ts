@@ -16,6 +16,7 @@ import ColorField from "../../Types/Database/ColorField";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -42,6 +43,11 @@ export enum AlertFeedEventType {
   OnCallNotification = "OnCallNotification",
   AddedToEpisode = "AddedToEpisode",
   RemovedFromEpisode = "RemovedFromEpisode",
+  /*
+   * A grouping rule matched the alert but could not open an episode for it,
+   * and why (GroupingRuleEpisodeNotOpened). Never posted to a chat channel.
+   */
+  EpisodeNotOpened = "EpisodeNotOpened",
   LinkedToIncident = "LinkedToIncident",
   UnlinkedFromIncident = "UnlinkedFromIncident",
   LabelRuleExecuted = "LabelRuleExecuted",
@@ -89,6 +95,7 @@ export enum AlertFeedEventType {
 })
 @CrudApiEndpoint(new Route("/alert-feed"))
 @OwnedThrough("alertId", Alert)
+@TimeOrderedIds()
 @Entity({
   name: "AlertFeed",
 })
@@ -245,7 +252,6 @@ export default class AlertFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -325,8 +331,7 @@ export default class AlertFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -547,8 +552,7 @@ export default class AlertFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "userId" })

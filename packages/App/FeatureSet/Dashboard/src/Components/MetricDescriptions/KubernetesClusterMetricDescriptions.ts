@@ -143,12 +143,18 @@ export const KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS: Record<
     "Pods in the latest inventory, each counted once as kubectl shows it: Running, Can't run (a container keeps crashing or cannot start), Pending (not started yet), Failed (stopped with an error) and Succeeded (finished without error). Not tied to the time range.",
   ),
 
-  // Top consumers - each pod's latest minute from the past hour.
+  /*
+   * Top consumers - each pod's snapshot row, as the Pods list reads it
+   * (KubernetesResourceUtils.fetchTopPods): its latest reading, if from the
+   * last 15 minutes (METRIC_STALE_MS). The ingest stores a pod's CPU only as
+   * a share of its node's allocatable CPU, so a pod whose share is unknown
+   * has none and is not ranked.
+   */
   topCpuPods: translationKey(
-    "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), or in cores where that is unknown. Uses each pod's latest minute of data from the past hour and ignores the time range picker.",
+    "The 5 pods using the most CPU, as a share of the allocatable CPU of the node each runs on (what the node can hand out to pods), leaving out pods whose share is unknown. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.",
   ),
   topMemoryPods: translationKey(
-    "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest minute of data from the past hour and ignores the time range picker.",
+    "The 5 pods using the most memory, as a share of the allocatable memory of the node each runs on (what the node can hand out to pods), with the amount below. Uses each pod's latest reading from the last 15 minutes and ignores the time range picker.",
   ),
 
   // Insights page network card.

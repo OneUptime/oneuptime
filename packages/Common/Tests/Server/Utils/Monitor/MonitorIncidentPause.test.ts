@@ -6,8 +6,12 @@ import IncidentStateService from "../../../../Server/Services/IncidentStateServi
 import MonitorService from "../../../../Server/Services/MonitorService";
 import MonitorStatusTimelineService from "../../../../Server/Services/MonitorStatusTimelineService";
 import MonitorIncidentPause, {
+  MONITOR_PAUSES_SYNCED_AT_ONCE,
   MonitorIncidentPauseState,
 } from "../../../../Server/Utils/Monitor/MonitorIncidentPause";
+import MonitorStatusChangeBatch, {
+  BatchedMonitorStatusChange,
+} from "../../../../Server/Utils/Monitor/MonitorStatusChangeBatch";
 import URL from "../../../../Types/API/URL";
 import MonitorPausedBy from "../../../../Types/Monitor/MonitorPausedBy";
 import ObjectID from "../../../../Types/ObjectID";
@@ -650,5 +654,204 @@ describe("syncMonitors: each monitor on its own", () => {
 
     expect(monitorUpdates).not.toHaveBeenCalled();
     expect(switches).not.toHaveBeenCalled();
+  });
+});
+
+describe("syncMonitors: a few monitors at a time (#12190)", () => {
+  // Distinct monitors, as many as asked for.
+  function manyMonitorIds(count: number): Array<ObjectID> {
+    return Array.from(
+      { length: count },
+      (_value: unknown, index: number): ObjectID => {
+        return new ObjectID(
+          `11141000-0000-4000-8000-${(0x1000 + index).toString(16).padStart(12, "0")}`,
+        );
+      },
+    );
+  }
+
+  function pause(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  function stateOf(monitorId: ObjectID): MonitorIncidentPauseState {
+    return {
+      monitor: monitorWith({ id: monitorId }),
+      pausingIncidents: [],
+      isPaused: false,
+    };
+  }
+
+  test("never more than MONITOR_PAUSES_SYNCED_AT_ONCE are worked out at once, and every monitor is", async () => {
+    const monitorIds: Array<ObjectID> = manyMonitorIds(30);
+    const worked: Array<string> = [];
+    let atOnce: number = 0;
+    let mostAtOnce: number = 0;
+
+    getJestSpyOn(MonitorIncidentPause, "syncPause").mockImplementation(
+      (async (data: {
+        monitorId: ObjectID;
+      }): Promise<MonitorIncidentPauseState> => {
+        atOnce++;
+        mostAtOnce = Math.max(mostAtOnce, atOnce);
+        await pause(5);
+        return stateOf(data.monitorId);
+      }) as never,
+    );
+
+    // The last of each monitor's steps: it is done once its time is marked.
+    getJestSpyOn(MonitorIncidentPause, "markUptime").mockImplementation((async (
+      state: MonitorIncidentPauseState,
+    ): Promise<void> => {
+      worked.push(state.monitor.id!.toString());
+      atOnce--;
+    }) as never);
+
+    await MonitorIncidentPause.syncMonitors({
+      projectId: PROJECT_ID,
+      monitorIds: monitorIds,
+    });
+
+    expect(mostAtOnce).toBe(MONITOR_PAUSES_SYNCED_AT_ONCE);
+    expect([...worked].sort()).toEqual(
+      monitorIds
+        .map((monitorId: ObjectID): string => {
+          return monitorId.toString();
+        })
+        .sort(),
+    );
+  });
+
+  test("a monitor listed twice is worked out once", async () => {
+    const worked: Array<string> = [];
+
+    getJestSpyOn(MonitorIncidentPause, "syncPause").mockImplementation(
+      (async (data: { monitorId: ObjectID }): Promise<null> => {
+        worked.push(data.monitorId.toString().toLowerCase());
+        return null;
+      }) as never,
+    );
+
+    await MonitorIncidentPause.syncMonitors({
+      projectId: PROJECT_ID,
+      monitorIds: [
+        MONITOR_ID,
+        OTHER_MONITOR_ID,
+        new ObjectID(MONITOR_ID.toString().toUpperCase()),
+      ],
+    });
+
+    expect(worked).toEqual([
+      MONITOR_ID.toString().toLowerCase(),
+      OTHER_MONITOR_ID.toString().toLowerCase(),
+    ]);
+  });
+
+  test("one monitor failing stops none of the others: those started with it and those after it are worked out", async () => {
+    const monitorIds: Array<ObjectID> = manyMonitorIds(
+      MONITOR_PAUSES_SYNCED_AT_ONCE + 4,
+    );
+    const marked: Array<string> = [];
+
+    getJestSpyOn(MonitorIncidentPause, "syncPause").mockImplementation(
+      (async (data: {
+        monitorId: ObjectID;
+      }): Promise<MonitorIncidentPauseState> => {
+        if (data.monitorId.toString() === monitorIds[0]!.toString()) {
+          throw new Error("The monitor's row is locked");
+        }
+
+        await pause(5);
+        return stateOf(data.monitorId);
+      }) as never,
+    );
+
+    getJestSpyOn(MonitorIncidentPause, "markUptime").mockImplementation((async (
+      state: MonitorIncidentPauseState,
+    ): Promise<void> => {
+      marked.push(state.monitor.id!.toString());
+    }) as never);
+
+    await expect(
+      MonitorIncidentPause.syncMonitors({
+        projectId: PROJECT_ID,
+        monitorIds: monitorIds,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect([...marked].sort()).toEqual(
+      monitorIds
+        .slice(1)
+        .map((monitorId: ObjectID): string => {
+          return monitorId.toString();
+        })
+        .sort(),
+    );
+  });
+
+  test("the status changes they lead to are followed up together, in the order given, whichever finishes first", async () => {
+    const monitorIds: Array<ObjectID> = manyMonitorIds(3);
+    const followedUp: Array<Array<string>> = [];
+
+    getJestSpyOn(
+      MonitorStatusTimelineService as never,
+      "followUpStatusChangesTogether",
+    ).mockImplementation((async (
+      changes: Array<BatchedMonitorStatusChange>,
+    ): Promise<void> => {
+      followedUp.push(
+        changes.map((change: BatchedMonitorStatusChange): string => {
+          return change.monitorId.toString();
+        }),
+      );
+    }) as never);
+
+    getJestSpyOn(MonitorIncidentPause, "syncPause").mockImplementation(
+      (async (data: {
+        monitorId: ObjectID;
+      }): Promise<MonitorIncidentPauseState> => {
+        return stateOf(data.monitorId);
+      }) as never,
+    );
+
+    // The first monitor's status change is made last.
+    getJestSpyOn(MonitorIncidentPause, "putInHeldStatus").mockImplementation(
+      (async (data: { state: MonitorIncidentPauseState }): Promise<null> => {
+        const monitorId: ObjectID = data.state.monitor.id!;
+
+        await pause(
+          monitorId.toString() === monitorIds[0]!.toString() ? 30 : 0,
+        );
+
+        MonitorStatusChangeBatch.getOpen()!.add({
+          statusChangeId: ObjectID.generate(),
+          projectId: PROJECT_ID,
+          monitorId: monitorId,
+          monitorStatusId: OFFLINE_STATUS_ID,
+          isCurrent: true,
+          text: null,
+        });
+
+        return null;
+      }) as never,
+    );
+
+    getJestSpyOn(MonitorIncidentPause, "markUptime").mockResolvedValue(
+      undefined as never,
+    );
+
+    await MonitorIncidentPause.syncMonitors({
+      projectId: PROJECT_ID,
+      monitorIds: monitorIds,
+      putInHeldStatus: true,
+    });
+
+    expect(followedUp).toEqual([
+      monitorIds.map((monitorId: ObjectID): string => {
+        return monitorId.toString();
+      }),
+    ]);
   });
 });

@@ -1141,6 +1141,120 @@ describe("JSONWebToken", () => {
     });
   });
 
+  /*
+   * When a token decode answered expires, read from the claims whose
+   * signature decode checked (getExpiresAtMs). A caller that keeps what
+   * decode answered while it answers one request (UserMiddleware's SSO
+   * sign-ins, #12171) trusts it only until then: the very moment decode
+   * itself refuses the token.
+   */
+  describe("decode: when the token expires (getExpiresAtMs)", () => {
+    const START_MS: number = Date.UTC(2026, 11, 3, 9, 0, 0);
+    let now: jest.SpyInstance;
+
+    beforeEach(() => {
+      now = jest.spyOn(Date, "now").mockReturnValue(START_MS);
+    });
+
+    afterEach(() => {
+      now.mockRestore();
+    });
+
+    const ssoSignIn: () => string = (): string => {
+      const user: User = new User();
+      user.id = userId;
+      user.name = new Name("Test User");
+      user.email = email;
+
+      return CookieUtil.getSSOToken({
+        user: user,
+        projectId: ObjectID.generate(),
+        ssoProviderId: ObjectID.generate(),
+        ssoProviderType: SsoProviderType.ProjectSSO,
+        expiresInSeconds: 60,
+      });
+    };
+
+    test("should be the token's expiry, in milliseconds", () => {
+      const token: string = ssoSignIn();
+
+      const decoded: JSONWebTokenData = JSONWebToken.decode(
+        token,
+        JsonWebTokenPurpose.SsoSignIn,
+      );
+
+      expect(JSONWebToken.getExpiresAtMs(decoded)).toBe(
+        (JSONWebToken.decodeJsonPayload(token)["exp"] as number) * 1000,
+      );
+      expect(JSONWebToken.getExpiresAtMs(decoded)).toBe(START_MS + 60_000);
+    });
+
+    test("should be the first moment decode refuses the token", () => {
+      const token: string = ssoSignIn();
+      const expiresAtMs: number = JSONWebToken.getExpiresAtMs(
+        JSONWebToken.decode(token, JsonWebTokenPurpose.SsoSignIn),
+      )!;
+
+      now.mockReturnValue(expiresAtMs - 1);
+      expect(
+        JSONWebToken.decode(token, JsonWebTokenPurpose.SsoSignIn).userId,
+      ).toEqual(userId);
+
+      now.mockReturnValue(expiresAtMs);
+      expect(() => {
+        return JSONWebToken.decode(token, JsonWebTokenPurpose.SsoSignIn);
+      }).toThrow(BadDataException);
+    });
+
+    test("should be there for every kind decode reads", () => {
+      const decoded: JSONWebTokenData = JSONWebToken.decode(
+        sessionToken(300),
+        JsonWebTokenPurpose.UserSession,
+      );
+
+      expect(JSONWebToken.getExpiresAtMs(decoded)).toBe(START_MS + 300_000);
+    });
+
+    test("should be undefined for what decode did not answer, and for a token that never expires", () => {
+      const decoded: JSONWebTokenData = JSONWebToken.decode(
+        ssoSignIn(),
+        JsonWebTokenPurpose.SsoSignIn,
+      );
+
+      // A copy is not what decode answered.
+      expect(JSONWebToken.getExpiresAtMs({ ...decoded })).toBeUndefined();
+
+      const neverExpires: string = jwt.sign(
+        {
+          userId: userId.toString(),
+          email: email.toString(),
+          sessionId: sessionId.toString(),
+          [PURPOSE_CLAIM]: JsonWebTokenPurpose.UserSession,
+        },
+        TokenSigningKey.get(),
+      );
+
+      expect(
+        JSONWebToken.getExpiresAtMs(
+          JSONWebToken.decode(neverExpires, JsonWebTokenPurpose.UserSession),
+        ),
+      ).toBeUndefined();
+    });
+
+    test("should leave what decode answers as it was: nothing more to sign into a new token", () => {
+      const decoded: JSONWebTokenData = JSONWebToken.decode(
+        ssoSignIn(),
+        JsonWebTokenPurpose.SsoSignIn,
+      );
+
+      expect(
+        Object.keys(decoded).filter((name: string): boolean => {
+          return name.toLowerCase().includes("exp");
+        }),
+      ).toEqual([]);
+    });
+  });
+
   describe("signWithPrivateKey", () => {
     test("should sign with RS256 and be verifiable with the public key", () => {
       const { privateKey, publicKey } = generateKeyPairSync("rsa", {

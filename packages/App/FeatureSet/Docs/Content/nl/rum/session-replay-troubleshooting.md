@@ -192,7 +192,7 @@ Elke regel draagt een stabiele `code`. Zoek de jouwe hier op.
 | code | wat het betekent |
 | --- | --- |
 | `artifact-requested` | De nieuwste recorderbundel wordt geïnjecteerd. De `url` is de exacte. |
-| `artifact-load-failed` | Niet geladen. In volgorde van waarschijnlijkheid: een `script-src` van de CSP die je OneUptime-origin niet toestaat, een SRI-mismatch (een proxy die de bundel herschrijft) of een 404 omdat deze deployment de recorder niet heeft gebouwd. |
+| `artifact-load-failed` | Niet geladen. In volgorde van waarschijnlijkheid: een `script-src` van de CSP die je OneUptime-origin niet toestaat, een SRI-mismatch (een proxy die de bundel herschrijft) of een 404 omdat deze deployment de recorder niet heeft gebouwd. Vlak na een upgrade van OneUptime kan het ook de vorige build zijn, genoemd door een beleid dat de browser bewaarde: de loader haalt het beleid dan nog één keer op en laadt de build die het noemt, dus er volgt een tweede `artifact-requested`. |
 | `artifact-url-invalid` | Het beleid noemde niet precies `latest` in kleine letters, dus er is geen URL opgebouwd. Een gemanipuleerd of via een proxy gewijzigd configuratieantwoord. |
 | `artifact-api-missing` | De bundel is geladen maar heeft `window.OneUptimeReplay` niet gepubliceerd — een ander script op de pagina heeft hem overschreven. |
 | `bootstrap` | Het recorderartefact start op. |
@@ -272,7 +272,7 @@ Wat het ingestie-endpoint antwoordt op de `POST` van een chunk, zoals je dat op 
 | `401` | De ingestiesleutel is verkeerd, ingetrokken, verlopen of van een ander project. |
 | `403` | De origin van de pagina staat niet in de lijst met toegestane origins van de ingestiesleutel of van de applicatie. Definitief — de recorder probeert het niet opnieuw. Een 403 waarvan de body een HTML-pagina is, of leeg, kwam niet van OneUptime: een web application firewall heeft het verzoek geweigerd — zie [Een firewall voor OneUptime weigert de chunks](#een-firewall-voor-oneuptime-weigert-de-chunks). |
 | `413` | De body was groter dan de limiet per verzoek. De recorder splitst chunks ruim daaronder, dus het is een proxy die een gecomprimeerde body weer heeft uitgepakt. Die chunk wordt weggegooid; de sessie gaat door. |
-| `422` | `snapshot-too-large`: een frame gaf een payload boven de limiet op — een ondeelbare volledige paginasnapshot die niet past. Per chunk, niet definitief: de sessie overleeft met een getrouwheidsmelding dat die snapshot ontbreekt, en het afspelen gaat verder bij de volgende. Maak het DOM lichter, of verwacht een gat bij die paginalading. |
+| `422` | `snapshot-too-large`: een frame gaf een payload boven de limiet op — een ondeelbare volledige paginasnapshot die niet past. Per chunk, niet definitief: de sessie overleeft met een getrouwheidsmelding dat die snapshot ontbreekt, en het afspelen gaat verder bij de volgende. Maak het DOM lichter, of verwacht een gat bij die paginalading. `chunk-offset-out-of-bounds`, ook per chunk: de chunk zegt meer dan 3 dagen en 4 uur na het begin van zijn sessie te beginnen of te eindigen, langer dan welke sessie ook duurt — meestal een apparaatklok die versprong terwijl de pagina openstond. Droeg hetzelfde verzoek ook andere chunks, dan wordt het in plaats daarvan met `202` beantwoord: die worden opgeslagen, en deze verschijnt op de pagina **Gezondheid** als weggegooide chunk met de reden `chunk-offset-out-of-bounds`. |
 | `429` | Snelheid beperkt. `Retry-After` zegt hoelang; uploads pauzeren en hervatten vanzelf. |
 | `503` | De chunkopslag was niet bereikbaar. De recorder probeert het opnieuw. |
 

@@ -192,6 +192,10 @@ describe("Ask AI", () => {
   it("opens from the header's Ask AI button and Ctrl/Cmd + I, but leaves the keys to a text box being typed in", () => {
     const header: string = dashboardSource("Components/Header/AskAI.tsx");
     const dialog: string = dashboardSource("Components/AIChat/AskAiPanel.tsx");
+    // The keys the panel and what stands in for it read (#12412).
+    const shortcut: string = dashboardSource(
+      "Components/AIChat/AskAiShortcut.ts",
+    );
     const anyPage: string = rowStartingWith(open, "Any page").join(" | ");
 
     // The button's name is the docs' "Ask AI", in the reader's language.
@@ -200,9 +204,10 @@ describe("Ask AI", () => {
     );
     expect(header).toContain("name={label}");
     expect(header).toContain('shortcut={[KeyboardKey.Mod, "I"]}');
-    expect(dialog).toContain('event.key.toLowerCase() !== "i"');
-    expect(dialog).toContain('target.tagName === "TEXTAREA"');
-    expect(dialog).toContain("target.isContentEditable");
+    expect(dialog).toContain("isAskAiShortcut(event)");
+    expect(shortcut).toContain('event.key.toLowerCase() !== "i"');
+    expect(shortcut).toContain('target.tagName === "TEXTAREA"');
+    expect(shortcut).toContain("target.isContentEditable");
     expect(anyPage).toContain(`Click ${bold("Ask AI")} in the header`);
     expect(anyPage).toContain("`Ctrl` + `I` (`Cmd` + `I` on a Mac)");
     expect(anyPage).toContain(
@@ -2987,21 +2992,36 @@ describe("AI SRE and the infrastructure AI agents", () => {
     );
   });
 
-  it("says the resource AI agent asks for work every 3 seconds, as its loop does", () => {
+  it("says the resource AI agent waits for its work up to 25 seconds, as its claims and OneUptime do (#12448)", () => {
     const config: string = fs.readFileSync(
       path.join(PACKAGES_DIR, "..", "agents/ResourceAIAgent/Config.ts"),
       "utf8",
     );
-
-    expect(numberConstant(config, "DEFAULT_POLL_INTERVAL_MS")).toBe(3000);
-    expect(
-      flat(
-        englishSection(INFRASTRUCTURE_AI_AGENTS, "### Connecting to OneUptime"),
+    const longPoll: string = fs.readFileSync(
+      path.join(
+        PACKAGES_DIR,
+        "Common/Server/Utils/Runner/AgentClaimLongPoll.ts",
       ),
-    ).toContain("asks for work every 3 seconds");
+      "utf8",
+    );
+    const connecting: string = flat(
+      englishSection(INFRASTRUCTURE_AI_AGENTS, "### Connecting to OneUptime"),
+    );
+
+    // The wait the agent asks for, and the longest OneUptime holds a claim.
+    expect(numberConstant(config, "DEFAULT_CLAIM_WAIT_SECONDS")).toBe(25);
+    expect(numberConstant(longPoll, "MAX_AGENT_CLAIM_WAIT_SECONDS")).toBe(25);
+    expect(connecting).toContain(
+      "asks for work and waits for it (OneUptime holds each request up to 25 seconds and answers the moment a command is queued for the agent",
+    );
+    // Without the wait, the claim every poll interval it always made.
+    expect(numberConstant(config, "DEFAULT_POLL_INTERVAL_MS")).toBe(3000);
+    expect(connecting).toContain(
+      "the agent waits less, or asks every 3 seconds)",
+    );
     expect(
       flat(englishSection(INFRASTRUCTURE_AI_AGENTS, "## How it works")),
-    ).toContain("The agent asks for<br/>work every 3 seconds");
+    ).toContain("The agent, waiting<br/>for work, takes it");
   });
 });
 

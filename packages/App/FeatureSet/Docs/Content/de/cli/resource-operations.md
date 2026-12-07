@@ -1,6 +1,6 @@
 # Ressourcenoperationen
 
-Jede Art von Datensatz ist ein eigener Befehl, etwa `incident`, `monitor` oder `status-page`, mit den Operationen, die die API für sie annimmt: für die meisten `list`, `get`, `create`, `update`, `delete` und `count`. Diese Seite zeigt jede Operation, mit Filtern, Seiten und den Flags, mit denen ein Datensatz geschrieben wird, und die Befehle, die tun, was die Schaltflächen des Dashboards tun.
+Jede Art von Datensatz ist ein eigener Befehl, etwa `incident`, `monitor` oder `status-page`, mit den Operationen, die die API für sie annimmt: für die meisten `list`, `get`, `create`, `update`, `delete`, `count` und `count-by-group`. Diese Seite zeigt jede Operation, mit Filtern, Seiten und den Flags, mit denen ein Datensatz geschrieben wird, und die Befehle, die tun, was die Schaltflächen des Dashboards tun.
 
 :::cards
 - [Den Befehl für einen Datensatz finden](#den-befehl-für-einen-datensatz-finden): oneuptime resources listet sie alle auf.
@@ -39,7 +39,7 @@ Die Liste zeigt jede Art von Datensatz mit ihrem Befehl, ihren Namen, ihrem Typ 
 
 Zeigen Sie einen Typ mit `oneuptime resources --type database` oder `--type analytics`. Die [Befehlsreferenz](/docs/cli/command-reference#ressourcen) listet jeden Befehl auf.
 
-Eine Ressource nimmt die Operationen an, die die API für sie annimmt. Die meisten nehmen alle sechs; eine, die OneUptime selbst schreibt, etwa ein E-Mail-Protokoll, wird nur gelesen. `oneuptime <resource> --help` listet die Unterbefehle einer Ressource auf.
+Eine Ressource nimmt die Operationen an, die die API für sie annimmt. Die meisten nehmen alle sieben; eine, die OneUptime selbst schreibt, etwa ein E-Mail-Protokoll, wird nur gelesen. `oneuptime <resource> --help` listet die Unterbefehle einer Ressource auf.
 
 ## Die Felder einer Ressource sehen
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 Die CLI gibt eine Zahl aus, in einer Tabelle wie in JSON dieselbe, sodass ein Skript sie so lesen kann, wie sie ist.
+
+## Datensätze nach einem Feld zählen
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` nimmt ein bis drei Felder, durch Kommas getrennt, und `oneuptime <resource> count-by-group --help` listet die Felder auf, nach denen eine Ressource gruppiert. Die CLI gibt für jeden Wert eine Zeile mit seiner Anzahl aus, die größten zuerst; JSON gibt die Antwort von OneUptime aus, mit ihren `groups` und `hasMore`. Bei mehr als 1.000 Gruppen gibt sie die 1.000 größten aus und sagt, dass es mehr gibt. Datensätze, die der Schlüssel nicht lesen darf, werden nicht gezählt.
 
 ## Fehlerbehebung
 

@@ -333,7 +333,13 @@ pass it to `<OneUptimeReplayProvider recorder={client}>`.
 ## Durability and lifecycle
 
 The SDK takes a view-tree sample every 500 ms, creates a full checkout at
-least every 60 seconds, and closes a chunk at 15 seconds or 256 KiB. Chunks are
+least every 60 seconds, and closes a chunk at 15 seconds or 256 KiB. On
+Android, a sample of a screen whose window has not drawn since the last one is
+skipped: the view tree is not walked and nothing crosses the bridge, and the
+recording is the same, since an unchanged screen adds nothing to it. Checkouts
+always read the screen in full. iOS, and an Android build whose native module
+predates this (under an over-the-air JavaScript update), walk the view tree at
+every sample. Chunks are
 gzip-compressed with `fflate.gzipSync`. Each chunk is placed in an ordered,
 bounded AsyncStorage outbox before POST and removed only after a terminal
 server response. AppState backgrounding records visibility, closes the current

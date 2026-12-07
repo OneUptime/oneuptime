@@ -7,10 +7,8 @@ import Entities from "Common/Models/DatabaseModels/Index";
 import TeamCustomRole from "Common/Models/DatabaseModels/TeamCustomRole";
 import TeamPermission from "Common/Models/DatabaseModels/TeamPermission";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import {
   isPermissionAllowedInCustomRole,
   PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE,

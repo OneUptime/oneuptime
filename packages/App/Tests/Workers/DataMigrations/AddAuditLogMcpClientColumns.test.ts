@@ -566,13 +566,17 @@ describe("the statements the two columns are added with", () => {
     });
   });
 
+  /*
+   * With the codec the model declares for the MCP client columns since
+   * #12232 (ZSTD(1), as the audit log's other ids and names).
+   */
   test.each([GRANT_ID_COLUMN, CLIENT_NAME_COLUMN])(
-    "%s is added Nullable, IF NOT EXISTS, to the local table on every node",
+    "%s is added Nullable, IF NOT EXISTS, with its codec, to the local table on every node",
     (key: string) => {
       const rendered: RenderedStatement = render(key);
 
       expect(rendered.query).toBe(
-        `ALTER TABLE {p0:Identifier}.{p1:Identifier} ON CLUSTER 'oneuptime' ADD COLUMN IF NOT EXISTS ${key} Nullable(String)`,
+        `ALTER TABLE {p0:Identifier}.{p1:Identifier} ON CLUSTER 'oneuptime' ADD COLUMN IF NOT EXISTS ${key} Nullable(String) CODEC(ZSTD(1))`,
       );
       // The database, then the LOCAL storage table - not the Distributed wrapper.
       expect(rendered.identifiers).toEqual(["oneuptime", "AuditLogV2Local"]);
@@ -583,7 +587,7 @@ describe("the statements the two columns are added with", () => {
     process.env[CLUSTER_ENV_KEY] = "analytics";
 
     expect(render(CLIENT_NAME_COLUMN).query).toBe(
-      "ALTER TABLE {p0:Identifier}.{p1:Identifier} ON CLUSTER 'analytics' ADD COLUMN IF NOT EXISTS mcpClientName Nullable(String)",
+      "ALTER TABLE {p0:Identifier}.{p1:Identifier} ON CLUSTER 'analytics' ADD COLUMN IF NOT EXISTS mcpClientName Nullable(String) CODEC(ZSTD(1))",
     );
   });
 

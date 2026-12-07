@@ -1,6 +1,8 @@
 import Entities from "../../../Models/DatabaseModels/Index";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
-import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
+import NetworkDeviceService, {
+  POLL_SCHEDULE_LEAD_MS,
+} from "../../../Server/Services/NetworkDeviceService";
 import {
   SET_ASIDE_FOR_MINUTES,
   SET_ASIDE_SPREAD_IN_MINUTES,
@@ -51,11 +53,15 @@ import { DataSource, QueryRunner } from "typeorm";
  *     of a probe asking again while their batches are full, several at once
  *     (#9499), to another probe's beside them, and to a probe that
  *     restarted after a claim - never what it lost, in that interval;
- *   - counts a device's next poll from the whole minute nearest the claim,
- *     so the probe's ask that many minutes on finds it due (#9499);
+ *   - counts a device's next poll from half a minute before the claim, so
+ *     the probe's ask that many minutes on finds it due, at whatever moment
+ *     of the minute the probe asks (#9499, #12300);
  *   - reads, for many probes in a few statements, when each one's
  *     longest-waiting poll was due, by the same rule (what says a probe is
- *     behind on its devices, #9499).
+ *     behind on its devices, #9499);
+ *   - counts, by the same rule, the devices it would hand a probe and the
+ *     polls they ask for a minute (what a behind probe's page sizes it by,
+ *     #11880).
  *
  * Opt in with RUN_POSTGRES_NETWORK_DEVICE_POLL_CLAIM_TESTS=true against a
  * Postgres migrated to the current head - the Postgres Schema Drift
@@ -345,9 +351,12 @@ describePostgres("claiming network devices to poll, on Postgres", () => {
 
     expect(await claim()).toEqual(sorted(ids));
 
+    // Counted from half a minute before the claim (getPollScheduleStart).
     for (const [index, [, minutes]] of intervals.entries()) {
       expect((await nextPollAtOf(ids[index]!)).toISOString()).toBe(
-        minutesFromNow(minutes).toISOString(),
+        new Date(
+          minutesFromNow(minutes).getTime() - POLL_SCHEDULE_LEAD_MS,
+        ).toISOString(),
       );
     }
 
@@ -505,7 +514,9 @@ describePostgres("claiming network devices to poll, on Postgres", () => {
 
     for (const id of ids) {
       expect((await nextPollAtOf(id)).toISOString()).toBe(
-        minutesFromNow(5).toISOString(),
+        new Date(
+          minutesFromNow(5).getTime() - POLL_SCHEDULE_LEAD_MS,
+        ).toISOString(),
       );
     }
   });
@@ -679,7 +690,7 @@ describePostgres("claiming network devices to poll, on Postgres", () => {
    * while the batch it is handed is full; several copies of one probe do
    * so at once. These hold the claim to what that needs of it: every due
    * device handed out once an interval however many ask at once, a next
-   * poll counted from the nearest whole minute, and the read that says a
+   * poll counted from half a minute before the claim, and the read that says a
    * probe is behind on its devices judged by the claim's own rule.
    */
   function setNow(now: Date): void {
@@ -811,13 +822,13 @@ describePostgres("claiming network devices to poll, on Postgres", () => {
   });
 
   /*
-   * The probe asks at the top of each minute, its request taking a few
-   * hundred milliseconds. A next poll counted from the claim's millisecond
-   * came due a moment after the probe's next ask about as often as before
-   * it, and that poll waited a whole minute more: a 5-minute device was
-   * polled after 6 minutes about every other time.
+   * A probe asks once a minute at its own moment of the minute, its request
+   * taking a few hundred milliseconds. A next poll counted from the claim's
+   * millisecond came due a moment after the probe's next ask about as often
+   * as before it, and that poll waited a whole minute more: a 5-minute
+   * device was polled after 6 minutes about every other time.
    */
-  test("a device's next poll is counted from the whole minute nearest the claim, so the probe's ask that many minutes on finds it due", async () => {
+  test("a device's next poll is counted from half a minute before the claim, so the probe's ask that many minutes on finds it due", async () => {
     const device: ObjectID = await insertDevice({
       nextPollAt: minutesFromNow(-1),
       pollingIntervalInMinutes: 5,
@@ -827,41 +838,60 @@ describePostgres("claiming network devices to poll, on Postgres", () => {
     setNow(new Date(NOW.getTime() + 400));
     expect(await claim()).toEqual([device.toString()]);
     expect((await nextPollAtOf(device)).toISOString()).toBe(
-      minutesFromNow(5).toISOString(),
+      new Date(minutesFromNow(5).getTime() + 400 - 30000).toISOString(),
     );
 
     // ...and the one five minutes on only 150 ms in: the device is due.
     setNow(new Date(minutesFromNow(5).getTime() + 150));
     expect(await claim()).toEqual([device.toString()]);
     expect((await nextPollAtOf(device)).toISOString()).toBe(
-      minutesFromNow(10).toISOString(),
+      new Date(minutesFromNow(10).getTime() + 150 - 30000).toISOString(),
     );
   });
 
-  test("a claim in the second half of a minute counts from the next one, never polling a device sooner than half a minute short of its interval", async () => {
-    const lateInTheMinute: ObjectID = await insertDevice({
+  /*
+   * About a third of probes ask 30 seconds or more into the minute
+   * (ProbeCronJitter). Counted from the whole minute nearest the claim, as
+   * it was, their claims counted from the next minute: the device came due
+   * just after the probe's next ask, and a 1-minute device was polled every
+   * 2 minutes (#12300).
+   */
+  test("a probe that asks 40 s into the minute finds its 1-minute device due at every ask", async () => {
+    const device: ObjectID = await insertDevice({
       nextPollAt: minutesFromNow(-1),
       pollingIntervalInMinutes: 1,
     });
 
-    setNow(secondsFromNow(40));
-    expect(await claim()).toEqual([lateInTheMinute.toString()]);
-    // 10:00:40 counts from 10:01:00: next at 10:02:00, 80 s on.
-    expect((await nextPollAtOf(lateInTheMinute)).toISOString()).toBe(
-      minutesFromNow(2).toISOString(),
-    );
+    for (let minute: number = 0; minute < 4; minute++) {
+      setNow(secondsFromNow(minute * 60 + 40));
+      expect(await claim()).toEqual([device.toString()]);
+      // Claimed at :40, it comes due at :10 the next minute, before that minute's ask.
+      expect((await nextPollAtOf(device)).toISOString()).toBe(
+        secondsFromNow(minute * 60 + 70).toISOString(),
+      );
+    }
+  });
 
-    const earlyInTheMinute: ObjectID = await insertDevice({
+  test("a device is never polled sooner than half a minute short of its interval, by an ask that catches up mid-minute included", async () => {
+    const device: ObjectID = await insertDevice({
       nextPollAt: minutesFromNow(-1),
       pollingIntervalInMinutes: 1,
     });
 
     setNow(secondsFromNow(20));
-    expect(await claim()).toEqual([earlyInTheMinute.toString()]);
-    // 10:00:20 counts from 10:00:00: next at 10:01:00, 40 s on.
-    expect((await nextPollAtOf(earlyInTheMinute)).toISOString()).toBe(
-      minutesFromNow(1).toISOString(),
+    expect(await claim()).toEqual([device.toString()]);
+    // Claimed at 10:00:20, it comes due at 10:00:50.
+    expect((await nextPollAtOf(device)).toISOString()).toBe(
+      secondsFromNow(50).toISOString(),
     );
+
+    // An ask that catches up 25 s later finds it not yet due...
+    setNow(secondsFromNow(45));
+    expect(await claim()).toEqual([]);
+
+    // ...and the probe's next ask, a minute on, finds it due.
+    setNow(secondsFromNow(80));
+    expect(await claim()).toEqual([device.toString()]);
   });
 
   /*
@@ -953,5 +983,63 @@ describePostgres("claiming network devices to poll, on Postgres", () => {
     expect(oldest.get(PROBE_ID.toString())?.toISOString()).toBe(
       minutesFromNow(-2).toISOString(),
     );
+  });
+
+  /*
+   * What a behind probe's page sizes it by (#11880): how many devices the
+   * claim would hand the probe, due now or later, and how many polls they
+   * ask for a minute, each interval read as the claim reads it.
+   */
+  test("counts the devices the claim would hand the probe, and the polls they ask for a minute", async () => {
+    // NULL and 0 are 5 minutes; anything under a minute is a minute.
+    for (const interval of [5, 10, 60, null, 0, 1]) {
+      await insertDevice({
+        nextPollAt: minutesFromNow(3),
+        pollingIntervalInMinutes: interval,
+      });
+    }
+    // Due now, it asks for its polls the same.
+    await insertDevice({ nextPollAt: minutesFromNow(-26) });
+    // Nothing may poll these: they never count.
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      isPollingEnabled: false,
+    });
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      monitoringMethod: "Monitor",
+    });
+    await insertDevice({ nextPollAt: minutesFromNow(-3), hostname: null });
+    await insertDevice({ nextPollAt: minutesFromNow(-3), deletedAt: NOW });
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      projectId: OTHER_PROJECT_ID,
+    });
+    // Another probe's.
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      probeId: OTHER_PROBE_ID,
+      pollingIntervalInMinutes: 1,
+    });
+
+    const demand: { deviceCount: number; pollsDuePerMinute: number } =
+      await NetworkDeviceService.getDevicePollDemand({ probeId: PROBE_ID });
+
+    expect(demand.deviceCount).toBe(7);
+    expect(demand.pollsDuePerMinute).toBeCloseTo(
+      1 / 5 + 1 / 10 + 1 / 60 + 1 / 5 + 1 / 5 + 1 + 1 / 5,
+      9,
+    );
+
+    expect(
+      await NetworkDeviceService.getDevicePollDemand({
+        probeId: OTHER_PROBE_ID,
+      }),
+    ).toEqual({ deviceCount: 1, pollsDuePerMinute: 1 });
+    expect(
+      await NetworkDeviceService.getDevicePollDemand({
+        probeId: ObjectID.generate(),
+      }),
+    ).toEqual({ deviceCount: 0, pollsDuePerMinute: 0 });
   });
 });

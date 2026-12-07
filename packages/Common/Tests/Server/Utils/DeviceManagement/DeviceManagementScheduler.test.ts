@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import DeviceManagementConnection from "../../../../Models/DatabaseModels/DeviceManagementConnection";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../../../Server/Infrastructure/Queue";
 import DeviceManagementConnectionService from "../../../../Server/Services/DeviceManagementConnectionService";
 import { DeviceManagementConnectionReadRecord } from "../../../../Server/Utils/DeviceManagement/DeviceManagementConnectionReadMetrics";
 import DeviceManagementScheduler, {
@@ -16,11 +19,12 @@ import ObjectID from "../../../../Types/ObjectID";
 /*
  * When each device management connection is read, and what a read falling
  * due says of it (#10006): every minute the due connections are claimed
- * and queued, one job each, and each that was already on its schedule
- * writes its own reading - how long since a read of it worked - so a
- * connection whose reads stop finishing still reads older at each
- * interval. One claimed fresh (just saved, edited or turned on) writes
- * none: its first read is about to say how it is.
+ * and queued, one job each - as many as are due, not 100 a minute
+ * (#12343) - and each that was already on its schedule writes its own
+ * reading - how long since a read of it worked - so a connection whose
+ * reads stop finishing still reads older at each interval. One claimed
+ * fresh (just saved, edited or turned on) writes none: its first read is
+ * about to say how it is. One another tick claimed is that tick's.
  */
 
 const NOW: Date = new Date("2026-11-19T12:00:10Z");
@@ -70,8 +74,8 @@ function connection(data: {
 }
 
 let findBy: jest.SpyInstance;
-let updateOneById: jest.SpyInstance;
-let addJob: jest.SpyInstance;
+let query: jest.Mock;
+let addJobs: jest.SpyInstance;
 let written: Array<DeviceManagementConnectionReadRecord>;
 
 const allowed: (projectId: ObjectID) => Promise<boolean> = async (
@@ -119,10 +123,20 @@ beforeEach(() => {
         lastError: "MobiControl refused OneUptime's sign-in: invalid_grant.",
       }),
     ] as never);
-  updateOneById = jest
-    .spyOn(DeviceManagementConnectionService, "updateOneById")
-    .mockResolvedValue(undefined as never);
-  addJob = jest.spyOn(Queue, "addJob").mockResolvedValue(undefined as never);
+  // The claim statement: every connection it was handed is still due.
+  query = jest.fn(async (_sql: string, parameters: Array<unknown>) => {
+    return (parameters[0] as Array<string>).map((id: string) => {
+      return { _id: id };
+    });
+  });
+  jest
+    .spyOn(DeviceManagementConnectionService, "getRepository")
+    .mockReturnValue({
+      metadata: { tableName: "DeviceManagementConnection" },
+      manager: { query },
+    } as never);
+  addJobs = jest.spyOn(Queue, "addJobs").mockResolvedValue([] as never);
+  jest.spyOn(Queue, "getQueueBacklogSize").mockResolvedValue(0);
   jest.spyOn(logger, "error").mockImplementation((): void => {});
 });
 
@@ -134,18 +148,30 @@ describe("DeviceManagementScheduler.enqueueDueConnections", () => {
   test("claims and queues every due connection, one job each, its id and nothing else", async () => {
     expect(await tick()).toBe(3);
 
-    expect(updateOneById).toHaveBeenCalledTimes(3);
-    expect(
-      (
-        updateOneById.mock.calls[2]![0] as {
-          data: { nextPullAt: Date };
-        }
-      ).data.nextPullAt,
-    ).toEqual(new Date(NOW.getTime() + 30 * MINUTE));
+    // One claim statement, each one its own interval ahead.
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0]![0]).toContain(
+      `UPDATE "DeviceManagementConnection"`,
+    );
+    expect(query.mock.calls[0]![1]![0]).toEqual([
+      DUE.toString(),
+      FRESH.toString(),
+      FAILING.toString(),
+    ]);
+    expect((query.mock.calls[0]![1]![1] as Array<string>)[2]).toBe(
+      new Date(NOW.getTime() + 30 * MINUTE).toISOString(),
+    );
 
-    expect(addJob).toHaveBeenCalledTimes(3);
-    expect(addJob.mock.calls[0]![2]).toBe(DEVICE_MANAGEMENT_READ_JOB);
-    expect(addJob.mock.calls[0]![3]).toEqual({ connectionId: DUE.toString() });
+    // One queue round trip.
+    expect(addJobs).toHaveBeenCalledTimes(1);
+    const jobs: Array<QueueBulkJobInput> = addJobs.mock.calls[0]![1];
+    expect(jobs).toHaveLength(3);
+    expect(jobs[0]!.jobName).toBe(DEVICE_MANAGEMENT_READ_JOB);
+    expect(jobs[0]!.data).toEqual({ connectionId: DUE.toString() });
+    expect(jobs[0]!.options).toEqual({
+      attempts: 1,
+      deduplication: { id: `device-management-read-${DUE.toString()}` },
+    });
   });
 
   test("asks for what a reading says too: the connection's name, service, last read that worked and last error", async () => {
@@ -166,6 +192,9 @@ describe("DeviceManagementScheduler.enqueueDueConnections", () => {
     ]) {
       expect([column, select[column]]).toEqual([column, true]);
     }
+
+    // Never the key: the job reads that itself.
+    expect(select["secrets"]).toBeUndefined();
   });
 
   test("each connection already on its schedule writes its reading; one claimed fresh writes none", async () => {
@@ -232,14 +261,15 @@ describe("DeviceManagementScheduler.enqueueDueConnections", () => {
       }),
     ).toBe(3);
 
-    expect(addJob).toHaveBeenCalledTimes(3);
+    expect(addJobs).toHaveBeenCalledTimes(1);
     expect(logger.error).toHaveBeenCalled();
   });
 
-  test("a connection that cannot be claimed is still due: its reading says how long since a read worked", async () => {
-    updateOneById.mockRejectedValueOnce(new Error("Postgres is not answering"));
+  test("connections that cannot be claimed are still due: their readings say how long since a read worked", async () => {
+    query.mockRejectedValueOnce(new Error("Postgres is not answering"));
 
-    expect(await tick()).toBe(2);
+    expect(await tick()).toBe(0);
+    expect(addJobs).not.toHaveBeenCalled();
     expect(
       written.map((record: DeviceManagementConnectionReadRecord) => {
         return record.connectionId.toString();
@@ -247,11 +277,70 @@ describe("DeviceManagementScheduler.enqueueDueConnections", () => {
     ).toEqual([DUE.toString(), FAILING.toString()]);
   });
 
+  test("reads that cannot be queued are handed back, and still write their readings", async () => {
+    addJobs.mockRejectedValueOnce(new Error("redis unavailable"));
+
+    expect(await tick()).toBe(0);
+    expect(query.mock.calls[1]![0]).toContain(`"released" AS (`);
+    expect(written).toHaveLength(2);
+  });
+
+  test("one another tick claimed first is neither queued nor written here", async () => {
+    query.mockResolvedValueOnce([
+      { _id: DUE.toString() },
+      { _id: FRESH.toString() },
+    ]);
+
+    expect(await tick()).toBe(2);
+    expect(
+      written.map((record: DeviceManagementConnectionReadRecord) => {
+        return record.connectionId.toString();
+      }),
+    ).toEqual([DUE.toString()]);
+  });
+
+  test("a failed read of the due connections fails the sweep, and writes nothing", async () => {
+    findBy.mockRejectedValueOnce(new Error("Postgres is restarting"));
+
+    await expect(tick()).rejects.toThrow("Postgres is restarting");
+    expect(written).toEqual([]);
+  });
+
   test("no due connection, no reading", async () => {
     findBy.mockResolvedValue([] as never);
 
     expect(await tick()).toBe(0);
     expect(written).toEqual([]);
+  });
+});
+
+describe("DeviceManagementScheduler.enqueue (Read now)", () => {
+  test("queues the job the sweep does, and replaces this minute's read if it is stored still", async () => {
+    const addJob: jest.SpiedFunction<typeof Queue.addJob> = jest
+      .spyOn(Queue, "addJob")
+      .mockResolvedValue(undefined as never);
+
+    await DeviceManagementScheduler.enqueue(DUE, NOW);
+
+    const sweepsJob: QueueBulkJobInput = DeviceManagementScheduler.jobOf(
+      DUE,
+      NOW,
+    );
+
+    expect(addJob.mock.calls[0]).toEqual([
+      QueueName.Worker,
+      sweepsJob.jobId,
+      DEVICE_MANAGEMENT_READ_JOB,
+      { connectionId: DUE.toString() },
+      {
+        attempts: 1,
+        deduplication: { id: `device-management-read-${DUE.toString()}` },
+        replaceExisting: true,
+      },
+    ]);
+    expect(sweepsJob.jobId).toBe(
+      `device-management-read-${DUE.toString()}-${Math.floor(NOW.getTime() / MINUTE)}`,
+    );
   });
 });
 

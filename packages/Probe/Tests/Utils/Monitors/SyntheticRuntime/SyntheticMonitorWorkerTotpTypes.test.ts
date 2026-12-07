@@ -32,9 +32,13 @@ function config(totpSecrets: unknown): SyntheticMonitorWorkerConfig {
   return {
     code: 'await oneuptime.getTotpCode("LoginCode");',
     browserType: BrowserType.Chromium,
-    screenSizeType: ScreenSizeType.Desktop,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 1_920, height: 1_080 },
+      },
+    ],
     executablePath: "/usr/bin/chromium",
-    viewport: { width: 1_920, height: 1_080 },
     timeoutInMs: 60_000,
     chromiumSandboxEnabled: true,
     args: {},
@@ -42,13 +46,22 @@ function config(totpSecrets: unknown): SyntheticMonitorWorkerConfig {
   };
 }
 
+// What the worker answers for the one screen size it ran at.
 function result(totpWaitInMs: unknown): SyntheticMonitorWorkerResult {
   return {
-    returnValue: { data: "******" },
-    logMessages: ["typed ******"],
-    capturedMetrics: [],
-    screenshots: {},
-    totpWaitInMs: totpWaitInMs as number,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        elapsedInMs: 1_500,
+        execution: {
+          returnValue: { data: "******" },
+          logMessages: ["typed ******"],
+          capturedMetrics: [],
+          screenshots: {},
+          totpWaitInMs: totpWaitInMs as number,
+        },
+      },
+    ],
   };
 }
 

@@ -213,11 +213,13 @@ export default class TelemetryUtil {
       });
     } catch (err) {
       /*
-       * Uniqueness on (projectId, name) is enforced in application code by a
-       * countBy, not by a database constraint, so two workers can both decide
-       * to create the same metric. Re-find to disambiguate: a row now means a
-       * concurrent worker won (harmless — reconcile against it); no row means
-       * the insert itself was invalid and must surface.
+       * Two workers can both find no row and both create the metric (two
+       * services' batches naming a new metric at once). The create that
+       * loses fails: at @UniqueColumnBy's count if the winner's row is in by
+       * then, else at the unique index on ("projectId", "name") with
+       * unique_violation (#12213). Re-find to disambiguate: a row now means
+       * a concurrent worker won (harmless - reconcile against it); no row
+       * means the insert itself was invalid and must surface.
        */
       const winner: MetricType | null = await MetricTypeService.findOneBy({
         query: { projectId: projectId, name: metricName },
@@ -463,9 +465,11 @@ export default class TelemetryUtil {
     );
 
     try {
+      // Each entry carries its own jittered TTL; this one is never used.
       const changed: Array<boolean> = await GlobalCache.setStringsIfChanged(
         METRIC_TYPE_FENCE_NAMESPACE,
         entries,
+        { expiresInSeconds: METRIC_TYPE_FENCE_TTL_SECONDS },
       );
 
       for (let index: number = 0; index < candidates.length; index++) {
@@ -474,10 +478,19 @@ export default class TelemetryUtil {
           fingerprint: string;
           ttlSeconds: number;
         } = candidates[index]!;
+        /*
+         * One TTL for the memo, the shortest a fence is given (withJitter
+         * only lengthens it), not each fence's own. The jitter keeps the
+         * fences every worker shares from expiring together, which a memo
+         * in one process does not need; and entries written with one TTL
+         * expire in the order they are written, so the memo's sweep stops
+         * at the first one still live instead of reading all of up to
+         * 50,000 every second (InMemoryTTLCache, #12179).
+         */
         metricTypeFenceL1Cache.set(
           candidate.fenceKey,
           candidate.fingerprint,
-          candidate.ttlSeconds * 1000,
+          METRIC_TYPE_FENCE_TTL_SECONDS * 1000,
         );
       }
 

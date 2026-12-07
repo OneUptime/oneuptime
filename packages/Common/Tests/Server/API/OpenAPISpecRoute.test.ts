@@ -9,25 +9,47 @@ import {
 import express from "express";
 import http from "http";
 import { AddressInfo } from "net";
+import timers from "timers";
 import zlib from "zlib";
-import OpenAPI from "../../../Server/API/OpenAPI";
+import OpenAPI, {
+  OPENAPI_SPEC_BUSY_RETRY_AFTER_IN_SECONDS,
+  OPENAPI_SPEC_CSV_REFUSAL,
+} from "../../../Server/API/OpenAPI";
 import LocalCache from "../../../Server/Infrastructure/LocalCache";
 import JsonToCsv from "../../../Server/Utils/JsonToCsv";
 import OpenAPIUtil, {
   OpenAPISpecResponse,
 } from "../../../Server/Utils/OpenAPI";
+import {
+  OpenAPISpecBuildError,
+  OpenAPISpecBusyError,
+} from "../../../Server/Utils/OpenAPISpecThread";
 import { JSONObject } from "../../../Types/JSON";
 
 /*
- * GET /api/openapi/spec serves the spec the App built at boot and keeps
- * gzipped (OpenAPIUtil.getOpenAPISpecResponse): 0.6 MB, where the document
- * kept as objects was 33 MB of the App's heap. These hold the route to
- * serving what it served before - the same JSON, as JSON, with an ETag a
- * client can send back - now gzipped to every client that accepts gzip.
+ * GET /api/openapi/spec serves the spec the App built in a thread of its
+ * own and keeps gzipped (OpenAPIUtil.getOpenAPISpecResponse): about 1 MB,
+ * where the document kept as objects was 33 MB of the App's heap. These
+ * hold the route to serving what it served before - the same JSON, as JSON,
+ * with an ETag a client can send back - now gzipped to every client that
+ * accepts gzip.
  *
- * The spec here is a small stand-in; OpenAPISpecResponse.test.ts builds the
- * real one.
+ * The spec here is a small stand-in; the App's
+ * Tests/Utils/OpenAPISpecResponse.test.ts builds the real one.
  */
+
+/*
+ * Express hands a route's next(err) on with `setImmediate`, which Common's
+ * jest environment (jsdom) does not expose: lend it the real one from Node,
+ * as MultipartFormData.test.ts does.
+ */
+if (
+  typeof (globalThis as unknown as { setImmediate?: unknown }).setImmediate !==
+  "function"
+) {
+  (globalThis as unknown as { setImmediate: unknown }).setImmediate =
+    timers.setImmediate;
+}
 
 const DOCUMENT: JSONObject = {
   openapi: "3.0.0",
@@ -108,10 +130,10 @@ const SCOPED_SPEC: OpenAPISpecResponse = {
 };
 
 beforeAll(async () => {
-  jest.spyOn(OpenAPIUtil, "getOpenAPISpecResponse").mockReturnValue(SPEC);
+  jest.spyOn(OpenAPIUtil, "getOpenAPISpecResponse").mockResolvedValue(SPEC);
   jest
     .spyOn(OpenAPIUtil, "getScopedOpenAPISpecResponse")
-    .mockReturnValue(SCOPED_SPEC);
+    .mockResolvedValue(SCOPED_SPEC);
   const buildSpy: unknown = jest.spyOn(OpenAPIUtil, "buildOpenAPISpec");
   expect(buildSpy).toBeDefined();
 
@@ -288,13 +310,104 @@ describe("GET /api/openapi/spec", () => {
     expect(result.body.length).toBe(0);
   });
 
-  test("still takes ?output-type=csv, as every JSON response does", async () => {
-    const result: RawResult = await request(
-      "/api/openapi/spec?output-type=csv",
+  /*
+   * The spec is JSON only (#12496). ?output-type=csv, which list requests
+   * take, made the route parse the whole spec and convert it to CSV on the
+   * event loop at every request, for anyone: 400 to 800 ms of it for the
+   * real 24 MB spec, for a CSV no spreadsheet could read (its cells were
+   * the JSON of the spec's top-level keys, 18 MB for "components").
+   */
+  describe("?output-type=csv", () => {
+    test.each([
+      ["the whole spec", "/api/openapi/spec?output-type=csv"],
+      [
+        "a scoped spec",
+        "/api/openapi/spec?group=incidents,monitors&output-type=csv",
+      ],
+      [
+        "a spec of an unknown group",
+        "/api/openapi/spec?output-type=csv&group=does-not-exist",
+      ],
+    ])(
+      "for %s, is refused with a 400 that says the spec is JSON only, before anything is built or converted",
+      async (_case: string, requestPath: string) => {
+        const whole: number = jest.mocked(OpenAPIUtil.getOpenAPISpecResponse)
+          .mock.calls.length;
+        const scoped: number = jest.mocked(
+          OpenAPIUtil.getScopedOpenAPISpecResponse,
+        ).mock.calls.length;
+        const toCsv: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          JsonToCsv,
+          "ToCsv",
+        );
+
+        try {
+          const result: RawResult = await request(requestPath, {
+            headers: { "accept-encoding": "gzip" },
+          });
+
+          expect(result.status).toBe(400);
+          expect(result.headers["content-encoding"]).toBeUndefined();
+          expect(
+            (
+              JSON.parse(result.body.toString("utf8")) as Record<
+                string,
+                unknown
+              >
+            )["message"],
+          ).toBe(OPENAPI_SPEC_CSV_REFUSAL);
+
+          expect(
+            jest.mocked(OpenAPIUtil.getOpenAPISpecResponse).mock.calls.length,
+          ).toBe(whole);
+          expect(
+            jest.mocked(OpenAPIUtil.getScopedOpenAPISpecResponse).mock.calls
+              .length,
+          ).toBe(scoped);
+          expect(toCsv).not.toHaveBeenCalled();
+        } finally {
+          toCsv.mockRestore();
+        }
+      },
     );
 
-    expect(result.status).toBe(200);
-    expect(result.body.toString("utf8")).toBe(JsonToCsv.ToCsv([DOCUMENT]));
+    test("says how to get the spec instead", () => {
+      expect(OPENAPI_SPEC_CSV_REFUSAL).toBe(
+        "The OpenAPI specification is served as JSON only. Ask for it without ?output-type=csv.",
+      );
+    });
+
+    test("is refused to HEAD too, with no body", async () => {
+      const result: RawResult = await request(
+        "/api/openapi/spec?output-type=csv",
+        { method: "HEAD" },
+      );
+
+      expect(result.status).toBe(400);
+      expect(result.body.length).toBe(0);
+    });
+
+    test("another output-type is served the spec's JSON, as before", async () => {
+      const result: RawResult = await request(
+        "/api/openapi/spec?output-type=json",
+        { headers: { "accept-encoding": "gzip" } },
+      );
+
+      expect(result.status).toBe(200);
+      expect(result.headers["etag"]).toBe(SPEC.etag);
+      expect(JSON.parse(zlib.gunzipSync(result.body).toString("utf8"))).toEqual(
+        DOCUMENT,
+      );
+    });
+
+    test("asked for as JSON afterwards, the spec is served as before", async () => {
+      await request("/api/openapi/spec?output-type=csv");
+
+      const result: RawResult = await request("/api/openapi/spec");
+
+      expect(result.status).toBe(200);
+      expect(result.body.toString("utf8")).toBe(JSON_TEXT);
+    });
   });
 
   test("serves the kept response: it never builds the spec or keeps the document", async () => {
@@ -323,6 +436,85 @@ describe("GET /api/openapi/spec", () => {
     expect(JSON.parse(zlib.gunzipSync(result.body).toString("utf8"))).toEqual(
       SCOPED_DOCUMENT,
     );
+  });
+
+  test("answers 429 with Retry-After while the spec's thread has too many specs to build", async () => {
+    jest
+      .mocked(OpenAPIUtil.getScopedOpenAPISpecResponse)
+      .mockRejectedValueOnce(
+        new OpenAPISpecBusyError(
+          "OneUptime is building other OpenAPI specifications. Try again in a few seconds.",
+        ),
+      );
+
+    const result: RawResult = await request(
+      "/api/openapi/spec?group=incidents,slos",
+    );
+
+    expect(result.status).toBe(429);
+    expect(result.headers["retry-after"]).toBe(
+      String(OPENAPI_SPEC_BUSY_RETRY_AFTER_IN_SECONDS),
+    );
+    expect(OPENAPI_SPEC_BUSY_RETRY_AFTER_IN_SECONDS).toBe(10);
+    expect(
+      JSON.parse(result.body.toString("utf8")) as Record<string, unknown>,
+    ).toEqual(
+      expect.objectContaining({
+        message:
+          "OneUptime is building other OpenAPI specifications. Try again in a few seconds.",
+      }),
+    );
+
+    // Asked again once it can, it is served.
+    const again: RawResult = await request(
+      "/api/openapi/spec?group=incidents,slos",
+    );
+    expect(again.status).toBe(200);
+  });
+
+  test("passes a spec its thread could not build to the error handler, which answers 500", async () => {
+    jest
+      .mocked(OpenAPIUtil.getOpenAPISpecResponse)
+      .mockRejectedValueOnce(
+        new OpenAPISpecBuildError(
+          "The OpenAPI specification's thread ended (exit code 1).",
+        ),
+      );
+
+    const handled: Array<unknown> = [];
+    const app: express.Express = express();
+    app.use("/api", OpenAPI.getRouter());
+    app.use(
+      (
+        err: unknown,
+        _req: express.Request,
+        res: express.Response,
+        _next: express.NextFunction,
+      ) => {
+        handled.push(err);
+        res.status(500).send({ error: "Server Error" });
+      },
+    );
+    const failingServer: http.Server = http.createServer(app);
+    await new Promise<void>((resolve: () => void) => {
+      failingServer.listen(0, "127.0.0.1", resolve);
+    });
+
+    try {
+      const result: RawResult = await requestUrl(
+        `http://127.0.0.1:${(failingServer.address() as AddressInfo).port}/api/openapi/spec`,
+      );
+
+      expect(result.status).toBe(500);
+      expect(handled).toHaveLength(1);
+      expect(handled[0]).toBeInstanceOf(OpenAPISpecBuildError);
+    } finally {
+      await new Promise<void>((resolve: () => void) => {
+        failingServer.close(() => {
+          resolve();
+        });
+      });
+    }
   });
 
   test("returns 400 with valid group names when ?group= contains an unknown group", async () => {

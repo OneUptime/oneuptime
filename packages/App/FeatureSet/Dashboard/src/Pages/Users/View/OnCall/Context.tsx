@@ -409,6 +409,10 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
    * userEmailId and so on — so a method without one is a row we can describe
    * but cannot point a rule at, and offering it would produce a create with no
    * method on it that the server refuses.
+   *
+   * Whether an unverified number an administrator added is paged anyway
+   * (isUsableUnverified, #11265) goes with it: How to Reach Me offers such a
+   * number, marked unverified, exactly when a page would call it (#12627).
    */
   const methodChoices: Array<NotificationMethodChoice> = [];
 
@@ -422,6 +426,9 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
       methodId: method.methodId,
       maskedIdentifier: method.maskedIdentifier,
       isVerified: method.isVerified,
+      ...(method.isUsableUnverified && !method.isVerified
+        ? { isUsableUnverified: true }
+        : {}),
     });
   }
 

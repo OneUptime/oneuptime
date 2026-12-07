@@ -19,7 +19,9 @@ import logger from "../Utils/Logger";
  * top-level metadata.name of their own.
  *
  * Callers:
- *   - OtelLogsIngestService            -> bulkUpsert (snapshot)
+ *   - OtelLogsIngestService            -> bulkUpsert (snapshot),
+ *                                         deleteForPods (a watch's
+ *                                         DELETED pod)
  *   - OtelMetricsIngestService         -> bulkUpdateLatestMetrics
  *   - CleanupStaleResources worker     -> deleteStaleForCluster
  * ------------------------------------------------------------------
@@ -36,6 +38,12 @@ export interface ParsedKubernetesContainer {
   restartCount: number | null;
   memoryLimitBytes: number | null;
   lastSeenAt: Date;
+}
+
+// A pod of a cluster, by the key its containers' rows carry.
+export interface KubernetesPodRef {
+  podNamespaceKey: string;
+  podName: string;
 }
 
 export interface ContainerLatestMetric {
@@ -65,6 +73,26 @@ const UPSERT_COLUMNS: Array<string> = [
   "lastSeenAt",
   "version",
 ];
+
+/*
+ * What a snapshot says of a container. The agent sends every pod every five
+ * minutes and nearly all say the same each time, so updatedAt moves only
+ * when one of these changed; lastSeenAt moves every time (#12344).
+ */
+const SNAPSHOT_COLUMNS: Array<string> = [
+  "image",
+  "state",
+  "reason",
+  "isReady",
+  "restartCount",
+  "memoryLimitBytes",
+];
+
+const SNAPSHOT_CHANGED_SQL: string = SNAPSHOT_COLUMNS.map(
+  (column: string): string => {
+    return `EXCLUDED."${column}" IS DISTINCT FROM "KubernetesContainer"."${column}"`;
+  },
+).join("\n              OR ");
 
 /*
  * KubernetesContainer's text columns are bounded varchars — podName and
@@ -172,14 +200,13 @@ export class Service extends DatabaseService<Model> {
         VALUES ${valueFragments.join(", ")}
         ON CONFLICT ("projectId", "kubernetesClusterId", "podNamespaceKey", "podName", "name")
         DO UPDATE SET
-          "image" = EXCLUDED."image",
-          "state" = EXCLUDED."state",
-          "reason" = EXCLUDED."reason",
-          "isReady" = EXCLUDED."isReady",
-          "restartCount" = EXCLUDED."restartCount",
-          "memoryLimitBytes" = EXCLUDED."memoryLimitBytes",
+          ${SNAPSHOT_COLUMNS.map((column: string): string => {
+            return `"${column}" = EXCLUDED."${column}"`;
+          }).join(",\n          ")},
           "lastSeenAt" = EXCLUDED."lastSeenAt",
-          "updatedAt" = now()
+          "updatedAt" = CASE
+            WHEN ${SNAPSHOT_CHANGED_SQL}
+            THEN now() ELSE "KubernetesContainer"."updatedAt" END
         WHERE EXCLUDED."lastSeenAt" >= "KubernetesContainer"."lastSeenAt"
       `;
 
@@ -214,6 +241,55 @@ export class Service extends DatabaseService<Model> {
       logger.warn(
         `KubernetesContainer cleanup deleted ${affected} stale rows for cluster ${data.kubernetesClusterId.toString()} — larger than expected; investigate agent health.`,
       );
+    }
+
+    return affected;
+  }
+
+  /*
+   * Delete the containers of pods that were deleted (#12488): the rows of
+   * every container of each, whatever their names. Returns how many went.
+   */
+  @CaptureSpan()
+  public async deleteForPods(data: {
+    projectId: ObjectID;
+    kubernetesClusterId: ObjectID;
+    pods: Array<KubernetesPodRef>;
+  }): Promise<number> {
+    let affected: number = 0;
+
+    for (let i: number = 0; i < data.pods.length; i += UPSERT_BATCH_SIZE) {
+      const chunk: Array<KubernetesPodRef> = data.pods.slice(
+        i,
+        i + UPSERT_BATCH_SIZE,
+      );
+      const params: Array<unknown> = [
+        data.projectId.toString(),
+        data.kubernetesClusterId.toString(),
+      ];
+      const valueFragments: Array<string> = chunk.map(
+        (pod: KubernetesPodRef): string => {
+          // The identity clamps of bulkUpsert, so the rows it wrote match.
+          params.push(
+            truncateShortText(pod.podNamespaceKey || ""),
+            truncateLongText(pod.podName),
+          );
+          return `($${params.length - 1}::text, $${params.length}::text)`;
+        },
+      );
+
+      const result: unknown = await this.getRepository().manager.query(
+        `DELETE FROM "KubernetesContainer" AS c
+          USING (VALUES ${valueFragments.join(", ")}) AS v("ns", "pod")
+          WHERE c."projectId" = $1
+            AND c."kubernetesClusterId" = $2
+            AND c."podNamespaceKey" = v."ns"
+            AND c."podName" = v."pod"`,
+        params,
+      );
+      if (Array.isArray(result) && typeof result[1] === "number") {
+        affected += result[1];
+      }
     }
 
     return affected;

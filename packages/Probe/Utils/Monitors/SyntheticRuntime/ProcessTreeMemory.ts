@@ -487,7 +487,10 @@ export default class ProcessTreeMemory {
   /*
    * One at a time: each read walks a process's page tables in a libuv
    * threadpool thread, and the probe's DNS lookups and file I/O wait for the
-   * same four threads.
+   * same pool. The probe sizes it for its CPUs (SizeLibuvThreadpool, #12536),
+   * but a probe limited to one or two CPUs still has four threads: reads of
+   * a whole tree at once would take them all, and hold up its checks'
+   * lookups until they were done.
    */
   private static async readDirectly(data: {
     readonly pids: ReadonlyArray<number>;

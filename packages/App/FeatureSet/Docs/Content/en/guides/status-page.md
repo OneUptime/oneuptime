@@ -75,7 +75,7 @@ Keep **DNS Setup** open and click **Check now**. Under each record, it says what
 - On **Custom Domains**, the domain's **Status** says **Certificate issued, renews automatically.** It can read **Issuing a free certificate, usually within 15 minutes.** for a while after the page already opens.
 - On **Home**, the checklist marks **Publish a status page** as done: it is done once a status page shows a monitor. When it was the last step, the checklist is gone.
 
-Nothing else is needed: OneUptime renews the certificate by itself. Once the domain is listed, OneUptime checks its CNAME record every 15 minutes, and verifies it when the record is live, even if you close **DNS Setup**.
+Nothing else is needed: OneUptime renews the certificate. Once the domain is listed, OneUptime checks its CNAME record every 15 minutes, then less often, and verifies it when the record is live, even if you close **DNS Setup**.
 
 ## What can go wrong
 

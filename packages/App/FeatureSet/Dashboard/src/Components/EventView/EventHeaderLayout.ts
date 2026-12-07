@@ -128,6 +128,16 @@ export const EVENT_HEADER_BESIDE_WIDTHS_REM: ReadonlyArray<number> = [
 /*
  * The classes of one width: each class, behind a container query for that
  * width - "[@container(min-width:44rem)]:grid".
+ *
+ * They are put together here, so the stylesheet is built with every one the
+ * header can draw (Common/UI/esbuild-tailwind.js; Common/Tests/UI/
+ * TailwindRuntimeClassesGuard.test.ts holds them to it): the top row's at
+ * each width the actions can go beside the pills, the buttons' at a
+ * phone's, and the facts' columns at each of their steps.
+ *
+ * tailwind-runtime-classes: [@container(min-width:{20..80..2}rem)]:{grid,grid-cols-[minmax(0,1fr)_auto],col-start-1,row-start-1,min-h-9,pe-0,col-span-2,row-start-2,col-start-2,w-auto,static,shrink-0}
+ * tailwind-runtime-classes: [@container(min-width:36rem)]:{max-w-80,flex-none}
+ * tailwind-runtime-classes: [@container(min-width:{18,34,50,64}rem)]:grid-cols-{1..5}
  */
 export function atContainerWidth(widthRem: number, classes: string): string {
   return classes

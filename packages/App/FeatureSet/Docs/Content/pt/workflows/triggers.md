@@ -53,7 +53,7 @@ Os horários estão em UTC, então converta a partir do seu fuso horário ao esc
 | `0 9 * * 1-5` | Todo dia útil às 9:00 UTC.             |
 | `0 9 * * 1`   | Toda segunda-feira às 9:00 UTC.        |
 
-Nada é agendado enquanto o workflow está desligado. Um agendamento **Variável** lê uma variável do workflow ou global, como `{{local.variables.schedule}}`. Se ela não resultar em uma expressão cron válida, o workflow não é agendado, e uma execução com falha na lista de execuções dele explica por quê.
+Nada é agendado enquanto o workflow está desligado. Um agendamento **Variável** lê uma variável do workflow ou global, como `{{local.variables.schedule}}`. Um novo valor salvo na variável muda o agendamento na hora, sem salvar o workflow. Se ele não resultar em uma expressão cron válida, o workflow mantém o agendamento que tinha, e uma linha **Não agendada** na lista de execuções dele explica por quê. Uma variável excluída deixa o agendamento como está.
 
 Para testar o workflow sem esperar o agendamento, clique em **Executar fluxo de trabalho** no **Construtor**: ele inicia uma execução na hora.
 

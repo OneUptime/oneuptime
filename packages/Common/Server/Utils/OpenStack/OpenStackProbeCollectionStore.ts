@@ -39,6 +39,11 @@ import {
   readSetAsideCounts,
   setAsideAfterClaim,
 } from "../Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Probe/ClaimNextDue";
 
 /*
  * The database half of probe collection: which clouds a probe collects now, and what
@@ -386,6 +391,50 @@ export default class OpenStackProbeCollectionStore {
     );
 
     return readSetAsideCounts(rows);
+  }
+
+  /*
+   * When the first cloud this probe may collect comes due after `after`, by the claim's own
+   * rule (getCollectableSql); null when none of the next ones read may be (Utils/Probe/
+   * ClaimNextDue). Read after a claim that handed out nothing, so the probe's pending-work hints
+   * can say when to ask again (#12300).
+   */
+  public static async getNextCollectionDueAt(
+    service: OpenStackCollectionCloudService,
+    data: {
+      probeId: ObjectID;
+      after: Date;
+    },
+  ): Promise<Date | null> {
+    const rows: unknown = await service.getRepository().manager.query(
+      getClaimNextDueStatement({
+        due: `c."nextCollectionAt"`,
+        sources: [
+          {
+            from: `"OpenStackCloud" c
+            INNER JOIN "Project" p ON c."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON c."collectionProbeId" = pr."_id"`,
+            where: `c."collectionProbeId" = $1`,
+          },
+        ],
+        claimable: OpenStackProbeCollectionStore.getCollectableSql({
+          collectionMethodParameter: "$4",
+          statusesParameter: "$5",
+          isBillingEnabledParameter: "$6",
+        }),
+      }),
+      getClaimNextDueParameters({
+        probeId: data.probeId,
+        after: data.after,
+        ruleParameters: [
+          OpenStackCollectionMethod.Probe,
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+          IsBillingEnabled,
+        ],
+      }),
+    );
+
+    return readClaimNextDue(rows);
   }
 
   /*

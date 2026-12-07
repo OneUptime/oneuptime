@@ -167,8 +167,8 @@ describe("a level whose rows name a person more than once", () => {
         coveredUserId: null,
       } as CurrentOnCallInSchedule);
     jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
-      .mockResolvedValue(null);
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
+      .mockResolvedValue(new Map() as never);
     jest
       .spyOn(ProjectMembership, "getMemberUserIds")
       .mockResolvedValue(

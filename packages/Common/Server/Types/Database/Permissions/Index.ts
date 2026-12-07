@@ -27,6 +27,16 @@ import CaptureSpan from "../../../Utils/Telemetry/CaptureSpan";
 import CallerPlan from "../../../Utils/Billing/CallerPlan";
 import ColumnPermissions from "./ColumnPermission";
 
+/*
+ * ModelPermission's asynchronous entry points are each a span: the
+ * permission check of one read, write or delete (#12197). The checks under
+ * them - the table's, the columns', the query's, the select's, the
+ * tenant's, the record rule's - are not: each runs in memory, many times
+ * for every query, and a span each made a traced list 73 to 88 spans of
+ * them. What one of them refuses is recorded on its entry point's span; a
+ * read one of them makes is traced as every read is.
+ * Tests/Server/Services/OrmSpansOfATracedList.test.ts keeps it so.
+ */
 export default class ModelPermission {
   /*
    * A refusal of a caller with no credentials at all is a 401.
@@ -293,7 +303,6 @@ export default class ModelPermission {
    * .checkComputedColumnsSentOnCreate). Returns the ones the caller gave a
    * value and may create.
    */
-  @CaptureSpan()
   public static checkComputedColumnsSentOnCreate<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     data: TBaseModel,
@@ -316,7 +325,6 @@ export default class ModelPermission {
    * `columnsSetByServer`: the server-set columns the create's own steps
    * wrote into `data` (CreatePermission.checkCreatePermissions).
    */
-  @CaptureSpan()
   public static checkCreatePermissions<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     data: TBaseModel,

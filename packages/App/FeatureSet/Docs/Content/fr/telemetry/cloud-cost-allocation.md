@@ -159,7 +159,7 @@ OneUptime crée les groupes manquants toutes les heures : un pour chaque valeur 
 :::
 
 :::details Les chiffres laissent un compte de côté
-Les chiffres d'une vue sont dans la devise de facturation de la plupart de vos comptes. Un compte facturé dans une autre en est exclu, tout comme une ligne dans une autre devise.
+Les chiffres d'une vue sont dans la devise de facturation de la plupart de vos comptes, ou en dollars américains quand leurs clouds en convertissent assez. Un compte qui ne peut pas y être compté en est exclu, tout comme une ligne dans une autre devise.
 :::
 
 ## Prochaines étapes

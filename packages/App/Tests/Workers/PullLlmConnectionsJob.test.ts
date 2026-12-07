@@ -76,6 +76,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 import ObjectID from "Common/Types/ObjectID";
 import { QueueJob } from "Common/Server/Infrastructure/Queue";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import JobDictionary, {
   WorkerJobFunction,
 } from "../../FeatureSet/Workers/Utils/JobDictionary";
@@ -146,6 +147,8 @@ describe("AI connection jobs - wired into the worker", () => {
 
     expect(mockEnqueueDue).toHaveBeenCalledTimes(1);
     expect(mockEnqueueDue.mock.calls[0]![0]).toBeInstanceOf(Date);
+    // Its deadline, so a long sweep stops between batches (#12343).
+    expect(mockEnqueueDue.mock.calls[0]![1]).toBeInstanceOf(JobDeadline);
   });
 });
 

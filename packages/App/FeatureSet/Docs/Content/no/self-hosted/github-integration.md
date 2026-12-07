@@ -95,6 +95,7 @@ OneUptime bruker to sett med hendelser, og de gjør ulike jobber.
 
 | Hendelse | Hva den gjør mulig |
 | --- | --- |
+| **Check suite** | å lese CI-resultatet for en rettings pull request så snart CI-en er ferdig. GitHub tilbyr bare denne hendelsen til en app med tillatelsen **Checks** |
 | **Issue comment** | `@mention`-kommandoer i issues **og** i pull requests |
 | **Issues** | å tildele appen en issue, og repositoriets utløser-etikett |
 | **Pull request** | å be appen om en gjennomgang, og produksjonsgjennomganger av pull requests når de åpnes og endres |

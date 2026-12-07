@@ -9,6 +9,7 @@ import BillingProvider, {
   Coupon,
   Invoice,
   MAX_TRIAL_LENGTH_IN_DAYS,
+  MeteredUsageWriteOptions,
   PaymentIntentState,
   PaymentMethod,
   SubscriptionItem,
@@ -30,6 +31,7 @@ import APIException from "Common/Types/Exception/ApiException";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import Exception from "Common/Types/Exception/Exception";
 import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
+import UsageWriteOutcomeUnknownException from "Common/Types/Exception/UsageWriteOutcomeUnknownException";
 import ObjectID from "Common/Types/ObjectID";
 import Sleep from "Common/Types/Sleep";
 import RetryAfter from "Common/Utils/RetryAfter";
@@ -37,10 +39,15 @@ import Stripe from "stripe";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
-import PayAsYouGoBillingService, {
-  LiveUsageAuthorization,
-} from "Common/Server/Services/PayAsYouGoBillingService";
+import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
 import BillingMarketingEvents from "./BillingMarketingEvents";
+import SubscriptionStatusSync, {
+  SubscriptionStatusSyncResult,
+} from "./SubscriptionStatusSync";
+import {
+  SubscriptionStatusCursorMissingError,
+  type SubscriptionStatusPage,
+} from "./SubscriptionStatusReconciliation";
 
 /*
  * OneUptime Cloud's payment provider: Stripe. Core's BillingService hands it
@@ -70,6 +77,21 @@ const PAYMENT_METHOD_TYPES: Array<Stripe.PaymentMethodListParams.Type> = [
   "sepa_debit",
   "us_bank_account",
   "bacs_debit",
+];
+
+/*
+ * The Stripe events that add or remove one of a customer's payment methods.
+ * Each has its project's kept answer to "has it a payment method?" read
+ * again (PayAsYouGoBillingService.refreshKeptPaymentMethod), so a card added
+ * or removed in Stripe's own dashboard is honoured by every server at once
+ * rather than when the kept answer ages out (#12353). Stripe sends only the
+ * events ticked on the endpoint: the docs list these
+ * (Docs/analytics/marketing-event-webhooks.md), and a test fails if one is
+ * missing there.
+ */
+export const PAYMENT_METHOD_STRIPE_WEBHOOK_EVENTS: ReadonlyArray<string> = [
+  "payment_method.attached",
+  "payment_method.detached",
 ];
 /*
  * Four attempts spread over 1s+2s+4s was the whole budget, and CI showed it
@@ -171,6 +193,10 @@ export class StripeBillingProvider implements BillingProvider {
   private marketingEvents: BillingMarketingEvents = new BillingMarketingEvents(
     this.stripe,
   );
+
+  // Keeps projects' subscription statuses in step with Stripe's webhook.
+  private subscriptionStatusSync: SubscriptionStatusSync =
+    new SubscriptionStatusSync(this);
 
   // returns billing id of the customer.
   @CaptureSpan()
@@ -708,15 +734,7 @@ export class StripeBillingProvider implements BillingProvider {
     subscriptionId: string,
     serverMeteredPlan: ServerMeteredPlan,
     quantity: number,
-    options?: {
-      /*
-       * The live authorization the reporting plan made for this usage a
-       * moment ago. requireMeteredSubscriptionPayment still ties it to the
-       * project that owns this subscription's customer, and checks live
-       * without one.
-       */
-      liveAuthorization?: LiveUsageAuthorization | undefined;
-    },
+    options?: MeteredUsageWriteOptions,
   ): Promise<void> {
     if (!this.isBillingEnabled()) {
       throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
@@ -769,15 +787,22 @@ export class StripeBillingProvider implements BillingProvider {
         );
       }
 
+      /*
+       * Each write waits its turn when the daily report paces its writes
+       * (MeteredUsageWriteOptions.beforeUsageWrite); one made for a request
+       * is never held back.
+       */
+      await options?.beforeUsageWrite?.();
+
       // use stripe usage based api to update the quantity.
-      await this.stripe.subscriptionItems.createUsageRecord(
+      await this.createUsageRecord(
         subscriptionItemId,
-        {
-          quantity: quantity,
-        },
+        quantity,
+        options?.idempotencyKey,
       );
     } else {
       // add the pricing.
+      await options?.beforeUsageWrite?.();
       const subscriptionItem: SubscriptionItem =
         await this.stripe.subscriptionItems.create({
           subscription: subscriptionId,
@@ -785,15 +810,104 @@ export class StripeBillingProvider implements BillingProvider {
         });
 
       // use stripe usage based api to update the quantity.
-      await this.stripe.subscriptionItems.createUsageRecord(
+      await options?.beforeUsageWrite?.();
+      await this.createUsageRecord(
         subscriptionItem.id,
-        {
-          quantity: quantity,
-        },
+        quantity,
+        options?.idempotencyKey,
       );
     }
 
     // complete.
+  }
+
+  /*
+   * Writes a usage record, under the idempotency key it is handed: Stripe
+   * counts a record sent again under the same key once (for 24 hours).
+   * Without one, stripe-node makes a key for the call, which its own
+   * retries share.
+   *
+   * A failure whose outcome is not known - no answer came back, Stripe
+   * answered with a 5xx, or a request under the same key was still being
+   * worked on (409) - is thrown as UsageWriteOutcomeUnknownException: Stripe
+   * may have counted the record, so its usage must not be charged again.
+   * Any other answer - a 4xx, a rate limit (429) included - is a refusal,
+   * and nothing was counted.
+   */
+  private async createUsageRecord(
+    subscriptionItemId: string,
+    quantity: number,
+    idempotencyKey: string | undefined,
+  ): Promise<void> {
+    const params: Stripe.UsageRecordCreateParams = {
+      quantity: quantity,
+    };
+
+    try {
+      if (idempotencyKey) {
+        await this.stripe.subscriptionItems.createUsageRecord(
+          subscriptionItemId,
+          params,
+          { idempotencyKey: idempotencyKey },
+        );
+      } else {
+        await this.stripe.subscriptionItems.createUsageRecord(
+          subscriptionItemId,
+          params,
+        );
+      }
+    } catch (err) {
+      if (!StripeBillingProvider.isUsageWriteOutcomeUnknown(err)) {
+        throw err;
+      }
+
+      logger.error(err);
+
+      throw new UsageWriteOutcomeUnknownException(
+        `Stripe may or may not have counted the usage record of ${quantity} for subscription item ${subscriptionItemId}${
+          idempotencyKey ? ` (idempotency key ${idempotencyKey})` : ""
+        }. Look the record up at Stripe before writing it again under another key. ${(err as Error)?.message || String(err)}`,
+      );
+    }
+  }
+
+  /*
+   * Whether a failed usage write may have been counted by Stripe. With an
+   * answer: unless it is a 4xx other than 409 - a 5xx can come after the
+   * write, and a 409 says a request under the same key is still being
+   * worked on. Without one: when the connection failed or the answer could
+   * not be read (a reset, a timeout), the request may have reached Stripe;
+   * a failure with no answer that names no transport is a programming error
+   * before the request left, and counted nothing.
+   *
+   * Matched by shape, not class: a StripeError can come from a copy of the
+   * module other than the one imported here (see isResourceMissingError).
+   */
+  public static isUsageWriteOutcomeUnknown(err: unknown): boolean {
+    const providerError: {
+      statusCode?: unknown;
+      type?: unknown;
+      code?: unknown;
+    } = (err ?? {}) as {
+      statusCode?: unknown;
+      type?: unknown;
+      code?: unknown;
+    };
+
+    if (typeof providerError.statusCode === "number") {
+      return (
+        providerError.statusCode === 409 ||
+        providerError.statusCode < 400 ||
+        providerError.statusCode >= 500
+      );
+    }
+
+    return (
+      providerError.type === "StripeConnectionError" ||
+      providerError.type === "StripeAPIError" ||
+      (typeof providerError.code === "string" &&
+        RETRYABLE_CONNECTION_ERROR_CODES.includes(providerError.code))
+    );
   }
 
   @CaptureSpan()
@@ -1017,6 +1131,20 @@ export class StripeBillingProvider implements BillingProvider {
       providerError.code === "resource_missing" &&
       (providerError.type === "StripeInvalidRequestError" ||
         providerError.rawType === "invalid_request_error")
+    );
+  }
+
+  /*
+   * A list's `starting_after` naming an object Stripe does not have: the
+   * only object a list call names, unless the error names another
+   * parameter.
+   */
+  private isMissingListCursor(error: unknown): boolean {
+    const param: unknown = ((error || {}) as { param?: unknown }).param;
+
+    return (
+      this.isResourceMissingError(error) &&
+      (param === undefined || param === null || param === "starting_after")
     );
   }
 
@@ -2538,6 +2666,83 @@ export class StripeBillingProvider implements BillingProvider {
     return subscription;
   }
 
+  /*
+   * One page of the account's subscriptions, newest first, of every status
+   * (cancelled ones too): what the daily reconciliation of projects'
+   * subscription statuses reads, a hundred subscriptions a call
+   * (SubscriptionStatusReconciliation, #12352).
+   */
+  @CaptureSpan()
+  public async listSubscriptionStatuses(data: {
+    startingAfter: string | null;
+    limit: number;
+  }): Promise<SubscriptionStatusPage> {
+    if (!this.isBillingEnabled()) {
+      throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
+    }
+
+    const params: Stripe.SubscriptionListParams = {
+      status: "all",
+      limit: data.limit,
+    };
+
+    if (data.startingAfter) {
+      params.starting_after = data.startingAfter;
+    }
+
+    let page: Stripe.ApiList<Stripe.Subscription>;
+
+    try {
+      page = await this.readPaymentProvider(() => {
+        return this.stripe.subscriptions.list(params);
+      });
+    } catch (err) {
+      /*
+       * Stripe answers resource_missing for a subscription to start after
+       * that it does not have: another account's, or gone.
+       */
+      if (data.startingAfter && this.isMissingListCursor(err)) {
+        throw new SubscriptionStatusCursorMissingError(data.startingAfter);
+      }
+
+      throw err;
+    }
+
+    return {
+      subscriptions: page.data.map((subscription: Stripe.Subscription) => {
+        return {
+          id: subscription.id,
+          status: subscription.status as SubscriptionStatus,
+        };
+      }),
+      hasMore: page.has_more,
+    };
+  }
+
+  /*
+   * Whether the customer has an invoice to pay - an open or uncollectible
+   * one among its latest hundred: what decides the status kept for an
+   * inactive subscription (SubscriptionStatusSync.getStatusToStore).
+   */
+  @CaptureSpan()
+  public async hasUnpaidInvoices(customerId: string): Promise<boolean> {
+    if (!this.isBillingEnabled()) {
+      throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
+    }
+
+    const invoices: Stripe.ApiList<Stripe.Invoice> =
+      await this.readPaymentProvider(() => {
+        return this.stripe.invoices.list({
+          customer: customerId,
+          limit: 100,
+        });
+      });
+
+    return invoices.data.some((invoice: Stripe.Invoice): boolean => {
+      return invoice.status === "open" || invoice.status === "uncollectible";
+    });
+  }
+
   @CaptureSpan()
   public async getInvoice(
     customerId: string,
@@ -3123,6 +3328,78 @@ export class StripeBillingProvider implements BillingProvider {
     }
   }
 
+  /*
+   * A subscription's status changed, or whether its customer has an
+   * invoice to pay: the statuses of the project that holds it are brought up
+   * to date before the webhook answers (SubscriptionStatusSync, #12352).
+   * Like every event here, a failure is logged and the webhook still answers
+   * Stripe: the daily reconciliation (PaymentProvider:CheckSubscriptionStatus)
+   * writes what this could not.
+   */
+  private async syncSubscriptionStatuses(event: Stripe.Event): Promise<void> {
+    try {
+      const result: SubscriptionStatusSyncResult =
+        await this.subscriptionStatusSync.syncFromWebhookEvent(event);
+
+      this.recordBillingWebhookMetric(
+        event.type,
+        result.failed > 0
+          ? "error"
+          : result.subscriptionsFound > 0
+            ? "processed"
+            : "ignored",
+      );
+    } catch (err) {
+      this.recordBillingWebhookMetric(event.type, "error");
+      logger.error(
+        `Could not bring the subscription statuses of Stripe event ${event.id} (${event.type}) up to date; the daily reconciliation will: ${err}`,
+      );
+    }
+  }
+
+  /*
+   * A payment method attached to or detached from a customer: whether the
+   * customer's project has one is read again from Stripe - not taken from
+   * the event, which may be older than the last change - and kept on the
+   * project (#12353). A detached method no longer names its customer: the
+   * event's previous attributes do. Like every event here, a failure is
+   * logged and the webhook still answers Stripe; the kept answer is read
+   * again once it ages out.
+   */
+  private async refreshKeptPaymentMethod(event: Stripe.Event): Promise<void> {
+    const paymentMethod: Stripe.PaymentMethod | undefined = event.data
+      .object as Stripe.PaymentMethod | undefined;
+    const previous: { customer?: string | Stripe.Customer | null } = (event.data
+      .previous_attributes || {}) as {
+      customer?: string | Stripe.Customer | null;
+    };
+
+    const customer: string | Stripe.Customer | null =
+      paymentMethod?.customer || previous.customer || null;
+    const customerId: string | null =
+      typeof customer === "string" ? customer : customer?.id || null;
+
+    if (!customerId) {
+      this.recordBillingWebhookMetric(event.type, "ignored");
+      return;
+    }
+
+    try {
+      const isProjectCustomer: boolean =
+        await PayAsYouGoBillingService.refreshKeptPaymentMethod(customerId);
+
+      this.recordBillingWebhookMetric(
+        event.type,
+        isProjectCustomer ? "processed" : "ignored",
+      );
+    } catch (err) {
+      this.recordBillingWebhookMetric(event.type, "error");
+      logger.error(
+        `Could not read again whether customer ${customerId} has a payment method, for Stripe event ${event.id} (${event.type}); it is read again when the kept answer ages out: ${err}`,
+      );
+    }
+  }
+
   @CaptureSpan()
   public async handleWebhookEvent(event: Stripe.Event): Promise<void> {
     logger.debug(
@@ -3144,6 +3421,16 @@ export class StripeBillingProvider implements BillingProvider {
      * hold up the webhook, or Stripe would send it again.
      */
     this.marketingEvents.reportInBackground(event);
+
+    if (SubscriptionStatusSync.isStatusEvent(event.type)) {
+      await this.syncSubscriptionStatuses(event);
+      return;
+    }
+
+    if (PAYMENT_METHOD_STRIPE_WEBHOOK_EVENTS.includes(event.type)) {
+      await this.refreshKeptPaymentMethod(event);
+      return;
+    }
 
     // Handle invoice.finalized event to send invoice by email if customer has opted in
     if (event.type === "invoice.finalized") {

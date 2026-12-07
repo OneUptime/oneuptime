@@ -546,11 +546,16 @@ describe("npm start runs it", () => {
           path.join(directory, match[1]),
         );
       }
-      // The module every step marks its lines with.
-      fs.copyFileSync(
-        path.join(REPO_ROOT, "Scripts", "Install", "StartOutput.js"),
-        path.join(directory, "Scripts", "Install", "StartOutput.js"),
-      );
+      /*
+       * The modules the steps require besides one another: the one every
+       * step marks its lines with, and the one that sizes the memory limits.
+       */
+      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
+        fs.copyFileSync(
+          path.join(REPO_ROOT, "Scripts", "Install", file),
+          path.join(directory, "Scripts", "Install", file),
+        );
+      }
       fs.writeFileSync(
         path.join(directory, "config.env"),
         `${TEMPLATE}\n${EARLIER_GUIDE_SETTINGS.join("\n")}\n`,

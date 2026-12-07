@@ -19,7 +19,10 @@ import {
   getSearchIndexForLanguage,
 } from "./Utils/RenderContext";
 import { ReferenceSearchEntry } from "./Utils/Navigation";
+import ReferencePageCache from "./Utils/ReferencePageCache";
 import { getReferenceSitemapXml } from "./Utils/Sitemap";
+import { KeptPage } from "../../Utils/DocsSitePageCache";
+import DocsSiteLinksStore from "Common/Server/Utils/HelpAndSupport/DocsSiteLinksStore";
 import Dictionary from "Common/Types/Dictionary";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import {
@@ -136,8 +139,12 @@ const APIReferenceFeatureSet: FeatureSet = {
 
     const app: ExpressApplication = Express.getExpressApp();
 
-    // Serve static files for the API reference with a cache max age of 30 days
-    app.use("/reference", ExpressStatic(StaticPath, { maxAge: 2592000 }));
+    /*
+     * The API reference's fonts, images and favicon, kept 30 days. A number
+     * is milliseconds to serve-static: the 2592000 this said was 43 minutes
+     * (#12398).
+     */
+    app.use("/reference", ExpressStatic(StaticPath, { maxAge: "30d" }));
 
     /*
      * Root /reference — redirect to the best language's introduction page.
@@ -247,21 +254,45 @@ const APIReferenceFeatureSet: FeatureSet = {
      */
     app.get(
       "/reference/:lang/:page",
-      (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
-        const lang: string = req.params["lang"] || "";
-        if (!isSupportedDocsLanguage(lang)) {
-          return next();
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const lang: string = req.params["lang"] || "";
+          if (!isSupportedDocsLanguage(lang)) {
+            return next();
+          }
+
+          const page: string = req.params["page"] || "";
+          const handler: PageHandler | null = getPageHandler(page);
+
+          if (!handler) {
+            return await PageNotFoundServiceHandler.executeResponse(req, res);
+          }
+
+          /*
+           * The page as this process rendered it for the same links (the
+           * top bar's Slack, Support and GitHub, as this reader gets them),
+           * sent as it was kept: nothing read by reflection, no code
+           * example generated, nothing rendered
+           * (Utils/ReferencePageCache.ts, #12397).
+           */
+          const keptPage: KeptPage | undefined = ReferencePageCache.get(
+            ReferencePageCache.keyOf({
+              lang: lang,
+              page: page,
+              helpLinks: await DocsSiteLinksStore.getLinks(req),
+            }),
+          );
+
+          if (keptPage) {
+            return await ReferencePageCache.send(req, res, keptPage);
+          }
+
+          ReferencePageCache.keepWhatIsRendered(req, res, next);
+
+          return await handler(req, res);
+        } catch (err) {
+          return next(err);
         }
-
-        const handler: PageHandler | null = getPageHandler(
-          req.params["page"] || "",
-        );
-
-        if (!handler) {
-          return PageNotFoundServiceHandler.executeResponse(req, res);
-        }
-
-        return handler(req, res);
       },
     );
 

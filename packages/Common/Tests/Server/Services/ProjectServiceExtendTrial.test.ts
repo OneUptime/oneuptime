@@ -6,6 +6,7 @@ import SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
 import SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
+import ProjectsServedAgain from "../../../Server/Utils/Probe/ProjectsServedAgain";
 import { describe, expect, it, afterEach } from "@jest/globals";
 
 /*
@@ -366,6 +367,74 @@ function fakeReactivationProject(overrides?: Record<string, unknown>): Project {
  * These tests pin that, because dropping it bills a customer whose trial a
  * master admin extended as a goodwill gesture on the spot.
  */
+/*
+ * Pushing a trial's end out puts lapsed subscriptions back into `trialing`,
+ * which serves the project again: which projects were served is read before
+ * the hook-free write, and the project resumed after it, so the probe work
+ * its probes' claims set aside is made due now (ProjectsServedAgain, #12697).
+ */
+describe("ProjectService.extendTrial: a project the trial serves again", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("is read before the write and resumed after it", async () => {
+    const order: Array<string> = [];
+    const servedBefore: Set<string> = new Set();
+
+    jest.spyOn(ProjectService, "findOneById").mockResolvedValue(fakeProject());
+    jest
+      .spyOn(BillingService, "extendTrial")
+      .mockResolvedValue(undefined as never);
+    jest
+      .spyOn(BillingService, "getSubscriptionStatus")
+      .mockResolvedValue(SubscriptionStatus.Trialing as never);
+
+    const updateOneById: jest.SpyInstance = jest
+      .spyOn(ProjectService, "updateOneById")
+      .mockImplementation(async (): Promise<number> => {
+        order.push("write");
+        return 1;
+      });
+
+    const readServedBefore: jest.SpyInstance = jest
+      .spyOn(ProjectsServedAgain, "readServedBefore")
+      .mockImplementation(async (): Promise<Set<string>> => {
+        order.push("read");
+        return servedBefore;
+      });
+
+    const resume: jest.SpyInstance = jest
+      .spyOn(ProjectsServedAgain, "resume")
+      .mockImplementation(async (): Promise<void> => {
+        order.push("resume");
+      });
+
+    const trialEndsAt: Date = OneUptimeDate.getSomeDaysAfter(30);
+
+    await ProjectService.extendTrial({
+      projectId: PROJECT_ID,
+      trialEndsAt: trialEndsAt,
+    });
+
+    const written: unknown = (
+      updateOneById.mock.calls[0]![0] as { data: unknown }
+    ).data;
+
+    expect(order).toEqual(["read", "write", "resume"]);
+    expect(readServedBefore).toHaveBeenCalledWith([PROJECT_ID], written);
+    expect(written).toEqual({
+      trialEndsAt: trialEndsAt,
+      paymentProviderSubscriptionStatus: SubscriptionStatus.Trialing,
+      paymentProviderMeteredSubscriptionStatus: SubscriptionStatus.Trialing,
+    });
+    expect(resume).toHaveBeenCalledWith({
+      projectIds: [PROJECT_ID],
+      servedBefore: servedBefore,
+    });
+  });
+});
+
 describe("ProjectService.reactiveSubscription", () => {
   afterEach(() => {
     jest.restoreAllMocks();

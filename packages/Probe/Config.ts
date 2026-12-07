@@ -15,9 +15,14 @@ import PrivateNetworkMonitorPolicy, {
 } from "./Utils/PrivateNetworkMonitorPolicy";
 import {
   MAX_NODE_TIMER_DELAY_IN_MS,
+  MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK,
   MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS,
 } from "./Utils/Monitors/SyntheticRuntime/Limits";
+import SyntheticMemoryBudgetFitter, {
+  SyntheticMemoryBudget,
+} from "./Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget";
+import MemoryUtil from "Common/Server/Utils/Memory";
 import {
   PacketCaptureSettings,
   readPacketCaptureSettings,
@@ -40,7 +45,10 @@ import {
 import ProbeInterfaceAddressesUtil, {
   ProbeHostAddressesSetting,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
-import { isInvertedMonitorBatching } from "Common/Types/Probe/ProbeReplicaDiagnostics";
+import {
+  isInvertedMonitorBatching,
+  readProbeConfigEnvPrefix,
+} from "Common/Types/Probe/ProbeReplicaDiagnostics";
 
 if (!process.env["PROBE_INGEST_URL"] && !process.env["ONEUPTIME_URL"]) {
   logger.error(ProbeStartupMessages.noServerAddress);
@@ -71,6 +79,17 @@ export const PROBE_NAME: string | null = process.env["PROBE_NAME"] || null;
 
 export const PROBE_DESCRIPTION: string | null =
   process.env["PROBE_DESCRIPTION"] || null;
+
+/*
+ * Whose settings in config.env this probe is set by, when Docker Compose
+ * runs it: GLOBAL_PROBE_1 for probe-1, GLOBAL_PROBE_2 for probe-2
+ * (docker-compose.base.yml). It says so on /alive, so OneUptime Health's
+ * fix names this probe's own setting when it is behind (#11880). Anything
+ * but that shape is not reported.
+ */
+export const PROBE_CONFIG_ENV_PREFIX: string | null = readProbeConfigEnvPrefix(
+  process.env["PROBE_CONFIG_ENV_PREFIX"],
+);
 
 export const PROBE_ID: ObjectID | null = process.env["PROBE_ID"]
   ? new ObjectID(process.env["PROBE_ID"])
@@ -158,13 +177,18 @@ export const PROBE_INGEST_MAX_QUEUE_SIZE: number =
   });
 
 /*
- * How many NetworkDevice SNMP walks this probe runs at once.
+ * How many network devices this probe polls at once: each poll pings the
+ * device and, with credentials, walks it over SNMP.
  *
- * This is the probe half of the fleet's poll cadence, and it has to be read
- * against the server's NETWORK_DEVICE_POLL_FETCH_LIMIT: the server claims a
- * batch and advances every claimed device's nextPollAt whether or not the
- * walk happens, so a probe that cannot get through a batch inside its
- * one-minute cycle does not poll those devices late, it skips them.
+ * This sets how fast the probe gets through its fleet. It asks the server
+ * for as many due devices as it has room to poll, and asks again as soon as
+ * it has room while its batch comes back full (#9499); the server's
+ * NETWORK_DEVICE_POLL_FETCH_LIMIT caps only one ask. A device's next poll is
+ * counted from its claim, so a probe that cannot keep up polls its devices
+ * late - each less often than set - and its page says it is Behind, how
+ * far, and what to set this to on how many copies (#11880). Copies of a
+ * probe with the same PROBE_ID and PROBE_KEY share its devices, and each
+ * polls this many at once.
  *
  * The old value was 5, which put a hard ~5-walks-per-round-trip ceiling on a
  * probe and left large fleets minutes behind their configured intervals.
@@ -222,12 +246,22 @@ export const PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: number =
     max: MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   });
 
-export const PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: number =
-  NumberUtil.parseNumberWithDefault({
-    value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY"],
-    defaultValue: 4,
-    min: 1,
+/*
+ * How many synthetic checks run at once, and the most memory each may hold
+ * (PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES, below): as set, and
+ * where one is not set and the probe has a memory limit, fitted to the
+ * limit (#12132). Without a limit, 4 and 1.5 GiB. See SyntheticMemoryBudget.
+ */
+export const PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET: SyntheticMemoryBudget =
+  SyntheticMemoryBudgetFitter.fit({
+    memoryLimitBytes: MemoryUtil.getContainerMemoryLimitInBytes(),
+    concurrency: process.env["PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY"],
+    perCheckBytes:
+      process.env["PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES"],
   });
+
+export const PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: number =
+  PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.concurrency;
 
 /*
  * Bounded synthetic monitor waiter queue cap (#12027). Prevents a probe from
@@ -255,17 +289,32 @@ export const PROBE_MAX_CONCURRENT_TRACEROUTES: number =
   });
 
 export const PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: number =
-  NumberUtil.parseNumberWithDefault({
-    value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES"],
-    defaultValue: 1536 * 1024 * 1024,
-    min: 64 * 1024 * 1024,
-  });
+  PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET.perCheckBytes;
 
 export const PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: number =
   NumberUtil.parseNumberWithDefault({
     value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES"],
     defaultValue: 256 * 1024 * 1024,
     min: 64 * 1024 * 1024,
+  });
+
+/*
+ * The most screenshot bytes one synthetic check keeps, over every browser
+ * and screen size it runs (#12310). Each run gets an equal share of what the
+ * runs before it left, and keeps its latest screenshots that fit; its log
+ * names the ones it left out. The screenshots travel inline in the check's
+ * result, through the probe's memory and OneUptime's ingest and queue: a
+ * check of two browsers and three screen sizes could carry 400 MB of them,
+ * and OneUptime refused the result once it passed 50 MiB. 0 keeps none; at
+ * most MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK.
+ */
+export const PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK: number =
+  NumberUtil.parseNumberWithDefault({
+    value:
+      process.env["PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK"],
+    defaultValue: 8 * 1024 * 1024,
+    min: 0,
+    max: MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK,
   });
 
 export const PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: boolean =
@@ -339,6 +388,23 @@ export const PROBE_PRIVATE_NETWORK_HINT: string =
  */
 export const PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: boolean =
   process.env["PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED"] !== "false";
+
+/*
+ * The memory, in megabytes, the certificate revocation check keeps CRLs in
+ * (#12306). Each is kept until its issuer's next update, an hour at most,
+ * and is then downloaded again only if it has changed. A CRL takes about 34
+ * bytes for each certificate it lists: Let's Encrypt CRLs of 3,343 and 7,527
+ * certificates (150 and 310 KB downloaded) take 115 and 257 KB, so the
+ * default keeps 260 to 580 of their sizes. A probe whose monitors use more downloads
+ * some of them before they are due, and logs a warning at most once an hour.
+ */
+export const PROBE_CRL_CACHE_MAX_MB: number = NumberUtil.parseNumberWithDefault(
+  {
+    value: process.env["PROBE_CRL_CACHE_MAX_MB"],
+    defaultValue: 64,
+    min: 1,
+  },
+);
 
 /*
  * Whether this process is a GLOBAL probe — one registered with the

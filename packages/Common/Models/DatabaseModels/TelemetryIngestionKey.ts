@@ -23,6 +23,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import TelemetryIngestionKeyType from "../../Types/Telemetry/TelemetryIngestionKeyType";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
+import { getNotEncryptedSql } from "../../Types/Database/EncryptedValue";
 
 /*
  * The key's own ingestion budgets are set like its requests per minute
@@ -256,8 +257,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -303,7 +303,13 @@ export default class TelemetryIngestionKey extends BaseModel {
       Permission.EditTelemetryIngestionKey,
     ],
   })
-  @Index()
+  /*
+   * Only the keys stored as written, before the column was kept encrypted
+   * (#12210): DatabaseService finds such a key by its value while one may be
+   * stored so, and nothing finds a ciphertext by its value. Empty once every
+   * key is protected at rest.
+   */
+  @Index({ where: getNotEncryptedSql('"secretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -581,6 +587,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Used At",

@@ -17,6 +17,8 @@ import OnCallDutyUserOverrides from "../Pages/OnCallDuty/UserOverrides";
 import OnCallDutyReadiness from "../Pages/OnCallDuty/Readiness";
 import OnCallDutyGuidedSetup from "../Pages/OnCallDuty/GuidedSetup";
 import OnCallDutyCalendarFeeds from "../Pages/OnCallDuty/CalendarFeeds";
+import OnCallDutyHolidayCalendars from "../Pages/OnCallDuty/HolidayCalendars";
+import OnCallDutyHolidayCalendarView from "../Pages/OnCallDuty/HolidayCalendarView";
 import OnCallDutyScheduleTimeline from "../Pages/OnCallDuty/ScheduleTimeline";
 
 import OnCallDutyPolicyViewUserOverrides from "../Pages/OnCallDuty/OnCallDutyPolicy/UserOverrides";
@@ -237,6 +239,33 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
             <OnCallDutyCalendarFeeds
               {...props}
               pageRoute={RouteMap[PageMap.ON_CALL_DUTY_CALENDAR_FEEDS] as Route}
+            />
+          }
+        />
+        <PageRoute
+          path={
+            OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS] || ""
+          }
+          element={
+            <OnCallDutyHolidayCalendars
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDARS] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={
+            OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW] ||
+            ""
+          }
+          element={
+            <OnCallDutyHolidayCalendarView
+              {...props}
+              pageRoute={
+                RouteMap[PageMap.ON_CALL_DUTY_HOLIDAY_CALENDAR_VIEW] as Route
+              }
             />
           }
         />

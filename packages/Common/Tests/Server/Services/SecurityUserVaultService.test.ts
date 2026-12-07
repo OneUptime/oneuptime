@@ -307,6 +307,21 @@ describe("nothing generic reaches the vault", () => {
       },
     },
     {
+      name: "countPerWindowAndValue",
+      call: (): Promise<unknown> => {
+        return SecurityUserVaultService.countPerWindowAndValue({
+          query: {},
+          timeColumnName: "lastSeenAt",
+          valueColumnName: "userValue",
+          windowInSeconds: 60,
+          props: { isRoot: true },
+          onRow: (): void => {
+            return undefined;
+          },
+        });
+      },
+    },
+    {
       name: "countPerValueInWindows",
       call: (): Promise<unknown> => {
         return SecurityUserVaultService.countPerValueInWindows({

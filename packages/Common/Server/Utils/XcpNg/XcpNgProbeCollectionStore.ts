@@ -42,6 +42,11 @@ import {
   readSetAsideCounts,
   setAsideAfterClaim,
 } from "../Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Probe/ClaimNextDue";
 
 /*
  * The database half of reading XCP-ng connections from a probe: which
@@ -379,6 +384,49 @@ export default class XcpNgProbeCollectionStore {
     );
 
     return readSetAsideCounts(rows);
+  }
+
+  /*
+   * When the first connection this probe may read comes due after `after`,
+   * by the claim's own rule (getCollectableSql); null when none of the next
+   * ones read may be (Utils/Probe/ClaimNextDue). Read after a claim that
+   * handed out nothing, so the probe's pending-work hints can say when to
+   * ask again (#12300).
+   */
+  public static async getNextCollectionDueAt(
+    service: DatabaseService<XcpNgConnection>,
+    data: {
+      probeId: ObjectID;
+      after: Date;
+    },
+  ): Promise<Date | null> {
+    const rows: unknown = await service.getRepository().manager.query(
+      getClaimNextDueStatement({
+        due: `c."nextCollectionAt"`,
+        sources: [
+          {
+            from: `"XcpNgConnection" c
+            INNER JOIN "Project" p ON c."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON c."collectionProbeId" = pr."_id"`,
+            where: `c."collectionProbeId" = $1`,
+          },
+        ],
+        claimable: XcpNgProbeCollectionStore.getCollectableSql({
+          statusesParameter: "$4",
+          isBillingEnabledParameter: "$5",
+        }),
+      }),
+      getClaimNextDueParameters({
+        probeId: data.probeId,
+        after: data.after,
+        ruleParameters: [
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+          IsBillingEnabled,
+        ],
+      }),
+    );
+
+    return readClaimNextDue(rows);
   }
 
   /*

@@ -2,15 +2,14 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
 import logger from "Common/Server/Utils/Logger";
 import DockerHostService from "Common/Server/Services/DockerHostService";
-import DockerResourceService, {
-  DockerHostInventoryCounts,
-} from "Common/Server/Services/DockerResourceService";
+import DockerResourceService from "Common/Server/Services/DockerResourceService";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import { HostStaleCutoff } from "Common/Server/Utils/Database/HostInventorySweep";
 
 /*
  * ------------------------------------------------------------------
@@ -27,6 +26,10 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
  *      the live inventory so the Hosts list and Docker Hosts widget
  *      show accurate numbers without doing a SQL aggregation per
  *      render.
+ *
+ * Both take one statement for each page of up to 10,000 connected
+ * hosts, not three for each host, and a host's counts are written only
+ * when they moved (#12362, HostInventorySweep).
  *
  * Marking disconnected hosts happens first in this cron via
  * DockerHostService.markDisconnectedHosts, so the inventory pruning
@@ -62,7 +65,6 @@ RunCron(
             },
             select: {
               _id: true,
-              projectId: true,
               lastSeenAt: true,
             },
             sort: {
@@ -79,55 +81,40 @@ RunCron(
 
         totalHosts += connectedHosts.length;
 
-        for (const host of connectedHosts) {
-          if (deadline.hasPassed()) {
-            break;
-          }
+        const cutoffs: Array<HostStaleCutoff> = [];
 
-          if (!host._id || !host.projectId) {
+        for (const host of connectedHosts) {
+          if (!host._id) {
             continue;
           }
 
-          const hostId: ObjectID = new ObjectID(host._id.toString());
-          const projectId: ObjectID = new ObjectID(host.projectId.toString());
-          const cutoff: Date = DockerResourceService.getStaleThresholdDate(
-            host.lastSeenAt || undefined,
+          cutoffs.push({
+            hostId: new ObjectID(host._id.toString()),
+            olderThan: DockerResourceService.getStaleThresholdDate(
+              host.lastSeenAt || undefined,
+            ),
+          });
+        }
+
+        try {
+          totalDeleted +=
+            await DockerResourceService.deleteStaleForHosts(cutoffs);
+        } catch (err) {
+          logger.error(
+            `Docker:CleanupStaleResources: deleteStaleForHosts failed for ${cutoffs.length} host(s): ${err instanceof Error ? err.message : String(err)}`,
           );
+        }
 
-          try {
-            const deleted: number =
-              await DockerResourceService.deleteStaleForHost({
-                dockerHostId: hostId,
-                olderThan: cutoff,
-              });
-            totalDeleted += deleted;
-          } catch (err) {
-            logger.error(
-              `Docker:CleanupStaleResources: deleteStaleForHost failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-
-          try {
-            const counts: DockerHostInventoryCounts =
-              await DockerResourceService.getContainerCountsForHost({
-                projectId,
-                dockerHostId: hostId,
-              });
-
-            await DockerHostService.updateOneById({
-              id: hostId,
-              data: {
-                containersRunning: counts.containersRunning,
-                containersStopped: counts.containersStopped,
-                containersPaused: counts.containersPaused,
-              },
-              props: { isRoot: true },
-            });
-          } catch (err) {
-            logger.error(
-              `Docker:CleanupStaleResources: cached count refresh failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
+        try {
+          await DockerResourceService.refreshContainerCountsForHosts(
+            cutoffs.map((cutoff: HostStaleCutoff): ObjectID => {
+              return cutoff.hostId;
+            }),
+          );
+        } catch (err) {
+          logger.error(
+            `Docker:CleanupStaleResources: cached count refresh failed for ${cutoffs.length} host(s): ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
 
         const lastId: string | undefined =

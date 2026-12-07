@@ -312,8 +312,13 @@ describe("MQTT payment admission", () => {
       await connect(client(), credentialId, secretKey);
     expect(result.success).toBe(false);
     expect(result.error?.returnCode).toBe(4);
+    /*
+     * As admission, like every ingest path: a refusal a moment old answers
+     * again, rather than asking Stripe on every connect (#12353).
+     */
     expect(PayAsYouGoBillingService.requirePayAsYouGo).toHaveBeenCalledWith(
       projectId,
+      { allowStaleDenial: true },
     );
     expect(IoTDeviceCredentialService.markConnected).not.toHaveBeenCalled();
   });
@@ -328,6 +333,11 @@ describe("MQTT payment admission", () => {
     );
     await expect(publish(target)).resolves.toBe(paymentError);
     expect(PayAsYouGoBillingService.requirePayAsYouGo).toHaveBeenCalledTimes(2);
+    // Each publish's recheck is admission too (#12353).
+    expect(PayAsYouGoBillingService.requirePayAsYouGo).toHaveBeenLastCalledWith(
+      projectId,
+      { allowStaleDenial: true },
+    );
     expect(MetricsQueueService.addMetricIngestJob).toHaveBeenCalledTimes(1);
   });
 

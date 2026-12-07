@@ -9,6 +9,16 @@ import {
   truncateLongText,
   truncateShortText,
 } from "../Utils/Database/TruncateColumnValue";
+import { getCoalescedColumnsChangedSql } from "../Utils/Database/InventoryUpsertChange";
+import {
+  DOCKER_INVENTORY_TABLES,
+  HostStaleCutoff,
+  HostSweepStatement,
+  getContainerCountsOfHostsStatement,
+  getStaleRowsOfHostsStatement,
+  readAffectedRowCount,
+  readDeletedPerHost,
+} from "../Utils/Database/HostInventorySweep";
 import logger from "../Utils/Logger";
 
 /*
@@ -73,6 +83,15 @@ export interface DockerHostInventoryCounts {
 
 const UPSERT_BATCH_SIZE: number = 500;
 const STALE_DELETE_WARN_THRESHOLD: number = 100;
+
+// What bulkUpsert's snapshot writes, each kept when the snapshot leaves it out.
+const SNAPSHOT_COLUMNS: Array<string> = [
+  "containerId",
+  "imageName",
+  "state",
+  "labels",
+  "resourceCreationTimestamp",
+];
 
 /*
  * DockerResource's text columns are bounded varchars — name / imageName
@@ -186,6 +205,10 @@ export class Service extends DatabaseService<Model> {
        * the metric labels are merged into whatever the inventory wrote,
        * and the start time only moves forward (a restart) — by more than
        * a minute, so clock jitter between scrapes never rewrites it.
+       * Labels the row holds already are kept as they are, not merged
+       * into a copy: every scrape carries them, and a merge writes the
+       * row's whole label set again, out of line when it is large
+       * (#12344).
        */
       const sql: string = `
         INSERT INTO "DockerResource" (
@@ -209,6 +232,9 @@ export class Service extends DatabaseService<Model> {
             WHEN EXCLUDED."labels" IS NULL THEN "DockerResource"."labels"
             WHEN lower(left(EXCLUDED."containerId", 12)) <> lower(left("DockerResource"."containerId", 12))
               THEN EXCLUDED."labels"
+            WHEN jsonb_typeof("DockerResource"."labels") = 'object'
+              AND "DockerResource"."labels" @> EXCLUDED."labels"
+              THEN "DockerResource"."labels"
             WHEN jsonb_typeof("DockerResource"."labels") = 'object'
               THEN "DockerResource"."labels" || EXCLUDED."labels"
             ELSE EXCLUDED."labels"
@@ -300,10 +326,16 @@ export class Service extends DatabaseService<Model> {
           "containerId" = COALESCE(EXCLUDED."containerId", "DockerResource"."containerId"),
           "imageName" = COALESCE(EXCLUDED."imageName", "DockerResource"."imageName"),
           "state" = COALESCE(EXCLUDED."state", "DockerResource"."state"),
-          "labels" = COALESCE(EXCLUDED."labels", "DockerResource"."labels"),
+          "labels" = CASE
+            WHEN EXCLUDED."labels" IS NULL OR EXCLUDED."labels" = "DockerResource"."labels"
+              THEN "DockerResource"."labels"
+            ELSE EXCLUDED."labels"
+          END,
           "resourceCreationTimestamp" = COALESCE(EXCLUDED."resourceCreationTimestamp", "DockerResource"."resourceCreationTimestamp"),
           "lastSeenAt" = EXCLUDED."lastSeenAt",
-          "updatedAt" = now()
+          "updatedAt" = CASE
+            WHEN ${getCoalescedColumnsChangedSql({ table: "DockerResource", columns: SNAPSHOT_COLUMNS })}
+            THEN now() ELSE "DockerResource"."updatedAt" END
         WHERE EXCLUDED."lastSeenAt" >= "DockerResource"."lastSeenAt"
       `;
 
@@ -379,6 +411,65 @@ export class Service extends DatabaseService<Model> {
       containersStopped: row ? parseInt(row.stopped, 10) || 0 : 0,
       containersPaused: row ? parseInt(row.paused, 10) || 0 : 0,
     };
+  }
+
+  /**
+   * The stale rows of a page of hosts, each against its own cutoff, in one
+   * statement (#12362): deleteStaleForHost for every host at once. Returns
+   * how many rows went.
+   */
+  @CaptureSpan()
+  public async deleteStaleForHosts(
+    hosts: Array<HostStaleCutoff>,
+  ): Promise<number> {
+    if (hosts.length === 0) {
+      return 0;
+    }
+
+    const statement: HostSweepStatement = getStaleRowsOfHostsStatement(
+      DOCKER_INVENTORY_TABLES,
+      hosts,
+    );
+    const deletedPerHost: Map<string, number> = readDeletedPerHost(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
+
+    let total: number = 0;
+
+    for (const [hostId, deleted] of deletedPerHost) {
+      total += deleted;
+
+      if (deleted > STALE_DELETE_WARN_THRESHOLD) {
+        logger.warn(
+          `DockerResource cleanup deleted ${deleted} stale rows for host ${hostId} — larger than expected; investigate agent health.`,
+        );
+      }
+    }
+
+    return total;
+  }
+
+  /**
+   * The cached container counts of a page of hosts, from the inventory,
+   * in one statement, written only where they moved and without the ORM
+   * (#12362, HostInventorySweep). Returns how many hosts were written.
+   */
+  @CaptureSpan()
+  public async refreshContainerCountsForHosts(
+    dockerHostIds: Array<ObjectID>,
+  ): Promise<number> {
+    if (dockerHostIds.length === 0) {
+      return 0;
+    }
+
+    const statement: HostSweepStatement = getContainerCountsOfHostsStatement(
+      DOCKER_INVENTORY_TABLES,
+      dockerHostIds,
+    );
+
+    return readAffectedRowCount(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
   }
 
   public getStaleThresholdDate(nowOverride?: Date): Date {

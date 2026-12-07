@@ -6,6 +6,7 @@ import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -42,6 +43,14 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const resourceTypeColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "resourceType",
+      /*
+       * ZSTD(1) on the resource, user, API key, MCP client and workflow
+       * columns: it keeps them in a sixth to a half of what LZ4 did, and an
+       * audit log row in 51 bytes instead of 97 (#12232). The project and
+       * the kind of actor, long runs of one value, stay on LZ4
+       * (TelemetryColumnCodecs.test.ts lists them).
+       */
+      codec: { codec: "ZSTD", level: 1 },
       title: "Resource Type",
       description:
         "Type of the resource that was changed (e.g. Incident, Monitor).",
@@ -61,6 +70,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const resourceIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "resourceId",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Resource ID",
       description: "ID of the resource that was changed.",
       required: true,
@@ -79,6 +89,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const resourceNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "resourceName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Resource Name",
       description:
         'Display name of the resource at the time of the change. "[HIDDEN]" when you may not read the resource itself.',
@@ -108,6 +119,7 @@ export default class AuditLog extends AnalyticsBaseModel {
     const rootResourceTypeColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "rootResourceType",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Root Resource Type",
         description:
           "Type of the top-level resource this change belongs to. The same as Resource Type for a top-level resource, and the parent's type for a child resource (e.g. Service Level Objective for an SLO Burn Rate Rule).",
@@ -128,6 +140,7 @@ export default class AuditLog extends AnalyticsBaseModel {
     const rootResourceIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn(
       {
         key: "rootResourceId",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Root Resource ID",
         description:
           "ID of the top-level resource this change belongs to. The same as Resource ID for a top-level resource, and the parent's ID for a child resource.",
@@ -160,6 +173,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const actionColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "action",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Action",
       description:
         "The action performed: Create, Update, Delete, or Download (a packet capture file was downloaded); for a person's session, SignIn, SignOut, SessionTimeout or SessionRevoked.",
@@ -179,6 +193,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const userIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "userId",
+      codec: { codec: "ZSTD", level: 1 },
       title: "User ID",
       description: "ID of the user who performed the action, if any.",
       required: false,
@@ -197,6 +212,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const userNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "userName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "User Name",
       description: "Display name of the user at the time of the action.",
       required: false,
@@ -215,6 +231,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const userEmailColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "userEmail",
+      codec: { codec: "ZSTD", level: 1 },
       title: "User Email",
       description: "Email of the user at the time of the action.",
       required: false,
@@ -252,6 +269,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const apiKeyIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "apiKeyId",
+      codec: { codec: "ZSTD", level: 1 },
       title: "API Key ID",
       description:
         "ID of the API key used for this action, if performed via API.",
@@ -271,6 +289,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const apiKeyNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "apiKeyName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "API Key Name",
       description: "Display name of the API key at the time of the action.",
       required: false,
@@ -298,6 +317,7 @@ export default class AuditLog extends AnalyticsBaseModel {
     const mcpOAuthGrantIdColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "mcpOAuthGrantId",
+        codec: { codec: "ZSTD", level: 1 },
         title: "MCP Client Authorization ID",
         description:
           "ID of the MCP client authorization this action was performed through, if it was performed by a connected MCP client.",
@@ -317,6 +337,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const mcpClientNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "mcpClientName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "MCP Client Name",
       description:
         "Name of the connected MCP client that performed this action on the user's behalf, at the time of the action.",
@@ -343,6 +364,7 @@ export default class AuditLog extends AnalyticsBaseModel {
      */
     const workflowIdColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "workflowId",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Workflow ID",
       description:
         "ID of the workflow whose step performed this action, if a workflow performed it.",
@@ -362,6 +384,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const workflowNameColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "workflowName",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Workflow Name",
       description:
         "Name of the workflow whose step performed this action, at the time of the action.",
@@ -405,6 +428,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const workflowRunAsColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "workflowRunAs",
+      codec: { codec: "ZSTD", level: 1 },
       title: "Workflow Ran As",
       description:
         "What the workflow whose step performed this action ran as: Default, ProjectOwner or CustomRole. Empty unless a workflow performed it.",
@@ -420,6 +444,7 @@ export default class AuditLog extends AnalyticsBaseModel {
     const workflowRunAsCustomRoleNameColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "workflowRunAsCustomRoleName",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Workflow Ran As Custom Role",
         description:
           "Name of the custom role the workflow ran as, at the time of the action. Empty unless it ran as a custom role.",
@@ -435,6 +460,7 @@ export default class AuditLog extends AnalyticsBaseModel {
     const workflowRunAsGiverUserIdColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "workflowRunAsGiverUserId",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Workflow Permissions Given by User ID",
         description:
           "ID of the person whose permissions the workflow ran with, when it ran as Project Owner or a custom role and a person gave them.",
@@ -450,6 +476,7 @@ export default class AuditLog extends AnalyticsBaseModel {
     const workflowRunAsGiverApiKeyIdColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "workflowRunAsGiverApiKeyId",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Workflow Permissions Given by API Key ID",
         description:
           "ID of the project API key whose permissions the workflow ran with, when it ran as Project Owner or a custom role and a key gave them.",
@@ -465,6 +492,7 @@ export default class AuditLog extends AnalyticsBaseModel {
     const workflowRunAsGiverNameColumn: AnalyticsTableColumn =
       new AnalyticsTableColumn({
         key: "workflowRunAsGiverName",
+        codec: { codec: "ZSTD", level: 1 },
         title: "Workflow Permissions Given By",
         description:
           "Name of the person or API key whose permissions the workflow ran with, at the time of the action. Empty when it ran with the default permissions.",
@@ -500,6 +528,7 @@ export default class AuditLog extends AnalyticsBaseModel {
 
     const retentionDateColumn: AnalyticsTableColumn = new AnalyticsTableColumn({
       key: "retentionDate",
+      codec: [{ codec: "DoubleDelta" }, { codec: "ZSTD", level: 1 }],
       title: "Retention Date",
       description:
         "Date after which this row is eligible for TTL deletion, computed at ingest time as createdAt plus the project's audit log retention: from 7 to 180 days, 7 when it has none.",
@@ -566,9 +595,19 @@ export default class AuditLog extends AnalyticsBaseModel {
       partitionKey: "toYYYYMM(createdAt)",
       // Shard by the audited resource so its history co-locates; spreads across shards.
       shardingKey: "cityHash64(projectId, resourceId)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts (#12222). A month's partition holds every
+       * project's entries, each kept for its project's retention (7 to 180
+       * days, AuditLogRetention), and merges into a few parts that span the
+       * month; with the setting a part goes only once its longest-kept entry
+       * expires, so a 7-day entry stayed on disk for the rest of its month
+       * plus 180 days. Rounded up to the midnight after retentionDate
+       * (RetentionTtl), the entries of one day and retention expire together,
+       * in one merge a day while the month's entries expire. The partition
+       * key cannot change in place (UnpinMonthPartitionsFromLongestRetention).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_DAY,
       /*
        * `createdAt` already participates in the AuditLog sort key
        * (position 2 after `projectId`), so the legacy `createdAt

@@ -315,10 +315,10 @@ describe("the costs summed by their columns", () => {
       region: true,
       service: true,
     });
-    expect(request.query).toMatchObject({
-      projectId: PROJECT,
-      currency: "USD",
-    });
+    expect(request.query).toMatchObject({ projectId: PROJECT });
+    // In US dollars: every cost's dollars, none left out by its currency (#12585).
+    expect(request.query).not.toHaveProperty("currency");
+    expect(request.aggregateColumnName).toBe("costInUsd");
     expect(request.query).not.toHaveProperty("service");
     expect(request.groupByAttributeKeys).toBeUndefined();
   });

@@ -18,10 +18,13 @@ import ExceptionMonitorMeasureReader, {
   ExceptionMonitorMeasures,
 } from "Common/Server/Utils/Monitor/ExceptionMonitorMeasures";
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
-import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
 import ObjectID from "Common/Types/ObjectID";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import { CountByGroupResult } from "Common/Types/Database/CountByGroup";
+import ErrorClass from "Common/Types/Telemetry/ErrorClass";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "Common/Server/Utils/Monitor/ExceptionMonitorExclusion";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -563,6 +566,120 @@ describePostgres("merging exceptions against Postgres", () => {
     // Unmerged, b's fingerprint is its own again.
     await unmerge("b");
     expect(await lookUp(["b"])).toEqual(["b"]);
+  });
+
+  /*
+   * THE ERROR CLASS FACET'S ONE GROUPED COUNT (#12442), ON POSTGRES.
+   *
+   * The exceptions explorer's Error Class facet asks one grouped count of
+   * the exception groups by class, where it asked a count a class. A count
+   * of exception groups leaves merged ones out, and a merged exception's
+   * fingerprint finds the exception it was merged into
+   * (TelemetryExceptionService.countBy); the grouped count reads the same
+   * (narrowGroupedCountQuery). Each class's number in it is the number that
+   * class's own count gives.
+   */
+  test("the Error Class facet's grouped count leaves merged exceptions out, as each class's count does", async () => {
+    jest
+      .spyOn(TelemetryExceptionService, "getRepository")
+      .mockReturnValue(database.getRepository(TelemetryException) as never);
+
+    await ingest(["a", "b", "c", "d", "e"]);
+
+    const classOf: Record<string, ErrorClass> = {
+      a: ErrorClass.CodeFault,
+      b: ErrorClass.CodeFault,
+      c: ErrorClass.UserError,
+      d: ErrorClass.Infrastructure,
+      e: ErrorClass.Infrastructure,
+    };
+
+    for (const [fingerprint, errorClass] of Object.entries(classOf)) {
+      await database.query(
+        `UPDATE "${schema}"."TelemetryException" SET "errorClass" = $1 WHERE "fingerprint" = $2`,
+        [errorClass, fingerprint],
+      );
+    }
+
+    // b is merged into a, and e into d: each counts on the one it went into.
+    await merge("a", ["b"]);
+    await merge("d", ["e"]);
+
+    async function byClass(
+      query: Record<string, unknown>,
+    ): Promise<Record<string, number>> {
+      const grouped: CountByGroupResult =
+        await TelemetryExceptionService.countByGroup({
+          query: query as never,
+          groupBy: ["errorClass"],
+          props: { isRoot: true },
+        });
+      const counts: Record<string, number> = {};
+
+      for (const group of grouped.groups) {
+        counts[String(group.values["errorClass"])] = group.count;
+      }
+
+      return counts;
+    }
+
+    async function eachClassAlone(
+      query: Record<string, unknown>,
+    ): Promise<Record<string, number>> {
+      const counts: Record<string, number> = {};
+
+      for (const errorClass of Object.values(ErrorClass)) {
+        const count: number = (
+          await TelemetryExceptionService.countBy({
+            query: { ...query, errorClass: errorClass } as never,
+            props: { isRoot: true },
+          })
+        ).toNumber();
+
+        if (count > 0) {
+          counts[errorClass] = count;
+        }
+      }
+
+      return counts;
+    }
+
+    // The project's exceptions: a, c and d - b and e are merged away.
+    expect(await byClass({ projectId })).toEqual({
+      [ErrorClass.CodeFault]: 1,
+      [ErrorClass.UserError]: 1,
+      [ErrorClass.Infrastructure]: 1,
+    });
+    expect(await byClass({ projectId })).toEqual(
+      await eachClassAlone({ projectId }),
+    );
+
+    // A merged exception's fingerprint finds the one it was merged into.
+    expect(
+      await byClass({ projectId, fingerprint: new Includes(["b", "c"]) }),
+    ).toEqual({
+      [ErrorClass.CodeFault]: 1,
+      [ErrorClass.UserError]: 1,
+    });
+    expect(
+      await byClass({ projectId, fingerprint: new Includes(["b", "c"]) }),
+    ).toEqual(
+      await eachClassAlone({
+        projectId,
+        fingerprint: new Includes(["b", "c"]),
+      }),
+    );
+
+    // Unmerged, b counts in its own class again.
+    await unmerge("b");
+    expect(await byClass({ projectId })).toEqual({
+      [ErrorClass.CodeFault]: 2,
+      [ErrorClass.UserError]: 1,
+      [ErrorClass.Infrastructure]: 1,
+    });
+    expect(await byClass({ projectId })).toEqual(
+      await eachClassAlone({ projectId }),
+    );
   });
 
   /*
@@ -1125,58 +1242,48 @@ describePostgres("merging exceptions against Postgres", () => {
         };
         const until: Date = new Date();
 
-        // The count query, as the worker builds it.
-        const excluded: Array<string> =
-          await TelemetryExceptionService.getResolvedOrArchivedFingerprints({
-            projectId,
-            resolved: !config.includeResolved,
-            archived: !config.includeArchived,
-          });
+        /*
+         * What the worker leaves out, read from this Postgres, and the count
+         * query it builds: the exceptions left out stay out of it, and are
+         * taken out of what the window's read adds up (#12264).
+         */
+        const excluded: ExcludedExceptions =
+          await ExceptionMonitorExclusion.read({ projectId, config });
         const countQuery: Record<string, unknown> = {
           ...MonitorStepExceptionMonitorUtil.toAnalyticsQuery(config, until),
           projectId,
-          ...(excluded.length > 0
-            ? { fingerprint: new IncludesNone(excluded) }
-            : {}),
         };
 
-        // ClickHouse, played by the occurrences ingested.
+        // ClickHouse, played by the occurrences ingested: per fingerprint.
         jest
-          .spyOn(ExceptionInstanceService, "findBy")
-          .mockImplementation((async (findBy: {
+          .spyOn(ExceptionInstanceService, "countByFingerprint")
+          .mockImplementation((async (read: {
             query: Record<string, unknown>;
-          }) => {
-            const time: InBetween<Date> = findBy.query[
-              "time"
-            ] as InBetween<Date>;
-            const entityKeys: Array<string> | null = findBy.query["entityKeys"]
-              ? ((findBy.query["entityKeys"] as Includes)
-                  .values as Array<string>)
+          }): Promise<Map<string, number>> => {
+            const time: InBetween<Date> = read.query["time"] as InBetween<Date>;
+            const entityKeys: Array<string> | null = read.query["entityKeys"]
+              ? ((read.query["entityKeys"] as Includes).values as Array<string>)
               : null;
-            const leftOut: Array<string> = findBy.query["fingerprint"]
-              ? ((findBy.query["fingerprint"] as IncludesNone)
-                  .values as Array<string>)
-              : [];
-            const found: Set<string> = new Set();
+
+            // No list of the exceptions left out reaches ClickHouse.
+            expect(read.query["fingerprint"]).toBeUndefined();
+
+            const counts: Map<string, number> = new Map<string, number>();
 
             for (const entry of seen) {
               if (
                 entry.time.getTime() >= new Date(time.startValue).getTime() &&
                 entry.time.getTime() <= new Date(time.endValue).getTime() &&
-                (!entityKeys || entityKeys.includes(entry.host)) &&
-                !leftOut.includes(entry.fingerprint)
+                (!entityKeys || entityKeys.includes(entry.host))
               ) {
-                found.add(entry.fingerprint);
+                counts.set(
+                  entry.fingerprint,
+                  (counts.get(entry.fingerprint) || 0) + 1,
+                );
               }
             }
 
-            return Array.from(found).map(
-              (fingerprint: string): ExceptionInstance => {
-                const row: ExceptionInstance = new ExceptionInstance();
-                row.fingerprint = fingerprint;
-                return row;
-              },
-            );
+            return counts;
           }) as never);
 
         const measures: ExceptionMonitorMeasures =
@@ -1188,6 +1295,7 @@ describePostgres("merging exceptions against Postgres", () => {
             ]),
             config,
             countQuery,
+            excluded,
             exceptionCount: 0,
             evaluateUntil: until,
           });
@@ -1229,7 +1337,7 @@ describePostgres("merging exceptions against Postgres", () => {
                 allowed.includes(entry.fingerprint) &&
                 inWindow(entry.time) &&
                 (config.entityKeys || []).includes(entry.host) &&
-                !excluded.includes(entry.fingerprint)
+                !excluded.has(entry.fingerprint)
               );
             });
           };

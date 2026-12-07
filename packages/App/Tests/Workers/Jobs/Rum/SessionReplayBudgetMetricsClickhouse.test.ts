@@ -57,9 +57,9 @@ import {
  * mean what the gate means by them.
  *
  * Postgres is not used: application and project rows, the retention setting
- * and the metric-name catalog are stubbed. The counters live in an in-memory
- * stand-in for Valkey with the commands both sides use, unless the suite is
- * pointed at a real one (below).
+ * and the metric-name catalog are stubbed. The counters live in a real
+ * Valkey: the gate charges them with a Lua script (#12294), which no
+ * stand-in of the commands both sides use could run.
  *
  * The App Test workflow provides the ClickHouse server; the guard at the
  * bottom fails the run there if it ever goes missing. Locally:
@@ -69,9 +69,10 @@ import {
  *   TEST_CLICKHOUSE_URL=http://default:test@localhost:18124 \
  *     npx jest Tests/Workers/Jobs/Rum/SessionReplayBudgetMetricsClickhouse.test.ts
  *
- * Add TEST_VALKEY=true with VALKEY_HOST / VALKEY_PORT / VALKEY_PASSWORD to
- * run the counters on a real Valkey (only this suite's random project ids
- * are touched, and removed afterwards).
+ * It needs Valkey too, as the *Valkey suites do: CI's test-setup.sh starts
+ * one and `npm test` exports its settings from config.env. Locally, add
+ * VALKEY_HOST / VALKEY_PORT / VALKEY_PASSWORD for one (only this suite's
+ * random project ids are touched, and removed afterwards).
  * ------------------------------------------------------------------
  */
 
@@ -122,7 +123,6 @@ import { SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY } from "../../../../Featur
 import { monitorMetric } from "../../../../FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor";
 
 const endpoint: string | undefined = process.env["TEST_CLICKHOUSE_URL"];
-const useRealValkey: boolean = process.env["TEST_VALKEY"] === "true";
 
 jest.setTimeout(120000);
 
@@ -155,53 +155,6 @@ const DAILY_SPENT: string = "rum-session-replay-daily-budget-spent";
 const MONTHLY_NEARLY_SPENT: string =
   "rum-session-replay-monthly-budget-nearly-spent";
 const MONTHLY_SPENT: string = "rum-session-replay-monthly-budget-spent";
-
-/*
- * The Valkey commands the gate (INCRBY / DECRBY / EXPIRE) and the readers
- * (GET / MGET) use, with Valkey's integer-counter semantics: a missing key
- * reads as nil and counts from 0.
- */
-class InMemoryCounters {
-  private readonly values: Map<string, number> = new Map<string, number>();
-
-  public async get(key: string): Promise<string | null> {
-    return this.values.has(key) ? String(this.values.get(key)) : null;
-  }
-
-  public async mget(keys: Array<string>): Promise<Array<string | null>> {
-    return Promise.all(
-      keys.map((key: string) => {
-        return this.get(key);
-      }),
-    );
-  }
-
-  public async incrby(key: string, bytes: number): Promise<number> {
-    const total: number = (this.values.get(key) || 0) + bytes;
-    this.values.set(key, total);
-    return total;
-  }
-
-  public async decrby(key: string, bytes: number): Promise<number> {
-    return this.incrby(key, -bytes);
-  }
-
-  public async expire(): Promise<number> {
-    return 1;
-  }
-
-  public async del(...keys: Array<string>): Promise<number> {
-    let removed: number = 0;
-
-    for (const key of keys) {
-      if (this.values.delete(key)) {
-        removed++;
-      }
-    }
-
-    return removed;
-  }
-}
 
 interface Fixture {
   projectId: ObjectID;
@@ -285,7 +238,6 @@ integration("session replay budget metrics against ClickHouse", () => {
   let clickhouse: ClickhouseDatabase;
   let client: ClickhouseClient;
   let original: ServiceConnection | undefined;
-  let counters: InMemoryCounters | null = null;
   let waitForAsyncInsertBefore: string | undefined = undefined;
 
   // What the sweep registered, as the catalog would hand it back to the worker.
@@ -352,9 +304,7 @@ integration("session replay budget metrics against ClickHouse", () => {
     waitForAsyncInsertBefore = process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"];
     process.env["TELEMETRY_WAIT_FOR_ASYNC_INSERT"] = "true";
 
-    if (useRealValkey) {
-      await Redis.connect();
-    }
+    await Redis.connect();
   });
 
   afterAll(async (): Promise<void> => {
@@ -376,24 +326,22 @@ integration("session replay budget metrics against ClickHouse", () => {
       await clickhouse.disconnect();
     }
 
-    if (useRealValkey) {
-      const valkey: ReturnType<typeof Redis.getClient> = Redis.getClient();
+    const valkey: ReturnType<typeof Redis.getClient> = Redis.getClient();
 
-      // The keys the tests charged: on the pinned day and month.
-      pinCounterBuckets();
+    // The keys the tests charged: on the pinned day and month.
+    pinCounterBuckets();
 
-      for (const fixture of fixtures) {
-        await valkey?.del(
-          SessionReplayUsage.getDailyProjectByteKey(fixture.projectId),
-          SessionReplayUsage.getMonthlyApplicationByteKey({
-            projectId: fixture.projectId,
-            rumApplicationId: fixture.budgeted,
-          }),
-        );
-      }
-
-      await Redis.disconnect();
+    for (const fixture of fixtures) {
+      await valkey?.del(
+        SessionReplayUsage.getDailyProjectByteKey(fixture.projectId),
+        SessionReplayUsage.getMonthlyApplicationByteKey({
+          projectId: fixture.projectId,
+          rumApplicationId: fixture.budgeted,
+        }),
+      );
     }
+
+    await Redis.disconnect();
   });
 
   afterEach(() => {
@@ -404,8 +352,8 @@ integration("session replay budget metrics against ClickHouse", () => {
    * The stores this suite does not use, stubbed per test: Postgres (the
    * project's two recording applications, the project with replay allowed,
    * no retention override, a catalog that remembers what the sweep
-   * registered - the worker reads units back from it) and, unless a real
-   * Valkey was asked for, the counters.
+   * registered - the worker reads units back from it). The counters are
+   * Valkey's own.
    */
   function stubStores(fixture: Fixture): void {
     let applicationPagesServed: number = 0;
@@ -466,17 +414,6 @@ integration("session replay budget metrics against ClickHouse", () => {
       });
 
     pinCounterBuckets();
-
-    if (!useRealValkey) {
-      counters = counters || new InMemoryCounters();
-
-      jest
-        .spyOn(Redis, "getClient")
-        .mockReturnValue(
-          counters as unknown as ReturnType<typeof Redis.getClient>,
-        );
-      jest.spyOn(Redis, "isConnected").mockReturnValue(true);
-    }
   }
 
   function track(fixture: Fixture): Fixture {

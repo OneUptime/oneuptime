@@ -1,4 +1,5 @@
 import {
+  bareIdentifier,
   SQL,
   Statement,
   escapeIlikePattern,
@@ -1102,6 +1103,30 @@ export class TelemetryAttributeService {
     });
   }
 
+  /*
+   * Each column of a point at its latest version, under the column's own
+   * name, then whether that version is past retention or deleted. The names
+   * are written as they are, never bound: ClickHouse 24.8 cannot read an
+   * alias bound as a parameter, `AS {p0:Identifier}` (#12724). They are
+   * OneUptime's own column names, and bareIdentifier refuses anything else.
+   */
+  private static appendLatestVersionOf(
+    statement: Statement,
+    columns: Array<string>,
+  ): void {
+    const selected: Array<string> = [
+      ...columns,
+      "retentionDate",
+      "isDeleted",
+    ].map((column: string): string => {
+      const name: string = bareIdentifier(column);
+
+      return `argMax(${name}, version) AS ${name}`;
+    });
+
+    statement.append(`\n          ${selected.join(",\n          ")}`);
+  }
+
   private static buildMutableMetricAttributesStatement(data: {
     projectId: ObjectID;
     tableName: string;
@@ -1118,17 +1143,20 @@ export class TelemetryAttributeService {
     const statement: Statement = SQL`
       SELECT arrayDistinct(arrayFlatten(groupUniqArrayArray(${attributeKeysColumn}))) AS keys
       FROM (
-        SELECT
-          argMax(${data.timeColumn}, version) AS ${data.timeColumn},
-          argMax(${data.attributesColumn}, version) AS ${data.attributesColumn},
-          argMax(${attributeKeysColumn}, version) AS ${attributeKeysColumn},
-          argMax(retentionDate, version) AS retentionDate,
-          argMax(isDeleted, version) AS isDeleted
+        SELECT`;
+
+    TelemetryAttributeService.appendLatestVersionOf(statement, [
+      data.timeColumn,
+      data.attributesColumn,
+      attributeKeysColumn,
+    ]);
+
+    statement.append(SQL`
         FROM ${data.tableName}
         WHERE projectId = ${{
           type: TableColumnType.ObjectID,
           value: data.projectId,
-        }}`;
+        }}`);
 
     if (data.metricName) {
       statement.append(
@@ -1184,16 +1212,19 @@ export class TelemetryAttributeService {
         value: data.attributeKey,
       }}] AS attributeValue
       FROM (
-        SELECT
-          argMax(${data.source.timeColumn}, version) AS ${data.source.timeColumn},
-          argMax(${data.source.attributesColumn}, version) AS ${data.source.attributesColumn},
-          argMax(retentionDate, version) AS retentionDate,
-          argMax(isDeleted, version) AS isDeleted
+        SELECT`;
+
+    TelemetryAttributeService.appendLatestVersionOf(statement, [
+      data.source.timeColumn,
+      data.source.attributesColumn,
+    ]);
+
+    statement.append(SQL`
         FROM ${data.source.tableName}
         WHERE projectId = ${{
           type: TableColumnType.ObjectID,
           value: data.projectId,
-        }}`;
+        }}`);
 
     if (data.metricName) {
       statement.append(

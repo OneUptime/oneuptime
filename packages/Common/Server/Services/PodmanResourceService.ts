@@ -9,6 +9,16 @@ import {
   truncateLongText,
   truncateShortText,
 } from "../Utils/Database/TruncateColumnValue";
+import { getCoalescedColumnsChangedSql } from "../Utils/Database/InventoryUpsertChange";
+import {
+  HostStaleCutoff,
+  HostSweepStatement,
+  PODMAN_INVENTORY_TABLES,
+  getContainerCountsOfHostsStatement,
+  getStaleRowsOfHostsStatement,
+  readAffectedRowCount,
+  readDeletedPerHost,
+} from "../Utils/Database/HostInventorySweep";
 import logger from "../Utils/Logger";
 
 /*
@@ -73,6 +83,15 @@ export interface PodmanHostInventoryCounts {
 
 const UPSERT_BATCH_SIZE: number = 500;
 const STALE_DELETE_WARN_THRESHOLD: number = 100;
+
+// What bulkUpsert's snapshot writes, each kept when the snapshot leaves it out.
+const SNAPSHOT_COLUMNS: Array<string> = [
+  "containerId",
+  "imageName",
+  "state",
+  "labels",
+  "resourceCreationTimestamp",
+];
 
 /*
  * PodmanResource's text columns are bounded varchars — name / imageName
@@ -186,6 +205,10 @@ export class Service extends DatabaseService<Model> {
        * the metric labels are merged into whatever the inventory wrote,
        * and the start time only moves forward (a restart) — by more than
        * a minute, so clock jitter between scrapes never rewrites it.
+       * Labels the row holds already are kept as they are, not merged
+       * into a copy: every scrape carries them, and a merge writes the
+       * row's whole label set again, out of line when it is large
+       * (#12344).
        */
       const sql: string = `
         INSERT INTO "PodmanResource" (
@@ -209,6 +232,9 @@ export class Service extends DatabaseService<Model> {
             WHEN EXCLUDED."labels" IS NULL THEN "PodmanResource"."labels"
             WHEN lower(left(EXCLUDED."containerId", 12)) <> lower(left("PodmanResource"."containerId", 12))
               THEN EXCLUDED."labels"
+            WHEN jsonb_typeof("PodmanResource"."labels") = 'object'
+              AND "PodmanResource"."labels" @> EXCLUDED."labels"
+              THEN "PodmanResource"."labels"
             WHEN jsonb_typeof("PodmanResource"."labels") = 'object'
               THEN "PodmanResource"."labels" || EXCLUDED."labels"
             ELSE EXCLUDED."labels"
@@ -300,10 +326,16 @@ export class Service extends DatabaseService<Model> {
           "containerId" = COALESCE(EXCLUDED."containerId", "PodmanResource"."containerId"),
           "imageName" = COALESCE(EXCLUDED."imageName", "PodmanResource"."imageName"),
           "state" = COALESCE(EXCLUDED."state", "PodmanResource"."state"),
-          "labels" = COALESCE(EXCLUDED."labels", "PodmanResource"."labels"),
+          "labels" = CASE
+            WHEN EXCLUDED."labels" IS NULL OR EXCLUDED."labels" = "PodmanResource"."labels"
+              THEN "PodmanResource"."labels"
+            ELSE EXCLUDED."labels"
+          END,
           "resourceCreationTimestamp" = COALESCE(EXCLUDED."resourceCreationTimestamp", "PodmanResource"."resourceCreationTimestamp"),
           "lastSeenAt" = EXCLUDED."lastSeenAt",
-          "updatedAt" = now()
+          "updatedAt" = CASE
+            WHEN ${getCoalescedColumnsChangedSql({ table: "PodmanResource", columns: SNAPSHOT_COLUMNS })}
+            THEN now() ELSE "PodmanResource"."updatedAt" END
         WHERE EXCLUDED."lastSeenAt" >= "PodmanResource"."lastSeenAt"
       `;
 
@@ -379,6 +411,65 @@ export class Service extends DatabaseService<Model> {
       containersStopped: row ? parseInt(row.stopped, 10) || 0 : 0,
       containersPaused: row ? parseInt(row.paused, 10) || 0 : 0,
     };
+  }
+
+  /**
+   * The stale rows of a page of hosts, each against its own cutoff, in one
+   * statement (#12362): deleteStaleForHost for every host at once. Returns
+   * how many rows went.
+   */
+  @CaptureSpan()
+  public async deleteStaleForHosts(
+    hosts: Array<HostStaleCutoff>,
+  ): Promise<number> {
+    if (hosts.length === 0) {
+      return 0;
+    }
+
+    const statement: HostSweepStatement = getStaleRowsOfHostsStatement(
+      PODMAN_INVENTORY_TABLES,
+      hosts,
+    );
+    const deletedPerHost: Map<string, number> = readDeletedPerHost(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
+
+    let total: number = 0;
+
+    for (const [hostId, deleted] of deletedPerHost) {
+      total += deleted;
+
+      if (deleted > STALE_DELETE_WARN_THRESHOLD) {
+        logger.warn(
+          `PodmanResource cleanup deleted ${deleted} stale rows for host ${hostId} — larger than expected; investigate agent health.`,
+        );
+      }
+    }
+
+    return total;
+  }
+
+  /**
+   * The cached container counts of a page of hosts, from the inventory,
+   * in one statement, written only where they moved and without the ORM
+   * (#12362, HostInventorySweep). Returns how many hosts were written.
+   */
+  @CaptureSpan()
+  public async refreshContainerCountsForHosts(
+    podmanHostIds: Array<ObjectID>,
+  ): Promise<number> {
+    if (podmanHostIds.length === 0) {
+      return 0;
+    }
+
+    const statement: HostSweepStatement = getContainerCountsOfHostsStatement(
+      PODMAN_INVENTORY_TABLES,
+      podmanHostIds,
+    );
+
+    return readAffectedRowCount(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
   }
 
   public getStaleThresholdDate(nowOverride?: Date): Date {

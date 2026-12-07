@@ -59,15 +59,10 @@ import LabelService from "Common/Server/Services/LabelService";
 import OnCallDutyPolicyService from "Common/Server/Services/OnCallDutyPolicyService";
 import DatabaseService from "Common/Server/Services/DatabaseService";
 import ProjectScopedReferenceValidator from "Common/Server/Utils/Database/ProjectScopedReferenceValidator";
-import AlertOwnerTeamService from "Common/Server/Services/AlertOwnerTeamService";
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
-import AlertOwnerUserService from "Common/Server/Services/AlertOwnerUserService";
-import IncidentOwnerTeamService from "Common/Server/Services/IncidentOwnerTeamService";
-import IncidentOwnerUserService from "Common/Server/Services/IncidentOwnerUserService";
 import TeamMemberService from "Common/Server/Services/TeamMemberService";
-import OwnerRuleAssignment, {
-  OwnersToAssign,
-} from "Common/Server/Utils/Rules/OwnerRuleAssignment";
+import { OwnersToAssign } from "Common/Server/Utils/Rules/OwnerRuleAssignment";
+import HandedOverOwners from "Common/Server/Utils/RecordCreatedFollowUp/HandedOverOwners";
 import MonitorService from "Common/Server/Services/MonitorService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
@@ -80,6 +75,7 @@ import SloHistoryService, {
   SloHistoryRow,
 } from "Common/Server/Services/SloHistoryService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
+import SharedReads from "Common/Server/Utils/SharedReads";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import IncidentStateService from "Common/Server/Services/IncidentStateService";
@@ -177,10 +173,6 @@ import FeedMarkdown, {
   mdText,
   MarkdownText,
 } from "Common/Utils/Markdown/FeedMarkdown";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "Common/Server/Utils/Notification/CreatedNotificationHold";
-import CreateBy from "Common/Server/Types/Database/CreateBy";
 
 /*
  * How far in the future the next full evaluation is scheduled, and the
@@ -4278,46 +4270,38 @@ async function createSloRecordAlert(data: {
   ];
 
   /*
-   * Its owners are added right after the create, and its owners' "Alert
-   * Created" notification waits for them (CreatedNotificationHold): until
-   * they are in, or adding them failed.
+   * Its owners go with the create (#12642): the alert's own first steps add
+   * them, notified, before its owners' "Alert Created" notification goes out
+   * (CreatedNotificationHold) and its channels open, and its follow-up job
+   * adds them should this server stop right after the create
+   * (RecordCreatedFollowUp). Added once the create had returned, a stop in
+   * between lost them.
    */
-  const createBy: CreateBy<Alert> = {
+  const owners: OwnersToAssign = await getSloRecordOwners({
+    output: "alert",
+    source: source,
+    ownerUsers: rule.alertOwnerUsers,
+    ownerTeams: rule.alertOwnerTeams,
+    addSloOwners: rule.addSloOwnersAsOwners === true,
+    fire: fire,
+    logAttributes: logAttributes,
+  });
+
+  const createdAlert: Alert | undefined = await AlertService.create({
     data: alert,
+    miscDataProps: HandedOverOwners.toMiscDataProps(owners),
     props: {
       isRoot: true,
     },
-  };
+  });
 
-  CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-  let createdAlert: Alert | undefined;
-
-  try {
-    createdAlert = await AlertService.create(createBy);
-
-    /*
-     * The alert exists from here on, so nothing below may throw: returning
-     * true is what gets it stamped, and an unstamped alert is one the
-     * resolution branch never closes (the next tick would adopt it, but
-     * only after a failure had already been logged against a page that did
-     * go out). Both helpers catch and log their own failures.
-     */
-    await addSloRecordOwners({
-      output: "alert",
-      context: context,
-      source: source,
-      recordId: createdAlert?.id || undefined,
-      ownerUsers: rule.alertOwnerUsers,
-      ownerTeams: rule.alertOwnerTeams,
-      addSloOwners: rule.addSloOwnersAsOwners === true,
-      fire: fire,
-      logAttributes: logAttributes,
-    });
-  } finally {
-    await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Caller);
-  }
-
+  /*
+   * The alert exists from here on, so nothing below may throw: returning
+   * true is what gets it stamped, and an unstamped alert is one the
+   * resolution branch never closes (the next tick would adopt it, but only
+   * after a failure had already been logged against a page that did go
+   * out). The feed item catches and logs its own failure.
+   */
   await postSloRecordRaisedFeedItem({
     output: "alert",
     context: context,
@@ -4505,37 +4489,26 @@ async function declareSloRecordIncident(data: {
     toIdStub(context.sloId, ServiceLevelObjective),
   ];
 
-  // Its owners' "Incident Created" notification waits for them, as the alert's.
-  const createBy: CreateBy<Incident> = {
+  // Its owners go with the create, as the alert's (#12642).
+  const owners: OwnersToAssign = await getSloRecordOwners({
+    output: "incident",
+    source: source,
+    ownerUsers: rule.incidentOwnerUsers,
+    ownerTeams: rule.incidentOwnerTeams,
+    addSloOwners: rule.addSloOwnersAsOwners === true,
+    fire: fire,
+    logAttributes: logAttributes,
+  });
+
+  const createdIncident: Incident | undefined = await IncidentService.create({
     data: incident,
+    miscDataProps: HandedOverOwners.toMiscDataProps(owners),
     props: {
       isRoot: true,
     },
-  };
+  });
 
-  CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-  let createdIncident: Incident | undefined;
-
-  try {
-    createdIncident = await IncidentService.create(createBy);
-
-    // The incident exists: nothing below may cost it its stamp (see the alert).
-    await addSloRecordOwners({
-      output: "incident",
-      context: context,
-      source: source,
-      recordId: createdIncident?.id || undefined,
-      ownerUsers: rule.incidentOwnerUsers,
-      ownerTeams: rule.incidentOwnerTeams,
-      addSloOwners: rule.addSloOwnersAsOwners === true,
-      fire: fire,
-      logAttributes: logAttributes,
-    });
-  } finally {
-    await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Caller);
-  }
-
+  // The incident exists: nothing below may cost it its stamp (see the alert).
   await postSloRecordRaisedFeedItem({
     output: "incident",
     context: context,
@@ -4727,152 +4700,55 @@ async function findOpenSloRecordIncident(data: {
 }
 
 /*
- * Adds the rule's owner teams and users - and the SLO's owners, when the rule
- * asks for them - to a record that was just created.
+ * The owners a rule's alert or incident is created with: the rule's own owner
+ * users and teams for that output and, when the rule asks for them, the SLO's
+ * owners. They go with the create (#12642), notified, the same as a monitor's
+ * criteria's: an owner nobody tells about the page they own is not much of an
+ * owner.
  *
- * Owners are added after the create, the MonitorAlert / MonitorIncident way,
- * and with notifyOwners on, the same as monitor criteria: an owner nobody tells
- * about the page they own is not much of an owner.
+ * A user who is a member of a team being added is left out. The owner-added
+ * jobs notify every member of a team row and every user row independently,
+ * and with "add SLO owners" on, the SLO's owner teams arrive expanded into
+ * users (see ServiceLevelObjectiveService.findOwners): a team that owns both
+ * the SLO and the rule's output reached each of its members twice. The team
+ * row already covers them: TeamMemberService.getUsersInTeams is the same
+ * membership the owner-added job notifies from.
  *
- * Never throws. The record already exists, and a failure here (a user removed
- * mid-tick, a transient write error) must not leave it unstamped - the
- * resolution branch would never close it.
+ * An owner the record already has needs no care here: the record's first
+ * steps add these before its project's owner rules run, and both skip an
+ * owner already there.
+ *
+ * Never throws: what it cannot read must not cost the record its create. A
+ * failed read of the team members hands the owners over as requested - a
+ * duplicate notification beats an owner nobody told - and a failed read of
+ * the SLO's owners (loadSloOwnerUsers) still hands over the rule's own.
  */
-async function addSloRecordOwners(data: {
+async function getSloRecordOwners(data: {
   output: SloRecordOutputKind;
-  context: SloEvaluationContext;
   source: SloRecordSource;
-  recordId: ObjectID | undefined;
   ownerUsers: Array<User> | undefined;
   ownerTeams: Array<Team> | undefined;
   addSloOwners: boolean;
   fire: SloRecordFire;
   logAttributes: LogAttributes;
-}): Promise<void> {
-  try {
-    const sloOwnerUsers: Array<User> = data.addSloOwners
-      ? await data.fire.getSloOwnerUsers()
-      : [];
-
-    const requestedUserIds: Array<ObjectID> = uniqueIdsOf([
-      ...(data.ownerUsers || []),
-      ...sloOwnerUsers,
-    ]);
-    const requestedTeamIds: Array<ObjectID> = uniqueIdsOf(data.ownerTeams);
-
-    if (requestedUserIds.length === 0 && requestedTeamIds.length === 0) {
-      return;
-    }
-
-    if (!data.recordId) {
-      logger.error(
-        `Slo:EvaluateSlos - Cannot add owners to the ${data.output} ${data.source.words.noun} ${data.source.id.toString()} just created: the create returned no id.`,
-        data.logAttributes,
-      );
-      return;
-    }
-
-    const owners: OwnersToAssign = await getSloRecordOwnersToAssign({
-      output: data.output,
-      recordId: data.recordId,
-      userIds: requestedUserIds,
-      teamIds: requestedTeamIds,
-      logAttributes: data.logAttributes,
-    });
-
-    if (owners.userIds.length === 0 && owners.teamIds.length === 0) {
-      return;
-    }
-
-    if (data.output === "alert") {
-      await AlertService.addOwners(
-        data.context.projectId,
-        data.recordId,
-        owners.userIds,
-        owners.teamIds,
-        true,
-        {
-          isRoot: true,
-        },
-      );
-    } else {
-      await IncidentService.addOwners(
-        data.context.projectId,
-        data.recordId,
-        owners.userIds,
-        owners.teamIds,
-        true,
-        {
-          isRoot: true,
-        },
-      );
-    }
-  } catch (err) {
-    logger.error(
-      `Slo:EvaluateSlos - Error adding owners to the ${data.output} created by ${data.source.words.noun} ${data.source.id.toString()}: ${err}`,
-      data.logAttributes,
-    );
-  }
-}
-
-/*
- * The owners actually worth adding. The owner-added jobs notify every member
- * of a team row and every user row independently, so two overlaps would each
- * notify one person twice:
- *
- *   - an owner already on the record. The project's own alert and incident
- *     owner rules run from the create hook and can get there first; the rule
- *     engines skip owners already present through this same helper. Owner
- *     rows are unique per owner, so addOwners would skip them too - they are
- *     dropped here so that what this returns is what actually gets added.
- *   - a user who is a member of a team being added. With "add SLO owners" on,
- *     the SLO's owner teams arrive expanded into users (see
- *     ServiceLevelObjectiveService.findOwners), so a team that owns both the
- *     SLO and the rule's output reached each of its members twice. The team
- *     row already covers them: TeamMemberService.getUsersInTeams is the same
- *     membership the owner-added job notifies from.
- *
- * A failed read must not cost the record its owners, so it falls back to the
- * requested set: a duplicate notification beats an owner nobody told.
- */
-async function getSloRecordOwnersToAssign(data: {
-  output: SloRecordOutputKind;
-  recordId: ObjectID;
-  userIds: Array<ObjectID>;
-  teamIds: Array<ObjectID>;
-  logAttributes: LogAttributes;
 }): Promise<OwnersToAssign> {
+  const sloOwnerUsers: Array<User> = data.addSloOwners
+    ? await data.fire.getSloOwnerUsers()
+    : [];
+
+  const userIds: Array<ObjectID> = uniqueIdsOf([
+    ...(data.ownerUsers || []),
+    ...sloOwnerUsers,
+  ]);
+  const teamIds: Array<ObjectID> = uniqueIdsOf(data.ownerTeams);
+
+  if (userIds.length === 0 || teamIds.length === 0) {
+    return { userIds: userIds, teamIds: teamIds };
+  }
+
   try {
-    const notYetAssigned: OwnersToAssign =
-      data.output === "alert"
-        ? await OwnerRuleAssignment.getOwnersNotYetAssigned({
-            ownerUserService: AlertOwnerUserService,
-            ownerTeamService: AlertOwnerTeamService,
-            resourceIdColumn: "alertId",
-            resourceId: data.recordId,
-            userIds: data.userIds,
-            teamIds: data.teamIds,
-          })
-        : await OwnerRuleAssignment.getOwnersNotYetAssigned({
-            ownerUserService: IncidentOwnerUserService,
-            ownerTeamService: IncidentOwnerTeamService,
-            resourceIdColumn: "incidentId",
-            resourceId: data.recordId,
-            userIds: data.userIds,
-            teamIds: data.teamIds,
-          });
-
-    if (notYetAssigned.userIds.length === 0 || data.teamIds.length === 0) {
-      return notYetAssigned;
-    }
-
-    /*
-     * Every requested team counts, including one already on the record: its
-     * row covers its members just the same.
-     */
-    const teamMembers: Array<User> = await TeamMemberService.getUsersInTeams(
-      data.teamIds,
-    );
+    const teamMembers: Array<User> =
+      await TeamMemberService.getUsersInTeams(teamIds);
 
     const coveredUserIds: Set<string> = new Set<string>(
       teamMembers.map((member: User): string => {
@@ -4881,21 +4757,18 @@ async function getSloRecordOwnersToAssign(data: {
     );
 
     return {
-      userIds: notYetAssigned.userIds.filter((userId: ObjectID): boolean => {
+      userIds: userIds.filter((userId: ObjectID): boolean => {
         return !coveredUserIds.has(userId.toString().toLowerCase());
       }),
-      teamIds: notYetAssigned.teamIds,
+      teamIds: teamIds,
     };
   } catch (err) {
     logger.error(
-      `Slo:EvaluateSlos - Could not de-duplicate the owners of the ${data.output} ${data.recordId.toString()}; adding them as requested: ${err}`,
+      `Slo:EvaluateSlos - Could not de-duplicate the owners of the ${data.output} ${data.source.words.noun} ${data.source.id.toString()} is creating; handing them over as requested: ${err}`,
       data.logAttributes,
     );
 
-    return {
-      userIds: data.userIds,
-      teamIds: data.teamIds,
-    };
+    return { userIds: userIds, teamIds: teamIds };
   }
 }
 
@@ -5217,84 +5090,99 @@ async function sendStatusChangeNotification(data: {
 
     const eventType: NotificationSettingEventType =
       NotificationSettingEventType.SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION;
+    const sloId: ObjectID = slo.id;
+    const projectId: ObjectID = slo.projectId;
 
-    for (const user of owners) {
-      if (!user.id) {
-        continue;
-      }
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const user of owners) {
+        if (!user.id) {
+          continue;
+        }
 
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.SloOwnerStatusChanged,
-        vars: {
-          ...vars,
-          subject: subject,
-        },
-        subject: subject,
-        isSubjectLiteral: true,
-      };
-
-      const news: string = `SLO ${newStatus}: "${sloName}" in ${projectName}. Error budget remaining: ${errorBudgetRemainingPercentage}% (${budgetLeftText}). View: ${sloViewLink}`;
-
-      const sms: SMSMessage = {
-        message: buildNotificationSms(news),
-      };
-
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is an alert from OneUptime. The service level objective ${sloName} is now ${newStatus}. Error budget remaining is ${errorBudgetRemainingPercentage} percent. Please check the OneUptime Dashboard.`,
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.SloOwnerStatusChanged,
+          vars: {
+            ...vars,
+            subject: subject,
           },
-        ],
-      };
+          subject: subject,
+          isSubjectLiteral: true,
+        };
 
-      /*
-       * Built through PushNotificationUtil rather than as a bare literal so
-       * the notification carries a clickAction: a push that names a burning
-       * error budget but cannot be tapped through to the SLO makes the
-       * recipient go hunting for it. Mirrors SloOwners/SendOwnerAddedNotification.
-       */
-      const pushMessage: PushNotificationMessage =
-        PushNotificationUtil.createGenericNotification({
-          title: `SLO ${newStatus}`,
-          body: `SLO "${sloName}" is now ${newStatus}. Error budget remaining: ${errorBudgetRemainingPercentage}%. Click to view details.`,
-          clickAction: sloViewLink,
-          tag: "slo-status-changed",
-          requireInteraction: false,
-        });
+        const news: string = `SLO ${newStatus}: "${sloName}" in ${projectName}. Error budget remaining: ${errorBudgetRemainingPercentage}% (${budgetLeftText}). View: ${sloViewLink}`;
 
-      /*
-       * Per-owner isolation: one owner with a broken notification setting must
-       * not cost the remaining owners their notification, and only an owner that
-       * was actually reached counts towards "the notification was sent".
-       */
-      try {
-        await UserNotificationSettingService.ensureSettingExistsForUser({
-          userId: user.id,
-          projectId: slo.projectId,
-          eventType: eventType,
-        });
+        const sms: SMSMessage = {
+          message: buildNotificationSms(news),
+        };
 
-        await UserNotificationSettingService.sendUserNotification({
-          userId: user.id,
-          projectId: slo.projectId,
-          emailEnvelope: emailMessage,
-          smsMessage: sms,
-          callRequestMessage: callMessage,
-          pushNotificationMessage: pushMessage,
-          eventType: eventType,
-        });
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is an alert from OneUptime. The service level objective ${sloName} is now ${newStatus}. Error budget remaining is ${errorBudgetRemainingPercentage} percent. Please check the OneUptime Dashboard.`,
+            },
+          ],
+        };
 
-        didDispatchAnyNotification = true;
-      } catch (err) {
-        logger.error(
-          `Slo:EvaluateSlos - Error notifying owner ${user.id.toString()} of SLO ${slo.id.toString()} status change: ${err}`,
-          {
-            projectId: slo.projectId.toString(),
-            sloId: slo.id.toString(),
-          } as LogAttributes,
-        );
+        /*
+         * Built through PushNotificationUtil rather than as a bare literal so
+         * the notification carries a clickAction: a push that names a burning
+         * error budget but cannot be tapped through to the SLO makes the
+         * recipient go hunting for it. Mirrors SloOwners/SendOwnerAddedNotification.
+         */
+        const pushMessage: PushNotificationMessage =
+          PushNotificationUtil.createGenericNotification({
+            title: `SLO ${newStatus}`,
+            body: `SLO "${sloName}" is now ${newStatus}. Error budget remaining: ${errorBudgetRemainingPercentage}%. Click to view details.`,
+            clickAction: sloViewLink,
+            tag: "slo-status-changed",
+            requireInteraction: false,
+          });
+
+        /*
+         * Per-owner isolation: one owner with a broken notification setting must
+         * not cost the remaining owners their notification, and only an owner that
+         * was actually reached counts towards "the notification was sent".
+         */
+        try {
+          await UserNotificationSettingService.ensureSettingExistsForUser({
+            userId: user.id,
+            projectId: projectId,
+            eventType: eventType,
+          });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: user.id,
+            projectId: projectId,
+            emailEnvelope: emailMessage,
+            smsMessage: sms,
+            callRequestMessage: callMessage,
+            pushNotificationMessage: pushMessage,
+            eventType: eventType,
+          });
+
+          didDispatchAnyNotification = true;
+        } catch (err) {
+          logger.error(
+            `Slo:EvaluateSlos - Error notifying owner ${user.id.toString()} of SLO ${sloId.toString()} status change: ${err}`,
+            {
+              projectId: projectId.toString(),
+              sloId: sloId.toString(),
+            } as LogAttributes,
+          );
+        }
       }
-    }
+    });
 
     if (didDispatchAnyNotification) {
       logger.info(

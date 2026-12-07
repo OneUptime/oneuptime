@@ -74,20 +74,20 @@ interface FeedCauseWriter {
 
 const WRITERS: ReadonlyArray<FeedCauseWriter> = [
   {
+    // One incident's change and incidents moved together word it alike (getStateChangeFeedText).
     writer: "IncidentStateTimelineService",
     file: "packages/Common/Server/Services/IncidentStateTimelineService.ts",
-    source:
-      "mdText`**Cause:**\n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`",
+    source: "mdText`**Cause:**\n${FeedMarkdown.asMarkdown(data.rootCause)}`",
     write: (rootCause: string): string => {
       return mdText`**Cause:**
 ${FeedMarkdown.asMarkdown(rootCause)}`.toString();
     },
   },
   {
+    // One alert's change and alerts moved together word it alike (getStateChangeFeedText).
     writer: "AlertStateTimelineService",
     file: "packages/Common/Server/Services/AlertStateTimelineService.ts",
-    source:
-      "mdText`**Cause:**\n${FeedMarkdown.asMarkdown(createdItem.rootCause)}`",
+    source: "mdText`**Cause:**\n${FeedMarkdown.asMarkdown(data.rootCause)}`",
     write: (rootCause: string): string => {
       return mdText`**Cause:**
 ${FeedMarkdown.asMarkdown(rootCause)}`.toString();

@@ -1,5 +1,32 @@
 enum EventName {
+  /*
+   * Client -> server, answered when the page asks for an answer (an
+   * acknowledgement, #12589). The page wants to hear a model's changes in a
+   * project. The payload is a ListenToModelEventJSON, and the socket joins
+   * the room it names (a record's own, or the model's for the kind) once
+   * RealtimeJoinAccess allows it.
+   *
+   * The answer is a ListenToModelEventAnswer: { outcome }, Joined or why
+   * not. A refusal is also told as AuthenticationRequired or
+   * SsoAuthorizationRequired. Once a room's join was answered Joined, the
+   * page (UI/Utils/Realtime) doesn't ask for that room again on the same
+   * connection, however many of its parts listen there. It asks again after
+   * any other answer, and for every listener while a server answers nothing
+   * (an older release).
+   */
   ListenToModalEvent = "ListenToModelEvent",
+
+  /*
+   * Client -> server. Nothing on the page listens to a model's room any
+   * more (#12410): the payload is the ListenToModelEventJSON the room was
+   * joined with, and the socket leaves the room it names, as the join named
+   * it - a record's own, or the model's for the kind. Nothing is sent back.
+   * The page asks it ROOM_LEAVE_DELAY_IN_MS after the room's last listener
+   * stopped (UI/Utils/Realtime), so a page that goes and comes back keeps
+   * its room. Left as soon as it arrives: a join asked after it is decided
+   * after it, and is never undone by it.
+   */
+  StopListenToModelEvent = "StopListenToModelEvent",
 
   /*
    * Client -> server. The page wants to hear that what a project uses
@@ -9,9 +36,17 @@ enum EventName {
    * and the socket joins the project's usage room
    * (RealtimeUtil.getProjectUsageRoomId), where each change is an event of
    * the room's name with an empty payload: only "ask again". A refused join
-   * is answered as a model's is, with the refused { tenantId }.
+   * is answered as a model's is, with the refused { tenantId }, and a page
+   * that asks for an answer gets its outcome as a model's join does.
    */
   ListenToProjectUsage = "ListenToProjectUsage",
+
+  /*
+   * Client -> server. Nothing on the page listens to a project's usage room
+   * any more (#12410): the payload is { tenantId }, and the socket leaves
+   * the room, as StopListenToModelEvent leaves a model's.
+   */
+  StopListenToProjectUsage = "StopListenToProjectUsage",
 
   /*
    * Server -> client. The socket's session cannot be used for live updates,
@@ -53,6 +88,17 @@ enum EventName {
    * reconnecting lets the subscriptions through.
    */
   SsoAuthorizationRequired = "SsoAuthorizationRequired",
+
+  /*
+   * Server -> client. The socket has left every room of a project because
+   * who may open that project changed: its sign-in rules, a block, or the
+   * person's access (#12589). The payload is { tenantId }.
+   *
+   * The page forgets that it is in those rooms. A part that listens there
+   * next asks to join again, and the server decides again; it answered
+   * Joined before, so the page would not have asked.
+   */
+  ProjectRoomsLeft = "ProjectRoomsLeft",
 
   /*
    * Client -> server, answered (an acknowledgement). The page opens an

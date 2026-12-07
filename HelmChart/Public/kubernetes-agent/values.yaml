@@ -532,6 +532,13 @@ logs:
   # "gke-autopilot" / "eks-fargate" / "openshift-restricted" -> api. Override
   # explicitly if you know what you want: "daemonset" | "api" | "disabled".
   mode: ""
+  # How often the node collector looks for new lines in the pod log files (and
+  # the audit log, with auditLogs.enabled), in daemonset log mode. Each look
+  # opens and fingerprints every file it reads: the collector's own default,
+  # 200ms, opened each of a node's 250-400 pod log files five times a second.
+  # Lines wait up to 10s in the batch before they are sent anyway, so once a
+  # second costs no delay worth having. "" keeps 1s.
+  pollInterval: 1s
   # Hybrid mode for clusters with Windows node pools. The DaemonSet collector
   # only runs on Linux nodes (its images are linux-only), so in daemonset log
   # mode pods on Windows nodes get no log collection. Enabling this runs the
@@ -688,6 +695,15 @@ resourceSpecs:
   # Kubernetes Benchmark on its Compliance page. Off leaves those controls
   # "Not evaluated"; the Pod Security Standards are scored either way.
   compliance: true
+  # Watch the specs whose verdicts read nothing of elapsed time (RBAC,
+  # ServiceAccounts, NetworkPolicies and PersistentVolumes) instead of
+  # pulling them every interval: a change is sent as it happens, a deleted
+  # object leaves the inventory at once, and all of them are pulled again
+  # every watchResyncInterval. Every other kind stays on the interval. On a
+  # self-hosted OneUptime, upgrade the server first: an older server drops a
+  # watched object's row between two resyncs. false pulls them all.
+  watch: true
+  watchResyncInterval: 1h  # Hours, minutes and seconds, 24h at most: 1h, 90m, 3600s
 
 # Collection intervals
 collectionInterval: 30s
@@ -770,16 +786,22 @@ kubeletstats:
 # Prometheus scrape in every DaemonSet collector, against its own node's
 # kubelet (authorized by the nodes/metrics grant in templates/rbac.yaml).
 #
-# They are for charts and metric monitors of your own: no built-in monitor
-# template reads them. (The "Pod CPU/Memory Saturating Container Limit"
-# templates, which catch a pod heading for throttling or an OOM kill, read
-# kubeletstats' utilization metrics above.)
+# They are for charts and metric monitors of your own: no OneUptime page or
+# built-in monitor template reads them. (The "Pod CPU/Memory Saturating
+# Container Limit" templates, which catch a pod heading for throttling or an
+# OOM kill, read kubeletstats' utilization metrics above.)
 #
 # cAdvisor exposes hundreds of metrics by default — `metricsAllowlist`
 # drops everything except the named metrics at the receiver, so
 # collector memory and the OneUptime metric store stay bounded.
+#
+# **Off by default**, because the scrape costs far more than the three
+# metrics it keeps: every scrape, the kubelet renders its whole cAdvisor
+# exposition (hundreds of series per container), and the node collector,
+# within its CPU limit, parses all of it before the allowlist drops the rest.
+# Older charts scraped it by default; set `enabled: true` to keep it.
 cadvisor:
-  enabled: true
+  enabled: false
   scrapeInterval: 30s
   # Keep this list tight. Each metric is kept per-container, so adding
   # one entry here multiplies cardinality by the cluster's container
@@ -881,7 +903,8 @@ kubeStateMetrics:
 # on (oneuptime.kubernetes.cost.*, written by OneUptime from what the cost
 # agent sends, so they cost nothing extra to ingest).
 #
-# **On by default** (`auto`). The chart bundles the open-source OpenCost
+# **Off by default.** Turn it on with `--set cost.enabled=auto` (or
+# `--set profile=full`). The chart then bundles the open-source OpenCost
 # engine (Apache-2.0, CNCF) and the small Prometheus it needs for usage
 # history, and the cost agent below ships what they work out: three small
 # pods, about 150m CPU and 450Mi of memory requested between them. OpenCost
@@ -895,8 +918,7 @@ kubeStateMetrics:
 #           would add to the bill they measure, and OpenCost prices nodes,
 #           which is not how either platform charges.
 #   true  - on, whatever the preset.
-#   false - off. The one line that turns it off:
-#             --set cost.enabled=false
+#   false - off, the default. With profile=full, the same as auto.
 #
 # On an air-gapped cluster, mirror the three images (cost.opencost.image,
 # cost.prometheus.image, cost.agent.image) as you do the others, or turn
@@ -1984,8 +2006,17 @@ profiling:
 # Every `system.*` series is stamped with the collecting node's
 # `k8s.node.name`, so it groups and alerts per node exactly like the
 # `kubeletstats` node metrics do.
+#
+# **Off by default.** They are for charts and metric monitors of your own:
+# no OneUptime page or built-in monitor template reads a node's `system.*`
+# metrics (a Kubernetes node is not listed under Hosts). They cost about 380
+# data points a node per scrape on a 32-vCPU node, 256 of them
+# `system.cpu.time`, which is kept per CPU and state. And they mount the
+# node's root filesystem, /proc and /sys into the node collector, which
+# otherwise mounts only the node's log directories. Older charts collected
+# them by default; set `enabled: true` to keep them.
 hostMetrics:
-  enabled: true
+  enabled: false
   # How often each node is scraped. Every scraper runs on this interval,
   # and every enabled scraper emits several series per node — so this is
   # the main lever on how many rows host metrics cost. Raise it (60s,
@@ -2022,6 +2053,14 @@ auditLogs:
 csi:
   enabled: false
   scrapeInterval: 30s
+  # The metrics kept: each entry is a regular expression for a whole metric
+  # name. The default keeps the ones whose names say csi_: the CSI sidecars'
+  # operation times and failures (csi_sidecar_operations_seconds) and a
+  # driver's own (aws_ebs_csi_*, for example), and drops the Go runtime and
+  # process series every driver pod serves too. Set it to [] to keep every
+  # metric.
+  metricsAllowlist:
+    - "(.*_)?csi_.*"
 
 # CoreDNS metrics. CoreDNS exposes Prometheus metrics on
 # `:9153/metrics` by default (DNS query rate, latency, cache hits,
@@ -2040,14 +2079,47 @@ coreDns:
   scrapeInterval: 30s
 
 # Service mesh observability (Istio / Linkerd sidecar metrics)
+#
+# Every meshed pod's sidecar is scraped, and a sidecar serves hundreds of
+# series: every Envoy statistic, and a series per latency bound for each
+# pair of workloads it talks between. So each mesh keeps only the metrics in
+# its `metricsAllowlist`: the ones the cluster's Service Mesh page charts,
+# and the request latency's buckets, for percentiles. Each entry is a regular
+# expression for a whole metric name as the sidecar writes it, so a
+# histogram's `_bucket`, `_sum` and `_count` are three names. Add an entry to
+# keep more, or set the list to [] to keep every metric:
+#   --set-json 'serviceMesh.istio.metricsAllowlist=[]'
 serviceMesh:
   enabled: false
   # Supported providers: "istio", "linkerd"
   provider: "istio"
   istio:
-    scrapeInterval: 15s
+    scrapeInterval: 30s
+    metricsAllowlist:
+      - istio_requests_total
+      - istio_request_duration_milliseconds_(bucket|sum|count)
+      - istio_request_bytes_(sum|count)
+      - istio_response_bytes_(sum|count)
+      - istio_tcp_sent_bytes_total
+      - istio_tcp_received_bytes_total
+      - istio_tcp_connections_opened_total
+      - istio_tcp_connections_closed_total
+      - envoy_cluster_upstream_cx_total
+      - envoy_cluster_upstream_cx_active
+      - envoy_cluster_upstream_cx_connect_fail
+      - envoy_cluster_upstream_rq_timeout
+      - envoy_cluster_upstream_rq_retry
   linkerd:
-    scrapeInterval: 15s
+    scrapeInterval: 30s
+    metricsAllowlist:
+      - request_total
+      - response_total
+      - response_latency_ms_(bucket|sum|count)
+      - tcp_open_total
+      - tcp_close_total
+      - tcp_open_connections
+      - tcp_read_bytes_total
+      - tcp_write_bytes_total
 
 # Service account configuration
 serviceAccount:

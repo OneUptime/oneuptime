@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 71263,
-    "untranslated": 8045
+    "keys": 68861,
+    "untranslated": 7121
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -182,6 +182,7 @@
     "Top P",
     "Trace ID: 4e3e0ec6-2938-40b1-8504-09eb1d4b0dee",
     "UID",
+    "UPS",
     "USD",
     "UTC",
     "Unisphere",

@@ -503,6 +503,11 @@ const ZOOM_END: Date = at("11:50");
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(NOW);
+  /*
+   * The auto-refresh (useAutoRefresh, #12426) spreads each tick by up to 10%
+   * either way; pinned at the middle, every tick comes on its interval.
+   */
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   aggregateRequests = [];
   restartsRequests = [];
   pendingAggregates = [];

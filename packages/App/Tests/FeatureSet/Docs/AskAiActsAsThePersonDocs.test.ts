@@ -17,10 +17,8 @@ import {
   ResolveIncidentTool,
 } from "Common/Server/Utils/AI/Toolbox/IncidentWriteTools";
 import { ObservabilityTool } from "Common/Server/Utils/AI/Toolbox/ToolTypes";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

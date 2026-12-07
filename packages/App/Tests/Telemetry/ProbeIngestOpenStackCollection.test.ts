@@ -19,6 +19,7 @@ import {
 } from "Common/Types/OpenStack/OpenStackProbeCollection";
 import ProbeAuthorization from "../../FeatureSet/Telemetry/Middleware/ProbeAuthorization";
 import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -852,6 +853,47 @@ describe(`POST ${COLLECTION_URI}`, () => {
     expect(resource!["scopeLogs"]).toEqual([
       { scope: { name: "x" }, logRecords: [logRecord] },
     ]);
+  });
+
+  test("its metrics and logs enter the ingest as OTLP JSON it built, stored without the binary replacer (#12283)", async () => {
+    await call(
+      COLLECTION_URI,
+      makeRequest({
+        body: collectionReport({
+          resourceLogs: [
+            {
+              resource: {
+                attributes: [
+                  {
+                    key: "openstack.region.name",
+                    value: { stringValue: "RegionOne" },
+                  },
+                ],
+              },
+              scopeLogs: [
+                {
+                  scope: { name: "oneuptime-probe-openstack" },
+                  logRecords: [
+                    {
+                      timeUnixNano: "1793354400000000000",
+                      severityNumber: 17,
+                      body: {
+                        stringValue: '{"event_type":"instance.reboot.error"}',
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(queue.addMetricIngestJob).toHaveBeenCalledTimes(1);
+    expectQueuedAsPlainJson(queue.addMetricIngestJob.mock.calls[0]![0]);
+    expect(queue.addLogIngestJob).toHaveBeenCalledTimes(1);
+    expectQueuedAsPlainJson(queue.addLogIngestJob.mock.calls[0]![0]);
   });
 
   test("a collection in which nothing happened queues no logs", async () => {

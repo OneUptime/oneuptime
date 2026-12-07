@@ -31,6 +31,12 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import User from "../../../UI/Utils/User";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 /*
  * The Fix with AI page reads the setup checklist and the latest task of each
@@ -872,6 +878,8 @@ describe("ExceptionAIAssistance", () => {
 
   test("polls while a task is active and stops once it finishes", async () => {
     jest.useFakeTimers();
+    // The read every 5 seconds comes exactly on its interval: no spread.
+    tickOnTheInterval();
     state.tasks = [task("FixException", "Running", "Reading the code")];
     await renderAssistance();
 
@@ -1048,5 +1056,93 @@ describe("ExceptionAIAssistance", () => {
     expect(
       within(card("FixException")).getByTestId("exception-ai-task-status"),
     ).toHaveTextContent("Queued");
+  });
+
+  /*
+   * #12692: WHILE A TASK IS ACTIVE ITS TASKS ARE READ AGAIN, EVERY 5 SECONDS,
+   * ONLY WHILE THE TAB IS SHOWN. The read ran on a setInterval of its own,
+   * on and on in a tab left hidden for as long as a task ran. It runs on
+   * useVisibilityAwareInterval now: nothing while the tab is hidden, once
+   * when it is shown again, and nothing more while a read outlasts the 5
+   * seconds.
+   */
+  describe("while its tab is hidden", () => {
+    const MINUTE: number = 60_000;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      // Each read comes exactly on its interval: no spread either way.
+      tickOnTheInterval();
+      state.tasks = [task("FixException", "Running", "Reading the code")];
+    });
+
+    afterEach(() => {
+      resetTabVisibility();
+    });
+
+    function taskReads(): number {
+      return getMock.mock.calls.filter((call: [RequestArgs]) => {
+        return call[0].url.toString().includes("/get-ai-agent-task/");
+      }).length;
+    }
+
+    test("hidden for an hour it reads nothing; shown again, once at once, and again 5 seconds later", async () => {
+      await renderAssistance();
+      await advance(0);
+      expect(taskReads()).toBe(1);
+
+      await setTabVisibility("hidden");
+      await advance(60 * MINUTE);
+      expect(taskReads()).toBe(1);
+
+      await setTabVisibility("visible");
+      expect(taskReads()).toBe(2);
+
+      await advance(AI_TASK_POLL_INTERVAL_MS - 1_000);
+      expect(taskReads()).toBe(2);
+      await advance(1_000);
+      expect(taskReads()).toBe(3);
+    });
+
+    test("a read that outlasts the 5 seconds is left to land: no read starts on top of it", async () => {
+      await renderAssistance();
+      await advance(0);
+      expect(taskReads()).toBe(1);
+
+      // From now on a read of the tasks answers only when the test says.
+      const answers: Array<() => void> = [];
+      const answerAsBefore: (args: RequestArgs) => Promise<unknown> =
+        getMock.getMockImplementation()!;
+      getMock.mockImplementation((args: RequestArgs): Promise<unknown> => {
+        if (!args.url.toString().includes("/get-ai-agent-task/")) {
+          return answerAsBefore(args);
+        }
+
+        return new Promise((resolve: (value: unknown) => void) => {
+          answers.push((): void => {
+            resolve(ok({ aiAgentTasks: state.tasks }));
+          });
+        });
+      });
+
+      await advance(AI_TASK_POLL_INTERVAL_MS);
+      expect(taskReads()).toBe(2);
+
+      // Half a minute goes by while it runs: not a read among them.
+      await advance(6 * AI_TASK_POLL_INTERVAL_MS);
+      expect(taskReads()).toBe(2);
+
+      await act(async () => {
+        answers.shift()!();
+      });
+      await advance(0);
+      expect(
+        within(card("FixException")).getByTestId("exception-ai-task-status"),
+      ).toHaveTextContent("In progress");
+
+      // The next 5 seconds read once more, not the six it skipped.
+      await advance(AI_TASK_POLL_INTERVAL_MS);
+      expect(taskReads()).toBe(3);
+    });
   });
 });

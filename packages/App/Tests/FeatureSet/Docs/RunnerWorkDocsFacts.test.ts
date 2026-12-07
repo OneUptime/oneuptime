@@ -6,10 +6,8 @@ import {
   CODE_REPOSITORY_COMMAND_COLUMNS,
   CODE_REPOSITORY_RUNNER_COLUMNS,
 } from "Common/Types/CodeRepository/CodeRepositoryRunnerAuthoring";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "Common/Types/Permission";
+import Permission, { PermissionProps } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { REDACTED_SECRET_TEXT } from "Common/Types/Runbook/SecretOutputRedaction";
 import { describe, expect, it } from "@jest/globals";
 

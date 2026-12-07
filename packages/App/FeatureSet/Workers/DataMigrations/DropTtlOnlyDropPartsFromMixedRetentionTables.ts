@@ -57,7 +57,9 @@ export const MIXED_RETENTION_TELEMETRY_TABLES: Array<string> = [
  * two services keep data for different lengths of time, or a per-status
  * override is set (`traces.byStatus`). The hazard is the same, only nobody
  * has measured it hurting there yet. Removing the setting from one of them
- * takes the model's `tableSettings` and a migration like this one.
+ * takes the model's `tableSettings` and a migration like this one:
+ * UnpinDayPartitionsFromLongestRetention does it for the span, exception
+ * and profile tables and the other day-partitioned event tables (#12219).
  *
  * Cluster-aware on purpose (`runsInClusterMode` left at true): the analytics
  * schema is always a cluster now, so a migration that opted out would be

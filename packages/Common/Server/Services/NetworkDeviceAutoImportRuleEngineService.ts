@@ -322,6 +322,13 @@ interface DiscoveredDeviceRenamePlan {
 export const RUN_IMPORTED_DEVICE_LOOKUP_CHUNK_SIZE: number = 500;
 
 /*
+ * Devices per read of the monitors made for them (primeExistingMonitors):
+ * the ids are rendered into the statement, so a scan's devices are cut into
+ * lists of this many, as its addresses are above.
+ */
+export const MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE: number = 500;
+
+/*
  * The Redis lock every path that CREATES devices from scan results runs
  * under — the worker sweep and the manual Run Now alike. The engine's
  * idempotency is check-then-create with no DB backstop (device names are
@@ -352,12 +359,20 @@ export type ExistingHostnamesByProjectId = Map<
 export interface ExistingMonitorProvisioningState {
   /*
    * (device, template) pairs that have the template's monitor: from the
-   * project's snapshot of monitors made for a device, and from what this run
-   * made. The fast path that settles an established fleet without reading
-   * each device's monitors; a pair not here is asked of the device's own
-   * monitors (DeviceMonitorDuplicateCheck) before anything is made.
+   * monitors made for the devices the run's scans found
+   * (primeExistingMonitors), and from what this run made. The fast path that
+   * settles an established fleet without reading each device's monitors; a
+   * pair not here is asked of the device's own monitors
+   * (DeviceMonitorDuplicateCheck) before anything is made.
    */
   autoProvisionedKeys: Set<string>;
+  /*
+   * The devices whose monitors are in autoProvisionedKeys already, ids
+   * lower-cased: read once per sweep (or Run Now) for the first scan that
+   * found them, or created by this run, when nothing was made for them yet.
+   * A later scan of the same devices reads nothing again.
+   */
+  primedDeviceIds: Set<string>;
   attemptedProvisioningKeys: Set<string>;
   /*
    * Monitor template ids this run has already proved it cannot resolve —
@@ -459,12 +474,13 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           status: true,
           completedAt: true,
           /*
-           * The two counters a running scan's partial uploads move. They are
-           * not read for anything; they are the version token stampScan's
-           * compare-and-set uses to tell "the results I evaluated" from "the
-           * results that landed while I was evaluating".
+           * What a running scan's uploads of hosts move: its version, and
+           * the count of hosts that responded. They are not read for
+           * anything; they are the token stampScan's compare-and-set uses to
+           * tell "the results I evaluated" from "the results that landed
+           * while I was evaluating".
            */
-          scannedHostCount: true,
+          version: true,
           respondedHostCount: true,
           autoImportProcessedAt: true,
           /*
@@ -610,15 +626,16 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       },
     );
 
-    const hasMonitorProvisioningRules: boolean = rules.some(
-      (rule: NetworkDeviceAutoImportRule): boolean => {
-        return !rule.isExclusion && Boolean(rule.monitorTemplateId);
-      },
-    );
+    const hasMonitorProvisioningRules: boolean =
+      this.canProvisionMonitors(rules);
 
+    /*
+     * Reads nothing: the monitors of the devices at this scan's addresses
+     * are read into it by importHostsFromScan (primeExistingMonitors).
+     */
     const existingMonitors: ExistingMonitorProvisioningState =
       hasMonitorProvisioningRules
-        ? await this.getExistingMonitors({
+        ? this.getExistingMonitors({
             projectId: projectId,
             cache: data.existingMonitorsByProjectId || new Map(),
           })
@@ -979,10 +996,12 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     const hasMonitorProvisioningRule: boolean = Boolean(
       data.rule.monitorTemplateId,
     );
+    /*
+     * Starts empty too, and is primed per scan with the monitors of the
+     * devices that scan found. See primeExistingMonitors.
+     */
     const existingMonitors: ExistingMonitorProvisioningState =
-      hasMonitorProvisioningRule
-        ? await this.loadExistingMonitors(data.projectId)
-        : this.emptyExistingMonitorProvisioningState();
+      this.emptyExistingMonitorProvisioningState();
     const monitorTemplates: Map<string, MonitorTemplate> =
       hasMonitorProvisioningRule
         ? await this.loadMonitorTemplates({
@@ -1051,8 +1070,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
             projectId: true,
             status: true,
             completedAt: true,
-            // The version token stampScan's compare-and-set uses; see there.
-            scannedHostCount: true,
+            // The token stampScan's compare-and-set uses; see there.
+            version: true,
             respondedHostCount: true,
             // The claim marker: see the skip below.
             statusMessage: true,
@@ -1205,6 +1224,7 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
   private emptyExistingMonitorProvisioningState(): ExistingMonitorProvisioningState {
     return {
       autoProvisionedKeys: new Set(),
+      primedDeviceIds: new Set(),
       attemptedProvisioningKeys: new Set(),
       unresolvableTemplateIds: new Set(),
       consecutiveCreateFailures: 0,
@@ -1213,6 +1233,15 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       isProvisioningHalted: false,
       runAddressMonitorsByDeviceId: new Map(),
     };
+  }
+
+  // Whether any of these rules gives the hosts it imports a monitor.
+  private canProvisionMonitors(
+    rules: Array<NetworkDeviceAutoImportRule>,
+  ): boolean {
+    return rules.some((rule: NetworkDeviceAutoImportRule): boolean => {
+      return !rule.isExclusion && Boolean(rule.monitorTemplateId);
+    });
   }
 
   /*
@@ -2096,10 +2125,16 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     return `${networkDeviceId.toString()}:${monitorTemplateId.toString()}`;
   }
 
-  private async getExistingMonitors(data: {
+  /*
+   * The project's running record of which devices have which templates'
+   * monitors, shared across every scan in one sweep. It starts EMPTY and
+   * reads nothing here: each scan adds the devices it found
+   * (primeExistingMonitors), as getExistingDevices does for addresses.
+   */
+  private getExistingMonitors(data: {
     projectId: ObjectID;
     cache: ExistingMonitorsByProjectId;
-  }): Promise<ExistingMonitorProvisioningState> {
+  }): ExistingMonitorProvisioningState {
     const key: string = data.projectId.toString();
     const cached: ExistingMonitorProvisioningState | undefined =
       data.cache.get(key);
@@ -2108,71 +2143,139 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       return cached;
     }
 
-    const loaded: ExistingMonitorProvisioningState =
-      await this.loadExistingMonitors(data.projectId);
-    data.cache.set(key, loaded);
-    return loaded;
+    const fresh: ExistingMonitorProvisioningState =
+      this.emptyExistingMonitorProvisioningState();
+    data.cache.set(key, fresh);
+    return fresh;
   }
 
   /*
-   * Queryable provenance is the concurrency/idempotency key for monitors
-   * created by this engine: the (device, template) pairs the project's
-   * Network Device monitors were made for, read once per sweep so an
-   * established fleet is settled without a read per device. A device the
-   * snapshot does not settle is asked about its own monitors before any
-   * create (DeviceMonitorDuplicateCheck), so a monitor a person made, from
-   * this template or none, is judged by the shared rule.
+   * Records which templates' monitors these devices have already: the
+   * monitors made for them (Monitor.autoProvisionedNetworkDeviceId), each
+   * its device's monitor from the template it is linked to and from the one
+   * it was created from, when a person has linked it to another since or
+   * unlinked it (issues #11260, #11266, getTemplatesOfDeviceMonitor). Of any
+   * kind, whatever its steps watch now: the device's own read before a
+   * create (DeviceMonitorDuplicateCheck) reads the monitors made for the
+   * device, and calls one from the same template a duplicate whatever it
+   * watches, so every pair settled here is one that read would settle. Only
+   * those reads are saved.
+   *
+   * Each device once per sweep, or per Run Now: a device read for an earlier
+   * scan, or created by this run, is not read again. Up to
+   * MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE devices a statement, each one
+   * lookup on the index of the monitors made for a device, paged by id. Only
+   * the columns the pairs need, never a monitor's steps.
+   *
+   * It replaced a read of every Network Device monitor of the project, steps
+   * included, paged by OFFSET over createdAt, on every pass that could give
+   * a device a monitor: about 40 MB a minute for a project with 10,000 of
+   * them while one of its scans is sweeping (#12376). That read took only
+   * Network Device monitors, so the devices of a Ping, Port or web template
+   * had their own monitors read again on every pass.
    */
-  private async loadExistingMonitors(
-    projectId: ObjectID,
-  ): Promise<ExistingMonitorProvisioningState> {
-    const state: ExistingMonitorProvisioningState =
-      this.emptyExistingMonitorProvisioningState();
+  private async primeExistingMonitors(data: {
+    projectId: ObjectID;
+    deviceIds: Array<string>;
+    state: ExistingMonitorProvisioningState;
+  }): Promise<void> {
+    const unread: Array<string> = Array.from(
+      new Set<string>(
+        data.deviceIds.map((deviceId: string): string => {
+          return deviceId.toLowerCase();
+        }),
+      ),
+    ).filter((deviceId: string): boolean => {
+      return Boolean(deviceId) && !data.state.primedDeviceIds.has(deviceId);
+    });
 
-    for (let skip: number = 0; ; skip += LIMIT_MAX) {
-      const monitors: Array<Monitor> = await MonitorService.findBy({
-        query: {
-          projectId: projectId,
-          monitorType: MonitorType.NetworkDevice,
-        },
-        select: {
-          _id: true,
-          monitorType: true,
-          monitorSteps: true,
-          monitorTemplateId: true,
-          createdFromMonitorTemplateId: true,
-          autoProvisionedNetworkDeviceId: true,
-        },
-        sort: {
-          createdAt: SortOrder.Ascending,
-        },
-        limit: LIMIT_MAX,
-        skip: skip,
-        props: { isRoot: true },
-      });
+    for (
+      let offset: number = 0;
+      offset < unread.length;
+      offset += MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE
+    ) {
+      const chunk: Array<string> = unread.slice(
+        offset,
+        offset + MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE,
+      );
 
-      for (const monitor of monitors) {
-        this.recordExistingMonitor(state, monitor);
+      let afterId: ObjectID | undefined = undefined;
+
+      for (;;) {
+        const monitors: Array<Monitor> = await MonitorService.findBy({
+          query: {
+            projectId: data.projectId,
+            autoProvisionedNetworkDeviceId: QueryHelper.any(chunk),
+            ...(afterId ? { _id: QueryHelper.greaterThan(afterId) } : {}),
+          },
+          select: {
+            _id: true,
+            monitorTemplateId: true,
+            createdFromMonitorTemplateId: true,
+            autoProvisionedNetworkDeviceId: true,
+          },
+          sort: {
+            _id: SortOrder.Ascending,
+          },
+          limit: LIMIT_MAX,
+          skip: 0,
+          props: { isRoot: true },
+        });
+
+        for (const monitor of monitors) {
+          this.recordMonitorMadeForDevice(data.state, monitor);
+        }
+
+        const lastId: ObjectID | null | undefined =
+          monitors[monitors.length - 1]?.id;
+
+        if (monitors.length < LIMIT_MAX || !lastId) {
+          break;
+        }
+
+        afterId = lastId;
       }
 
-      if (monitors.length < LIMIT_MAX) {
-        break;
+      // Only once read: a read that failed leaves them to the next scan.
+      for (const deviceId of chunk) {
+        data.state.primedDeviceIds.add(deviceId);
       }
     }
+  }
 
-    return state;
+  // One monitor made for a device: its device's monitor from its templates.
+  private recordMonitorMadeForDevice(
+    state: ExistingMonitorProvisioningState,
+    monitor: Monitor,
+  ): void {
+    const deviceId: string =
+      monitor.autoProvisionedNetworkDeviceId?.toString() || "";
+
+    if (!deviceId) {
+      return;
+    }
+
+    for (const templateId of getTemplatesOfDeviceMonitor({
+      monitorTemplateId: monitor.monitorTemplateId?.toString(),
+      createdFromMonitorTemplateId:
+        monitor.createdFromMonitorTemplateId?.toString(),
+    })) {
+      state.autoProvisionedKeys.add(
+        NetworkDeviceAutoImportRuleEngineServiceClass.monitorProvisioningKey(
+          deviceId,
+          templateId,
+        ),
+      );
+    }
   }
 
   /*
-   * Record one stored monitor's (device, template) pairs from its queryable
-   * provenance: the template it is linked to, and the one it was created
-   * from when a person has linked it to another since or unlinked it - it is
-   * that template's monitor too, and the rule never makes it again (issues
-   * #11260, #11266, getTemplatesOfDeviceMonitor). Provenance is trusted
-   * only while the monitor still watches the device it was provisioned for:
-   * a drifted row settles nothing here, and the device's own monitors are
-   * read before anything is made for it (DeviceMonitorDuplicateCheck), where
-   * the unique (device, template) index keeps the rest.
+   * After a create lost to another writer: the winner's (device, template)
+   * pairs, recorded only while it still watches exactly the device it was
+   * made for. A winner a person has since pointed at another device is a
+   * conflict the run reports as a failure rather than calling the device
+   * monitored - the unique (device, template) index keeps the rule from
+   * making it the monitor it is missing.
    */
   private recordExistingMonitor(
     state: ExistingMonitorProvisioningState,
@@ -2341,6 +2444,28 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
       }),
       into: data.existingDevices,
     });
+
+    /*
+     * And which templates' monitors the devices at those addresses have,
+     * once, before the loop - rather than every monitor of the project.
+     */
+    if (this.canProvisionMonitors(data.rules)) {
+      await this.primeExistingMonitors({
+        projectId: scan.projectId,
+        deviceIds: hosts
+          .map((host: DiscoveredNetworkDevice): string => {
+            return host.ipAddress
+              ? data.existingDevices
+                  .get(getExistingDeviceKey(scan, host.ipAddress))
+                  ?.id?.toString() || ""
+              : "";
+          })
+          .filter((deviceId: string): boolean => {
+            return Boolean(deviceId);
+          }),
+        state: data.existingMonitors,
+      });
+    }
 
     /*
      * The project's naming rules (issue #6619), read the first time this
@@ -2552,6 +2677,10 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
             getExistingDeviceKey(scan, host.ipAddress),
             networkDevice,
           );
+          // Nothing in the database is made for it.
+          data.existingMonitors.primedDeviceIds.add(
+            networkDevice.id.toString().toLowerCase(),
+          );
         } else {
           const createResult: {
             device: NetworkDevice | null;
@@ -2577,6 +2706,17 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
 
           if (!networkDevice) {
             continue;
+          }
+
+          /*
+           * New, so nothing was made for it to read. A monitor another
+           * path gives it meanwhile is found by the device's own read
+           * before any create; a device registered meanwhile is not new.
+           */
+          if (createResult.wasCreated && networkDevice.id) {
+            data.existingMonitors.primedDeviceIds.add(
+              networkDevice.id.toString().toLowerCase(),
+            );
           }
         }
       }
@@ -3031,10 +3171,11 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
     const pendingTemplateIds: Array<string> = [];
 
     /*
-     * The project-wide snapshot is complete and indexed. Settle everything
-     * it already covers before issuing the narrow JSON race-check query; an
-     * established fleet whose monitors are already reconciled must not do one
-     * full monitor-table search per discovered device on every scan.
+     * The monitors made for the scan's devices were read before the loop
+     * (primeExistingMonitors). Settle everything they already cover before
+     * reading this device's own; an established fleet whose monitors are
+     * already reconciled must not read every discovered device's monitors on
+     * every scan.
      */
     for (const templateId of data.templateIds) {
       const key: string =
@@ -3591,8 +3732,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * a device was deleted (DiscoveredHostRegistration).
    *
    * The CAS defends against exactly one concurrent writer — the ingest
-   * endpoint, which rewrites completedAt with a final upload and the host
-   * counters with a partial one.
+   * endpoint, which rewrites completedAt with a final upload, and moves the
+   * row's version on with every partial upload that carries hosts.
    */
   private async stampScan(data: {
     scan: NetworkDeviceDiscoveryScan;
@@ -3629,19 +3770,22 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         status: data.scan.status ?? null,
         completedAt: data.scan.completedAt || null,
         /*
-         * The counters a running scan's partial uploads move, so a partial
-         * landing between the read and this write is caught the way a
-         * completion is: the stamp misses, the marker stays NULL, and the
-         * next tick processes the newer host list.
+         * What a running scan's uploads of hosts move, so hosts landing
+         * between the read and this write are caught the way a completion
+         * is: the stamp misses, the marker stays NULL, and the next tick
+         * processes the newer host list.
          *
-         * Not a perfect version token for an in-progress scan — the
-         * ICMP-filtered fallback pass finds hosts without advancing
-         * scannedHostCount, so two partials can carry both counts unchanged.
-         * The consequence is bounded and self-healing: one batch of hosts
-         * waits for the next partial upload (which clears the marker again),
-         * and the run's final result clears it unconditionally.
+         * The version, moved on by every partial upload that carries hosts
+         * and by nothing a sweep sends without them (issue #12375). This
+         * used to be the two host counts, and the swept-address count moves
+         * with every progress report. A report of progress alone, which
+         * changes no host and clears no marker, therefore made the stamp
+         * miss, and the pass ran again a minute later over the same hosts.
+         * And two host lists with the same counts (a host whose hardware
+         * identity arrived, the ICMP-filtered fallback pass) slipped past
+         * them, to wait for the next upload. A version slips past neither.
          */
-        scannedHostCount: data.scan.scannedHostCount ?? null,
+        version: data.scan.version ?? null,
         respondedHostCount: data.scan.respondedHostCount ?? null,
         ...(data.isWaitingForFirstReport
           ? { statusMessage: DISCOVERY_SCAN_STARTED_MESSAGE }

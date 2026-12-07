@@ -6,6 +6,7 @@ import ContiguousOrder, {
 } from "../../../../Server/Utils/Database/ContiguousOrder";
 import RuleSetCache from "../../../../Server/Utils/Rules/RuleSetCache";
 import StatusPageOverviewCache from "../../../../Server/Utils/StatusPage/StatusPageOverviewCache";
+import TelemetryConfigVersions from "../../../../Server/Utils/Telemetry/TelemetryConfigVersions";
 import StatusPageGroup from "../../../../Models/DatabaseModels/StatusPageGroup";
 import {
   ListPlace,
@@ -850,13 +851,18 @@ describe("ContiguousOrder", () => {
       ).toEqual([{ sortOrder: 1 }, { sortOrder: 2 }, { sortOrder: 3 }]);
     });
 
-    test("has the project's rules and status pages read again once a move renumbers rows", async () => {
+    test("has the project's rules, status pages and telemetry configuration read again once a move renumbers rows", async () => {
       const rules: jest.SpyInstance = getJestSpyOn(
         RuleSetCache,
         "afterUpdate",
       ).mockResolvedValue(undefined as never);
       const pages: jest.SpyInstance = getJestSpyOn(
         StatusPageOverviewCache,
+        "afterUpdate",
+      ).mockResolvedValue(undefined as never);
+      // The order pipelines, drop filters and scrub rules apply in (#12534).
+      const telemetry: jest.SpyInstance = getJestSpyOn(
+        TelemetryConfigVersions,
         "afterUpdate",
       ).mockResolvedValue(undefined as never);
 
@@ -876,6 +882,7 @@ describe("ContiguousOrder", () => {
 
       expect(rules).toHaveBeenCalledWith(expected);
       expect(pages).toHaveBeenCalledWith(expected);
+      expect(telemetry).toHaveBeenCalledWith(expected);
     });
 
     test("has nothing read again for a move that changes nothing", async () => {
@@ -885,6 +892,10 @@ describe("ContiguousOrder", () => {
       ).mockResolvedValue(undefined as never);
       const pages: jest.SpyInstance = getJestSpyOn(
         StatusPageOverviewCache,
+        "afterUpdate",
+      ).mockResolvedValue(undefined as never);
+      const telemetry: jest.SpyInstance = getJestSpyOn(
+        TelemetryConfigVersions,
         "afterUpdate",
       ).mockResolvedValue(undefined as never);
 
@@ -898,6 +909,7 @@ describe("ContiguousOrder", () => {
 
       expect(rules).not.toHaveBeenCalled();
       expect(pages).not.toHaveBeenCalled();
+      expect(telemetry).not.toHaveBeenCalled();
     });
 
     test("records nothing, and reads nothing for the audit log, for a move that changes nothing", async () => {

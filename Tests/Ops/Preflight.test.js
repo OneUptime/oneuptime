@@ -32,6 +32,7 @@ const {
   DOCS_URL,
   HOST_PLACEHOLDER,
   MINIMUM_MEMORY_BYTES,
+  LOW_RAM_COMPOSE_FILE,
   MINIMUM_FREE_DISK_BYTES,
   PUBLISHED_PORTS,
   DOCKER_MESSAGES,
@@ -1430,20 +1431,53 @@ describe("Docker and Docker Compose", () => {
 });
 
 describe("memory and disk", () => {
-  test("below 8 GB of memory is said; at or above it is fine", () => {
+  test("below 8 GB of memory is said, with the low-RAM override that runs in 4 to 8 GB; at or above it is fine", () => {
     expect(resourceFindings(3.84 * GB, null, "/var/lib/docker")).toEqual([
       {
         level: "warn",
         message:
-          "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop.",
+          "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml to config.env, then run npm start again.",
       },
     ]);
+    expect(LOW_RAM_COMPOSE_FILE).toBe(
+      "docker-compose.yml:docker-compose.low-ram.yml",
+    );
     // An 8 GB server reports a little less than 8 GB.
     expect(resourceFindings(7.7 * GB, null, "")).toEqual([
       { level: "ok", message: "7.7 GB of memory." },
     ]);
     expect(MINIMUM_MEMORY_BYTES).toBeLessThan(7.7 * GB);
     expect(MINIMUM_MEMORY_BYTES).toBeGreaterThan(6 * GB);
+  });
+
+  test("below 8 GB with the low-RAM override already in COMPOSE_FILE, it is not offered again", () => {
+    for (const compose of [
+      { file: LOW_RAM_COMPOSE_FILE },
+      {
+        file: "docker-compose.yml;docker-compose.low-ram.yml",
+        separator: ";",
+      },
+    ]) {
+      expect(resourceFindings(3.84 * GB, null, "", compose)).toEqual([
+        {
+          level: "warn",
+          message:
+            "Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. COMPOSE_FILE names docker-compose.low-ram.yml, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.",
+        },
+      ]);
+    }
+    // Another overlay is no reason not to offer it.
+    expect(
+      resourceFindings(3.84 * GB, null, "", {
+        file: "docker-compose.yml:docker-compose.scale.yml",
+      })[0].message,
+    ).toContain(`add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env`);
+  });
+
+  test("the offered COMPOSE_FILE names files the repository has", () => {
+    for (const file of LOW_RAM_COMPOSE_FILE.split(":")) {
+      expect(fs.existsSync(path.join(REPO_ROOT, file))).toBe(true);
+    }
   });
 
   test("below 20 GB free where Docker keeps its data is said", () => {
@@ -2105,6 +2139,251 @@ describe("HOST's DNS", () => {
   });
 });
 
+/*
+ * On a server where Docker has less than 16 GB, npm start gives each service
+ * a memory limit of its own in config.env (Scripts/Install/MemoryBudget.js,
+ * whose own tests have the sizes; #12131): a new install, an install from
+ * before the limits, the low-RAM override, and a server below the minimum.
+ */
+describe("each service's memory limit, on a server with less than 16 GB", () => {
+  const EIGHT_GB_SERVER = 8100000000;
+  const EIGHT_GB_LIMITS = [
+    "APP_NODE_MAX_HEAP_MB=1920",
+    "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560",
+    "VALKEY_MAX_MEMORY=448mb",
+    "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448",
+    "GLOBAL_PROBE_1_MEMORY_LIMIT=2048m",
+    "INGRESS_NODE_MAX_HEAP_MB=384",
+    "GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384",
+  ];
+  const LIMIT_KEYS = EIGHT_GB_LIMITS.map((line) => {
+    return line.split("=")[0];
+  });
+
+  const onServerOf = (memoryBytes) => {
+    return healthyDocker({
+      "docker info": answered(`29.8.1|${memoryBytes}|/var/lib/docker\n`),
+    });
+  };
+
+  const limitsIn = (config) => {
+    const settings = readSettings(config);
+
+    return LIMIT_KEYS.map((key) => {
+      return `${key}=${settings.get(key)}`;
+    });
+  };
+
+  test("a new install on an 8 GB server: config.env made, each limit sized in it, and what they come to said", async () => {
+    const result = await runWith({
+      config: null,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toEqual([
+      "Checking this server before OneUptime starts:",
+      "  ✓ Created config.env from config.example.env. Your settings live there.",
+      "  ✓ Docker 29.8.1 with Docker Compose 5.5.1.",
+      "  ✓ 8.1 GB of memory.",
+      "  ✓ 120 GB free for Docker's images and data.",
+      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
+      "  ✓ Ports 80, 443, 3874 and 5400 are free.",
+      "  ! HOST is localhost, so only this computer can open OneUptime. To open it from other computers, set HOST in config.env to this server's domain name or IP address, such as HOST=203.0.113.5, then run npm start again.",
+    ]);
+    expect(limitsIn(result.config)).toEqual(EIGHT_GB_LIMITS);
+    // Each written where config.example.env has it, and nothing else changed.
+    expect(result.config.split("\n")).toHaveLength(TEMPLATE.split("\n").length);
+    expect(
+      result.config.split("\n").filter((line, index) => {
+        return line !== TEMPLATE.split("\n")[index];
+      }),
+    ).toEqual(
+      TEMPLATE.split("\n")
+        .filter((line) => {
+          return LIMIT_KEYS.indexOf(line.split("=")[0]) !== -1;
+        })
+        .map((line) => {
+          return EIGHT_GB_LIMITS[LIMIT_KEYS.indexOf(line.split("=")[0])];
+        }),
+    );
+  });
+
+  test("the next start changes nothing, and says nothing of them", async () => {
+    const first = await runWith({
+      config: null,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+    const second = await runWith({
+      config: first.config,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(second.config).toBe(first.config);
+    expect(second.lines.join("\n")).not.toContain("memory limit");
+  });
+
+  test("an install from before the limits: the missing ones added, its VALKEY_MAX_MEMORY=2gb kept, and what to do about it said", async () => {
+    // config.env as an earlier release's template left it, before npm run update adds the new settings.
+    const earlier = TEMPLATE.split("\n")
+      .filter((line) => {
+        return LIMIT_KEYS.indexOf(line.split("=")[0]) === -1;
+      })
+      .join("\n")
+      .replace(/\n*$/, "\nVALKEY_MAX_MEMORY=2gb\n");
+    const result = await runWith({
+      config: earlier,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(result.code).toBe(0);
+    expect(limitsIn(result.config)).toEqual([
+      "APP_NODE_MAX_HEAP_MB=1920",
+      "CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560",
+      "VALKEY_MAX_MEMORY=2gb",
+      "GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448",
+      "GLOBAL_PROBE_1_MEMORY_LIMIT=2048m",
+      "INGRESS_NODE_MAX_HEAP_MB=384",
+      "GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384",
+    ]);
+    // Added at the end, after everything config.env had.
+    expect(result.config.startsWith(earlier)).toBe(true);
+    expect(result.lines).toContain(
+      "  ! The memory limits in config.env come to 8.4 GB, 104% of the 8.1 GB Docker has, not counting probe-1's synthetic checks, which its own limit holds, so a busy moment can still run the server out of memory. VALKEY_MAX_MEMORY=2gb is more than npm start gives this server (448mb): empty it in config.env and npm start sizes it, or give Docker more memory.",
+    );
+  });
+
+  test("a config.env that sets probe-1's synthetic settings, as 18.3.0's template did: every other limit sized, probe-1 given none, and why said at every start", async () => {
+    const before = TEMPLATE.replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=$/m,
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4",
+    ).replace(
+      /^GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=$/m,
+      "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736",
+    );
+    const sized =
+      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1920, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560, VALKEY_MAX_MEMORY=448mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it. npm start keeps a value you set there; empty one to have it sized again.";
+    const heldBack =
+      "  ! probe-1 has no memory limit, so its synthetic checks have only the server's memory to hold them. config.env sets GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=4 and GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=1610612736, which the probe keeps whatever its limit is, so npm start does not give it GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, which holds one check at a time. Empty them there, and npm start sets that limit and the probe fits its checks to it.";
+
+    const first = await runWith({
+      config: before,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(before).not.toBe(TEMPLATE);
+    expect(first.code).toBe(0);
+    expect(limitsIn(first.config)).toEqual(
+      EIGHT_GB_LIMITS.map((line) => {
+        return line.startsWith("GLOBAL_PROBE_1_MEMORY_LIMIT=")
+          ? "GLOBAL_PROBE_1_MEMORY_LIMIT="
+          : line;
+      }),
+    );
+    expect(first.lines.indexOf(sized)).toBeGreaterThan(0);
+    expect(first.lines.indexOf(heldBack)).toBe(first.lines.indexOf(sized) + 1);
+
+    const second = await runWith({
+      config: first.config,
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(second.config).toBe(first.config);
+    expect(
+      second.lines.filter((line) => {
+        return line.includes("memory limit");
+      }),
+    ).toEqual([heldBack]);
+
+    // Both emptied: the next start gives probe-1 its limit.
+    const emptied = await runWith({
+      config: first.config
+        .replace(
+          /^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY=)4$/m,
+          "$1",
+        )
+        .replace(
+          /^(GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES=)1610612736$/m,
+          "$1",
+        ),
+      docker: onServerOf(EIGHT_GB_SERVER),
+    });
+
+    expect(limitsIn(emptied.config)).toEqual(EIGHT_GB_LIMITS);
+    expect(
+      emptied.lines.filter((line) => {
+        return line.includes("memory limit");
+      }),
+    ).toEqual([
+      "  ✓ Sized each service's memory limit to the 8.1 GB Docker has, in config.env: GLOBAL_PROBE_1_MEMORY_LIMIT=2048m. With PostgreSQL's shared buffers, the limits come to 6.7 GB, 83% of it, not counting probe-1's synthetic checks, which its own limit holds. npm start keeps a value you set there; empty one to have it sized again.",
+    ]);
+  });
+
+  test("a server of 16 GB or more is left as it was", async () => {
+    const result = await runWith({
+      config: TEMPLATE,
+      docker: onServerOf(15600000000),
+    });
+
+    expect(result.config).toBe(TEMPLATE);
+    expect(result.lines).toContain("  ✓ 16 GB of memory.");
+    expect(result.lines.join("\n")).not.toContain("memory limit");
+  });
+
+  test("below the 8 GB minimum: the low-RAM override offered, each limit sized at its least, and what they come to not said", async () => {
+    const result = await runWith({
+      config: TEMPLATE,
+      docker: onServerOf(3840000000),
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.lines).toContain(
+      `  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. To run monitoring, status pages, incidents and on-call in 4 to 8 GB, without telemetry, add COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE} to config.env, then run npm start again.`,
+    );
+    expect(result.lines).toContain(
+      "  ✓ Sized each service's memory limit to the 3.8 GB Docker has, in config.env: APP_NODE_MAX_HEAP_MB=1536, CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=1275068416, VALKEY_MAX_MEMORY=256mb, GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=384, GLOBAL_PROBE_1_MEMORY_LIMIT=2048m, INGRESS_NODE_MAX_HEAP_MB=384 and GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384. npm start keeps a value you set there; empty one to have it sized again.",
+    );
+  });
+
+  test.each([
+    ["in config.env", true],
+    ["in the shell", false],
+  ])(
+    "with the low-RAM override named in COMPOSE_FILE %s, which limits every container itself, nothing is sized",
+    async (where, inConfig) => {
+      const config = inConfig
+        ? `${TEMPLATE}COMPOSE_FILE=${LOW_RAM_COMPOSE_FILE}\n`
+        : TEMPLATE;
+      const result = await runWith({
+        config: config,
+        docker: onServerOf(3840000000),
+        env: inConfig
+          ? { PATH: process.env.PATH }
+          : { PATH: process.env.PATH, COMPOSE_FILE: LOW_RAM_COMPOSE_FILE },
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.config).toBe(config);
+      expect(result.lines).toContain(
+        "  ! Docker has 3.8 GB of memory. OneUptime needs at least 8 GB, and without it may run slowly or stop. COMPOSE_FILE names docker-compose.low-ram.yml, so OneUptime runs monitoring, status pages, incidents and on-call within it, without telemetry.",
+      );
+      expect(result.lines.join("\n")).not.toContain("memory limit");
+    },
+  );
+
+  test("a Docker that does not say its memory: nothing is sized", async () => {
+    const result = await runWith({
+      config: TEMPLATE,
+      docker: healthyDocker({
+        "docker info": answered("29.8.1||/var/lib/docker\n"),
+      }),
+    });
+
+    expect(result.config).toBe(TEMPLATE);
+    expect(result.lines.join("\n")).not.toContain("memory limit");
+  });
+});
+
 describe("config.env", () => {
   test("created from config.example.env when it is missing", () => {
     const directory = workspace(null);
@@ -2380,6 +2659,7 @@ describe("run as a script", () => {
       "Preflight.js",
       "ReplacePlaceholderSecrets.js",
       "StartOutput.js",
+      "MemoryBudget.js",
     ]) {
       fs.copyFileSync(
         path.join(REPO_ROOT, "Scripts", "Install", file),
@@ -2499,10 +2779,13 @@ describe("npm start", () => {
           );
         }
       }
-      fs.copyFileSync(
-        path.join(REPO_ROOT, "Scripts", "Install", "StartOutput.js"),
-        path.join(directory, "Scripts", "Install", "StartOutput.js"),
-      );
+      // The modules the steps require besides one another.
+      for (const file of ["StartOutput.js", "MemoryBudget.js"]) {
+        fs.copyFileSync(
+          path.join(REPO_ROOT, "Scripts", "Install", file),
+          path.join(directory, "Scripts", "Install", file),
+        );
+      }
       fs.writeFileSync(
         path.join(directory, "package.json"),
         JSON.stringify({
@@ -2596,6 +2879,7 @@ describe("the scripts run on an older Node.js", () => {
   }
   scripts.push("./Scripts/Install/StartOutput.js");
   scripts.push("./Scripts/Install/MergeEnvTemplate.js");
+  scripts.push("./Scripts/Install/MemoryBudget.js");
 
   // Code without its comments and string literals.
   function codeOf(source) {

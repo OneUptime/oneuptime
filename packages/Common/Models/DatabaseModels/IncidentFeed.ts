@@ -15,6 +15,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -48,6 +49,12 @@ export enum IncidentFeedEventType {
   OwnerRuleExecuted = "OwnerRuleExecuted",
   PrivacyRuleExecuted = "PrivacyRuleExecuted",
   OnCallRuleExecuted = "OnCallRuleExecuted",
+  /*
+   * A grouping rule matched the incident but could not open an episode for
+   * it, and why (GroupingRuleEpisodeNotOpened). Never posted to a chat
+   * channel.
+   */
+  EpisodeNotOpened = "EpisodeNotOpened",
   AutoRemediation = "AutoRemediation",
   VideoCallStarted = "VideoCallStarted",
   VideoCallFailed = "VideoCallFailed",
@@ -104,6 +111,7 @@ export enum IncidentFeedEventType {
 })
 @CrudApiEndpoint(new Route("/incident-feed"))
 @OwnedThrough("incidentId", Incident)
+@TimeOrderedIds()
 @Entity({
   name: "IncidentFeed",
 })
@@ -262,7 +270,6 @@ export default class IncidentFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -411,8 +418,7 @@ export default class IncidentFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -635,8 +641,7 @@ export default class IncidentFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "userId" })

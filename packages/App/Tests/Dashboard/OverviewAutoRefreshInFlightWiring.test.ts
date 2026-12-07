@@ -20,6 +20,14 @@ import { escapeRegExp } from "Common/Utils/RegExpEscape";
  * Only the timer waits. A zoom, its reset, the picker and Refresh must
  * still replace a running load at once.
  *
+ * #12426: the timers are no longer the pages' own setInterval but the
+ * shared useAutoRefresh, which stops while the tab is hidden and keeps the
+ * person's interval under the page's name. Its own guard skips a tick while
+ * the round the last one started still runs (on VMware and Proxmox, the
+ * inventory and replication reads); the in-flight flags below still guard
+ * the golden and stats loads, which a range change, a zoom or Refresh start
+ * outside the hook's sight.
+ *
  * App's jest runs in node and cannot render React, so the wiring is pinned
  * here as whitespace-squashed source (comments stripped, so a rationale
  * comment or a Prettier reflow cannot make a test pass or fail). The
@@ -83,15 +91,15 @@ interface GuardedPage {
   seqRef: string;
   // Set while the newest load runs; the timer waits on it.
   inFlightRef: string;
-  // The auto-refresh timer's callback, as it must read.
-  timer: string;
+  // The page's useAutoRefresh call and its tick, as they must read.
+  tick: string;
 }
 
-const HOST_TIMER: (loader: string, setError: string) => string = (
+const HOST_TICK: (loader: string, setError: string) => string = (
   loader: string,
   setError: string,
 ): string => {
-  return `setInterval(() => { if (fetchInFlightRef.current) { return; } ${loader}.current().catch((err: Error) => { ${setError}(API.getFriendlyMessage(err)); }); }, ms);`;
+  return `useAutoRefresh({ storageKey: REFRESH_STORAGE_KEY, onRefresh: (): void => { if (fetchInFlightRef.current) { return; } ${loader}.current().catch((err: Error) => { ${setError}(API.getFriendlyMessage(err)); }); }, });`;
 };
 
 /*
@@ -100,15 +108,15 @@ const HOST_TIMER: (loader: string, setError: string) => string = (
  * four cards it replaced drew the page's own read); a tick that waits for a
  * load still running asks for nothing, the details included.
  */
-const HOST_OVERVIEW_TIMER: string =
-  "setInterval(() => { if (fetchInFlightRef.current) { return; } fetchStatsRef.current().catch((err: Error) => { setStatsError(API.getFriendlyMessage(err)); }); setDetailsRefresher((prev: boolean) => { return !prev; }); }, ms);";
+const HOST_OVERVIEW_TICK: string =
+  "useAutoRefresh({ storageKey: REFRESH_STORAGE_KEY, onRefresh: (): void => { if (fetchInFlightRef.current) { return; } fetchStatsRef.current().catch((err: Error) => { setStatsError(API.getFriendlyMessage(err)); }); setDetailsRefresher((prev: boolean) => { return !prev; }); }, });";
 
 /*
  * Docker and Podman flip the details card's refresher on every tick, while
  * the stats fetch runs or not: Last Seen and Agent Version keep refreshing.
  */
-const CONTAINER_TIMER: string =
-  "setInterval(() => { if (!fetchInFlightRef.current) { fetchStatsRef.current().catch((err: Error) => { setStatsError(API.getFriendlyMessage(err)); }); } setDetailsRefresher((prev: boolean) => { return !prev; }); }, ms);";
+const CONTAINER_TICK: string =
+  "useAutoRefresh({ storageKey: REFRESH_STORAGE_KEY, onRefresh: (): void => { if (!fetchInFlightRef.current) { fetchStatsRef.current().catch((err: Error) => { setStatsError(API.getFriendlyMessage(err)); }); } setDetailsRefresher((prev: boolean) => { return !prev; }); }, });";
 
 const GUARDED_PAGES: Array<[string, GuardedPage]> = [
   [
@@ -117,7 +125,7 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "Host/View/Overview.tsx",
       seqRef: "fetchSeqRef",
       inFlightRef: "fetchInFlightRef",
-      timer: HOST_OVERVIEW_TIMER,
+      tick: HOST_OVERVIEW_TICK,
     },
   ],
   [
@@ -126,7 +134,7 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "Host/View/ProcessView.tsx",
       seqRef: "fetchSeqRef",
       inFlightRef: "fetchInFlightRef",
-      timer: HOST_TIMER("fetchStatsRef", "setStatsError"),
+      tick: HOST_TICK("fetchStatsRef", "setStatsError"),
     },
   ],
   [
@@ -135,7 +143,7 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "Host/View/ServiceView.tsx",
       seqRef: "fetchSeqRef",
       inFlightRef: "fetchInFlightRef",
-      timer: HOST_TIMER("fetchDataRef", "setError"),
+      tick: HOST_TICK("fetchDataRef", "setError"),
     },
   ],
   [
@@ -144,7 +152,7 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "Host/View/SystemdUnitView.tsx",
       seqRef: "fetchSeqRef",
       inFlightRef: "fetchInFlightRef",
-      timer: HOST_TIMER("fetchDataRef", "setError"),
+      tick: HOST_TICK("fetchDataRef", "setError"),
     },
   ],
   [
@@ -153,7 +161,7 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "Docker/View/Overview.tsx",
       seqRef: "fetchSeqRef",
       inFlightRef: "fetchInFlightRef",
-      timer: CONTAINER_TIMER,
+      tick: CONTAINER_TICK,
     },
   ],
   [
@@ -162,7 +170,7 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "Podman/View/Overview.tsx",
       seqRef: "fetchSeqRef",
       inFlightRef: "fetchInFlightRef",
-      timer: CONTAINER_TIMER,
+      tick: CONTAINER_TICK,
     },
   ],
   [
@@ -171,9 +179,11 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "VMware/View/Index.tsx",
       seqRef: "goldenLoadSeqRef",
       inFlightRef: "goldenLoadInFlightRef",
-      // Only the golden metrics wait; the inventory and details still tick.
-      timer:
-        "setInterval(() => { if (vcenter?.name) { if (!goldenLoadInFlightRef.current) { void loadGoldenMetricsRef.current(vcenter.name); } void loadInventory(); setDetailsRefresher((prev: boolean) => { return !prev; }); } }, ms);",
+      /*
+       * Only the golden metrics wait on the flag; the inventory is the
+       * tick's promise, which the hook waits on, and the details tick.
+       */
+      tick: "useAutoRefresh({ storageKey: REFRESH_STORAGE_KEY, onRefresh: async (): Promise<void> => { if (!vcenter?.name) { return; } if (!goldenLoadInFlightRef.current) { void loadGoldenMetricsRef.current(vcenter.name); } const inventoryRead: Promise<void> = loadInventory(); setDetailsRefresher((prev: boolean) => { return !prev; }); await inventoryRead; }, });",
     },
   ],
   [
@@ -182,9 +192,12 @@ const GUARDED_PAGES: Array<[string, GuardedPage]> = [
       file: "Proxmox/View/Index.tsx",
       seqRef: "goldenLoadSeqRef",
       inFlightRef: "goldenLoadInFlightRef",
-      // Only the golden metrics wait; replication is anchored to now.
-      timer:
-        "setInterval(() => { if (cluster?.name) { if (!goldenLoadInFlightRef.current) { void loadGoldenMetricsRef.current(cluster.name); } void loadInventory(); void loadReplication(cluster.name); setDetailsRefresher((prev: boolean) => { return !prev; }); } }, ms);",
+      /*
+       * Only the golden metrics wait on the flag; the inventory and the
+       * replication health (anchored to now) are the tick's promise, which
+       * the hook waits on, and the details tick.
+       */
+      tick: "useAutoRefresh({ storageKey: REFRESH_STORAGE_KEY, onRefresh: async (): Promise<void> => { if (!cluster?.name) { return; } if (!goldenLoadInFlightRef.current) { void loadGoldenMetricsRef.current(cluster.name); } const reads: Promise<Array<void>> = Promise.all([ loadInventory(), loadReplication(cluster.name), ]); setDetailsRefresher((prev: boolean) => { return !prev; }); await reads; }, });",
     },
   ],
 ];
@@ -222,9 +235,11 @@ describe.each(GUARDED_PAGES)(
       expect(countOf(source, `${inFlight}.current = false;`)).toBe(1);
     });
 
-    test("the timer skips its load while one is in flight", () => {
-      expect(source).toContain(page.timer);
-      expect(countOf(source, "setInterval(")).toBe(1);
+    test("the auto-refresh skips its load while one is in flight", () => {
+      expect(source).toContain(page.tick);
+      // The shared hook is its only timer: it stops while the tab is hidden.
+      expect(countOf(source, "useAutoRefresh({")).toBe(1);
+      expect(countOf(source, "setInterval(")).toBe(0);
     });
 
     test("nothing else waits on it: a zoom, its reset, the picker and Refresh still load at once", () => {

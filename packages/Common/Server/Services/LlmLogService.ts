@@ -1,9 +1,11 @@
-import DatabaseService from "./DatabaseService";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/LlmLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
-import AiTokenCount from "../../Types/AI/AiTokenCount";
+import AiTokenCount, { AiTokenUsageSum } from "../../Types/AI/AiTokenCount";
+import type { AiDayUsage } from "../Utils/AI/AiDailyUsageCounter";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import FindBy from "../Types/Database/FindBy";
 import CountBy from "../Types/Database/CountBy";
@@ -48,17 +50,49 @@ interface SummedTokensOfAModel {
  * its rows add up to.
  */
 function countSummedTokens(rows: Array<SummedTokensOfAModel>): number {
-  return rows.reduce((total: number, row: SummedTokensOfAModel): number => {
-    return (
-      total +
-      AiTokenCount.count({
-        totalTokens: AiTokenCount.toTokenCount(row.total),
-        cachedInputTokens: AiTokenCount.toTokenCount(row.cacheRead),
-        cacheCreationTokens: AiTokenCount.toTokenCount(row.cacheWrite),
-        modelName: row.modelName,
-      })
-    );
+  return countUsageSums(rows.map(toUsageSum));
+}
+
+function countUsageSums(sums: Array<AiTokenUsageSum>): number {
+  return sums.reduce((total: number, sum: AiTokenUsageSum): number => {
+    return total + AiTokenCount.count(sum);
   }, 0);
+}
+
+/*
+ * One model's row of a usage aggregate, its SQL sums read as counts: what
+ * the running count of today's usage keeps (AiDailyUsageCounter, #12384).
+ */
+function toUsageSum(row: SummedTokensOfAModel): AiTokenUsageSum {
+  return {
+    modelName: typeof row.modelName === "string" ? row.modelName : null,
+    totalTokens: AiTokenCount.toTokenCount(row.total),
+    cachedInputTokens: AiTokenCount.toTokenCount(row.cacheRead),
+    cacheCreationTokens: AiTokenCount.toTokenCount(row.cacheWrite),
+  };
+}
+
+// What a lane's usage aggregate selects (LlmLogService.getTotalTokensUsedSince).
+export interface TokensUsedQuery {
+  projectId: ObjectID;
+  since: Date;
+  features: Array<string>;
+  /*
+   * Subject ids select a lane, not one particular subject: passing an
+   * incident id counts every incident-associated log for the project, and
+   * passing an alert id counts every alert-associated log. With neither id,
+   * only genuinely subjectless work is counted. The caller already has the
+   * concrete id, so using it as the discriminator keeps this API aligned
+   * with AIService's request shape without introducing a second subject enum.
+   */
+  incidentId?: ObjectID | undefined;
+  alertId?: ObjectID | undefined;
+  /*
+   * Feature-only fallbacks for rows written before subject identity was
+   * propagated. Shared features are recovered through aiRunId below.
+   */
+  legacyIncidentFeatures?: Array<string> | undefined;
+  legacyAlertFeatures?: Array<string> | undefined;
 }
 
 /*
@@ -71,6 +105,9 @@ function countSummedTokens(rows: Array<SummedTokensOfAModel>): number {
 export const LLM_LOG_CLOUD_RETENTION_IN_DAYS: number = 30;
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
@@ -79,6 +116,14 @@ export class Service extends DatabaseService<Model> {
         LLM_LOG_CLOUD_RETENTION_IN_DAYS,
       );
     }
+  }
+
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
   }
 
   /*
@@ -121,31 +166,24 @@ export class Service extends DatabaseService<Model> {
    * The tokens this project has used for the given features since the given
    * time, as OneUptime counts them (AiTokenCount: a token read from the
    * provider's prompt cache counts at what the model charges for it, a tenth
-   * on most current models) — one SQL aggregate, used on the hot path of the
-   * daily autonomous-budget check (G4).
+   * on most current models) — one SQL aggregate, read by the daily
+   * autonomous-budget check (G4) when Valkey cannot count the day
+   * (AiDailyUsageCounter).
    */
   @CaptureSpan()
-  public async getTotalTokensUsedSince(data: {
-    projectId: ObjectID;
-    since: Date;
-    features: Array<string>;
-    /*
-     * Subject ids select a lane, not one particular subject: passing an
-     * incident id counts every incident-associated log for the project, and
-     * passing an alert id counts every alert-associated log. With neither id,
-     * only genuinely subjectless work is counted. The caller already has the
-     * concrete id, so using it as the discriminator keeps this API aligned
-     * with AIService's request shape without introducing a second subject enum.
-     */
-    incidentId?: ObjectID | undefined;
-    alertId?: ObjectID | undefined;
-    /*
-     * Feature-only fallbacks for rows written before subject identity was
-     * propagated. Shared features are recovered through aiRunId below.
-     */
-    legacyIncidentFeatures?: Array<string> | undefined;
-    legacyAlertFeatures?: Array<string> | undefined;
-  }): Promise<number> {
+  public async getTotalTokensUsedSince(data: TokensUsedQuery): Promise<number> {
+    return countUsageSums(await this.getTokensUsedByModelSince(data));
+  }
+
+  /*
+   * The same aggregate, each model's sums apart, before they are counted:
+   * what the running count of a lane's day is built from and checked
+   * against (AiDailyUsageCounter.readLaneDay).
+   */
+  @CaptureSpan()
+  public async getTokensUsedByModelSince(
+    data: TokensUsedQuery,
+  ): Promise<Array<AiTokenUsageSum>> {
     if (data.incidentId && data.alertId) {
       throw new BadDataException(
         "An LLM usage query cannot select both the incident and alert lanes.",
@@ -153,7 +191,7 @@ export class Service extends DatabaseService<Model> {
     }
 
     if (data.features.length === 0) {
-      return 0;
+      return [];
     }
 
     const legacyIncidentFeatures: Array<string> =
@@ -199,7 +237,7 @@ export class Service extends DatabaseService<Model> {
         params,
       );
 
-    return countSummedTokens(rows || []);
+    return (rows || []).map(toUsageSum);
   }
 
   /*
@@ -218,12 +256,34 @@ export class Service extends DatabaseService<Model> {
    * nothing. Rows are never deleted by anyone but the retention sweep
    * (LlmLog has no delete permission), which keeps 30 days on Cloud - more
    * than the one day this ever reads.
+   *
+   * Read by the project's daily limits when Valkey cannot count the day
+   * (AiDailyUsageCounter), and by the AI Features page.
    */
   @CaptureSpan()
   public async getProjectUsageSince(data: {
     projectId: ObjectID;
     since: Date;
   }): Promise<{ totalTokens: number; billedCostInUSDCents: number }> {
+    const usage: AiDayUsage = await this.getProjectUsageByModelSince(data);
+
+    return {
+      // The day's tokens as OneUptime counts them, not their raw sum.
+      totalTokens: countUsageSums(usage.byModel),
+      billedCostInUSDCents: usage.billedCostInUSDCents,
+    };
+  }
+
+  /*
+   * The same aggregate, each model's sums apart, before they are counted,
+   * and the billed cents: what the running count of the project's day is
+   * built from and checked against (AiDailyUsageCounter.readProjectDay).
+   */
+  @CaptureSpan()
+  public async getProjectUsageByModelSince(data: {
+    projectId: ObjectID;
+    since: Date;
+  }): Promise<AiDayUsage> {
     const rows: Array<{
       modelName?: string | null | undefined;
       totalTokens: SummedTokens;
@@ -236,23 +296,20 @@ export class Service extends DatabaseService<Model> {
     );
 
     return {
-      // The day's tokens as OneUptime counts them, not their raw sum.
-      totalTokens: countSummedTokens(
-        (rows || []).map(
-          (row: {
-            modelName?: string | null | undefined;
-            totalTokens: SummedTokens;
-            cacheRead?: SummedTokens;
-            cacheWrite?: SummedTokens;
-          }): SummedTokensOfAModel => {
-            return {
-              modelName: row.modelName,
-              total: row.totalTokens,
-              cacheRead: row.cacheRead,
-              cacheWrite: row.cacheWrite,
-            };
-          },
-        ),
+      byModel: (rows || []).map(
+        (row: {
+          modelName?: string | null | undefined;
+          totalTokens: SummedTokens;
+          cacheRead?: SummedTokens;
+          cacheWrite?: SummedTokens;
+        }): AiTokenUsageSum => {
+          return toUsageSum({
+            modelName: row.modelName,
+            total: row.totalTokens,
+            cacheRead: row.cacheRead,
+            cacheWrite: row.cacheWrite,
+          });
+        },
       ),
       billedCostInUSDCents: (rows || []).reduce(
         (

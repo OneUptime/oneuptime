@@ -149,6 +149,21 @@ export interface AwsAddedMetricUnitState {
 }
 
 /*
+ * An Azure subscription's read of costs that carries over between reads
+ * (AzureCostSlices): every time an ISO time at a UTC midnight. The days
+ * from amortizedFrom (actualFrom) to end are read on that cost type and
+ * written; the days before it are read next, the newest first.
+ */
+export interface AzureCostReadProgress {
+  // The days the read covers: from start to before end.
+  start: string;
+  end: string;
+  amortizedFrom: string;
+  // Absent when its actual cost is not read this time (read once a day).
+  actualFrom?: string | undefined;
+}
+
+/*
  * Where the last read got to, kept on the connection between reads
  * (CloudConnection.pullState). Server only; holds no secret.
  */
@@ -317,6 +332,21 @@ export interface CloudConnectionPullState {
    * tenant's Cost Management query units.
    */
   azureActualCostsReadAt?: Record<string, string> | undefined;
+  /*
+   * Azure: per subscription (lower case), its read of costs that one read
+   * of the connection could not finish (AzureCostSlices, #12584) - the days
+   * it covers, how far back each cost type is read and kept, newest days
+   * first - so the next read carries on where it stopped, never starting
+   * over. Gone once the subscription's days are all read.
+   */
+  azureCostReads?: Record<string, AzureCostReadProgress> | undefined;
+  /*
+   * Azure: per subscription (lower case), the most days one query of its
+   * costs asks for, once a query of all its days was more than one read
+   * could take: halved when one is too large for a read, doubled when one
+   * comes back in a single page. Absent while one query takes all its days.
+   */
+  azureCostQueryDays?: Record<string, number> | undefined;
   /*
    * AWS, with Costs per resource on: when Cost Explorer's resource-level
    * costs were last read in full - due again a day later, when the last
@@ -607,6 +637,14 @@ export interface CloudChange {
    */
   grantsAccess?: boolean | undefined;
   /*
+   * AWS only, for a DynamoDB UpdateTable: whether it changed what Data
+   * Security reads of the table - its key, deletion protection, replicas
+   * or stream - (true), or only what auto scaling and pipelines change all
+   * day, its throughput, billing mode or indexes (false). A yes or no,
+   * never the settings; undefined when the record does not say (#12357).
+   */
+  changesPosture?: boolean | undefined;
+  /*
    * What it changed, as the cloud names it: an ARN, an ARM id, a full
    * resource name, or a plain id with its type ("sg-0abc", AWS::EC2::SecurityGroup).
    */
@@ -695,6 +733,19 @@ export interface CloudCostRecord {
   amortizedAmount?: number | undefined;
   netAmount?: number | undefined;
   /*
+   * The same figures in US dollars, as the cloud itself converted them
+   * (#12585): Azure Cost Management's CostUSD, a Google Cloud billing
+   * export's cost over its currency_conversion_rate. Absent when the cloud
+   * gave none (Azure under an Enterprise Agreement or pay-as-you-go, AWS
+   * in China) - OneUptime never converts a cost itself. A cost billed in
+   * US dollars is its own figure in them, said here or not. A cost with
+   * no amortized or net figure of its own (billed on every basis) is
+   * billed on every basis in dollars too.
+   */
+  amountInUsd?: number | undefined;
+  amortizedAmountInUsd?: number | undefined;
+  netAmountInUsd?: number | undefined;
+  /*
    * The cost's tags (labels, on Google Cloud): the ones its billing names
    * - a Google Cloud billing export's labels - else, for a cost billed to
    * a resource, the tags OneUptime holds for the resource. Kept with the
@@ -736,6 +787,22 @@ export interface CloudCostAccountOutcome {
    * Azure subscription read between its daily reads of actual cost brings
    * amortized and net only. The writer keeps the others as they are.
    */
+  bases?: Array<CloudCostBasis> | undefined;
+  /*
+   * What this read brought in full for the account when it was not one
+   * window on one set of bases - an Azure subscription read a few days at
+   * a time, over more than one read (#12584): each part's days and the
+   * bases it brought, whatever the account's state. A queued or failed
+   * account's parts are written too, each over its own days; the days and
+   * bases outside them keep what is stored. Takes the place of window and
+   * bases.
+   */
+  writes?: Array<CloudCostWrite> | undefined;
+}
+
+// Days a read brought in full on some bases (every basis when none are named).
+export interface CloudCostWrite {
+  window: { start: Date; end: Date };
   bases?: Array<CloudCostBasis> | undefined;
 }
 
@@ -786,6 +853,19 @@ export interface CloudCostsResult {
    * read is written, so a read whose writing fails is read again.
    */
   resourceCostsReadAt?: string | undefined;
+  /*
+   * Where the read got to, kept on the connection by the lane once what it
+   * read is written - so a read whose writing fails is read again from
+   * where the last written one stopped, never skipped. Azure: each
+   * subscription's read in progress, the days one of its queries asks for
+   * and when its actual cost was read.
+   */
+  progress?:
+    | Pick<
+        CloudConnectionPullState,
+        "azureCostReads" | "azureCostQueryDays" | "azureActualCostsReadAt"
+      >
+    | undefined;
 }
 
 // One way to spend less in a connection's account, as its cloud's recommender says it.

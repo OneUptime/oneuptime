@@ -29,7 +29,7 @@ flowchart TB
 | بار کاری | نوع | چه می‌کند | اجرا |
 | --- | --- | --- | --- |
 | کالکتور خوشه | Deployment | متریک‌های خوشه، رویدادهای Kubernetes و مشخصات پادها، گره‌ها و بارهای کاری، از API در Kubernetes. | همیشه |
-| کالکتور گره | DaemonSet | لاگ‌های پاد از `/var/log/pods`، متریک‌های kubelet و cAdvisor، و متریک‌های سیستم‌عامل گره. | همه‌جا جز EKS Fargate |
+| کالکتور گره | DaemonSet | لاگ‌های پاد از `/var/log/pods`، متریک‌های kubelet، و اگر روشنشان کنید، متریک‌های cAdvisor و متریک‌های سیستم‌عامل گره. | همه‌جا جز EKS Fargate |
 | ابزارگذاری eBPF (OBI) | DaemonSet | ترِیس‌ها و متریک‌های درخواست HTTP، gRPC، SQL و Redis از هر پاد، و نقشه سرویس. | به‌طور پیش‌فرض، جز روی GKE Autopilot و EKS Fargate |
 | عامل هوش مصنوعی Kubernetes | Deployment | `kubectl` فقط‌خواندنی برای OneUptime AI هنگام بررسی یک حادثه یا هشدار. | به‌طور پیش‌فرض |
 | دنبال‌کننده لاگ | Deployment | لاگ‌های پاد از راه API در Kubernetes، جایی که کالکتور گره نمی‌تواند آن‌ها را بخواند. | با پیش‌تنظیم‌های `gke-autopilot`، `eks-fargate` و `openshift-restricted` |
@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**بررسی‌های هوش مصنوعی به‌طور پیش‌فرض روشن‌اند.** `aiAgent.enabled=true` [عامل هوش مصنوعی Kubernetes](#عامل-هوش-مصنوعی-kubernetes) را کنار کالکتور اجرا می‌کند: وقتی حادثه یا هشداری روی این خوشه رخ دهد، OneUptime AI آن را با `kubectl` فقط‌خواندنی (`get`، `describe`، `logs`، `events`، `top`) بررسی می‌کند و هیچ چیزی را تغییر نمی‌دهد. اصلاح‌ها تا وقتی اجازه ندهید خاموش می‌مانند. برای نصب بدون آن، به‌جایش از `--set aiAgent.enabled=false` استفاده کنید.
+**هر فرمان بررسی‌های هوش مصنوعی را روشن می‌کند.** `aiAgent.enabled=true` [عامل هوش مصنوعی Kubernetes](#عامل-هوش-مصنوعی-kubernetes) را کنار کالکتور اجرا می‌کند: وقتی حادثه یا هشداری روی این خوشه رخ دهد، OneUptime AI آن را با `kubectl` فقط‌خواندنی (`get`، `describe`، `logs`، `events`، `top`) بررسی می‌کند و هیچ چیزی را تغییر نمی‌دهد. اصلاح‌ها تا وقتی اجازه ندهید خاموش می‌مانند. چارت تا وقتی `aiAgent.enabled` تنظیم نشده، عامل هوش مصنوعی را خاموش نگه می‌دارد: برای نصب بدون آن، به‌جایش از `--set aiAgent.enabled=false` استفاده کنید.
 
 ### بررسی کنید که پادها اجرا می‌شوند
 
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-کالکتور گره همچنان اجرا می‌شود و متریک‌های kubelet و cAdvisor را بدون `hostPath` می‌خواند، و یک Deployment دنبال‌کننده لاگ، لاگ‌های پاد را از راه API در Kubernetes می‌خواند:
+کالکتور گره همچنان اجرا می‌شود و متریک‌های kubelet را بدون `hostPath` می‌خواند، و یک Deployment دنبال‌کننده لاگ، لاگ‌های پاد را از راه API در Kubernetes می‌خواند:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | برای | لاگ‌های پاد | متریک‌های گره |
 | --- | --- | --- | --- |
-| `standard` (پیش‌فرض) | خوشه‌های خودمدیریت، **EKS on EC2**، **GKE Standard**، **AKS**، minikube، kind، k3s | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند (کمترین سربار) | kubelet، cAdvisor و متریک‌های سیستم‌عامل گره |
-| `gke-autopilot` | **GKE Autopilot** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | kubelet و cAdvisor، بدون `hostPath` |
+| `standard` (پیش‌فرض) | خوشه‌های خودمدیریت، **EKS on EC2**، **GKE Standard**، **AKS**، minikube، kind، k3s | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند (کمترین سربار) | متریک‌های kubelet، و cAdvisor و متریک‌های سیستم‌عامل گره اگر روشن شوند |
+| `gke-autopilot` | **GKE Autopilot** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | متریک‌های kubelet، و cAdvisor اگر روشن شود، بدون `hostPath` |
 | `eks-fargate` | **EKS Fargate** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | هیچ: Fargate هیچ DaemonSet اجرا نمی‌کند |
-| `openshift` | **OpenShift**: OpenShift Container Platform، ROSA، ARO، OKD | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند، زیر یک محدودیت زمینهٔ امنیتی که چارت برایش می‌سازد | kubelet، cAdvisor و متریک‌های سیستم‌عامل گره |
-| `openshift-restricted` | **OpenShift**، جایی که مدیر نمی‌خواهد SCC اضافه کند | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | kubelet و cAdvisor، بدون `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform، ROSA، ARO، OKD | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند، زیر یک محدودیت زمینهٔ امنیتی که چارت برایش می‌سازد | متریک‌های kubelet، و cAdvisor و متریک‌های سیستم‌عامل گره اگر روشن شوند |
+| `openshift-restricted` | **OpenShift**، جایی که مدیر نمی‌خواهد SCC اضافه کند | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | متریک‌های kubelet، و cAdvisor اگر روشن شود، بدون `hostPath` |
 
 اگر مطمئن نیستید، با `standard` شروع کنید. اگر نصب با یک خطای Pod Security که `hostPath` را نام می‌برد شکست خورد، دوباره با `preset=gke-autopilot` (یا `eks-fargate` روی Fargate) نصب کنید. GKE Autopilot و EKS Fargate پادهای با امتیاز ویژه را هم که eBPF و پروفایلر به آن‌ها نیاز دارند رد می‌کنند، پس این دو پیش‌تنظیم هر دو را کنار می‌گذارند. روی OpenShift از `openshift` استفاده کنید، یا اگر مدیری نمی‌خواهد SCC اضافه کند از `openshift-restricted`: ببینید [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 **اگر مدیری نمی‌خواهد SCC اضافه کند،** به‌جای آن با `--set preset=openshift-restricted` نصب کنید. آنگاه چارت هیچ SCC نمی‌سازد و هر پاد زیر `restricted-v2` اجرا می‌شود، همان‌طور که با `gke-autopilot` است. خوشه همچنان OpenShift نشان داده می‌شود. در عوض این‌ها را از دست می‌دهید:
 
 - لاگ‌های پاد از گره‌ها: دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند، با یک اتصال بلندمدت برای هر کانتینر.
-- متریک‌های سیستم‌عامل گره. متریک‌های گره، پاد و کانتینر می‌مانند: کالکتور گره kubelet و cAdvisor را از راه شبکه می‌خواند.
+- متریک‌های سیستم‌عامل گره. متریک‌های گره، پاد و کانتینر می‌مانند: کالکتور گره kubelet را از راه شبکه می‌خواند.
 - ترِیس‌های eBPF و پروفایلر، هر چه `ebpf.enabled` و `profiling.enabled` بگویند. برای ترِیس کردن سرویس‌هایتان، با یک OpenTelemetry SDK از آن‌ها ترِیس بفرستید.
 - لاگ‌های ممیزی، که از گره خوانده می‌شوند.
 
@@ -269,13 +269,13 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 | رویدادهای Kubernetes | هر رویداد، Warning و Normal، از هر namespace و هر نوع شیء: [رویدادهای Kubernetes](#رویدادهای-kubernetes) را ببینید |
 | لاگ‌های پاد | stdout و stderr هر کانتینر (از راه `hostPath` روی خوشه‌های استاندارد، از راه API در Kubernetes روی Autopilot و Fargate) |
 | اشیای OpenShift (پیش‌تنظیم‌های OpenShift) | ClusterOperatorها، ClusterVersion، Routeها، DeploymentConfigها و Serviceها: [OpenShift](#openshift) را ببینید |
-| RBAC، حساب‌های سرویس و NetworkPolicies | Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies، به‌صورت فقط‌خواندنی، هر `resourceSpecs.interval`، برای امتیازدهی به مقاوم‌سازی خوشه: [مقاوم‌سازی خوشه](#مقاومسازی-خوشه) را ببینید. هیچ Secretی هرگز خوانده نمی‌شود |
-| ترِیس‌های برنامه (eBPF، به‌طور پیش‌فرض روشن) | اسپن‌های HTTP، gRPC، SQL و Redis از هر پاد، بدون SDK یا تغییر کد |
+| RBAC، حساب‌های سرویس و NetworkPolicies | Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies، به‌صورت فقط‌خواندنی، هر تغییر همان لحظه که رخ می‌دهد و همهٔ آن‌ها هر `resourceSpecs.watchResyncInterval`، برای امتیازدهی به مقاوم‌سازی خوشه: [مقاوم‌سازی خوشه](#مقاومسازی-خوشه) را ببینید. هیچ Secretی هرگز خوانده نمی‌شود |
+| ترِیس‌های برنامه (eBPF، به‌طور پیش‌فرض خاموش) | اسپن‌های HTTP، gRPC، SQL و Redis از هر پاد، بدون SDK یا تغییر کد |
 | متریک‌های RED برای HTTP (eBPF) | `http.server.request.duration`، و اندازه بدنه درخواست و پاسخ، برای هر سرویس |
 | گراف سرویس (eBPF) | لبه‌های نرخ درخواست، تأخیر و خطا از فراخواننده به فراخوانده، که نقشه سرویس را می‌کشند |
 | متریک‌های جریان شبکه (eBPF) | شمارنده‌های بایت و بسته TCP و UDP میان پادها، با فراداده Kubernetes |
 | آمار TCP (eBPF) | زمان رفت‌وبرگشت، اتصال‌های ناموفق و شمارنده‌های ارسال دوباره در سطح گره |
-| هزینه بارهای کاری (به‌طور پیش‌فرض روشن، جز روی GKE Autopilot و EKS Fargate) | خرج برای هر namespace، بار کاری و پاد، با ظرفیت بیکار و کارایی، همچنین به‌صورت متریک‌هایی برای هشدار، و هزینه ساعتی گره‌ها و حجم‌ها: ببینید [مشاهده‌پذیری هزینه Kubernetes](/docs/telemetry/kubernetes-cost) |
+| هزینه بارهای کاری (به‌طور پیش‌فرض خاموش) | خرج برای هر namespace، بار کاری و پاد، با ظرفیت بیکار و کارایی، همچنین به‌صورت متریک‌هایی برای هشدار، و هزینه ساعتی گره‌ها و حجم‌ها: ببینید [مشاهده‌پذیری هزینه Kubernetes](/docs/telemetry/kubernetes-cost) |
 
 ## رویدادهای Kubernetes
 
@@ -379,7 +379,7 @@ kubectl create job --from=cronjob/kubernetes-agent-kube-bench-workers kube-bench
 
 ### آنچه عامل برای آن می‌خواند
 
-`resourceSpecs.compliance` (به‌طور پیش‌فرض روشن) هر `resourceSpecs.interval`، Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies را می‌خواند، فقط با `get`، `list` و `watch` روی آن‌ها و نه بیشتر. هیچ Secretی هرگز خوانده نمی‌شود: یک ServiceAccount فقط Secretهای توکن خود را نام می‌برد، و OneUptime حتی همین نام‌ها را هم دور می‌ریزد. وقتی خاموش باشد (`--set resourceSpecs.compliance=false`)، کنترل‌های RBAC، حساب سرویس و NetworkPolicy بنچمارک *ارزیابی نشده* می‌مانند، و استانداردهای امنیت پاد همچنان از روی پادها امتیازدهی می‌شوند.
+`resourceSpecs.compliance` (به‌طور پیش‌فرض روشن) Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies را می‌خواند، فقط با `get`، `list` و `watch` روی آن‌ها و نه بیشتر. عامل آن‌ها را زیر نظر دارد، پس هر تغییر همان لحظه که رخ می‌دهد به OneUptime می‌رسد، و هر `resourceSpecs.watchResyncInterval` همهٔ آن‌ها را دوباره می‌خواند؛ با `resourceSpecs.watch=false` به‌جای آن، آن‌ها را هر `resourceSpecs.interval` می‌خواند. هیچ Secretی هرگز خوانده نمی‌شود: یک ServiceAccount فقط Secretهای توکن خود را نام می‌برد، و OneUptime حتی همین نام‌ها را هم دور می‌ریزد. وقتی خاموش باشد (`--set resourceSpecs.compliance=false`)، کنترل‌های RBAC، حساب سرویس و NetworkPolicy بنچمارک *ارزیابی نشده* می‌مانند، و استانداردهای امنیت پاد همچنان از روی پادها امتیازدهی می‌شوند.
 
 ### دسترسی‌های خود عامل
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-متریک‌های شما اثری نمی‌پذیرند: کالکتور گره برای متریک‌های kubelet، cAdvisor و میزبان همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند. هشدارهای مبتنی بر لاگ متوقف می‌شوند و هیچ چیز دیگری نه.
+متریک‌های شما اثری نمی‌پذیرند: کالکتور گره برای آن‌ها همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند. هشدارهای مبتنی بر لاگ متوقف می‌شوند و هیچ چیز دیگری نه.
 
 ### اجبار یک حالت مشخص گردآوری لاگ
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Deployment دنبال‌کننده لاگ از راه API در Kubernetes (روی هر خوشه‌ای کار می‌کند).
 - `logs.mode=disabled`: بدون لاگ پاد.
 
-حالت فقط تعیین می‌کند لاگ‌های پاد از کجا بیایند: متریک‌های گره در هر حال گردآوری می‌شوند، پس `api` و `disabled` متریک‌های kubelet، cAdvisor و میزبان شما را نگه می‌دارند. استثنا بستر است: EKS Fargate اصلاً نمی‌تواند DaemonSet زمان‌بندی کند، پس هیچ کالکتور گره و هیچ متریک گره، پاد یا کانتینری ندارد. GKE Autopilot کالکتور گره را اجرا می‌کند ولی `hostPath` را مسدود می‌کند، پس متریک‌های kubelet و cAdvisor را بدون متریک‌های `hostmetrics` (ورودی/خروجی دیسک، inodeها، خطاهای کارت شبکه) که `/proc` و `/sys` میزبان را می‌خوانند گردآوری می‌کند.
+حالت فقط تعیین می‌کند لاگ‌های پاد از کجا بیایند: متریک‌های گره در هر حال گردآوری می‌شوند، پس `api` و `disabled` متریک‌های kubelet، cAdvisor و میزبان شما را نگه می‌دارند. استثنا بستر است: EKS Fargate اصلاً نمی‌تواند DaemonSet زمان‌بندی کند، پس هیچ کالکتور گره و هیچ متریک گره، پاد یا کانتینری ندارد. GKE Autopilot کالکتور گره را اجرا می‌کند ولی `hostPath` را مسدود می‌کند، پس متریک‌های kubelet را بدون متریک‌های `hostmetrics` (ورودی/خروجی دیسک، inodeها، خطاهای کارت شبکه) که `/proc` و `/sys` میزبان را می‌خوانند گردآوری می‌کند.
 
 روی خوشه‌هایی که استخر گره Windows دارند، حالت `daemonset` فقط گره‌های Linux را پوشش می‌دهد، چون همه ایمیج‌های عامل فقط برای Linux‌اند. `--set logs.windowsPods.enabled=true` را بیفزایید تا دنبال‌کننده لاگ API کنار آن فقط برای پادهای روی گره‌های Windows اجرا شود: پادهای Linux دنبال کردن فایل روی خود گره را نگه می‌دارند و این دو هرگز یک خط را دو بار نمی‌فرستند. این کار به ایمیج `kubernetes-log-tailer` دست‌کم هم‌تازه با چارت نیاز دارد: ایمیج قدیمی‌تر این محدودیت را نادیده می‌گیرد و لاگ‌های Linux را دو بار می‌فرستد.
 
@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-برای Istio آمار Envoy هر sidecar از نوع `istio-proxy` (پورت `15090`) را می‌خواند؛ برای Linkerd، پورت مدیریت هر `linkerd-proxy` را. صفحه کنترل هیچ‌کدام از meshها برداشت نمی‌شود: istiod (کارت **Pilot**) و مؤلفه‌های identity، destination و proxy-injector در Linkerd (کارت **صفحه کنترل**) متریک‌هایشان را روی پورت‌های مدیریتی خودشان ارائه می‌کنند، پس آن کارت‌ها به‌جای نمودارهایشان همین را می‌گویند.
+برای Istio آمار Envoy هر sidecar از نوع `istio-proxy` (پورت `15090`) را می‌خواند؛ برای Linkerd، پورت مدیریت هر `linkerd-proxy` را. صفحه کنترل هیچ‌کدام از meshها برداشت نمی‌شود: istiod (کارت **Pilot**) و مؤلفه‌های identity، destination و proxy-injector در Linkerd (کارت **صفحه کنترل**) متریک‌هایشان را روی پورت‌های مدیریتی خودشان ارائه می‌کنند، پس آن کارت‌ها به‌جای نمودارهایشان همین را می‌گویند. از هر sidecar فقط متریک‌هایی را که آن صفحه نمودارشان را رسم می‌کند، و bucketهای تأخیر درخواست را برای صدک‌ها، هر ۳۰ ثانیه نگه می‌دارد: هر sidecar صدها سری ارائه می‌دهد و هر پاد در mesh یکی دارد. برای نگه داشتن موارد بیشتر، نام آن‌ها را به `serviceMesh.istio.metricsAllowlist` یا `serviceMesh.linkerd.metricsAllowlist` اضافه کنید، یا برای نگه داشتن همه، فهرست را `[]` قرار دهید.
 
 ### متریک‌هایی که عامل گردآوری نمی‌کند
 
@@ -740,7 +740,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ### روشن کردن مشاهده‌پذیری هزینه
 
-مشاهده‌پذیری هزینه به‌طور پیش‌فرض روشن است: نمای کلی خوشه و صفحه **هزینه‌ها** آن نشان می‌دهند هر namespace، بار کاری و پاد چقدر هزینه دارد، همراه با ظرفیت بیکار و اینکه چه مقدار از هر request مصرف می‌شود، و متریک‌های هزینه را می‌توان در نمودار نشان داد و برایشان هشدار گذاشت. روی پیش‌تنظیم‌های `gke-autopilot` و `eks-fargate`، که صورت‌حساب هر پاد را بر پایه آنچه درخواست می‌کند می‌نویسند، و روی عاملی که پیش از پیش‌فرض شدن آن نصب شده، به‌طور پیش‌فرض خاموش است. آنجا روشنش کنید:
+مشاهده‌پذیری هزینه به‌طور پیش‌فرض خاموش است. وقتی روشن باشد، نمای کلی خوشه و صفحه **هزینه‌ها** آن نشان می‌دهند هر namespace، بار کاری و پاد چقدر هزینه دارد، همراه با ظرفیت بیکار و اینکه چه مقدار از هر request مصرف می‌شود، و متریک‌های هزینه را می‌توان در نمودار نشان داد و برایشان هشدار گذاشت. `cost.enabled=auto` و `profile=full` هم آن را روشن می‌کنند، جز روی پیش‌تنظیم‌های `gke-autopilot` و `eks-fargate`، که صورت‌حساب هر پاد را بر پایه آنچه درخواست می‌کند می‌نویسند. آن را با یک ارتقا روشن کنید:
 
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
@@ -782,9 +782,9 @@ clusterName: prod
 
 برچسب‌ها بدون حساسیت به بزرگی و کوچکی حروف مقایسه می‌شوند، پس برچسب موجود `Production` که دستی ساخته‌اید دوباره به کار می‌رود و تکراری ساخته نمی‌شود، و عامل هرگز برچسب‌هایی را که در OneUptime افزوده شده‌اند حذف نمی‌کند.
 
-## ترِیس‌های برنامه و متریک‌های HTTP با eBPF (به‌طور پیش‌فرض روشن)
+## ترِیس‌های برنامه و متریک‌های HTTP با eBPF (به‌طور پیش‌فرض خاموش)
 
-چارت روی هر گره یک DaemonSet با [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) اجرا می‌کند. برنامه‌های eBPF را در هسته بار می‌کند و ترافیک HTTP و HTTPS، gRPC، SQL و Redis همه محیط‌های اجرای پشتیبانی‌شده (Go، .NET، Java، Node.js، Python، Ruby، Rust) را بدون SDK و بدون sidecar می‌گیرد. سپس ترِیس‌ها و متریک‌های درخواست از راه کالکتور درون خوشه به OneUptime می‌روند.
+با `ebpf.enabled=true` (یا `profile=full`)، چارت روی هر گره یک DaemonSet با [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) اجرا می‌کند. برنامه‌های eBPF را در هسته بار می‌کند و ترافیک HTTP و HTTPS، gRPC، SQL و Redis همه محیط‌های اجرای پشتیبانی‌شده (Go، .NET، Java، Node.js، Python، Ruby، Rust) را بدون SDK و بدون sidecar می‌گیرد. سپس ترِیس‌ها و متریک‌های درخواست از راه کالکتور درون خوشه به OneUptime می‌روند.
 
 به هسته Linux 5.8 یا بعد از آن با BTF نیاز دارد (پیش‌فرض روی Debian 11+، Ubuntu 20.10+، Fedora 34+، RHEL و Stream 9+)، و DaemonSet آن با امتیاز ویژه اجرا می‌شود، چون بار کردن برنامه‌های eBPF همین را لازم دارد.
 
@@ -813,22 +813,19 @@ eBPF فراخوانی‌های شبکه را می‌بیند، نه کد شما 
 
 اگر برنامه‌ای از پیش با یک OpenTelemetry SDK ترِیس صادر کند، OBI متوجه می‌شود و فرستادن ترِیس‌های eBPF را برای آن متوقف می‌کند تا دو بار ترِیس نشود (`ebpf.excludeOtelInstrumentedServices=true`، پیش‌فرض OBI). اگر آن SDK به پروژه دیگری گزارش می‌دهد و ترِیس‌های eBPF برنامه را در این پروژه هم می‌خواهید، آن را `false` بگذارید.
 
-### خاموش کردن ابزارگذاری خودکار eBPF
+### روشن کردن ابزارگذاری خودکار eBPF
 
-eBPF را خاموش کنید وقتی:
+eBPF به‌طور پیش‌فرض خاموش است. آن را با ارتقای زیر روشن کنید، مگر وقتی:
 
 - روی **GKE Autopilot** یا **EKS Fargate** نصب می‌کنید: این بسترها پادهای با امتیاز ویژه را رد می‌کنند، پس `preset=gke-autopilot` و `preset=eks-fargate` از پیش eBPF را برایتان کنار می‌گذارند و پروفایلر را هم با آن. `preset=openshift-restricted` روی OpenShift همین کار را می‌کند.
 - گره‌ها هسته‌ای قدیمی‌تر از 5.8 بدون پس‌آوردهای BTF اجرا می‌کنند.
 - از پیش در هر برنامه از OpenTelemetry SDKها ترِیس می‌فرستید و متریک‌های eBPF را هم نمی‌خواهید. (فقط برای ترِیس‌ها لازم نیست: OBI برای برنامه‌ای که می‌بیند ترِیس‌های خودش را صادر می‌کند، فرستادن ترِیس‌های eBPF را متوقف می‌کند، همان‌طور که بالا آمد.)
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### روشن و خاموش کردن خانواده‌های سیگنال جداگانه
@@ -852,7 +849,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 وقتی حادثه یا هشداری روی این خوشه رخ می‌دهد، OneUptime AI آن را بررسی می‌کند. **عامل هوش مصنوعی Kubernetes** در چارت به آن یک ترمینال می‌دهد: `kubectl` فقط‌خواندنی را همان‌طور اجرا می‌کند که یک مهندس آماده‌به‌خدمت اجرا می‌کرد (پاد ناسالم را توصیف می‌کند، رویدادهایش را می‌خواند، لاگ‌های کانتینری را که از کار می‌افتد دنبال می‌کند، ظرفیت گره را بررسی می‌کند) و هر فرمان را در صفحه حادثه نقل می‌کند.
 
-عامل **به‌طور پیش‌فرض روشن** و **فقط‌خواندنی** است: یک Deployment کوچک (`kubernetes-agent-ai-agent`، برچسب پاد `component=ai-agent`، ایمیج `oneuptime/kubernetes-ai-agent`) که ServiceAccount آن فقط می‌تواند بخواند. با همان `oneuptime.ingestionKey` (یا نام قدیمی `oneuptime.apiKey`) و `clusterName` که کالکتور به کار می‌برد خود را ثبت می‌کند، پس چیزی برای راه‌اندازی در داشبورد نیست: صفحه **عامل هوش مصنوعی** خوشه (Kubernetes > خوشه > هوش مصنوعی > عامل) در یک دقیقه آن را وصل‌شده نشان می‌دهد، و **آزمایش اتصال** در منوی **⋯** کنار همان وضعیت، `kubectl version` و `kubectl auth can-i --list` را از راه آن اجرا می‌کند. هر کاری که هوش مصنوعی با آن کرده در صفحه **گزارش‌های هوش مصنوعی** خوشه (هوش مصنوعی > لاگ‌ها) است، و آنچه درباره خوشه دانستنی است — مشکلاتی که مدام برمی‌گردند و چرایی‌شان، گره یا بار کاری پشت بیشترشان، آنچه هوش مصنوعی اصلاح کرده — در صفحه **بینش‌های هوش مصنوعی** (هوش مصنوعی > Insights). عامل یک kubectl ثابت‌شده (v1.36.7) با خود دارد. Runner نیست و هرگز زیر Runbooks > Runners دیده نمی‌شود: OneUptime هرگز اعتبارنامه‌ای به آن نمی‌دهد، هرگز runbookی روی آن اجرا نمی‌کند، و هرگز به‌عنوان Runner فرمان یک قاعدهٔ هوش مصنوعی پذیرفته نمی‌شود.
+عامل **به‌طور پیش‌فرض خاموش** و **فقط‌خواندنی** است: هر فرمان نصب بالا آن را روشن می‌کند (`--set aiAgent.enabled=true`)، و `profile=full` هم همین‌طور. یک Deployment کوچک است (`kubernetes-agent-ai-agent`، برچسب پاد `component=ai-agent`، ایمیج `oneuptime/kubernetes-ai-agent`) که ServiceAccount آن فقط می‌تواند بخواند. با همان `oneuptime.ingestionKey` (یا نام قدیمی `oneuptime.apiKey`) و `clusterName` که کالکتور به کار می‌برد خود را ثبت می‌کند، پس چیزی برای راه‌اندازی در داشبورد نیست: صفحه **عامل هوش مصنوعی** خوشه (Kubernetes > خوشه > هوش مصنوعی > عامل) در یک دقیقه آن را وصل‌شده نشان می‌دهد، و **آزمایش اتصال** در منوی **⋯** کنار همان وضعیت، `kubectl version` و `kubectl auth can-i --list` را از راه آن اجرا می‌کند. هر کاری که هوش مصنوعی با آن کرده در صفحه **گزارش‌های هوش مصنوعی** خوشه (هوش مصنوعی > لاگ‌ها) است، و آنچه درباره خوشه دانستنی است — مشکلاتی که مدام برمی‌گردند و چرایی‌شان، گره یا بار کاری پشت بیشترشان، آنچه هوش مصنوعی اصلاح کرده — در صفحه **بینش‌های هوش مصنوعی** (هوش مصنوعی > Insights). عامل یک kubectl ثابت‌شده (v1.36.7) با خود دارد. Runner نیست و هرگز زیر Runbooks > Runners دیده نمی‌شود: OneUptime هرگز اعتبارنامه‌ای به آن نمی‌دهد، هرگز runbookی روی آن اجرا نمی‌کند، و هرگز به‌عنوان Runner فرمان یک قاعدهٔ هوش مصنوعی پذیرفته نمی‌شود.
 
 روی عاملی که پیش از وجود عامل هوش مصنوعی نصب شده، نخست نمایه چارت خود را تازه کنید و سپس به‌روزرسانی کنید (روی OneUptime خودمیزبان، نخست OneUptime را به‌روز کنید — ببینید [به‌روزرسانی عامل](#بهروزرسانی-عامل)):
 
@@ -970,13 +967,15 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 
 اگر به‌روزرسانی با `namespaces "<name>" not found` شکست بخورد، `aiAgent.remediation.namespaces` (یا `aiAccess.remediation.namespaces` قدیمی‌تر) namespaceی را فهرست کرده که وجود ندارد (یا دیگر ندارد): چارت در هر namespace فهرست‌شده یک RoleBinding می‌گذارد و هرگز namespace نمی‌سازد. namespace را بسازید، یا با فهرستی بدون آن namespace به‌روزرسانی کنید (`--set "aiAgent.remediation.namespaces={web}"`)، یا با `--set-json 'aiAgent.remediation.namespaces=[]'` به بستن برای کل خوشه برگردید. `--set aiAgent.remediation.namespaces=null` فهرست ذخیره‌شده را زیر `--reuse-values` بازنشانی نمی‌کند، پس با همان خطا شکست می‌خورد.
 
+> **عامل هوش مصنوعی Kubernetes، ابزارگذاری خودکار eBPF و پایش هزینه اکنون فقط وقتی اجرا می‌شوند که روشنشان کنید.** چارت‌های پیشین هر سه را به‌طور پیش‌فرض اجرا می‌کردند (`aiAgent.enabled` و `ebpf.enabled` برابر `true` بودند، و `cost.enabled` برابر `auto`)، و ارتقای بالا برای هر مقداری که تنظیم نکرده‌اید پیش‌فرض‌های چارت تازه را می‌گیرد، پس هر کدام را که عامل شما روی پیش‌فرض قدیمی‌اش گذاشته بود خاموش می‌کند. خوشه‌ای که برای عامل هوش مصنوعی به پیش‌فرض قدیمی تکیه داشت باید `aiAgent.enabled: true` را تنظیم کند، وگرنه OneUptime AI دسترسی `kubectl` خود را روی خوشه از دست می‌دهد؛ همین کار را با `ebpf.enabled: true` برای ترِیس‌های eBPF و با `cost.enabled: auto` برای پایش هزینه بکنید. آن‌ها را به ارتقا بیفزایید (`--set aiAgent.enabled=true`)، یا `profile=full` را تنظیم کنید که هر سه را روشن می‌کند.
+
 > **کنترل‌های RBAC در CIS Benchmark به عامل به‌روزشده نیاز دارند.** عاملی که هنوز `resourceSpecs.compliance` را ندارد هیچ RBAC، حساب سرویس یا NetworkPolicyی نمی‌فرستد، پس صفحهٔ **انطباق** خوشه می‌گوید کنترل‌های RBAC، حساب سرویس و NetworkPolicy بنچمارک *ارزیابی نشده* مانده‌اند، و اینکه چگونه این را درست کنید. عامل را با `resourceSpecs.compliance` روشن به‌روزرسانی کنید، همان‌طور که به‌طور پیش‌فرض روشن است: این کار به کالکتور 0.125.0 یا بعد از آن نیاز دارد. این به‌روزرسانی همچنین اعطای `nodes/proxy` را جایی که هیچ گره‌ای به آن نیاز ندارد متوقف می‌کند: [دسترسی‌های خود عامل](#دسترسیهای-خود-عامل) را ببینید.
 
 > **متریک‌های اسپن eBPF نام‌های تازه دارند.** `ebpf.features.spanMetrics` اکنون به‌جای `traces_spanmetrics_calls_total` و `traces_spanmetrics_latency`، `traces.span.metrics.calls` و `traces.span.metrics.duration` (ثانیه) را می‌فرستد: همان سری‌ها، با نام‌هایی که OBI نگه می‌دارد (نام‌های قدیمی را منسوخ کرده است). داشبورد، نمودار یا مانیتور متریکی که روی یک نام قدیمی است، پس از به‌روزرسانی هیچ داده تازه‌ای نمی‌گیرد و هیچ خطایی هم نمی‌دهد — آن را به نام تازه منتقل کنید و هر ورودی `filters.metrics` را که نام قدیمی دارد به‌روز کنید.
 
 ### به‌روزرسانی به عامل هوش مصنوعی Kubernetes
 
-چارت اکنون به‌طور پیش‌فرض [عامل هوش مصنوعی Kubernetes](#عامل-هوش-مصنوعی-kubernetes) را اجرا می‌کند. جای Runner درون خوشه (`component=ai-runner`) را می‌گیرد که `aiAccess.enabled=true` در نسخه‌های پیشین نصب می‌کرد. پیش از به‌روزرسانی:
+چارت [عامل هوش مصنوعی Kubernetes](#عامل-هوش-مصنوعی-kubernetes) را وقتی اجرا می‌کند که `aiAgent.enabled` برابر true باشد، یا با `profile=full`: `--set aiAgent.enabled=true` را به ارتقا بیفزایید. جای Runner درون خوشه (`component=ai-runner`) را می‌گیرد که `aiAccess.enabled=true` در نسخه‌های پیشین نصب می‌کرد. پیش از به‌روزرسانی:
 
 - **OneUptime خودمیزبان: نخست سرور OneUptime را به‌روز کنید.** عامل هوش مصنوعی به APIی نیاز دارد که سرورهای قدیمی‌تر ندارند. در برابر چنین سروری در لاگ می‌نویسد "This OneUptime server does not have the Kubernetes AI agent API" و هر ۵ دقیقه دوباره تلاش می‌کند — و به‌روزرسانی Runner قدیمی درون خوشه را از پیش برداشته است، پس OneUptime AI تا به‌روز شدن سرور هیچ دسترسی kubectl ندارد. اگر هنوز نمی‌توانید سرور را به‌روز کنید، نسخه‌ای از چارت را نصب کنید که با آن می‌خواند (`--version <your OneUptime version>`).
 - **به‌روزرسانی پادی می‌افزاید که `docker.io/oneuptime/kubernetes-ai-agent` را می‌کشد.** اگر گره‌های شما از راه یک آینه یا فهرست مجاز ایمیج می‌کشند و با `--wait` یا `--atomic`، با Terraform یا با Flux (که هر دو به‌طور پیش‌فرض صبر می‌کنند) به‌روزرسانی می‌کنید، نخست ایمیج را آینه کنید و `aiAgent.image.repository` را تنظیم کنید (و برای رجیستری خصوصی `aiAgent.imagePullSecrets` را) — یا `--set aiAgent.enabled=false` را بدهید. وگرنه پاد هرگز آماده نمی‌شود، زمان به‌روزرسانی سر می‌رسد و `--atomic` کل انتشار را، همراه با کالکتور، بازمی‌گرداند.
@@ -1098,15 +1097,16 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (پیش‌فرض `30s`) متریک‌های گره، پاد و کانتینر (`kubeletstats`) و متریک‌های وضعیت خوشه (`k8s_cluster`) را هدایت می‌کند: بیشتر حجم متریک.
-- `hostMetrics.collectionInterval` و `cadvisor.scrapeInterval` متریک‌های سیستم‌عامل گره‌ها و شمارنده‌های محدودسازی و OOM را پوشش می‌دهند.
-- `resourceSpecs.interval` (پیش‌فرض `300s`) تعیین می‌کند مشخصات کامل منابع (برچسب‌ها، حاشیه‌نویسی‌ها، وضعیت) هر چند وقت یک بار خوانده شوند: اگر لازم نیست تغییرات مشخصات زود دیده شوند، آن را بالا ببرید.
+- `hostMetrics.collectionInterval` و `cadvisor.scrapeInterval` متریک‌های سیستم‌عامل گره‌ها و شمارنده‌های محدودسازی و OOM را پوشش می‌دهند، که به‌طور پیش‌فرض خاموش‌اند.
+- `resourceSpecs.interval` (پیش‌فرض `300s`) تعیین می‌کند مشخصات کامل منابع (برچسب‌ها، حاشیه‌نویسی‌ها، وضعیت) هر چند وقت یک بار خوانده شوند: اگر لازم نیست تغییرات مشخصات زود دیده شوند، آن را بالا ببرید. شیئی که از آخرین خواندن تغییر نکرده، حداکثر یک بار در ساعت به‌صورت یک رکورد لاگ ذخیره می‌شود، پس بازهٔ طولانی‌تر بیشتر در کار عامل و ترافیک خروجی صرفه‌جویی می‌کند تا در ذخیره‌سازی لاگ. ClusterOperatorها و ClusterVersion در OpenShift برای هشدارهایشان در هر خواندن ذخیره می‌شوند.
+- `resourceSpecs.watch` (پیش‌فرض `true`) باعث می‌شود عامل به‌جای آن، Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts، NetworkPolicies و PersistentVolumes را زیر نظر بگیرد: هر تغییر همان لحظه که رخ می‌دهد فرستاده می‌شود، شیء حذف‌شده به‌محض رسیدن خبر حذفش از صفحه‌های خوشه برداشته می‌شود، و همهٔ آن‌ها هر `resourceSpecs.watchResyncInterval` (پیش‌فرض `1h`) دوباره خوانده می‌شوند. انواع دیگر روی `resourceSpecs.interval` می‌مانند، چون سلامتشان با این سنجیده می‌شود که یک وضعیت چه مدت طول کشیده است، مثل پادی که پنج دقیقه در انتظار مانده است. روی یک OneUptime خودمیزبان، سرور را پیش از عامل به‌روز کنید، یا `resourceSpecs.watch=false` را تنظیم کنید: سرور قدیمی‌تر اشیای زیر نظر را میان دو خواندن پیاپی از صفحه‌های خوشه برمی‌دارد.
 - خراشگرهای اختیاری بازه‌های خودشان را دارند: `kubeStateMetrics.scrapeInterval`، `serviceMesh.*.scrapeInterval`، `coreDns.scrapeInterval`، `csi.scrapeInterval`.
 
 ### کاردینالیتی متریک را محدود نگه دارید
 
 کاردینالیتی، یعنی شمار سری‌های متمایز، به اندازه بسامد مهم است، چون هر سری جداگانه ذخیره و صورت‌حساب می‌شود.
 
-- cAdvisor عمداً فهرست مجاز دارد. گیرنده cAdvisor (به‌طور پیش‌فرض روشن) می‌تواند صدها متریک بفرستد؛ چارت فقط شمارنده‌های محدودسازی CPU و OOM kill در `cadvisor.metricsAllowlist` را می‌فرستد، برای نمودارها و مانیتورهای متریک خودتان: هیچ قالب داخلی آن‌ها را نمی‌خواند. فهرست را کوتاه نگه دارید: هر ورودی برای هر کانتینر نگه داشته می‌شود، پس یک متریک بیشتر در شمار کانتینرهای خوشه ضرب می‌شود. kube-state-metrics به‌طور پیش‌فرض خاموش است؛ اگر روشنش کنید (`kubeStateMetrics.enabled=true`)، `kubeStateMetrics.metricsAllowlist` آن به همان شیوه کار می‌کند و هر ورودی باید با نام کامل یک متریک جور باشد.
+- cAdvisor عمداً فهرست مجاز دارد. گیرنده cAdvisor (به‌طور پیش‌فرض خاموش) می‌تواند صدها متریک بفرستد؛ چارت فقط شمارنده‌های محدودسازی CPU و OOM kill در `cadvisor.metricsAllowlist` را می‌فرستد، برای نمودارها و مانیتورهای متریک خودتان: هیچ قالب داخلی آن‌ها را نمی‌خواند. فهرست را کوتاه نگه دارید: هر ورودی برای هر کانتینر نگه داشته می‌شود، پس یک متریک بیشتر در شمار کانتینرهای خوشه ضرب می‌شود. kube-state-metrics به‌طور پیش‌فرض خاموش است؛ اگر روشنش کنید (`kubeStateMetrics.enabled=true`)، `kubeStateMetrics.metricsAllowlist` آن به همان شیوه کار می‌کند و هر ورودی باید با نام کامل یک متریک جور باشد.
 - متریک‌های حجم (`kubeletstats.volumeMetrics.enabled`، به‌طور پیش‌فرض روشن) برای هر Volume از هر پاد که داده نگه می‌دارد (یک Claim، یک emptyDir، یک hostPath) پنج سری می‌فرستند و مصرف، فضای آزاد و ظرفیت در صفحه‌های Persistent Volume Claimها، Claim تقریباً پر زیر **نیاز به توجه** خوشه و قالب PVC Almost Full از آن‌ها می‌آیند. Volumeهای configMap، secret، downwardAPI و توکن service account یک پاد، که بیشتر این سری‌ها از آن‌ها بود، روی همان گره کنار گذاشته می‌شوند. روی بارهای کاری حالت‌دار (Kafka، پایگاه‌های داده) با هزاران PVC هنوز زیاد است: اگر فضای دیسک PVC را نمی‌پایید، آنجا با `--set kubeletstats.volumeMetrics.enabled=false` خاموششان کنید.
 - متریک‌های اشباع (`kubeletstats.utilizationMetrics.enabled`، به‌طور پیش‌فرض روشن) ۸ خانواده مشتق از نوع «٪ از request یا limit» می‌افزایند. برداشت اضافه‌ای ندارند، ولی اگر از مانیتورهای CPU و حافظه در برابر limit استفاده نمی‌کنید، با `--set kubeletstats.utilizationMetrics.enabled=false` کنارشان بگذارید.
 - متریک‌ها را با `filters.metrics.exclude` که همه گیرنده‌ها را دربر می‌گیرد بر پایه نام کنار بگذارید، برای هر چیزی که فهرست‌های مجاز گیرنده‌ها نمی‌توانند بیان کنند (ببینید [گنجاندن یا کنار گذاشتن متریک‌ها بر پایه نام](#گنجاندن-یا-کنار-گذاشتن-متریکها-بر-پایه-نام)):

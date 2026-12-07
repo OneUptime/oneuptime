@@ -1,4 +1,6 @@
 import ProjectReferencesService from "./ProjectReferencesService";
+import ProbePendingWorkHints from "../Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../Types/Probe/ProbePendingWork";
 import Model, {
   DiscoveredNetworkDevice,
 } from "../../Models/DatabaseModels/NetworkDeviceDiscoveryScan";
@@ -358,6 +360,12 @@ export class Service extends ProjectReferencesService<Model> {
         // Another writer moved the run on in between: read it again.
         continue;
       }
+
+      // Its probe hears of the run within seconds (#12300).
+      ProbePendingWorkHints.markPendingWithoutWaiting(
+        scan.probeId,
+        ProbePendingWorkFeature.DiscoveryScans,
+      );
 
       await AuditLogService.recordUpdate({
         model: new Model(),
@@ -911,6 +919,23 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * The probe hears of a discovery scan within seconds, not at its next
+   * fallback poll: its pending-work hints say there is work (#12300).
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    onCreate: OnCreate<Model>,
+    createdItem: Model,
+  ): Promise<Model> {
+    ProbePendingWorkHints.markPendingWithoutWaiting(
+      createdItem.probeId,
+      ProbePendingWorkFeature.DiscoveryScans,
+    );
+
+    return await super.onCreateSuccess(onCreate, createdItem);
+  }
+
+  /*
    * Everything that has to be true of an update before it is allowed to land,
    * plus the reading of the row that onUpdateSuccess needs and can no longer
    * take once the write has happened.
@@ -1179,6 +1204,8 @@ export class Service extends ProjectReferencesService<Model> {
           rescanIntervalInMinutes: true,
           completedAt: true,
           nextScanAt: true,
+          // Whose to mark pending, when the change queues it again.
+          probeId: true,
           /*
            * For the legacy-write rebuild below. Read back rather than taken
            * from the payload, so the list is built from the values the
@@ -1283,6 +1310,14 @@ export class Service extends ProjectReferencesService<Model> {
          */
         moveVersionOn: reconcile["snmpConfigs"] !== undefined,
       });
+
+      // Queued again: its probe hears of it within seconds (#12300).
+      if (plan.isSweepChanged) {
+        ProbePendingWorkHints.markPendingWithoutWaiting(
+          scan.probeId,
+          ProbePendingWorkFeature.DiscoveryScans,
+        );
+      }
     }
 
     return onUpdate;

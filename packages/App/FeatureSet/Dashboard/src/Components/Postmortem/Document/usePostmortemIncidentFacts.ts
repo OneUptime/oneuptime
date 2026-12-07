@@ -12,9 +12,10 @@ import Realtime from "Common/UI/Utils/Realtime";
 import { useEffect, useState } from "react";
 
 /*
- * WHAT THE POSTMORTEM IS WRITTEN FROM (#12075): the incident - when it was
- * declared, its severity and state, the postmortem's status and what it said
- * when last written back - the project's incident states, and the incident's
+ * WHAT THE POSTMORTEM IS WRITTEN FROM (#12075): the incident - its number
+ * and title, when it was declared, its severity and state, the
+ * postmortem's status and what it said when last written back - the
+ * project's incident states, and the incident's
  * state timeline, for the key facts; and, read only when someone inserts the
  * incident's timeline, its notes.
  *
@@ -84,6 +85,9 @@ const usePostmortemIncidentFacts: (data: {
             select: {
               _id: true,
               incidentNumber: true,
+              // The incident a postmortem written full screen names in its bar (#12705).
+              incidentNumberWithPrefix: true,
+              title: true,
               declaredAt: true,
               createdAt: true,
               incidentSeverity: { _id: true, name: true, color: true },

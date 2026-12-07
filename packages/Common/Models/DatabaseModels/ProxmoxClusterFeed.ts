@@ -13,6 +13,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -68,6 +69,7 @@ export enum ProxmoxClusterFeedEventType {
 })
 @CrudApiEndpoint(new Route("/proxmox-cluster-feed"))
 @OwnedThrough("proxmoxClusterId", ProxmoxCluster)
+@TimeOrderedIds()
 @Entity({
   name: "ProxmoxClusterFeed",
 })
@@ -225,7 +227,6 @@ export default class ProxmoxClusterFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -278,8 +279,7 @@ export default class ProxmoxClusterFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -501,8 +501,7 @@ export default class ProxmoxClusterFeed extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "userId" })

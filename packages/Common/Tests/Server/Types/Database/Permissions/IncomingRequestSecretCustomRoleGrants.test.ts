@@ -10,10 +10,13 @@ import MonitorSecretAccess from "../../../../../Types/Monitor/MonitorSecretAcces
 import ObjectID from "../../../../../Types/ObjectID";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../../../Types/Permission";
+import { PermissionHelper } from "../../../../../Types/PermissionHelper";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../../../Types/PermissionDescriptions";
 import { getPermissionPropsAllowedInCustomRole } from "../../../../../Types/Team/CustomRole";
 
 /*
@@ -150,16 +153,26 @@ const deleteSecret: (
 
 describe("the Incoming Request Secret permissions", () => {
   test("are offered to a custom role, under Monitor, saying what each opens", () => {
-    const offered: Map<Permission, PermissionProps> = new Map(
+    // Each with the description the picker shows beside it.
+    const offered: Map<Permission, DescribedPermissionProps> = new Map(
       getPermissionPropsAllowedInCustomRole().map(
-        (props: PermissionProps): [Permission, PermissionProps] => {
-          return [props.permission, props];
+        (props: PermissionProps): [Permission, DescribedPermissionProps] => {
+          return [
+            props.permission,
+            {
+              ...props,
+              description: PermissionDescriptions.getDescription(
+                props.permission,
+              ),
+            },
+          ];
         },
       ),
     );
 
     for (const permission of ALL_FOUR) {
-      const props: PermissionProps | undefined = offered.get(permission);
+      const props: DescribedPermissionProps | undefined =
+        offered.get(permission);
 
       expect({ permission, offered: Boolean(props) }).toEqual({
         permission,

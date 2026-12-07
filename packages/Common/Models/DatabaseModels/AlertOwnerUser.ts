@@ -72,6 +72,15 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   pluralName: "Alert User Owners",
   icon: IconProp.Signal,
   tableDescription: "Add users as owners to your alerts.",
+  /*
+   * An owner added or taken off shows at once on an open list of alerts
+   * (#12591). Not an update: what is changed of an owner in place - whether
+   * they were told - shows nowhere a list reads.
+   */
+  enableRealtimeEventsOn: {
+    create: true,
+    delete: true,
+  },
 })
 @Entity({
   name: "AlertOwnerUser",
@@ -307,7 +316,6 @@ export default class AlertOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -360,8 +368,7 @@ export default class AlertOwnerUser extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

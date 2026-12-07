@@ -204,7 +204,6 @@ export default class AlertNoteTemplate extends BaseModel {
       Permission.EditAlertNoteTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     title: "Note",
@@ -345,8 +344,7 @@ export default class AlertNoteTemplate extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

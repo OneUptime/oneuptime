@@ -58,6 +58,7 @@ import {
   getMetricWindowPolicy,
 } from "../CloudMetricWindows";
 import {
+  AzureCostReadProgress,
   CloudConnectionPullState,
   CloudConnectionSettings,
   CloudConnector,
@@ -67,6 +68,7 @@ import {
   CloudChangesOptions,
   CloudChangesResult,
   CloudCostAccountOutcome,
+  CloudCostWrite,
   CloudCostsOptions,
   CloudCostsResult,
   CloudDiscoveredResource,
@@ -86,14 +88,20 @@ import {
   readCloudSetting,
 } from "../CloudConnectorTypes";
 import {
-  AZURE_COST_MAX_PAGES,
   describeAzureCostFailure,
-  getAzureCostWindowQpu,
   isAzureActualCostDue,
-  mergeAzureCostRecords,
   readAzureAdvisor,
-  readAzureCosts,
 } from "./AzureCosts";
+import {
+  AzureCostMemory,
+  AzureCostReadStop,
+  AzureSubscriptionCostsRead,
+  describeAzureCostWrites,
+  getAzureCostReadShare,
+  readAzureCostMemory,
+  readAzureSubscriptionCosts,
+  startAzureCostRead,
+} from "./AzureCostSlices";
 import { readAzureCommitments } from "./AzureCommitments";
 import { readAzureCommitmentInventory } from "./AzureCommitmentInventory";
 import { AzureCostReader, AzureCostThrottled } from "./AzureCostManagement";
@@ -101,7 +109,6 @@ import {
   CloudCostState,
   getCloudCostResourceKey,
 } from "../../../../Types/Cloud/CloudCost";
-import { CloudCostBasis } from "../../../../Types/Cloud/CloudCostBasis";
 import { CloudCommitmentSummary } from "../../../../Types/Cloud/CloudCommitments";
 import { CloudResourceMetricStatus } from "../../../../Types/Cloud/CloudResourceMetricCollection";
 import AzureArm, {
@@ -907,18 +914,57 @@ export function getAzureSecretExpiryWarning(data: {
 /*
  * A subscription whose costs wait their turn: Cost Management's limits put
  * the read off - or the read's own limit stopped before it - and it may be
- * read from retryAt.
+ * read from retryAt. One read in part says how much of it is read.
  */
 export function getAzureQueuedCostOutcome(
   subscriptionId: string,
   retryAt: Date,
+  // Its read in progress, when it is read a few days at a time.
+  read?: AzureCostReadProgress | undefined,
 ): CloudCostAccountOutcome {
+  const percent: number = read
+    ? Math.floor(getAzureCostReadShare(read) * 100)
+    : 0;
+
   return {
     accountId: subscriptionId,
     state: CloudCostState.Queued,
-    message: `Azure Cost Management limits how fast the tenant's costs are read: these are read from ${retryAt.toISOString()}.`,
+    message:
+      percent > 0
+        ? `Azure Cost Management limits how fast the tenant's costs are read: ${percent}% of these are read, and the rest are read from ${retryAt.toISOString()}.`
+        : `Azure Cost Management limits how fast the tenant's costs are read: these are read from ${retryAt.toISOString()}.`,
     retryAt: retryAt.toISOString(),
   };
+}
+
+/*
+ * For the read's warning: of the subscriptions queued, how many are read
+ * in part - a large one is read a few days at a time - and how far they
+ * are; nothing when none is.
+ */
+export function describeAzureQueuedShares(data: {
+  queued: number;
+  shares: Array<number>;
+}): string {
+  if (data.shares.length === 0) {
+    return "";
+  }
+
+  const percent: number = Math.floor(
+    (100 *
+      data.shares.reduce((sum: number, share: number): number => {
+        return sum + share;
+      }, 0)) /
+      data.shares.length,
+  );
+  const who: string =
+    data.queued === 1
+      ? "Its costs are"
+      : data.shares.length === 1
+        ? "1 of them is"
+        : `${data.shares.length} of them are`;
+
+  return ` ${who} read a few days at a time, each read carrying on where the last stopped: ${percent}% read so far.`;
 }
 
 /*
@@ -1778,10 +1824,14 @@ export default class AzureCloudConnector implements CloudConnector {
    * pace the tenant's quotas allow (AzureCostManagement): the least
    * recently read first, so a read that stops part way reaches the others
    * next, and one never read in full over a first read's days. A
-   * subscription Cost Management's limits put off - and every one after
-   * it - is queued, with when it may be read; one that cannot be read says
-   * why, and the others are read. A resource's Region is the one OneUptime
-   * holds for it.
+   * subscription too large for one read is read a few days at a time, and
+   * the next read carries on where this one stopped (AzureCostSlices,
+   * #12584). A subscription Cost Management's limits put off - and every
+   * one after it - is queued, with when it may be read; one that cannot be
+   * read says why, and the others are read. A resource's Region is the one
+   * OneUptime holds for it. Where each subscription's read got to is handed
+   * back (CloudCostsResult.progress), for the lane to keep once what was
+   * read is written.
    */
   public async readCosts(
     settings: CloudConnectionSettings,
@@ -1799,12 +1849,39 @@ export default class AzureCloudConnector implements CloudConnector {
             }),
           )
         : null;
-      const subscriptionIds: Array<string> = orderLeastRecentlyRead({
-        accounts: (
-          await this.getCostSubscriptions(arm, settings, options.state)
-        ).filter((subscriptionId: string): boolean => {
+      const allSubscriptionIds: Array<string> = await this.getCostSubscriptions(
+        arm,
+        settings,
+        options.state,
+      );
+      const readNow: Date = options.now ? options.now() : new Date();
+      // Each subscription's read in progress, and the days its queries ask for.
+      const memory: AzureCostMemory = readAzureCostMemory({
+        state: options.state,
+        subscriptionIds: allSubscriptionIds,
+        now: readNow,
+      });
+      const listed: Array<string> = allSubscriptionIds.filter(
+        (subscriptionId: string): boolean => {
           return !only || only.has(subscriptionId.toLowerCase());
-        }),
+        },
+      );
+      const isReadInParts: (subscriptionId: string) => boolean = (
+        subscriptionId: string,
+      ): boolean => {
+        return Boolean(memory.reads[subscriptionId.toLowerCase()]);
+      };
+      const subscriptionIds: Array<string> = orderLeastRecentlyRead({
+        /*
+         * Of those as little read, one read in parts goes after the others,
+         * which a read takes whole: they are not kept waiting for it.
+         */
+        accounts: [
+          ...listed.filter((subscriptionId: string): boolean => {
+            return !isReadInParts(subscriptionId);
+          }),
+          ...listed.filter(isReadInParts),
+        ],
         readAt: (subscriptionId: string): string | undefined => {
           return readAt[subscriptionId.toLowerCase()];
         },
@@ -1829,151 +1906,128 @@ export default class AzureCloudConnector implements CloudConnector {
       // When the subscriptions not reached may be read: set once one is put off.
       let putOffUntil: Date | null = null;
       let queued: number = 0;
+      // How much of each queued subscription read in part is read.
+      const queuedShares: Array<number> = [];
       // When each subscription's actual cost was last read: once a day.
       const actualReadAt: Record<string, string> = {
         ...(options.state.azureActualCostsReadAt || {}),
       };
-      const readNow: Date = options.now ? options.now() : new Date();
+
+      // A subscription queued: with what it brought in full, when it did.
+      const queue: (
+        subscriptionId: string,
+        retryAt: Date,
+        writes?: Array<CloudCostWrite>,
+      ) => void = (
+        subscriptionId: string,
+        retryAt: Date,
+        writes?: Array<CloudCostWrite>,
+      ): void => {
+        const read: AzureCostReadProgress | undefined =
+          memory.reads[subscriptionId.toLowerCase()];
+
+        result.accounts.push({
+          ...getAzureQueuedCostOutcome(subscriptionId, retryAt, read),
+          ...(writes && writes.length > 0 ? { writes } : {}),
+        });
+        queued++;
+
+        if (read) {
+          queuedShares.push(getAzureCostReadShare(read));
+        }
+      };
 
       for (const subscriptionId of subscriptionIds) {
+        const key: string = subscriptionId.toLowerCase();
+
         if (putOffUntil) {
-          result.accounts.push(
-            getAzureQueuedCostOutcome(subscriptionId, putOffUntil),
-          );
-          queued++;
+          queue(subscriptionId, putOffUntil);
           continue;
         }
 
-        const lastActualReadAt: string | undefined =
-          actualReadAt[subscriptionId.toLowerCase()];
+        const kept: AzureCostReadProgress | undefined = memory.reads[key];
+        const lastActualReadAt: string | undefined = actualReadAt[key];
 
         /*
-         * One the connection has never read in full - its actual cost too,
-         * which a subscription read before costs were kept three ways never
-         * had - goes back as far as a first read.
+         * A read begun before carries on over its own days. Else one the
+         * connection has never read in full - its actual cost too, which a
+         * subscription read before costs were kept three ways never had -
+         * goes back as far as a first read; and its amortized cost is read
+         * at every read, its actual cost once a day (isAzureActualCostDue),
+         * so the bases do not double the tenant's query units.
          */
-        const window: { start: Date; end: Date } =
-          options.firstReadWindow &&
-          (!readAt[subscriptionId.toLowerCase()] || !lastActualReadAt)
-            ? options.firstReadWindow
-            : { start: options.start, end: options.end };
-
-        /*
-         * Amortized cost at every read; actual cost once a day
-         * (isAzureActualCostDue), so the bases do not double the tenant's
-         * query units.
-         */
-        const isActualDue: boolean = isAzureActualCostDue({
-          lastReadAt: lastActualReadAt,
-          now: readNow,
-        });
-
-        /*
-         * Read twice over, a subscription is read whole or put off whole:
-         * one whose two queries would not both fit the tenant's quotas
-         * before the read's time is up waits for the next read, rather than
-         * spending its amortized query for nothing.
-         */
-        if (isActualDue) {
-          const fitsAtMs: number = costs.whenFits({
-            qpu: 2 * getAzureCostWindowQpu(window),
-            scope: `/subscriptions/${encodeURIComponent(subscriptionId)}`,
+        const read: AzureCostReadProgress =
+          kept ||
+          startAzureCostRead({
+            window:
+              options.firstReadWindow && (!readAt[key] || !lastActualReadAt)
+                ? options.firstReadWindow
+                : { start: options.start, end: options.end },
+            actual: isAzureActualCostDue({
+              lastReadAt: lastActualReadAt,
+              now: readNow,
+            }),
           });
-
-          if (fitsAtMs > costs.getDeadlineMs()) {
-            putOffUntil = new Date(fitsAtMs);
-            result.accounts.push(
-              getAzureQueuedCostOutcome(subscriptionId, putOffUntil),
-            );
-            queued++;
-            continue;
-          }
-        }
-
-        try {
-          const amortized: {
-            records: CloudCostsResult["records"];
-            complete: boolean;
-          } = await readAzureCosts({
+        const answer: AzureSubscriptionCostsRead =
+          await readAzureSubscriptionCosts({
             costs,
             subscriptionId,
-            start: window.start,
-            end: window.end,
+            read,
+            isNew: !kept,
+            queryDays: memory.queryDays[key],
             regionsByResource,
-            type: "AmortizedCost",
           });
-          const actual: {
-            records: CloudCostsResult["records"];
-            complete: boolean;
-          } | null =
-            amortized.complete && isActualDue
-              ? await readAzureCosts({
-                  costs,
-                  subscriptionId,
-                  start: window.start,
-                  end: window.end,
-                  regionsByResource,
-                  type: "ActualCost",
-                })
-              : null;
 
-          if (amortized.complete && (!actual || actual.complete)) {
-            result.records.push(
-              ...mergeAzureCostRecords({
-                amortized: amortized.records,
-                actual: actual?.records,
-              }),
-            );
-            result.accounts.push({
-              accountId: subscriptionId,
-              state: CloudCostState.Reading,
-              ...(window.start.getTime() !== options.start.getTime() ||
-              window.end.getTime() !== options.end.getTime()
-                ? { window }
-                : {}),
-              // Without actual cost, the billed figures keep what they had.
-              ...(actual
-                ? {}
-                : { bases: [CloudCostBasis.Amortized, CloudCostBasis.Net] }),
-            });
+        result.records.push(...answer.records);
 
-            if (actual) {
-              actualReadAt[subscriptionId.toLowerCase()] =
-                readNow.toISOString();
-            }
-            continue;
-          }
+        // Where it got to: one not begun that brought nothing begins afresh.
+        if (answer.isDone || (!kept && answer.writes.length === 0)) {
+          delete memory.reads[key];
+        } else {
+          memory.reads[key] = answer.progress;
+        }
 
-          const message: string = `The subscription's costs had more than ${AZURE_COST_MAX_PAGES} pages, more than one read takes: it keeps the costs it had.`;
+        if (answer.queryDays === undefined) {
+          delete memory.queryDays[key];
+        } else {
+          memory.queryDays[key] = answer.queryDays;
+        }
 
+        if (answer.isDone) {
           result.accounts.push({
             accountId: subscriptionId,
-            state: CloudCostState.Failed,
-            message,
+            state: CloudCostState.Reading,
+            ...describeAzureCostWrites({
+              writes: answer.writes,
+              read,
+              asked: { start: options.start, end: options.end },
+            }),
           });
-          result.warnings.push(message);
-          result.complete = false;
-        } catch (error) {
-          if (
-            error instanceof AzureCostThrottled ||
-            error instanceof CloudReadBudgetSpent
-          ) {
-            /*
-             * Cost Management's limits put it off until their time; the
-             * read's own limit, until the next read.
-             */
-            putOffUntil =
-              error instanceof AzureCostThrottled
-                ? error.retryAt
-                : new Date(costs.clock.nowMs());
-            result.accounts.push(
-              getAzureQueuedCostOutcome(subscriptionId, putOffUntil),
-            );
-            queued++;
-            continue;
-          }
 
-          const failure: unknown = explainExpiredAzureSecret(error);
+          if (read.actualFrom !== undefined) {
+            actualReadAt[key] = readNow.toISOString();
+          }
+          continue;
+        }
+
+        // What it brought in full is written, whatever stopped it.
+        const stop: AzureCostReadStop = answer.stop || {
+          kind: "putOff",
+          until: new Date(costs.clock.nowMs()),
+        };
+
+        if (stop.kind === "putOff") {
+          putOffUntil = stop.until;
+          queue(subscriptionId, putOffUntil, answer.writes);
+          continue;
+        }
+
+        let failed: { state: CloudCostState; message: string };
+
+        if (stop.kind === "unreadable") {
+          failed = { state: CloudCostState.Failed, message: stop.message };
+        } else {
+          const failure: unknown = explainExpiredAzureSecret(stop.error);
 
           if (
             failure instanceof LlmProviderError &&
@@ -1982,17 +2036,20 @@ export default class AzureCloudConnector implements CloudConnector {
             throw failure;
           }
 
-          const described: { state: CloudCostState; message: string } =
-            describeAzureCostFailure({ error, what: "costs" });
-
-          result.accounts.push({
-            accountId: subscriptionId,
-            state: described.state,
-            message: described.message,
+          failed = describeAzureCostFailure({
+            error: stop.error,
+            what: "costs",
           });
-          result.warnings.push(described.message);
-          result.complete = false;
         }
+
+        result.accounts.push({
+          accountId: subscriptionId,
+          state: failed.state,
+          message: failed.message,
+          ...(answer.writes.length > 0 ? { writes: answer.writes } : {}),
+        });
+        result.warnings.push(failed.message);
+        result.complete = false;
       }
 
       if (queued > 0 && putOffUntil) {
@@ -2002,26 +2059,37 @@ export default class AzureCloudConnector implements CloudConnector {
             queued === 1
               ? "subscription's costs are"
               : "subscriptions' costs are"
-          } read from ${putOffUntil.toISOString()}, at the first read after it.`,
+          } read from ${putOffUntil.toISOString()}, at the first read after it.${describeAzureQueuedShares(
+            {
+              queued,
+              shares: queuedShares,
+            },
+          )}`,
         );
       }
 
       /*
-       * When each subscription's actual cost was read, for the next read: a
-       * week at most, so one that leaves the connection is forgotten.
+       * Where the read got to, for the lane to keep once what it read is
+       * written: each subscription's read in progress, the days its queries
+       * ask for, and when its actual cost was read - a week at most, so one
+       * that leaves the connection is forgotten.
        */
-      options.state.azureActualCostsReadAt = Object.fromEntries(
-        Object.entries(actualReadAt).filter(
-          ([, at]: [string, string]): boolean => {
-            const time: number = Date.parse(at);
+      result.progress = {
+        azureCostReads: memory.reads,
+        azureCostQueryDays: memory.queryDays,
+        azureActualCostsReadAt: Object.fromEntries(
+          Object.entries(actualReadAt).filter(
+            ([, at]: [string, string]): boolean => {
+              const time: number = Date.parse(at);
 
-            return (
-              Number.isFinite(time) &&
-              readNow.getTime() - time < 7 * 24 * 60 * 60 * 1000
-            );
-          },
+              return (
+                Number.isFinite(time) &&
+                readNow.getTime() - time < 7 * 24 * 60 * 60 * 1000
+              );
+            },
+          ),
         ),
-      );
+      };
 
       return result;
     } catch (error) {

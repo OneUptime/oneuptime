@@ -159,7 +159,7 @@ OneUptime crea i gruppi mancanti ogni ora: uno per ogni valore di tag dei costi 
 :::
 
 :::details Le cifre escludono un account
-Le cifre di una vista sono nella valuta in cui è fatturata la maggior parte dei tuoi account. Un account fatturato in un'altra ne resta escluso, così come una voce in un'altra valuta.
+Le cifre di una vista sono nella valuta in cui è fatturata la maggior parte dei tuoi account, o in dollari statunitensi quando i loro cloud ne convertono abbastanza. Un account che non si può contare in essa ne resta escluso, così come una voce in un'altra valuta.
 :::
 
 ## Prossimi passi

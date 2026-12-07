@@ -1,6 +1,6 @@
 # 主机
 
-用一条命令把 Linux、Windows 或 macOS 机器添加到 OneUptime。该命令在主机上安装 OpenTelemetry Collector，OneUptime 向收集器发送配置并保持其为最新：无需编写 `config.yaml`，也无需把它复制到每台主机或保持一致。要更改主机收集的内容，只需编辑一次收集器配置，它适用的每台主机都会在一分钟内收到更改。
+用一条命令把 Linux、Windows 或 macOS 机器添加到 OneUptime。该命令在主机上安装 OpenTelemetry Collector，OneUptime 向收集器发送配置并保持其为最新：无需编写 `config.yaml`，也无需把它复制到每台主机或保持一致。要更改主机收集的内容，只需编辑一次收集器配置，它适用的每台主机都会在两分钟内收到更改。
 
 :::cards
 - [添加主机](#添加主机): 在 Linux、Windows 或 macOS 上运行一条命令。
@@ -17,13 +17,13 @@
 ```mermaid title="一条命令之后，由 OneUptime 保持主机的配置"
 flowchart TB
     command["主机上的<br/>安装命令"] --> supervisor["opampsupervisor"]
-    supervisor -->|"每 30 秒<br/>请求一次配置"| oneuptime["OneUptime"]
+    supervisor -->|"每 2 分钟<br/>请求一次配置"| oneuptime["OneUptime"]
     oneuptime -->|"主机运行的<br/>配置"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"通过 HTTPS 的 OTLP"| oneuptime
 ```
 
-监管程序大约每 30 秒使用你的摄取密钥向 OneUptime 请求一次主机的配置，并报告主机运行的是哪个配置以及它是否已启动。监管程序首次连接时，主机就以机器名注册到 **主机** 中，随着指标和日志到达，它的页面会逐步填充。
+监管程序大约每 2 分钟使用你的摄取密钥向 OneUptime 请求一次主机的配置，并报告主机运行的是哪个配置以及它是否已启动。监管程序首次连接时，主机就以机器名注册到 **主机** 中，随着指标和日志到达，它的页面会逐步填充。
 
 每台主机运行一个配置，按以下顺序选出：
 
@@ -76,7 +76,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 ### 等待主机
 
-对话框的最后一步会在主机连接时提示你，并附上指向它的链接。在列表中，它会显示为 **正在启动**，直到第一批指标到达（通常在一分钟内），之后显示其健康状况，没有需要查看的内容时为 **健康**，其收集器为 **正在运行**。主机的 **拓扑** 页面将在其上运行的内容、调用它的内容以及它调用的内容绘制在一张地图上：请参阅 [拓扑](/docs/telemetry/topology#打开资源自己的地图)。
+对话框的最后一步会跟踪主机：在主机连接时以及第一批数据到达时（通常在一分钟内）提示你，并附上指向主机的链接。如果主机的收集器报告了问题，例如某个配置未能启动，这一步会说明问题所在，并附上指向主机 **收集器** 页面的链接。如果几分钟后主机仍未连接或未发送数据，这一步会说明需要检查什么，并给出在主机上读取收集器日志的命令。在列表中，它会显示为 **正在启动**，直到第一批指标到达，之后显示其健康状况，没有需要查看的内容时为 **健康**，其收集器为 **正在运行**。主机的 **拓扑** 页面将在其上运行的内容、调用它的内容以及它调用的内容绘制在一张地图上：请参阅 [拓扑](/docs/telemetry/topology#打开资源自己的地图)。
 :::
 
 ## 什么算作主机
@@ -144,10 +144,12 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 ### 查看它送达主机
 
-每次保存的更改都是一个新版本，它适用的主机会在一分钟内收到。配置的 **主机** 选项卡会显示每台主机、其收集器的状态以及它运行的版本。
+每次保存的更改都是一个新版本，它适用的主机会在两分钟内收到。配置的 **主机** 选项卡会显示每台主机、其收集器的状态以及它运行的版本。
 :::
 
 主机运行列表中第一个适用于它的配置：在 **收集器配置** 中拖动行即可更改顺序。把范围最窄的配置放在前面，例如面向 `env:production` Web 服务器的配置，把范围宽的配置放在后面，例如面向所有 Linux 主机的配置。每一行都会显示有多少台主机运行该配置，以及它在其中多少台主机上失败。列表下方的 **OneUptime 默认配置** 卡片显示没有适用配置时主机运行的内容，以及有多少台主机在运行它。要为某个系统更改它，请在其默认配置上选择 **查看配置**，然后选择 **以此为基础创建配置**。
+
+OneUptime 的 Windows 默认配置只从 Security 事件日志读取[安全事件](/docs/telemetry/security-events)读取的事件：登录、启动的进程、对账户、组、服务、计划任务和审核策略的更改，以及日志被清除。网络登录和服务登录、注销以及 Kerberos 票据占域控制器或文件服务器日志的大部分，它们留在主机上。要发送整个日志，请从 Windows 默认配置创建一个配置，并在其 `windows_event_log/security` 接收器中用 `channel: Security` 代替 `query`：接收器只接受其中之一，不能两者都设。
 
 ### 版本与恢复
 
@@ -218,6 +220,7 @@ Restart-Service oneuptime-collector
 | `--version VERSION` | `-Version VERSION` | 要安装的收集器发布版本，默认为 0.165.0。 |
 | `--download-url URL` | `-DownloadUrl URL` | 从与 GitHub 目录结构相同的镜像下载发布版本。 |
 | `--proxy URL` | `-Proxy URL` | 让下载和收集器的所有流量都通过 HTTP 代理。 |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | 收集器最多可使用的内存，单位为 MiB：默认 1024，至少 512，设为 0 则不限制。在 Linux 上，收集器超出它时会被重启。 |
 | `--replace-existing` | `-ReplaceExisting` | 停止并禁用手动安装的收集器。 |
 | `--uninstall` | `-Uninstall` | 删除收集器以及命令安装的所有内容。 |
 
@@ -252,6 +255,10 @@ HTTP `404`：收集器请求配置的地址（你的 OneUptime URL 加上 `/tele
 
 :::details 主机没有出现
 检查主机能否通过 HTTPS 访问你的 OneUptime URL，然后用 [检查主机的收集器](#检查主机的收集器) 中对应系统的命令查看收集器的日志。
+:::
+
+:::details 主机已连接，但没有数据到达
+收集器通过你的 OneUptime URL 加上 `/telemetry/opamp/v1` 进行连接，但会把数据发送到你的 OneUptime URL 加上 `/otlp`。如果主机和 OneUptime 之间有代理、防火墙或负载均衡器，请让它也放行 `/otlp`。收集器的日志会说明它未能发送的内容：请参阅 [检查主机的收集器](#检查主机的收集器)。
 :::
 
 :::details 主机报告其配置失败

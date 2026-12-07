@@ -24,6 +24,7 @@ import { bindSigmaWatchlists } from "../../../../../Utils/SecurityEvent/Sigma/Si
 import SecurityEventService from "../../../../../Server/Services/SecurityEventService";
 import { SecurityEntityType } from "../../../../../Types/SecurityCase/SecurityEntity";
 import { SigmaWatchlist } from "../../../../../Types/SecurityEvent/SecurityWatchlist";
+import { findAliasShadows } from "../../../../Helpers/ClickhouseAliasScan";
 import { readStatementValues } from "../../../../Helpers/StatementEcho";
 import { getJestSpyOn } from "../../../../Spy";
 import { describe, expect, jest, test } from "@jest/globals";
@@ -783,17 +784,86 @@ ${SUCCEEDED}`);
       "toString(ifNull(principalUser, '')) AS __g0, toString(ifNull(principalIp, '')) AS __v0",
     );
     expect(query).toContain("HAVING __g0 != '' AND __v0 != ''");
-    expect(query).toContain("FROM __recent WHERE (__g0) IN (SELECT ");
-    expect(query).toContain(") AND (__g0, __v0) NOT IN (SELECT ");
-    expect(query).toContain(") IN (SELECT __g0 FROM __recent)");
     expect(query).toContain("GROUP BY __g0 ORDER BY firstSeenAt DESC LIMIT ");
 
-    // Three reads of the project: this run's, and the history twice; never another project's.
+    /*
+     * #12244: the history once - its events as their pairs and as their
+     * groups alone - against this run's pairs asking both, in one join.
+     */
+    expect(query).toContain(
+      "SELECT __h0, if(__historyGroupAlone = 1, '', __hv0) AS __ha0 FROM (SELECT toString(ifNull(principalUser, '')) AS __h0, toString(ifNull(principalIp, '')) AS __hv0 FROM oneuptime.SecurityEvent WHERE ",
+    );
+    expect(query).toContain(
+      ") AND (toString(ifNull(principalUser, ''))) IN (SELECT __g0 FROM __recent)) ARRAY JOIN [0, 1] AS __historyGroupAlone) AS __history RIGHT SEMI JOIN (SELECT __g0, __v0, __groupAlone, if(__groupAlone = 1, '', __v0) AS __q0, ",
+    );
+    expect(query).toContain(
+      " FROM __recent ARRAY JOIN [0, 1] AS __groupAlone) AS __run ON __history.__h0 = __run.__g0 AND __history.__ha0 = __run.__q0 GROUP BY __run.__g0, __run.__v0 HAVING min(__run.__groupAlone) = 1) GROUP BY __g0 ",
+    );
+    // No IN set of the history's: what it saw is the join's to answer.
+    expect(query).not.toContain("NOT IN");
+    expect(occurrences(query, " IN (SELECT ")).toBe(1);
+    // The run: read for the join and for the groups the history is narrowed to.
+    expect(occurrences(query, "FROM __recent")).toBe(2);
+
+    // Two reads of the project: this run's, and the history once; never another project's.
     const projectReads: number = query.split("projectId = {p").length - 1;
-    expect(projectReads).toBe(3);
+    expect(projectReads).toBe(2);
+    expect(occurrences(query, "FROM oneuptime.SecurityEvent WHERE ")).toBe(2);
 
     const values: Array<unknown> = boundValues(statement);
     expect(values).toContain("2026-09-21 10:00:00.000000000");
+  });
+
+  test("groups and values of several fields: each field a column of the join, every value blanked when a pair asks for its group alone", () => {
+    const route: Extract<DetectionRuleDefinition, { kind: "correlation" }> =
+      correlation(`title: New route
+correlation:
+  type: new_value
+  rules: [successful_sign_in]
+  group-by: [principalUser, principalHost]
+  timespan: 30d
+  condition:
+    field: [principalIp, targetHost]
+---
+${SUCCEEDED}`);
+    const statement: Statement = CorrelationQueries.buildNewValueStatement({
+      window: WINDOW,
+      historyFrom: new Date("2026-09-21T10:00:00.000Z"),
+      correlation: route.correlation,
+      steps: route.steps,
+      tableName: "oneuptime.SecurityEvent",
+      limit: 50,
+    });
+    const query: string = statement.query;
+
+    expect(query).toContain(
+      "SELECT __h0, __h1, if(__historyGroupAlone = 1, '', __hv0) AS __ha0, if(__historyGroupAlone = 1, '', __hv1) AS __ha1 FROM (SELECT ",
+    );
+    expect(query).toContain(
+      "SELECT __g0, __g1, __v0, __v1, __groupAlone, if(__groupAlone = 1, '', __v0) AS __q0, if(__groupAlone = 1, '', __v1) AS __q1, ",
+    );
+    expect(query).toContain(
+      " ON __history.__h0 = __run.__g0 AND __history.__h1 = __run.__g1 AND __history.__ha0 = __run.__q0 AND __history.__ha1 = __run.__q1 GROUP BY __run.__g0, __run.__g1, __run.__v0, __run.__v1 HAVING min(__run.__groupAlone) = 1) GROUP BY __g0, __g1 ",
+    );
+    expect(query).toContain("arrayStringConcat([__v0, __v1], ' / ')");
+    // A pair of the run has every value: none of its questions is its group's.
+    expect(query).toContain(
+      "HAVING __g0 != '' AND __g1 != '' AND __v0 != '' AND __v1 != ''",
+    );
+    expect(occurrences(query, "projectId = {p")).toBe(2);
+  });
+
+  test("no name the statement gives is a column's own, read as something else", () => {
+    const statement: Statement = CorrelationQueries.buildNewValueStatement({
+      window: { ...WINDOW, arrival: ARRIVAL },
+      historyFrom: new Date("2026-09-21T10:00:00.000Z"),
+      correlation: newValue.correlation,
+      steps: newValue.steps,
+      tableName: "oneuptime.SecurityEvent",
+      limit: 50,
+    });
+
+    expect(findAliasShadows(statement.query)).toEqual([]);
   });
 
   test("in real time: only the pairs the write brought, as it found the run and the history", () => {
@@ -813,8 +883,8 @@ ${SUCCEEDED}`);
     expect(query).toMatch(
       /HAVING __g0 != '' AND __v0 != '' AND __k > 0 AND __firstArrivalId >= \{p\d+:String\}\) SELECT /,
     );
-    // The run and both reads of the history take the window as the write found it.
-    expect(occurrences(query, "_id <= {p")).toBe(3);
+    // The run and the history's one read take the window as the write found it.
+    expect(occurrences(query, "_id <= {p")).toBe(2);
     expect(query).toContain(
       "AND (toString(principalUser)) IN (SELECT toString(principalUser) FROM oneuptime.SecurityEvent WHERE ",
     );
@@ -824,8 +894,8 @@ ${SUCCEEDED}`);
 
 /*
  * #10432: given the moment a run reads at, every read of a correlation -
- * the run's own, a count's rolling window, a sequence's steps, and both
- * reads of a First seen rule's history - holds only the events still kept
+ * the run's own, a count's rolling window, a sequence's steps, and the
+ * read of a First seen rule's history - holds only the events still kept
  * then (retentionDate), so an event past its retention is never history,
  * whether or not its part is deleted yet. Without it, nothing changes.
  */
@@ -873,7 +943,7 @@ ${SUCCEEDED}`);
     return (statement.query.match(KEPT) || []).length;
   }
 
-  test("a First seen rule: the run's pairs and both reads of the history", () => {
+  test("a First seen rule: the run's pairs and the read of the history", () => {
     const statement: Statement = CorrelationQueries.buildNewValueStatement({
       window: { ...WINDOW, keptAt: KEPT_AT },
       historyFrom: new Date("2026-09-21T10:00:00.000Z"),
@@ -883,10 +953,10 @@ ${SUCCEEDED}`);
       limit: 50,
     });
 
-    expect(keptReads(statement)).toBe(3);
+    expect(keptReads(statement)).toBe(2);
     expect(boundValues(statement)).toContain("2026-10-21 10:06:00");
     // Each read keeps its own project and time bounds beside it.
-    expect(occurrences(statement.query, "projectId = {p")).toBe(3);
+    expect(occurrences(statement.query, "projectId = {p")).toBe(2);
   });
 
   test("a First seen rule in real time: the write's reads too", () => {
@@ -899,7 +969,7 @@ ${SUCCEEDED}`);
       limit: 50,
     });
 
-    expect(keptReads(statement)).toBe(3);
+    expect(keptReads(statement)).toBe(2);
   });
 
   test("a count's rolling window", () => {
@@ -955,6 +1025,141 @@ ${SUCCEEDED}`);
         }),
       ),
     ).toBe(0);
+  });
+});
+
+/*
+ * #12528: a correlation read keeps to its groups with an IN of the table
+ * itself - the groups a real-time write names, and a First seen rule's
+ * run's groups for its history. A sharded install reads the table through
+ * a Distributed table, where a plain IN of it was refused on two shards
+ * (Code 288): every read asks ClickHouse to read such a set once and hand
+ * it to every shard (distributed_product_mode = 'global'). The IN stays a
+ * plain IN in the text: on one shard ClickHouse keeps it as written, in
+ * PREWHERE, which a GLOBAL IN written out never is. The real-server suites
+ * (App Tests/Telemetry/SecurityRealTimeCountingClickhouse and
+ * SecurityNewValueHistoryClickhouse) read each through two shards.
+ */
+describe("a correlation's reads on a sharded install", () => {
+  const SHARDED_SETTING: RegExp =
+    / SETTINGS [^\n]*\bdistributed_product_mode = 'global'(, |$)/;
+
+  const firstSeen: Extract<DetectionRuleDefinition, { kind: "correlation" }> =
+    correlation(`title: New address
+correlation:
+  type: new_value
+  rules: [successful_sign_in]
+  group-by: [principalUser]
+  timespan: 30d
+  condition:
+    field: principalIp
+---
+${SUCCEEDED}`);
+
+  const count: Extract<DetectionRuleDefinition, { kind: "correlation" }> =
+    correlation(`title: Many failures
+correlation:
+  type: event_count
+  rules: [failed_sign_in]
+  group-by: [principalIp]
+  timespan: 10m
+  condition:
+    gte: 5
+---
+${FAILED}`);
+
+  const sequence: Extract<DetectionRuleDefinition, { kind: "correlation" }> =
+    correlation(`title: Failure then success
+correlation:
+  type: temporal_ordered
+  rules: [failed_sign_in, successful_sign_in]
+  group-by: [principalUser]
+  timespan: 10m
+---
+${FAILED}
+---
+${SUCCEEDED}`);
+
+  function statements(
+    window: CorrelationReadWindow,
+  ): Array<[string, Statement]> {
+    return [
+      [
+        "a count",
+        CorrelationQueries.buildCountStatement({
+          window,
+          correlation: count.correlation,
+          steps: count.steps,
+          countDistinct: false,
+          tableName: "oneuptime.SecurityEvent",
+          limit: 50,
+        }),
+      ],
+      [
+        "a sequence",
+        CorrelationQueries.buildTemporalStatement({
+          window,
+          correlation: sequence.correlation,
+          steps: sequence.steps,
+          stepMinimums: [1, 1],
+          minimumSteps: 2,
+          tableName: "oneuptime.SecurityEvent",
+          limit: 50,
+        }),
+      ],
+      [
+        "a First seen rule",
+        CorrelationQueries.buildNewValueStatement({
+          window,
+          historyFrom: new Date("2026-09-21T10:00:00.000Z"),
+          correlation: firstSeen.correlation,
+          steps: firstSeen.steps,
+          tableName: "oneuptime.SecurityEvent",
+          limit: 50,
+        }),
+      ],
+    ];
+  }
+
+  test("in real time, every read keeps to the write's groups with a plain IN of the table, and asks for its set to be handed to the shards", () => {
+    for (const [name, statement] of statements({
+      ...WINDOW,
+      arrival: ARRIVAL,
+    })) {
+      expect([name, SHARDED_SETTING.test(statement.query)]).toEqual([
+        name,
+        true,
+      ]);
+      expect([name, statement.query.includes("GLOBAL IN")]).toEqual([
+        name,
+        false,
+      ]);
+      expect([
+        name,
+        statement.query.includes(
+          ") IN (SELECT toString(principalUser) FROM oneuptime.SecurityEvent WHERE ",
+        ) ||
+          statement.query.includes(
+            ") IN (SELECT toString(principalIp) FROM oneuptime.SecurityEvent WHERE ",
+          ),
+      ]).toEqual([name, true]);
+    }
+  });
+
+  test("a scheduled run's reads ask the same; a First seen rule's history keeps to its run's groups with a plain IN", () => {
+    const read: Array<[string, Statement]> = statements(WINDOW);
+
+    for (const [name, statement] of read) {
+      expect([name, SHARDED_SETTING.test(statement.query)]).toEqual([
+        name,
+        true,
+      ]);
+      expect([name, statement.query.includes("GLOBAL")]).toEqual([name, false]);
+    }
+
+    expect(read[2]![1].query).toContain(
+      ") IN (SELECT __g0 FROM __recent)) ARRAY JOIN [0, 1] AS __historyGroupAlone",
+    );
   });
 });
 

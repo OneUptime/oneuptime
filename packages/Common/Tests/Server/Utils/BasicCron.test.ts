@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import cron from "node-cron";
 import logger from "../../../Server/Utils/Logger";
-import BasicCron from "../../../Server/Utils/BasicCron";
+import BasicCron, { runBasicCronJobNow } from "../../../Server/Utils/BasicCron";
 
 /*
  * The wrapper every scheduled job in the app is registered through.
@@ -100,6 +100,13 @@ function startCron(data: {
  */
 function scheduledTick(): () => Promise<void> {
   return mockedCron.schedule.mock.calls[0]![1] as () => Promise<void>;
+}
+
+// Lets the ticks a release lets go of run to their next await.
+async function flushPromises(): Promise<void> {
+  for (let i: number = 0; i < 20; i++) {
+    await Promise.resolve();
+  }
 }
 
 describe("BasicCron", () => {
@@ -341,6 +348,156 @@ describe("BasicCron", () => {
         return Promise.resolve();
       });
       await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  /*
+   * A probe's job woken when work is created for it, rather than at its next
+   * tick (OneUptime issue #12300).
+   */
+  describe("run now, out of schedule", () => {
+    test("runs the job at once, and says it ran", async () => {
+      const run: RunMock = succeedingRun();
+
+      await startCron({
+        jobName: "WakeableJob",
+        schedule: EVERY_FIVE_MINUTES,
+        runOnStartup: false,
+        runFunction: run,
+      });
+
+      expect(run).not.toHaveBeenCalled();
+      expect(await runBasicCronJobNow("WakeableJob")).toBe(true);
+      expect(run).toHaveBeenCalledTimes(1);
+
+      // Its schedule carries on as before.
+      await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(2);
+    });
+
+    test("a job of no such name: nothing runs", async () => {
+      expect(await runBasicCronJobNow("NoSuchJob")).toBe(false);
+    });
+
+    test("woken while a tick of it runs: not alongside it, and without the overlap warning, but once more when it ends", async () => {
+      const releases: Array<() => void> = [];
+      const run: RunMock = jest.fn(() => {
+        return new Promise<void>((resolve: () => void) => {
+          releases.push(resolve);
+        });
+      }) as unknown as RunMock;
+
+      await startCron({
+        jobName: "BusyWakeableJob",
+        schedule: EVERY_FIVE_MINUTES,
+        runOnStartup: false,
+        runFunction: run,
+      });
+
+      const tick: Promise<void> = scheduledTick()();
+      await Promise.resolve();
+
+      /*
+       * The tick may have looked for work before what woke the job was
+       * made: woken twice meanwhile, it runs once more, once.
+       */
+      expect(await runBasicCronJobNow("BusyWakeableJob")).toBe(false);
+      expect(await runBasicCronJobNow("BusyWakeableJob")).toBe(false);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(mockedLogger.warn).not.toHaveBeenCalled();
+
+      releases[0]!();
+      await flushPromises();
+      expect(run).toHaveBeenCalledTimes(2);
+
+      releases[1]!();
+      await tick;
+      expect(run).toHaveBeenCalledTimes(2);
+
+      // Woken now, and a scheduled tick meanwhile is the one skipped.
+      const woken: Promise<boolean> = runBasicCronJobNow("BusyWakeableJob");
+      await Promise.resolve();
+      await scheduledTick()();
+      expect(run).toHaveBeenCalledTimes(3);
+      expect(mockedLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining("Skipping overlapping run"),
+        { jobName: "BusyWakeableJob" },
+      );
+
+      releases[2]!();
+      expect(await woken).toBe(true);
+      // A skipped scheduled tick asks for no run after it.
+      expect(run).toHaveBeenCalledTimes(3);
+    });
+
+    test("never two ticks of it at once, however wakes and ticks interleave", async () => {
+      let running: number = 0;
+      let mostAtOnce: number = 0;
+      const releases: Array<() => void> = [];
+      const run: RunMock = jest.fn(() => {
+        running++;
+        mostAtOnce = Math.max(mostAtOnce, running);
+        return new Promise<void>((resolve: () => void) => {
+          releases.push((): void => {
+            running--;
+            resolve();
+          });
+        });
+      }) as unknown as RunMock;
+
+      await startCron({
+        jobName: "InterleavedWakeableJob",
+        schedule: EVERY_FIVE_MINUTES,
+        runOnStartup: false,
+        runFunction: run,
+      });
+
+      const pending: Array<Promise<unknown>> = [];
+
+      for (let i: number = 0; i < 20; i++) {
+        pending.push(
+          i % 3 === 0
+            ? scheduledTick()()
+            : runBasicCronJobNow("InterleavedWakeableJob"),
+        );
+        await flushPromises();
+
+        if (i % 4 === 3) {
+          while (releases.length > 0) {
+            releases.shift()!();
+            await flushPromises();
+          }
+        }
+      }
+
+      while (releases.length > 0) {
+        releases.shift()!();
+        await flushPromises();
+      }
+
+      await Promise.all(pending);
+      expect(mostAtOnce).toBe(1);
+      expect(running).toBe(0);
+    });
+
+    test("a run that throws is caught and logged, and the job runs again later", async () => {
+      const run: RunMock = failingRun("woken and failed");
+
+      await startCron({
+        jobName: "FailingWakeableJob",
+        schedule: EVERY_FIVE_MINUTES,
+        runOnStartup: false,
+        runFunction: run,
+      });
+
+      expect(await runBasicCronJobNow("FailingWakeableJob")).toBe(true);
+      expect(mockedLogger.error).toHaveBeenCalled();
+
+      run.mockImplementationOnce((): Promise<void> => {
+        return Promise.resolve();
+      });
+      expect(await runBasicCronJobNow("FailingWakeableJob")).toBe(true);
       expect(run).toHaveBeenCalledTimes(2);
     });
   });

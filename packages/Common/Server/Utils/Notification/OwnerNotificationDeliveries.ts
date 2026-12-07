@@ -15,6 +15,7 @@ import ProjectService from "../../Services/ProjectService";
 import UserService from "../../Services/UserService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Logger";
+import SharedReads, { SharedReadsPass } from "../SharedReads";
 
 /*
  * EVERY OWNER TOLD ONCE, HOWEVER THE WORKER STOPS (issues #8199, #8509).
@@ -81,6 +82,16 @@ import logger, { LogAttributes } from "../Logger";
  * them to plan() as leaveOut. They get no row, so no run tells them, not
  * even one that takes up what a stopped run left; the delivery hands them
  * back (leftOut) for the job's feed item to name apart from those told.
+ *
+ * ONE READ FOR ALL THE OWNERS (#12334). Each owner's notification reads
+ * what is theirs - their setting for the event, their verified emails and
+ * numbers, their chat accounts, their devices - and those reads were made
+ * owner by owner: 30 owners with every channel on read 30 times what one
+ * did. tell() sends each owner's notification inside one pass that names
+ * every owner this run is to tell (SharedReads.newPass), so each of those
+ * reads is made once for all of them, each owner handed what their own
+ * read finds. What each owner is sent, and the row that says so, is as it
+ * was.
  */
 
 // Which notification: as OwnerNotificationEvent, with the occurrence left to 1.
@@ -139,6 +150,12 @@ export class OwnerNotificationDelivery {
   public readonly isFeedLeftUnwritten: boolean;
 
   private readonly toTell: Map<string, OwnerToTellNow>;
+  /*
+   * The pass every owner's notification is sent in: it names every owner
+   * this run is to tell, so what their notifications read of each of them
+   * is read once for all of them (#12334).
+   */
+  private readonly readsOfTheOwners: SharedReadsPass;
   private setOutToTell: number = 0;
   // Whether the rows keep the feed item as still to write.
   private isFeedTracked: boolean;
@@ -167,6 +184,12 @@ export class OwnerNotificationDelivery {
     for (const owner of data.owners) {
       this.toTell.set(userKey(owner.user), owner);
     }
+
+    this.readsOfTheOwners = SharedReads.newPass({
+      people: Array.from(this.toTell.keys()).filter((key: string): boolean => {
+        return Boolean(key);
+      }),
+    });
   }
 
   /*
@@ -246,7 +269,7 @@ export class OwnerNotificationDelivery {
     let isSent: boolean = true;
 
     try {
-      await send();
+      await this.readsOfTheOwners.run(send);
     } catch (error) {
       isSent = false;
       logger.error(
@@ -381,6 +404,16 @@ export default class OwnerNotificationDeliveries {
 
   // How many notifications a stopped run left one run takes up, at most.
   public static readonly TAKEN_UP_PER_RUN_AT_MOST: number = 100;
+
+  /*
+   * Since when a notification's owners still to be told, or its feed item
+   * still to write, must have been left alone for a run at `now` to take
+   * them up (RESUME_AFTER_MINUTES): what resume() reads, and what the owner
+   * notification jobs' dispatcher looks for (OwnerNotificationDispatch).
+   */
+  public static getLeftAloneSince(now: Date): Date {
+    return OneUptimeDate.addRemoveMinutes(now, -this.RESUME_AFTER_MINUTES);
+  }
 
   /*
    * Writes who a record's notification is to tell, before the job takes the
@@ -571,10 +604,7 @@ export default class OwnerNotificationDeliveries {
     notify: (delivery: OwnerNotificationDelivery) => Promise<void>;
   }): Promise<void> {
     const now: Date = OneUptimeDate.getCurrentDate();
-    const attemptedBefore: Date = OneUptimeDate.addRemoveMinutes(
-      now,
-      -this.RESUME_AFTER_MINUTES,
-    );
+    const attemptedBefore: Date = this.getLeftAloneSince(now);
 
     let notifications: Array<OwnerNotificationEvent> = [];
 

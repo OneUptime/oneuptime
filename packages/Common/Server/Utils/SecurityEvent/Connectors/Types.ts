@@ -74,9 +74,16 @@ export interface ConnectorFetchWindow {
  * can also list records by their event time may widen to that basis too
  * (Google SecOps searches detections by created AND detection time there),
  * so the records a person sees match what the source's own console shows
- * for that range.
+ * for that range. A lateSweep is a scheduled poll reading the stretch
+ * before its window again, by creation time as a poll does, for records
+ * the source made readable late (the catalog's lateSweep, #12365); a
+ * connector adds no sweep of its own to it.
  */
-export type ConnectorFetchPurpose = "poll" | "preview" | "backfill";
+export type ConnectorFetchPurpose =
+  | "poll"
+  | "preview"
+  | "backfill"
+  | "lateSweep";
 
 export interface ConnectorFetchOptions {
   // Upper bound on outbound requests for this fetch, pagination included.

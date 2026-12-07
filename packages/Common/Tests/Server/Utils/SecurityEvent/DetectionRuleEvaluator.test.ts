@@ -96,9 +96,16 @@ import OneUptimeDate from "../../../../Types/Date";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import { JSONObject } from "../../../../Types/JSON";
 import Includes from "../../../../Types/BaseDatabase/Includes";
-import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 import { getJestSpyOn } from "../../../Spy";
+import {
+  buildDueRuleProjectsStatement,
+  buildDueRulesOfProjectStatement,
+} from "../../../../Server/Utils/SecurityEvent/SecurityProjectReads";
+import {
+  AnsweredProjectReads,
+  answerProjectReads,
+} from "../../TestingUtils/SecurityProjectReads";
 import SecurityCaseIngest, {
   SecurityDetectionSignal,
 } from "../../../../Server/Utils/SecurityCase/SecurityCaseIngest";
@@ -134,6 +141,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { readStatementValues } from "../../../Helpers/StatementEcho";
 
 type Spy = ReturnType<typeof getJestSpyOn>;
@@ -501,6 +509,21 @@ describe("DetectionRuleEvaluator", () => {
     getJestSpyOn(Semaphore, "lock").mockResolvedValue({} as never);
     getJestSpyOn(Semaphore, "release").mockResolvedValue(undefined as never);
     /*
+     * A turn reads the project's due rules in one statement (#12382,
+     * "reads only the project's due rules" below): here, the rules a test
+     * stubbed, which the turn keeps to the due ones.
+     */
+    getJestSpyOn(
+      DetectionRuleEvaluator,
+      "readDueRulesOfProject",
+    ).mockImplementation((async () => {
+      return (
+        ((await DetectionRuleService.findBy({} as never)) as unknown as
+          | Array<DetectionRule>
+          | undefined) || []
+      );
+    }) as never);
+    /*
      * ...and reads the rule again under it: the rules the turn read, as a
      * test stubbed them.
      */
@@ -865,30 +888,98 @@ describe("DetectionRuleEvaluator", () => {
       ).toBe(false);
     });
 
-    test("reads the project's enabled rules page by page, in a stable order", async () => {
-      const findAll: Spy = getJestSpyOn(
-        DetectionRuleService,
-        "findAllBy",
-      ).mockResolvedValue([] as never);
+    test("reads only the project's due rules, in one statement, and none of their YAML (#12382)", async () => {
+      getJestSpyOn(
+        DetectionRuleEvaluator,
+        "readDueRulesOfProject",
+      ).mockRestore();
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        new Date("2026-12-03T10:00:30.000Z"),
+      );
+      const clock: Date = new Date(
+        new Date("2026-12-03T10:00:30.000Z").getTime() -
+          DETECTION_EVALUATION_DELAY_IN_SECONDS * 1000,
+      );
+      const lastEvaluatedAt: Date = OneUptimeDate.addRemoveMinutes(clock, -6);
+      // The statement's rows: the due rules alone, as Postgres answers them.
+      const query: Mock<
+        (sql: string, params: Array<unknown>) => Promise<unknown>
+      > = jest.fn(async (): Promise<unknown> => {
+        return [
+          {
+            _id: RULE_ID.toString(),
+            evaluationIntervalInMinutes: 5,
+            lastEvaluatedAt,
+            evaluatingUntil: null,
+            lastFailedAt: null,
+          },
+        ];
+      });
+
+      getJestSpyOn(DetectionRuleService, "getRepository").mockReturnValue({
+        manager: { query },
+      } as never);
+      // The rule as its run reads it again, under its lock.
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        buildRule({ lastEvaluatedAt, evaluationIntervalInMinutes: 5 }),
+      ] as never);
+
+      const evaluateRuleSpy: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({} as never);
 
       await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
 
-      const args: { query: JSONObject; sort: JSONObject; limit?: unknown } =
-        findAll.mock.calls[0]?.[0] as {
-          query: JSONObject;
-          sort: JSONObject;
-          limit?: unknown;
-        };
+      const expected: ReturnType<typeof buildDueRulesOfProjectStatement> =
+        buildDueRulesOfProjectStatement(PROJECT_ID, clock);
 
-      // A real-time rule checks events as they arrive: it is never due.
-      expect(args.query).toEqual({
-        projectId: PROJECT_ID,
-        isEnabled: true,
-        isRealTime: false,
-      });
-      expect(args.sort).toEqual({ _id: SortOrder.Ascending });
-      // findAllBy pages through in LIMIT_MAX batches; a limit would cap it again.
-      expect(args.limit).toBeUndefined();
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0]).toEqual([expected.sql, expected.params]);
+      // The due check is the cron's; a real-time rule checks events as they arrive, and is never due.
+      expect(expected.sql).toContain(
+        buildDueRuleProjectsStatement(clock).sql.split("\nWHERE ")[1]!,
+      );
+      expect(expected.sql).not.toMatch(/sigmaRuleYaml|description/);
+      expect(
+        evaluateRuleSpy.mock.calls.map((call: Array<unknown>): string => {
+          return (call[0] as DetectionRule).id!.toString();
+        }),
+      ).toEqual([RULE_ID.toString()]);
+    });
+
+    test("a rule the statement names that is not due after all is left alone", async () => {
+      getJestSpyOn(
+        DetectionRuleEvaluator,
+        "readDueRulesOfProject",
+      ).mockRestore();
+      const now: Date = OneUptimeDate.getCurrentDate();
+
+      getJestSpyOn(DetectionRuleService, "getRepository").mockReturnValue({
+        manager: {
+          query: async () => {
+            return [
+              {
+                _id: RULE_ID.toString(),
+                evaluationIntervalInMinutes: "60",
+                lastEvaluatedAt: now.toISOString(),
+                evaluatingUntil: null,
+                lastFailedAt: null,
+              },
+              { _id: "not-an-id" },
+            ];
+          },
+        },
+      } as never);
+
+      const evaluateRuleSpy: Spy = getJestSpyOn(
+        DetectionRuleEvaluator,
+        "evaluateRule",
+      ).mockResolvedValue({} as never);
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      expect(evaluateRuleSpy).not.toHaveBeenCalled();
     });
 
     function threeRulesToEvaluate(): Spy {
@@ -953,64 +1044,34 @@ describe("DetectionRuleEvaluator", () => {
   });
 
   /*
-   * The cron's half: it reads every enabled rule in the instance - not
-   * the first 10,000 - and queues one turn for each project with a rule
-   * due. It evaluates nothing itself.
+   * The cron's half: one statement asks Postgres for the projects with a
+   * scheduled rule due - every enabled rule in the instance, not the first
+   * 10,000 - and a turn is queued for each. It evaluates nothing itself.
+   * SecurityProjectReadsPostgres.test.ts runs the statement against the due
+   * check it mirrors (getDetectionRuleDueTime).
    */
   describe("enqueueProjectsWithDueRules", () => {
-    const PROJECT_B: ObjectID = new ObjectID(
-      "88888888-8888-4888-8888-888888888888",
-    );
-    const PROJECT_C: ObjectID = new ObjectID(
-      "99999999-9999-4999-8999-999999999999",
-    );
-
-    function ruleIn(
-      projectId: ObjectID,
-      idSuffix: string,
-      options: {
-        lastEvaluatedAt?: Date;
-        evaluationIntervalInMinutes?: number;
-      } = {},
-    ): DetectionRule {
-      const rule: DetectionRule = buildRule({
-        id: new ObjectID(`eeeeeeee-eeee-4eee-8eee-${idSuffix}`),
-        ...options,
-      });
-      rule.projectId = projectId;
-      return rule;
-    }
+    const WALL_CLOCK: Date = new Date("2026-12-03T10:00:00.000Z");
 
     function queuedProjectIds(enqueue: Spy): Array<string> {
-      const projectIds: Array<ObjectID> = enqueue.mock
-        .calls[0]?.[1] as Array<ObjectID>;
-
-      return Array.from(
-        new Set(
-          projectIds.map((projectId: ObjectID): string => {
-            return projectId.toString();
-          }),
-        ),
-      ).sort();
+      return (enqueue.mock.calls[0]?.[1] as Array<ObjectID>).map(
+        (projectId: ObjectID): string => {
+          return projectId.toString();
+        },
+      );
     }
 
-    test("queues each project with a rule due, and none whose rules are all waiting", async () => {
-      const now: Date = OneUptimeDate.getCurrentDate();
-
-      const findAll: Spy = getJestSpyOn(
+    test("puts in line the projects one statement says have a scheduled rule due, on the clock rules are due by - the due check in SQL (#12148)", async () => {
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
+        WALL_CLOCK as never,
+      );
+      const reads: AnsweredProjectReads = answerProjectReads(
         DetectionRuleService,
-        "findAllBy",
-      ).mockResolvedValue([
-        ruleIn(PROJECT_ID, "eeeeeeeeeee1", {
-          lastEvaluatedAt: OneUptimeDate.addRemoveMinutes(now, -30),
-        }),
-        ruleIn(PROJECT_ID, "eeeeeeeeeee2"),
-        ruleIn(PROJECT_B, "eeeeeeeeeee3", {
-          lastEvaluatedAt: now,
-          evaluationIntervalInMinutes: 60,
-        }),
-        ruleIn(PROJECT_C, "eeeeeeeeeee4"),
-      ] as never);
+        [
+          { projectId: PROJECT_ID.toString() },
+          { projectId: "99999999-9999-4999-8999-999999999999" },
+        ],
+      );
       const enqueue: Spy = getJestSpyOn(
         SecurityProjectWork,
         "enqueueProjects",
@@ -1024,38 +1085,42 @@ describe("DetectionRuleEvaluator", () => {
         DetectionRuleEvaluator.enqueueProjectsWithDueRules(),
       ).resolves.toBe(2);
 
+      const ruleClock: Date = new Date(
+        WALL_CLOCK.getTime() - DETECTION_EVALUATION_DELAY_IN_SECONDS * 1000,
+      );
+
+      expect(reads.statements).toEqual([
+        buildDueRuleProjectsStatement(ruleClock),
+      ]);
+      // The clock rules are due by, and the back-off of a failing rule (#10490).
+      expect(reads.statements[0]!.params).toEqual([
+        ruleClock.toISOString(),
+        DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES,
+        DETECTION_EVALUATION_DELAY_IN_SECONDS,
+      ]);
+      expect(reads.statements[0]!.sql).toContain(`"isRealTime" = false`);
       expect(enqueue).toHaveBeenCalledTimes(1);
       expect(enqueue.mock.calls[0]?.[0]).toBe(DETECTION_RULES_PROJECT_WORK);
-      expect(queuedProjectIds(enqueue)).toEqual(
-        [PROJECT_ID.toString(), PROJECT_C.toString()].sort(),
-      );
+      expect(queuedProjectIds(enqueue)).toEqual([
+        PROJECT_ID.toString(),
+        "99999999-9999-4999-8999-999999999999",
+      ]);
       expect(evaluateRuleSpy).not.toHaveBeenCalled();
-
-      // Only what the due check reads (its back-off too, #10490), in a stable order, with no cap.
-      expect(findAll).toHaveBeenCalledWith({
-        query: { isEnabled: true, isRealTime: false },
-        select: {
-          _id: true,
-          projectId: true,
-          evaluationIntervalInMinutes: true,
-          lastEvaluatedAt: true,
-          lastFailedAt: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        props: { isRoot: true },
-      });
     });
 
-    test("reads every enabled rule in the instance, past the first 10,000", async () => {
-      const waiting: DetectionRule = ruleIn(PROJECT_B, "eeeeeeeeeee5", {
-        lastEvaluatedAt: OneUptimeDate.getCurrentDate(),
-        evaluationIntervalInMinutes: 60,
-      });
-      const pastTheFirstPage: DetectionRule = ruleIn(PROJECT_C, "eeeeeeeeeee6");
-
-      const findBy: Spy = getJestSpyOn(DetectionRuleService, "findBy")
-        .mockResolvedValueOnce(new Array(LIMIT_MAX).fill(waiting) as never)
-        .mockResolvedValueOnce([pastTheFirstPage] as never);
+    test("reads every project with a rule due in the instance, past the first 10,000, in one statement", async () => {
+      const rows: Array<Record<string, unknown>> = Array.from(
+        { length: LIMIT_MAX + 1 },
+        (_value: unknown, index: number): Record<string, unknown> => {
+          return {
+            projectId: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          };
+        },
+      );
+      const reads: AnsweredProjectReads = answerProjectReads(
+        DetectionRuleService,
+        rows,
+      );
       const enqueue: Spy = getJestSpyOn(
         SecurityProjectWork,
         "enqueueProjects",
@@ -1063,12 +1128,13 @@ describe("DetectionRuleEvaluator", () => {
 
       await DetectionRuleEvaluator.enqueueProjectsWithDueRules();
 
-      expect(findBy).toHaveBeenCalledTimes(2);
-      expect((findBy.mock.calls[1]?.[0] as { skip: number }).skip).toBe(
-        LIMIT_MAX,
+      expect(reads.statements).toHaveLength(1);
+      expect(reads.statements[0]!.sql).not.toMatch(/\bLIMIT\b|\bOFFSET\b/i);
+      // The cron once stopped at LIMIT_MAX rules: the last project was never evaluated.
+      expect(queuedProjectIds(enqueue)).toHaveLength(LIMIT_MAX + 1);
+      expect(queuedProjectIds(enqueue)[LIMIT_MAX]).toBe(
+        rows[LIMIT_MAX]!["projectId"],
       );
-      // Pre-fix the cron stopped at LIMIT_MAX rules: this project was never evaluated.
-      expect(queuedProjectIds(enqueue)).toEqual([PROJECT_C.toString()]);
     });
   });
 
@@ -1797,6 +1863,30 @@ describe("DetectionRuleEvaluator", () => {
   });
 
   describe("a project's turn: field selection", () => {
+    /*
+     * What a due rule's run reads of it, under its lock: everything it
+     * runs on. The turn itself reads only when each rule is due (#12382).
+     */
+    async function selectOfARun(): Promise<JSONObject> {
+      getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue([
+        buildRule(),
+      ] as never);
+      getJestSpyOn(DetectionRuleEvaluator, "evaluateRule").mockResolvedValue(
+        {} as never,
+      );
+
+      const findOneById: Spy = getJestSpyOn(
+        DetectionRuleService,
+        "findOneById",
+      );
+
+      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
+
+      expect(findOneById).toHaveBeenCalledTimes(1);
+
+      return (findOneById.mock.calls[0]?.[0] as { select: JSONObject }).select;
+    }
+
     test("selects the incident columns so opted-in rules do not read as off", async () => {
       /*
        * The gate is === true, so a rule fetched WITHOUT
@@ -1804,16 +1894,7 @@ describe("DetectionRuleEvaluator", () => {
        * incidents — this is the drift that would break the feature
        * without failing anything else.
        */
-      const rulesFindBy: Spy = getJestSpyOn(
-        DetectionRuleService,
-        "findBy",
-      ).mockResolvedValue([] as never);
-
-      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
-
-      const select: JSONObject = (
-        rulesFindBy.mock.calls[0]?.[0] as { select: JSONObject }
-      ).select;
+      const select: JSONObject = await selectOfARun();
 
       expect(select["shouldCreateIncident"]).toBe(true);
       expect(select["incidentSeverityId"]).toBe(true);
@@ -1829,32 +1910,14 @@ describe("DetectionRuleEvaluator", () => {
        * distinctCountField silently thresholds the raw count instead of
        * the distinct count — neither failure trips any other assertion.
        */
-      const rulesFindBy: Spy = getJestSpyOn(
-        DetectionRuleService,
-        "findBy",
-      ).mockResolvedValue([] as never);
-
-      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
-
-      const select: JSONObject = (
-        rulesFindBy.mock.calls[0]?.[0] as { select: JSONObject }
-      ).select;
+      const select: JSONObject = await selectOfARun();
 
       expect(select["distinctCountField"]).toBe(true);
       expect(select["matchCountThreshold"]).toBe(true);
     });
 
     test("selects the rule's own Risk Points so they never silently read as its level's", async () => {
-      const rulesFindBy: Spy = getJestSpyOn(
-        DetectionRuleService,
-        "findBy",
-      ).mockResolvedValue([] as never);
-
-      await DetectionRuleEvaluator.evaluateDueRulesForProject(PROJECT_ID);
-
-      const select: JSONObject = (
-        rulesFindBy.mock.calls[0]?.[0] as { select: JSONObject }
-      ).select;
+      const select: JSONObject = await selectOfARun();
 
       expect(select["riskScore"]).toBe(true);
     });
@@ -5236,43 +5299,38 @@ describe("DetectionRuleEvaluator", () => {
       expect(evaluateRule).toHaveBeenCalledTimes(1);
     });
 
-    test("the cron queues a project only once one of its failing rules is due again", async () => {
+    /*
+     * The cron's statement holds the retry too: Postgres answers "not yet"
+     * half an hour after the failure and "due" an hour after it, as
+     * getDetectionRuleDueTime does (SecurityProjectReadsPostgres.test.ts).
+     */
+    test("the cron asks for a failing rule only once its retry is due", async () => {
       const failedAt: Date = new Date("2026-09-18T11:00:00.000Z");
-      const rule: DetectionRule = buildRule({
-        lastEvaluatedAt: new Date("2026-09-17T08:00:00.000Z"),
-        evaluationIntervalInMinutes: 1440,
-      });
-      rule.lastFailedAt = failedAt;
-
-      const findAll: Spy = getJestSpyOn(
+      const reads: AnsweredProjectReads = answerProjectReads(
         DetectionRuleService,
-        "findAllBy",
-      ).mockResolvedValue([rule] as never);
-      const enqueue: Spy = getJestSpyOn(
-        SecurityProjectWork,
-        "enqueueProjects",
-      ).mockResolvedValue(0 as never);
-      const clock: Spy = getJestSpyOn(OneUptimeDate, "getCurrentDate");
-
-      clock.mockReturnValue(
+        [],
+      );
+      getJestSpyOn(SecurityProjectWork, "enqueueProjects").mockResolvedValue(
+        0 as never,
+      );
+      getJestSpyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(
         new Date(failedAt.getTime() + 30 * MINUTE) as never,
       );
-      await DetectionRuleEvaluator.enqueueProjectsWithDueRules();
-      clock.mockReturnValue(
-        new Date(failedAt.getTime() + 60 * MINUTE) as never,
-      );
+
       await DetectionRuleEvaluator.enqueueProjectsWithDueRules();
 
-      expect(
-        (findAll.mock.calls[0]?.[0] as { select: JSONObject }).select[
-          "lastFailedAt"
-        ],
-      ).toBe(true);
-      expect(
-        enqueue.mock.calls.map((call: Array<unknown>): number => {
-          return (call[1] as Array<unknown>).length;
-        }),
-      ).toEqual([0, 1]);
+      expect(reads.statements[0]!.sql).toContain(
+        `"lastFailedAt" + LEAST(GREATEST(1, COALESCE(NULLIF("evaluationIntervalInMinutes", 0), 1)), $2::integer) * interval '1 minute' - $3::integer * interval '1 second'`,
+      );
+      expect(reads.statements[0]!.params).toEqual([
+        new Date(
+          failedAt.getTime() +
+            30 * MINUTE -
+            DETECTION_EVALUATION_DELAY_IN_SECONDS * 1000,
+        ).toISOString(),
+        DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES,
+        DETECTION_EVALUATION_DELAY_IN_SECONDS,
+      ]);
     });
 
     test("catching up after days of failures, a run judges them a day at a time and records each", async () => {

@@ -1,8 +1,12 @@
-import InsightScanner from "../../../../../Server/Utils/AI/SRE/Insights/InsightScanner";
+import InsightScanner, {
+  INSIGHT_SCAN_PAGE_SIZE,
+} from "../../../../../Server/Utils/AI/SRE/Insights/InsightScanner";
 import InsightStore, {
   UpsertCandidatesResult,
 } from "../../../../../Server/Utils/AI/SRE/Insights/InsightStore";
 import InsightDetectors from "../../../../../Server/Utils/AI/SRE/Insights/Detectors/Index";
+import MetricDriftDetector from "../../../../../Server/Utils/AI/SRE/Insights/Detectors/MetricDriftDetector";
+import MetricBaselineService from "../../../../../Server/Services/MetricBaselineService";
 import InsightFixRouting from "../../../../../Server/Utils/AI/SRE/Insights/FixRouting";
 import InsightTriage from "../../../../../Server/Utils/AI/SRE/Insights/Triage";
 import {
@@ -23,6 +27,7 @@ import AIInsightStatus from "../../../../../Types/AI/AIInsightStatus";
 import AIInsightType from "../../../../../Types/AI/AIInsightType";
 import AIInsightSeverity from "../../../../../Types/AI/AIInsightSeverity";
 import LIMIT_MAX from "../../../../../Types/Database/LimitMax";
+import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import ObjectID from "../../../../../Types/ObjectID";
 import OneUptimeDate from "../../../../../Types/Date";
 import { TelemetryAiLane } from "../../../../../Types/AI/TelemetryAi";
@@ -49,6 +54,12 @@ import { describe, expect, test, afterEach, beforeEach } from "@jest/globals";
  */
 
 const projectId: ObjectID = ObjectID.generate();
+
+// The first page of the projects the scan reads.
+const FIRST_PAGE: { afterId: ObjectID | null; limit: number } = {
+  afterId: null,
+  limit: INSIGHT_SCAN_PAGE_SIZE,
+};
 
 function fakeProject(overrides?: { id?: ObjectID }): Project {
   return {
@@ -116,12 +127,16 @@ describe("InsightScanner.scanAllProjects — flag gating and isolation", () => {
     jest.restoreAllMocks();
   });
 
-  test("queries ONLY opted-in projects (enableAiInsights: true) as root and scans each", async () => {
+  test("reads the projects a page at a time in id order, as root, and scans each opted-in one", async () => {
     const projectA: Project = fakeProject({ id: ObjectID.generate() });
     const projectB: Project = fakeProject({ id: ObjectID.generate() });
+    const optedOut: Project = {
+      ...fakeProject({ id: ObjectID.generate() }),
+      enableAiInsights: false,
+    } as unknown as Project;
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
-      .mockResolvedValue([projectA, projectB]);
+      .mockResolvedValue([projectA, optedOut, projectB]);
     const scanProject: jest.SpyInstance = jest
       .spyOn(InsightScanner, "scanProjectForInsights")
       .mockResolvedValue(undefined);
@@ -130,19 +145,46 @@ describe("InsightScanner.scanAllProjects — flag gating and isolation", () => {
 
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: expect.objectContaining({ enableAiInsights: true }),
+        query: {},
         select: expect.objectContaining({
           _id: true,
+          enableAiInsights: true,
           enableInsightFixTasks: true,
           enableAi: true,
         }),
-        limit: LIMIT_MAX,
+        sort: { _id: SortOrder.Ascending },
+        limit: INSIGHT_SCAN_PAGE_SIZE,
         props: expect.objectContaining({ isRoot: true }),
       }),
     );
     expect(scanProject).toHaveBeenCalledTimes(2);
-    expect(scanProject).toHaveBeenCalledWith(projectA);
-    expect(scanProject).toHaveBeenCalledWith(projectB);
+    expect(scanProject).toHaveBeenCalledWith(projectA, expect.any(Date));
+    expect(scanProject).toHaveBeenCalledWith(projectB, expect.any(Date));
+  });
+
+  test("every project of one sweep gets the sweep's start, taken before the first scan", async () => {
+    const projectA: Project = fakeProject({ id: ObjectID.generate() });
+    const projectB: Project = fakeProject({ id: ObjectID.generate() });
+    jest
+      .spyOn(ProjectService, "findBy")
+      .mockResolvedValue([projectA, projectB]);
+    const scanStartedAt: Array<number> = [];
+    const scanProject: jest.SpyInstance = jest
+      .spyOn(InsightScanner, "scanProjectForInsights")
+      .mockImplementation((): Promise<void> => {
+        scanStartedAt.push(Date.now());
+        return Promise.resolve();
+      });
+
+    await InsightScanner.scanAllProjects();
+
+    expect(scanProject).toHaveBeenCalledTimes(2);
+    const tickA: Date = scanProject.mock.calls[0][1] as Date;
+    const tickB: Date = scanProject.mock.calls[1][1] as Date;
+    expect(tickA).toBeInstanceOf(Date);
+    // One clock for the whole sweep, however long it takes to reach B.
+    expect(tickB).toBe(tickA);
+    expect(tickA.getTime()).toBeLessThanOrEqual(scanStartedAt[0]!);
   });
 
   test("no opted-in projects → no scans", async () => {
@@ -170,7 +212,7 @@ describe("InsightScanner.scanAllProjects — flag gating and isolation", () => {
     await expect(InsightScanner.scanAllProjects()).resolves.toBeUndefined();
 
     expect(scanProject).toHaveBeenCalledTimes(2);
-    expect(scanProject).toHaveBeenCalledWith(projectB);
+    expect(scanProject).toHaveBeenCalledWith(projectB, expect.any(Date));
   });
 
   test("never throws into the cron caller — even the project listing failing resolves quietly", async () => {
@@ -184,6 +226,84 @@ describe("InsightScanner.scanAllProjects — flag gating and isolation", () => {
     await expect(InsightScanner.scanAllProjects()).resolves.toBeUndefined();
 
     expect(scanProject).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A once-a-day detector (MetricDrift) looks on each project's first scan of
+ * its day (InsightScanSchedule's claims, InsightScannerRounds.test.ts).
+ * Without Valkey - as here - it looks on the scanner's first run of its
+ * hour, judged by when the run began: a run that takes longer than the
+ * hour's first fifteen minutes to reach a project still gives it the look,
+ * and a run that began on another tick gives none.
+ */
+describe("InsightScanner — a once-a-day detector in a sweep that outlasts its tick", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function sweep(data: {
+    sweepStart: Date;
+    reachedAt: Date;
+  }): Promise<{ projects: Array<Project>; drift: jest.SpyInstance }> {
+    let clock: Date = data.sweepStart;
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
+      return clock;
+    });
+
+    const projects: Array<Project> = [
+      fakeProject({ id: ObjectID.generate() }),
+      fakeProject({ id: ObjectID.generate() }),
+    ];
+    jest.spyOn(ProjectService, "findBy").mockImplementation(() => {
+      // Listed: the projects' scans come later in the sweep.
+      clock = data.reachedAt;
+      return Promise.resolve(projects);
+    });
+    // Nothing stranded: the self-heal sweep is a no-op.
+    jest.spyOn(AIInsightService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(InsightDetectors, "getAllDetectors")
+      .mockReturnValue([new MetricDriftDetector()]);
+    const drift: jest.SpyInstance = jest
+      .spyOn(MetricBaselineService, "getWeekOverWeekDrift")
+      .mockResolvedValue([]);
+
+    await InsightScanner.scanAllProjects();
+
+    return { projects, drift };
+  }
+
+  test("every project gets MetricDrift's daily look, even those reached after the hour's first fifteen minutes", async () => {
+    const { projects, drift } = await sweep({
+      sweepStart: new Date("2026-12-03T05:05:59.000Z"),
+      reachedAt: new Date("2026-12-03T05:31:00.000Z"),
+    });
+
+    expect(drift).toHaveBeenCalledTimes(2);
+    for (const project of projects) {
+      expect(drift).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: project.id }),
+      );
+    }
+  });
+
+  test("a sweep that began on the hour's second tick gives no project the look", async () => {
+    const { drift } = await sweep({
+      sweepStart: new Date("2026-12-03T05:20:59.000Z"),
+      reachedAt: new Date("2026-12-03T05:21:30.000Z"),
+    });
+
+    expect(drift).not.toHaveBeenCalled();
+  });
+
+  test("a sweep that began just before the hour gives no project the look, though it reaches them inside the window", async () => {
+    const { drift } = await sweep({
+      sweepStart: new Date("2026-12-03T04:50:59.000Z"),
+      reachedAt: new Date("2026-12-03T05:02:00.000Z"),
+    });
+
+    expect(drift).not.toHaveBeenCalled();
   });
 });
 
@@ -262,6 +382,38 @@ describe("InsightScanner.scanProjectForInsights — detectors and the store", ()
     expect(seenContexts[0]?.now).toBeInstanceOf(Date);
     // Same clock for every detector — windows must line up across sensors.
     expect(seenContexts[1]?.now).toBe(seenContexts[0]?.now);
+    // Scanned on its own, the project's clock is the tick's too.
+    expect(seenContexts[0]?.tickStartedAt).toBe(seenContexts[0]?.now);
+  });
+
+  test("every detector gets the sweep's start beside the project's own clock", async () => {
+    const seenContexts: Array<InsightScanContext> = [];
+    const sweepStart: Date = new Date("2026-12-03T05:05:59.000Z");
+
+    jest.spyOn(InsightDetectors, "getAllDetectors").mockReturnValue([
+      {
+        insightType: AIInsightType.MetricDrift,
+        detect: (
+          context: InsightScanContext,
+        ): Promise<Array<InsightCandidate>> => {
+          seenContexts.push(context);
+          return Promise.resolve([]);
+        },
+      },
+    ]);
+    jest
+      .spyOn(InsightStore, "upsertCandidates")
+      .mockResolvedValue(emptyUpsertResult());
+
+    await InsightScanner.scanProjectForInsights(fakeProject(), sweepStart);
+
+    expect(seenContexts).toHaveLength(1);
+    expect(seenContexts[0]?.tickStartedAt).toBe(sweepStart);
+    // The windows still end at the project's own clock.
+    expect(seenContexts[0]?.now).not.toBe(sweepStart);
+    expect(seenContexts[0]!.now.getTime()).toBeGreaterThan(
+      sweepStart.getTime(),
+    );
   });
 
   test("no candidates → the store is never touched", async () => {
@@ -767,27 +919,30 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     jest.restoreAllMocks();
   });
 
-  test("lists the projects with AI Insights on, and those with a lane's switch on - each once", async () => {
-    const both: Project = laneProject({ enableAiInsights: true });
-    const laneOnly: Project = laneProject({ id: ObjectID.generate() });
+  test("scans the projects with AI Insights on, and those with a lane's switch on - each once", async () => {
+    const both: Project = laneProject({
+      id: new ObjectID("00000000-0000-4000-8000-000000000001"),
+      enableAiInsights: true,
+    });
+    const laneOnly: Project = laneProject({
+      id: new ObjectID("00000000-0000-4000-8000-000000000002"),
+    });
+    const neither: Project = laneProject({
+      id: new ObjectID("00000000-0000-4000-8000-000000000003"),
+      enableAutomaticProfileRemediation: false,
+    });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
-      .mockImplementation((args: unknown): Promise<Array<Project>> => {
-        const query: Record<string, unknown> = (
-          args as { query: Record<string, unknown> }
-        ).query;
+      .mockResolvedValue([both, laneOnly, neither]);
+    const scanProject: jest.SpyInstance = jest
+      .spyOn(InsightScanner, "scanProjectForInsights")
+      .mockResolvedValue(undefined);
 
-        return Promise.resolve(
-          query["enableAiInsights"] === true ? [both] : [both, laneOnly],
-        );
-      });
+    await InsightScanner.scanAllProjects();
 
-    const projects: Array<Project> = await InsightScanner.listProjectsToScan();
-
-    expect(projects).toEqual([both, laneOnly]);
+    expect(findBy).toHaveBeenCalledTimes(1);
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: { enableAutomaticProfileRemediation: true },
         select: expect.objectContaining({
           enableAiInsights: true,
           enableAutomaticProfileRemediation: true,
@@ -796,6 +951,12 @@ describe("InsightScanner — the telemetry AI lanes", () => {
         props: expect.objectContaining({ isRoot: true }),
       }),
     );
+    expect(
+      scanProject.mock.calls.map((call: Array<unknown>): unknown => {
+        return call[0];
+      }),
+    ).toEqual([both, laneOnly]);
+    expect(InsightScanner.isScanned(neither)).toBe(false);
   });
 
   test("the profile detector runs on the lane's tick while the lane is on - and only then", () => {
@@ -920,20 +1081,14 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
-      .mockImplementation((args: unknown): Promise<Array<Project>> => {
-        const query: Record<string, unknown> = (
-          args as { query: Record<string, unknown> }
-        ).query;
+      .mockResolvedValue([logsOnly]);
 
-        return Promise.resolve(
-          query["enableAutomaticLogRemediation"] === true ? [logsOnly] : [],
-        );
-      });
-
-    expect(await InsightScanner.listProjectsToScan()).toEqual([logsOnly]);
+    expect(await InsightScanner.listProjectsToScan(FIRST_PAGE)).toEqual([
+      logsOnly,
+    ]);
+    expect(InsightScanner.isScanned(logsOnly)).toBe(true);
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: { enableAutomaticLogRemediation: true },
         select: expect.objectContaining({
           enableAutomaticProfileRemediation: true,
           enableAutomaticTraceRemediation: true,
@@ -980,20 +1135,14 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
-      .mockImplementation((args: unknown): Promise<Array<Project>> => {
-        const query: Record<string, unknown> = (
-          args as { query: Record<string, unknown> }
-        ).query;
+      .mockResolvedValue([tracesOnly]);
 
-        return Promise.resolve(
-          query["enableAutomaticTraceRemediation"] === true ? [tracesOnly] : [],
-        );
-      });
-
-    expect(await InsightScanner.listProjectsToScan()).toEqual([tracesOnly]);
+    expect(await InsightScanner.listProjectsToScan(FIRST_PAGE)).toEqual([
+      tracesOnly,
+    ]);
+    expect(InsightScanner.isScanned(tracesOnly)).toBe(true);
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: { enableAutomaticTraceRemediation: true },
         select: expect.objectContaining({
           enableAutomaticProfileRemediation: true,
           enableAutomaticTraceRemediation: true,
@@ -1077,22 +1226,14 @@ describe("InsightScanner — the telemetry AI lanes", () => {
     });
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
-      .mockImplementation((args: unknown): Promise<Array<Project>> => {
-        const query: Record<string, unknown> = (
-          args as { query: Record<string, unknown> }
-        ).query;
+      .mockResolvedValue([metricsOnly]);
 
-        return Promise.resolve(
-          query["enableAutomaticMetricRemediation"] === true
-            ? [metricsOnly]
-            : [],
-        );
-      });
-
-    expect(await InsightScanner.listProjectsToScan()).toEqual([metricsOnly]);
+    expect(await InsightScanner.listProjectsToScan(FIRST_PAGE)).toEqual([
+      metricsOnly,
+    ]);
+    expect(InsightScanner.isScanned(metricsOnly)).toBe(true);
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: { enableAutomaticMetricRemediation: true },
         select: expect.objectContaining({
           enableAutomaticTraceRemediation: true,
           enableAutomaticMetricRemediation: true,
@@ -1307,22 +1448,14 @@ describe("InsightScanner — Exceptions' AI section and AI Insights' exceptions"
     const exceptionsOnly: Project = exceptionsProject();
     const findBy: jest.SpyInstance = jest
       .spyOn(ProjectService, "findBy")
-      .mockImplementation((args: unknown): Promise<Array<Project>> => {
-        const query: Record<string, unknown> = (
-          args as { query: Record<string, unknown> }
-        ).query;
+      .mockResolvedValue([exceptionsOnly]);
 
-        return Promise.resolve(
-          query["enableAutomaticExceptionRemediation"] === true
-            ? [exceptionsOnly]
-            : [],
-        );
-      });
-
-    expect(await InsightScanner.listProjectsToScan()).toEqual([exceptionsOnly]);
+    expect(await InsightScanner.listProjectsToScan(FIRST_PAGE)).toEqual([
+      exceptionsOnly,
+    ]);
+    expect(InsightScanner.isScanned(exceptionsOnly)).toBe(true);
     expect(findBy).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: { enableAutomaticExceptionRemediation: true },
         select: expect.objectContaining({
           enableAutomaticExceptionRemediation: true,
           enableAiInsights: true,

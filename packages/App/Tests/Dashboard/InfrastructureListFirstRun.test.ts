@@ -152,8 +152,12 @@ describe("the first-run rules", () => {
     expect(hook).toContain('from "./FirstRecordWatch";');
     expect(hook).toContain("isWatchingForFirstRecord(count)");
     expect(hook).toContain("getCountAfterCheck({");
-    expect(hook).toContain("}, FIRST_RECORD_POLL_INTERVAL_MS);");
-    expect(hook).toContain("clearInterval(timer);");
+    // On the shared interval, which waits while the tab is hidden (#12692).
+    expect(hook).toContain(
+      "isWatchingForFirstRecord(count) ? FIRST_RECORD_POLL_INTERVAL_MS : null, );",
+    );
+    expect(hook).toContain("useVisibilityAwareInterval(");
+    expect(hook).not.toContain("setInterval(");
   });
 
   test("retry counts again: it clears the error and asks for the first count anew", () => {

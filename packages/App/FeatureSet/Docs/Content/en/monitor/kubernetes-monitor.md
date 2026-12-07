@@ -24,7 +24,7 @@ flowchart TB
 
 - The OneUptime Kubernetes agent running in the cluster. See [Install the Kubernetes Agent](/docs/monitor/kubernetes-agent); the cluster appears under **Kubernetes** a few minutes after the install.
 - For the control-plane templates (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): the agent's control-plane scrape, `controlPlane.enabled`, which reads the API server out of the box; etcd and the scheduler also need their endpoints listed (see [Enable control plane monitoring](/docs/telemetry/kubernetes-agent#enable-control-plane-monitoring)). Managed clusters (EKS, GKE, AKS) do not expose these endpoints, so those monitors never receive data there.
-- For the cost templates (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): the agent's cost monitoring, on by default except with the `gke-autopilot` and `eks-fargate` presets (see [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost)).
+- For the cost templates (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): the agent's cost monitoring, which is off until you turn it on with `--set cost.enabled=true` (see [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost)).
 
 ## Create a Kubernetes monitor
 

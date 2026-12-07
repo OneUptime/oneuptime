@@ -1,13 +1,12 @@
 import PageComponentProps from "../PageComponentProps";
-import CloudAppsTable from "../../Components/AppPlatforms/CloudAppsTable";
+import CloudAppsTable, {
+  getAllAppsEnvironmentQuery,
+} from "../../Components/AppPlatforms/CloudAppsTable";
 import CLOUD_ENVIRONMENT_ONBOARDING from "../../Components/Cloud/CloudEnvironmentOnboarding";
 import CLOUD_ENVIRONMENT_SHOWCASE from "../../Components/Cloud/CloudEnvironmentShowcase";
 import AddResourceModal from "../../Components/ResourceOnboarding/AddResourceModal";
 import ResourceShowcaseCard from "../../Components/ResourceShowcase/ResourceShowcaseCard";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import API from "Common/UI/Utils/API/API";
@@ -28,15 +27,15 @@ import React, {
  * environments are.
  *
  * A project with no environment yet sees what the product does and the way
- * to connect one, as All Environments shows it.
+ * to connect one, as All Environments shows it. The page asks how many
+ * environments there are, not for them (#12685): the list finds its apps
+ * through the environment each runs in (CloudAppsTable). It read every
+ * environment first, the first 10,000, to ask for their apps by id.
  */
 const AppPlatformsApps: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
-  const [environments, setEnvironments] = useState<Map<
-    string,
-    CloudResource
-  > | null>(null);
+  const [environmentCount, setEnvironmentCount] = useState<number | null>(null);
   const [error, setError] = useState<string>("");
   const [attempt, setAttempt] = useState<number>(0);
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
@@ -45,40 +44,14 @@ const AppPlatformsApps: FunctionComponent<
     let ignore: boolean = false;
     setError("");
 
-    ModelAPI.getList<CloudResource>({
+    ModelAPI.count<CloudResource>({
       modelType: CloudResource,
-      query: {
-        isArchived: false,
-        cloudResourceKind: CloudResourceKind.Environment,
-      },
-      select: {
-        name: true,
-        cloudPlatform: true,
-        cloudProvider: true,
-        cloudRegion: true,
-        cloudAccountId: true,
-      },
-      sort: { name: SortOrder.Ascending },
-      skip: 0,
-      limit: LIMIT_PER_PROJECT,
+      query: getAllAppsEnvironmentQuery(),
     })
-      .then((result: { data: Array<CloudResource> }): void => {
-        if (ignore) {
-          return;
+      .then((count: number): void => {
+        if (!ignore) {
+          setEnvironmentCount(count);
         }
-
-        const byId: Map<string, CloudResource> = new Map<
-          string,
-          CloudResource
-        >();
-
-        for (const environment of result.data) {
-          if (environment._id) {
-            byId.set(environment._id.toString(), environment);
-          }
-        }
-
-        setEnvironments(byId);
       })
       .catch((err: Error): void => {
         if (!ignore) {
@@ -104,11 +77,11 @@ const AppPlatformsApps: FunctionComponent<
     );
   }
 
-  if (!environments) {
+  if (environmentCount === null) {
     return <PageSkeleton shape="table" />;
   }
 
-  if (environments.size === 0) {
+  if (environmentCount === 0) {
     return (
       <Fragment>
         <ResourceShowcaseCard
@@ -140,9 +113,7 @@ const AppPlatformsApps: FunctionComponent<
     );
   }
 
-  return (
-    <CloudAppsTable id="app-platforms-apps-table" environments={environments} />
-  );
+  return <CloudAppsTable id="app-platforms-apps-table" />;
 };
 
 export default AppPlatformsApps;

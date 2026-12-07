@@ -32,6 +32,13 @@ import { toAppleSymbolDisplayName } from "../../../Utils/Telemetry/SwiftDemangle
  * dSYM is remembered as one for MISSING_TTL_MS only, so a dSYM uploaded after
  * its build's first crash names the crashes that follow within minutes.
  * Never throws: a read that fails leaves the stack as it was.
+ *
+ * A crash a release brings arrives from many devices in the same seconds,
+ * as many jobs of one build at once. A build being read is read once for
+ * all of them (#12295): a job whose build another job is reading waits for
+ * that read, and reads only the builds no one is reading. Before, every job
+ * of the wave missed the cache together, and each selected and decoded the
+ * same table of several MB from Postgres itself.
  */
 
 const TABLE_TTL_MS: number = 30 * 60 * 1000;
@@ -69,9 +76,18 @@ export default class AppleSymbolication {
 
   private static cacheWeight: number = 0;
 
+  /*
+   * The reads under way, by build. One read fetches every build a job
+   * missed, so several builds can share it. Each entry is taken out when
+   * its read ends.
+   */
+  private static reading: Map<string, Promise<Map<string, AppleSymbolTable>>> =
+    new Map<string, Promise<Map<string, AppleSymbolTable>>>();
+
   public static clearCache(): void {
     this.cache.clear();
     this.cacheWeight = 0;
+    this.reading.clear();
   }
 
   private static keyOf(projectId: ObjectID, debugId: string): string {
@@ -123,6 +139,11 @@ export default class AppleSymbolication {
       AppleSymbolTable
     >();
     const toRead: Array<string> = [];
+    // The builds another job is reading, each with the read to wait for.
+    const awaited: Array<{
+      debugId: string;
+      read: Promise<Map<string, AppleSymbolTable>>;
+    }> = [];
     const now: number = Date.now();
 
     for (const debugId of data.debugIds) {
@@ -141,28 +162,98 @@ export default class AppleSymbolication {
         continue;
       }
 
+      const reading: Promise<Map<string, AppleSymbolTable>> | undefined =
+        this.reading.get(key);
+
+      if (reading) {
+        awaited.push({ debugId, read: reading });
+        continue;
+      }
+
       toRead.push(debugId);
     }
 
     if (toRead.length > 0) {
-      const read: Map<string, AppleSymbolTable> =
-        await TelemetryDsymService.getSymbolTables({
-          projectId: data.projectId,
-          debugIds: toRead,
-        });
+      await this.readTables({
+        projectId: data.projectId,
+        debugIds: toRead,
+        tables,
+      });
+    }
 
-      for (const debugId of toRead) {
-        const table: AppleSymbolTable | null = read.get(debugId) || null;
+    /*
+     * When a read another job started fails, this job fails with it, as it
+     * would have had it read the table itself. Every job of a wave reading
+     * the table again after a failed read would be the wave of reads over
+     * again.
+     */
+    for (const { debugId, read } of awaited) {
+      const table: AppleSymbolTable | undefined = (await read).get(debugId);
 
-        this.remember(this.keyOf(data.projectId, debugId), table);
-
-        if (table) {
-          tables.set(debugId, table);
-        }
+      if (table) {
+        tables.set(debugId, table);
       }
     }
 
     return tables;
+  }
+
+  /*
+   * Reads the tables of the builds named into `tables`, and keeps them. Any
+   * job asking for one of the builds while the read is under way waits for
+   * this read instead of reading the table again.
+   */
+  private static async readTables(data: {
+    projectId: ObjectID;
+    debugIds: Array<string>;
+    tables: Map<string, AppleSymbolTable>;
+  }): Promise<void> {
+    const keys: Array<string> = data.debugIds.map((debugId: string): string => {
+      return this.keyOf(data.projectId, debugId);
+    });
+
+    /*
+     * Started inside a function of its own, so that a read that throws
+     * before it returns a promise still leaves one to wait for, and to
+     * take back out of `reading` below.
+     */
+    const read: Promise<Map<string, AppleSymbolTable>> = (async (): Promise<
+      Map<string, AppleSymbolTable>
+    > => {
+      return await TelemetryDsymService.getSymbolTables({
+        projectId: data.projectId,
+        debugIds: data.debugIds,
+      });
+    })();
+
+    for (const key of keys) {
+      this.reading.set(key, read);
+    }
+
+    try {
+      const tablesRead: Map<string, AppleSymbolTable> = await read;
+
+      for (const debugId of data.debugIds) {
+        const table: AppleSymbolTable | null = tablesRead.get(debugId) || null;
+
+        this.remember(this.keyOf(data.projectId, debugId), table);
+
+        if (table) {
+          data.tables.set(debugId, table);
+        }
+      }
+    } finally {
+      /*
+       * The tables are kept by now, so a job that comes after finds them in
+       * memory. A read that failed is taken out too: the next job reads the
+       * table again. An entry a later read put in its place is left alone.
+       */
+      for (const key of keys) {
+        if (this.reading.get(key) === read) {
+          this.reading.delete(key);
+        }
+      }
+    }
   }
 
   /*

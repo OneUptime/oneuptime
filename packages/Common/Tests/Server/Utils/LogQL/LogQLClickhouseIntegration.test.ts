@@ -361,6 +361,44 @@ integration("LogQL over a project's logs in a real ClickHouse", () => {
     ]);
   });
 
+  /*
+   * ClickHouse 24.8 read the anchored pattern a =~ matcher was sent as,
+   * ^(?s:check.+)$, as needing the text "s:check": the query read no lines
+   * there, newest or oldest first (#12718).
+   */
+  test("a =~ matcher reads the lines its label holds, as = does, in either direction", async () => {
+    for (const direction of [LogQLDirection.Backward, LogQLDirection.Forward]) {
+      const read: (query: string) => Promise<Array<LogQLStream>> = async (
+        query: string,
+      ): Promise<Array<LogQLStream>> => {
+        return streamsOf(
+          await engine().rangeQuery({
+            query,
+            startMs: T_MS,
+            endMs: T_MS + 120000,
+            stepMs: 1000,
+            limit: 100,
+            direction,
+          }),
+        );
+      };
+
+      const byValue: Array<LogQLStream> = await read(
+        '{service_name="checkout"}',
+      );
+
+      expect(byValue.length).toBe(2);
+      expect({
+        direction,
+        streams: await read('{service_name=~"check.+"}'),
+      }).toEqual({ direction, streams: byValue });
+      expect({
+        direction,
+        streams: await read('{service_name=~"checkout|nothing"}'),
+      }).toEqual({ direction, streams: byValue });
+    }
+  });
+
   test("line filters are checked as text and as RE2", async () => {
     for (const query of [
       '{service_name="checkout"} |= "pay"',

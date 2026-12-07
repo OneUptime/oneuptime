@@ -1,5 +1,6 @@
 import OpAmpCodec, {
   ONEUPTIME_OPAMP_SERVER_CAPABILITIES,
+  OpAmpAgentCapability,
   OpAmpAgentToServer,
   OpAmpRemoteConfigStatus,
   OpAmpServerErrorResponseType,
@@ -9,6 +10,7 @@ import OpAmpCodec, {
 import {
   DesiredHostCollectorConfig,
   HOST_COLLECTOR_OPAMP_SETTINGS_FILE,
+  HOST_COLLECTOR_POLL_INTERVAL_SECONDS,
   HOST_COLLECTOR_OPAMP_SETTINGS_YAML,
   HOST_FEATURE_JOURNALD_ATTRIBUTE,
   HOST_FEATURE_SYSTEMD_ATTRIBUTE,
@@ -18,12 +20,14 @@ import {
   describeHostCollectorAgent,
   exchangeWithHostCollector,
   getHostCollectorSentConfigHash,
+  getOpAmpConnectionSettings,
   getOpAmpErrorResponse,
   getOpAmpInstanceUidText,
   getOpAmpRemoteConfig,
   getReportFullStateResponse,
   hasNoHostCollectorConfig,
   isNewHostCollectorRun,
+  shouldOfferHostCollectorPollInterval,
   shouldSendHostCollectorConfig,
   truncateHostCollectorText,
 } from "../../../../Server/Utils/HostCollector/OpAmp/OpAmpExchange";
@@ -94,6 +98,7 @@ function message(data: {
   health?: { healthy: boolean; lastError?: string };
   disconnect?: boolean;
   noStatus?: boolean;
+  capabilities?: number;
   description?: Parameters<
     typeof OpAmpCodec.encodeAgentToServer
   >[0]["agentDescription"];
@@ -102,6 +107,7 @@ function message(data: {
     OpAmpCodec.encodeAgentToServer({
       instanceUid: INSTANCE,
       sequenceNum: data.sequenceNum ?? 5,
+      capabilities: data.capabilities,
       agentDescription: data.description,
       health: data.health,
       remoteConfigStatus: data.noStatus
@@ -196,9 +202,12 @@ describe("OpAMP messages", () => {
     }).toThrow();
   });
 
-  test("OneUptime takes status reports and offers remote config, and does not take the effective config", () => {
-    // AcceptsStatus | OffersRemoteConfig, without AcceptsEffectiveConfig (0x4).
-    expect(ONEUPTIME_OPAMP_SERVER_CAPABILITIES).toBe(0x1 | 0x2);
+  test("OneUptime takes status reports, offers remote config and connection settings, and does not take the effective config", () => {
+    /*
+     * AcceptsStatus | OffersRemoteConfig | OffersConnectionSettings, without
+     * AcceptsEffectiveConfig (0x4).
+     */
+    expect(ONEUPTIME_OPAMP_SERVER_CAPABILITIES).toBe(0x1 | 0x2 | 0x20);
   });
 
   test("the effective config a supervisor forwards is dropped as the message is read", () => {
@@ -796,6 +805,161 @@ describe("one exchange", () => {
     expect(() => {
       OpAmpCodec.encodeServerToAgent(result.response);
     }).not.toThrow();
+  });
+});
+
+/*
+ * How often a supervisor asks for its config. opamp-go, the client inside
+ * opampsupervisor, asks every 30 seconds unless the server offers another
+ * interval (OpAMPConnectionSettings.heartbeat_interval_seconds), which it
+ * takes when the supervisor reports heartbeats, as the installers' does. It
+ * acts on an offer once, and again only when the offer's hash changes.
+ */
+// What the installers' supervisor config says it can do.
+const INSTALLED_SUPERVISOR: number =
+  OpAmpAgentCapability.ReportsStatus |
+  OpAmpAgentCapability.AcceptsRemoteConfig |
+  OpAmpAgentCapability.ReportsEffectiveConfig |
+  OpAmpAgentCapability.ReportsHealth |
+  OpAmpAgentCapability.ReportsRemoteConfig |
+  OpAmpAgentCapability.ReportsHeartbeat;
+
+const RUNS_A: HostCollectorAgentState = {
+  ...FRESH,
+  configHash: SENT_A,
+  configStatus: HostCollectorConfigStatus.Applied,
+};
+
+describe("how often a supervisor asks for its config", () => {
+  test("a supervisor the installers set up is told to ask every 2 minutes, in every answer", () => {
+    const newInstall: OpAmpExchangeResult = exchangeWithHostCollector({
+      state: FRESH,
+      message: message({ sequenceNum: 0, capabilities: INSTALLED_SUPERVISOR }),
+      desired: DESIRED_A,
+    });
+    const upToDate: OpAmpExchangeResult = exchangeWithHostCollector({
+      state: RUNS_A,
+      message: message({
+        status: OpAmpRemoteConfigStatus.Applied,
+        hash: SENT_A,
+        capabilities: INSTALLED_SUPERVISOR,
+      }),
+      desired: DESIRED_A,
+    });
+
+    expect(HOST_COLLECTOR_POLL_INTERVAL_SECONDS).toBe(120);
+    for (const result of [newInstall, upToDate]) {
+      expect(
+        result.response.connectionSettings?.opamp.heartbeatIntervalSeconds,
+      ).toBe(HOST_COLLECTOR_POLL_INTERVAL_SECONDS);
+      expect(result.response.connectionSettings).toEqual(
+        getOpAmpConnectionSettings(),
+      );
+    }
+    // The config goes with the answer that needs it, as before.
+    expect(sentYaml(newInstall.response)).toBe(CONFIG_A);
+    expect(upToDate.response.remoteConfig).toBeUndefined();
+  });
+
+  test("the offer reaches the supervisor as the interval and its hash alone: no endpoint, headers or certificate", () => {
+    const result: OpAmpExchangeResult = exchangeWithHostCollector({
+      state: RUNS_A,
+      message: message({
+        status: OpAmpRemoteConfigStatus.Applied,
+        hash: SENT_A,
+        capabilities: INSTALLED_SUPERVISOR,
+      }),
+      desired: DESIRED_A,
+    });
+
+    const decoded: OpAmpServerToAgent = OpAmpCodec.decodeServerToAgent(
+      OpAmpCodec.encodeServerToAgent(result.response),
+    );
+
+    expect(decoded.connectionSettings?.opamp).toEqual({
+      heartbeatIntervalSeconds: HOST_COLLECTOR_POLL_INTERVAL_SECONDS,
+    });
+    expect(decoded.connectionSettings?.hash).toHaveLength(32);
+    expect(Buffer.from(decoded.connectionSettings!.hash)).toEqual(
+      Buffer.from(getOpAmpConnectionSettings().hash),
+    );
+    expect(Object.keys(decoded.connectionSettings!).sort()).toEqual([
+      "hash",
+      "opamp",
+    ]);
+  });
+
+  test("the hash names the interval: the same in every answer, so a supervisor acts on it once, and another for another interval", () => {
+    expect(Buffer.from(getOpAmpConnectionSettings().hash)).toEqual(
+      Buffer.from(getOpAmpConnectionSettings(120).hash),
+    );
+    expect(Buffer.from(getOpAmpConnectionSettings(30).hash)).not.toEqual(
+      Buffer.from(getOpAmpConnectionSettings(120).hash),
+    );
+  });
+
+  test("never 0 seconds, which opamp-go refuses", () => {
+    expect(Number.isInteger(HOST_COLLECTOR_POLL_INTERVAL_SECONDS)).toBe(true);
+    expect(HOST_COLLECTOR_POLL_INTERVAL_SECONDS).toBeGreaterThan(0);
+  });
+
+  test("a supervisor that accepts OpAMP connection settings is not offered them: it would connect again without OneUptime's address and key", () => {
+    const result: OpAmpExchangeResult = exchangeWithHostCollector({
+      state: RUNS_A,
+      message: message({
+        status: OpAmpRemoteConfigStatus.Applied,
+        hash: SENT_A,
+        capabilities:
+          INSTALLED_SUPERVISOR |
+          OpAmpAgentCapability.AcceptsOpAMPConnectionSettings,
+      }),
+      desired: DESIRED_A,
+    });
+
+    expect(result.response.connectionSettings).toBeUndefined();
+  });
+
+  test("nor is a supervisor that does not report heartbeats, which would not read it", () => {
+    const result: OpAmpExchangeResult = exchangeWithHostCollector({
+      state: RUNS_A,
+      message: message({
+        status: OpAmpRemoteConfigStatus.Applied,
+        hash: SENT_A,
+        capabilities:
+          INSTALLED_SUPERVISOR & ~OpAmpAgentCapability.ReportsHeartbeat,
+      }),
+      desired: DESIRED_A,
+    });
+
+    expect(result.response.connectionSettings).toBeUndefined();
+  });
+
+  test("nor is a supervisor that is stopping", () => {
+    const result: OpAmpExchangeResult = exchangeWithHostCollector({
+      state: RUNS_A,
+      message: message({
+        disconnect: true,
+        capabilities: INSTALLED_SUPERVISOR,
+      }),
+      desired: DESIRED_A,
+    });
+
+    expect(result.response.connectionSettings).toBeUndefined();
+  });
+
+  test("capabilities are read as the whole uint64 they are", () => {
+    // 2^60 with ReportsHeartbeat, and 2^60 alone: past what a number holds exactly.
+    expect(
+      shouldOfferHostCollectorPollInterval({
+        capabilities: "1152921504606855168",
+      }),
+    ).toBe(true);
+    expect(
+      shouldOfferHostCollectorPollInterval({
+        capabilities: "1152921504606846976",
+      }),
+    ).toBe(false);
+    expect(shouldOfferHostCollectorPollInterval({})).toBe(false);
   });
 });
 

@@ -14,6 +14,7 @@ import logger from "../../../Server/Utils/Logger";
 import Response from "../../../Server/Utils/Response";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { getErrorDetails } from "../../../Types/Exception/BadDataExceptionWithDetails";
 import Exception from "../../../Types/Exception/Exception";
 import { JSONObject } from "../../../Types/JSON";
 import LlmType from "../../../Types/LLM/LlmType";
@@ -96,6 +97,7 @@ let storedApiKey: string;
  */
 function anthropicProvider(data: {
   modelName?: string;
+  fastModelName?: string;
   additionalParams?: JSONObject;
 }): void {
   const row: StoredRow = {
@@ -111,6 +113,10 @@ function anthropicProvider(data: {
 
   if (data.modelName) {
     row["modelName"] = data.modelName;
+  }
+
+  if (data.fastModelName) {
+    row["fastModelName"] = data.fastModelName;
   }
 
   if (data.additionalParams) {
@@ -340,5 +346,70 @@ describe("Test LLM Provider when a current model's reply is not an answer", () =
     );
     expect(error.message).toContain("(cyber)");
     expect(error.message).not.toContain("No text content");
+  });
+});
+
+/*
+ * A provider with a Fast Model Name (#12610), on the wire: once the Model
+ * Name answered, the fast model is asked in a short prompt of its own,
+ * without the tool, and its request and answer are shown with the others,
+ * a refused one included.
+ */
+describe("Test LLM Provider with a Fast Model Name", () => {
+  test("the fast model is asked on its own, without the tool, and its request is shown", async () => {
+    anthropicProvider({ fastModelName: "claude-haiku-5-5" });
+
+    postSpy
+      .mockResolvedValueOnce(calledTheProbe())
+      .mockResolvedValueOnce(
+        anthropicReply([{ type: "text", text: "OK" }], "end_turn"),
+      );
+
+    await callTestRoute();
+
+    expect(Response.sendErrorResponse).not.toHaveBeenCalled();
+    expect(sentPayload()["success"]).toBe(true);
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    expect(wireBody(0)["model"]).toBe("claude-sonnet-5-5");
+    expect(wireBody(1)["model"]).toBe("claude-haiku-5-5");
+    expect(wireBody(1)["tools"]).toBeUndefined();
+
+    expect(
+      (sentPayload()["exchanges"] as Array<JSONObject>).map(
+        (exchange: JSONObject): unknown => {
+          return (exchange["requestBody"] as JSONObject)["model"];
+        },
+      ),
+    ).toEqual(["claude-sonnet-5-5", "claude-haiku-5-5"]);
+  });
+
+  test("a fast model Anthropic does not know fails the test, with what Anthropic answered", async () => {
+    anthropicProvider({ fastModelName: "claude-haiku-0-1" });
+
+    postSpy.mockResolvedValueOnce(calledTheProbe()).mockResolvedValueOnce(
+      new HTTPErrorResponse(
+        404,
+        {
+          type: "error",
+          error: {
+            type: "not_found_error",
+            message: "model: claude-haiku-0-1",
+          },
+        },
+        {},
+      ),
+    );
+
+    await callTestRoute();
+
+    expect(Response.sendJsonObjectResponse).not.toHaveBeenCalled();
+
+    const error: Exception = sentError();
+
+    expect(error.message).toBe(
+      "The Model Name answered, but the Fast Model Name, claude-haiku-0-1, did not. Anthropic found no such model (HTTP 404). Check the Fast Model Name.\nAnthropic answered: model: claude-haiku-0-1",
+    );
+    // Both requests, the refused one too, go with the verdict.
+    expect(getErrorDetails(error)["exchanges"]).toHaveLength(2);
   });
 });

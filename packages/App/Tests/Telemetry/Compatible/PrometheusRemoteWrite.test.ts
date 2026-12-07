@@ -10,6 +10,7 @@ import PrometheusRemoteWrite, {
   WriteRequestV1,
   WriteRequestV2,
 } from "../../../FeatureSet/Telemetry/Utils/Compatible/PrometheusRemoteWrite";
+import PrometheusRemoteWriteV1Reader from "../../../FeatureSet/Telemetry/Utils/Compatible/PrometheusRemoteWriteV1Reader";
 import SnappyBlock from "../../../FeatureSet/Telemetry/Utils/Compatible/SnappyBlock";
 import { snappyCompress } from "./SnappyTestCompressor";
 
@@ -1640,7 +1641,10 @@ describe("PrometheusRemoteWrite - a body is counted before it is decoded", () =>
   };
 
   test("a body that would be more objects than allowed is a 413, and never decoded", () => {
-    const decode: jest.SpyInstance = jest.spyOn(WriteRequestV1, "decode");
+    const read: jest.SpyInstance = jest.spyOn(
+      PrometheusRemoteWriteV1Reader,
+      "read",
+    );
     let error: unknown = null;
 
     try {
@@ -1656,8 +1660,8 @@ describe("PrometheusRemoteWrite - a body is counted before it is decoded", () =>
     expect(error).toBeInstanceOf(PrometheusRemoteWriteError);
     expect((error as PrometheusRemoteWriteError).statusCode).toBe(413);
     expect((error as Error).message).toContain("max_samples_per_send");
-    expect(decode).not.toHaveBeenCalled();
-    decode.mockRestore();
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
   });
 
   test("at the limit it is decoded", () => {
@@ -1724,7 +1728,10 @@ describe("PrometheusRemoteWrite - a body is counted before it is decoded", () =>
   });
 
   test("by default a 32 MiB body of empty series is refused, in well under a second and without decoding", () => {
-    const decode: jest.SpyInstance = jest.spyOn(WriteRequestV1, "decode");
+    const read: jest.SpyInstance = jest.spyOn(
+      PrometheusRemoteWriteV1Reader,
+      "read",
+    );
     const body: Buffer = emptySeries(16 * 1024 * 1024);
 
     const timed: FastestRun<unknown> = fastestRun({
@@ -1741,14 +1748,17 @@ describe("PrometheusRemoteWrite - a body is counted before it is decoded", () =>
     });
 
     expect((timed.result as PrometheusRemoteWriteError).statusCode).toBe(413);
-    expect(decode).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
     // It stops counting once past the limit.
     expect(timed.inMs).toBeLessThan(1000);
-    decode.mockRestore();
+    read.mockRestore();
   });
 
   test("a body that is not the version's message is a 400 before it is decoded", () => {
-    const decode: jest.SpyInstance = jest.spyOn(WriteRequestV1, "decode");
+    const read: jest.SpyInstance = jest.spyOn(
+      PrometheusRemoteWriteV1Reader,
+      "read",
+    );
     let error: unknown = null;
 
     try {
@@ -1762,7 +1772,7 @@ describe("PrometheusRemoteWrite - a body is counted before it is decoded", () =>
     }
 
     expect((error as PrometheusRemoteWriteError).statusCode).toBe(400);
-    expect(decode).not.toHaveBeenCalled();
-    decode.mockRestore();
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
   });
 });

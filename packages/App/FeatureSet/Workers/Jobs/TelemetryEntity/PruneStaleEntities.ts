@@ -1,12 +1,16 @@
 import { EVERY_THREE_HOURS } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import JobRotation from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import InventoryItemService from "Common/Server/Services/InventoryItemService";
 import InventoryItemRelationshipService from "Common/Server/Services/InventoryItemRelationshipService";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import {
+  getStaleEntitiesQuery,
+  getStaleRelationshipsQuery,
+} from "Common/Server/Utils/Telemetry/InventoryLastSeen";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
-import EntitySource from "Common/Types/Telemetry/EntitySource";
 import EntityType from "Common/Types/Telemetry/EntityType";
 
 /*
@@ -38,7 +42,14 @@ import EntityType from "Common/Types/Telemetry/EntityType";
  * reads join through the registry) until this TTL reaps it.
  *
  * Deletes are batched (limit + loop) so a huge stale backlog never holds
- * one giant transaction.
+ * one giant transaction, and no batch is started once the run's deadline
+ * has passed: the next run carries on, from the sweep after the one this
+ * run started last (#12154).
+ *
+ * Each delete finds its rows by an index of coarseLastSeenAt - lastSeenAt a
+ * day at a time - of discovered rows, and decides by lastSeenAt on the row
+ * (InventoryLastSeen): lastSeenAt itself is in no index, so the registry's
+ * bump of it can be a HOT update (#12217). Every TTL here is a day or more.
  */
 
 const ENTITY_TTL_HOURS: ReadonlyMap<EntityType, number> = new Map<
@@ -109,28 +120,69 @@ const ENTITY_TTL_HOURS: ReadonlyMap<EntityType, number> = new Map<
 // Edges carry no entity type, so they get the longest entity TTL.
 const RELATIONSHIP_TTL_HOURS: number = 30 * 24;
 
+export const PRUNE_STALE_ENTITIES_JOB_NAME: string =
+  "TelemetryEntity:PruneStaleEntities";
+
+/*
+ * A quarter of an hour of the three between runs. No batch is started once
+ * it has passed: a large backlog is deleted over a few runs, not in one that
+ * holds the database for as long as it takes. It was the 5-minute default,
+ * which only marked a longer run failed while its deletes went on (#12154).
+ */
+export const PRUNE_STALE_ENTITIES_TIME_LIMIT_MS: number = 15 * 60 * 1000;
+
+// The edges' sweep, among the entity types' (whose keys are their types).
+export const PRUNE_STALE_RELATIONSHIPS_KEY: string =
+  "InventoryItemRelationship";
+
+interface StaleSweep {
+  key: string;
+  run: () => Promise<void>;
+  failure: string;
+}
+
 async function deleteStaleEntities(data: {
   entityType: EntityType;
   cutoff: Date;
+  deadline: JobDeadline;
 }): Promise<number> {
   let total: number = 0;
   let deleted: number = 0;
   do {
+    // No batch once the run's deadline has passed: the next run carries on.
+    if (data.deadline.hasPassed()) {
+      break;
+    }
+
     deleted = await InventoryItemService.hardDeleteBy({
-      query: {
+      // Discovered rows ONLY: see getStaleEntitiesQuery.
+      query: getStaleEntitiesQuery({
         entityType: data.entityType,
-        lastSeenAt: QueryHelper.lessThan(data.cutoff),
-        /*
-         * Discovered rows ONLY. `lastSeenAt` is a staleness signal solely
-         * because ingest re-bumps it every reconcile window; for the other
-         * two sources nothing does, so their lastSeenAt is frozen at create
-         * time and every one of them crosses any TTL simply by existing long
-         * enough. Without this predicate the sweep deletes every manually
-         * created CI and every inventory-mirrored row on its first run past
-         * the shortest TTL. See EntitySource.
-         */
-        source: EntitySource.Discovered,
-      },
+        seenBefore: data.cutoff,
+      }),
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: { isRoot: true },
+    });
+    total += deleted;
+  } while (deleted > 0);
+  return total;
+}
+
+async function deleteStaleRelationships(data: {
+  cutoff: Date;
+  deadline: JobDeadline;
+}): Promise<number> {
+  let total: number = 0;
+  let deleted: number = 0;
+  do {
+    if (data.deadline.hasPassed()) {
+      break;
+    }
+
+    deleted = await InventoryItemRelationshipService.hardDeleteBy({
+      // Discovered edges only — see the source note in the header.
+      query: getStaleRelationshipsQuery({ seenBefore: data.cutoff }),
       limit: LIMIT_MAX,
       skip: 0,
       props: { isRoot: true },
@@ -141,49 +193,66 @@ async function deleteStaleEntities(data: {
 }
 
 RunCron(
-  "TelemetryEntity:PruneStaleEntities",
-  { schedule: EVERY_THREE_HOURS, runOnStartup: false },
-  async () => {
+  PRUNE_STALE_ENTITIES_JOB_NAME,
+  {
+    schedule: EVERY_THREE_HOURS,
+    runOnStartup: false,
+    timeoutInMS: PRUNE_STALE_ENTITIES_TIME_LIMIT_MS,
+  },
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
       let totalEntities: number = 0;
-
-      for (const [entityType, ttlHours] of ENTITY_TTL_HOURS.entries()) {
-        try {
-          totalEntities += await deleteStaleEntities({
-            entityType,
-            cutoff: OneUptimeDate.getSomeHoursAgo(ttlHours),
-          });
-        } catch (err) {
-          logger.error(
-            `PruneStaleEntities: entity prune failed for type ${entityType}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-
       let totalEdges: number = 0;
-      try {
-        const cutoff: Date = OneUptimeDate.getSomeHoursAgo(
-          RELATIONSHIP_TTL_HOURS,
-        );
-        let deleted: number = 0;
-        do {
-          deleted = await InventoryItemRelationshipService.hardDeleteBy({
-            query: {
-              lastSeenAt: QueryHelper.lessThan(cutoff),
-              // Discovered edges only — see the source note in the header.
-              source: EntitySource.Discovered,
-            },
-            limit: LIMIT_MAX,
-            skip: 0,
-            props: { isRoot: true },
+
+      const sweeps: Array<StaleSweep> = Array.from(
+        ENTITY_TTL_HOURS.entries(),
+      ).map(([entityType, ttlHours]: [EntityType, number]): StaleSweep => {
+        return {
+          key: entityType,
+          run: async (): Promise<void> => {
+            totalEntities += await deleteStaleEntities({
+              entityType,
+              cutoff: OneUptimeDate.getSomeHoursAgo(ttlHours),
+              deadline,
+            });
+          },
+          failure: `entity prune failed for type ${entityType}`,
+        };
+      });
+
+      sweeps.push({
+        key: PRUNE_STALE_RELATIONSHIPS_KEY,
+        run: async (): Promise<void> => {
+          totalEdges += await deleteStaleRelationships({
+            cutoff: OneUptimeDate.getSomeHoursAgo(RELATIONSHIP_TTL_HOURS),
+            deadline,
           });
-          totalEdges += deleted;
-        } while (deleted > 0);
-      } catch (err) {
-        logger.error(
-          `PruneStaleEntities: relationship prune failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+        },
+        failure: "relationship prune failed",
+      });
+
+      /*
+       * A sweep at a time, from the one after the sweep the last run started
+       * last: a run its deadline stopped in one type's backlog is followed by
+       * one that starts with the next type, so no type waits behind another's
+       * backlog for more than a run.
+       */
+      await JobRotation.forEach({
+        jobName: PRUNE_STALE_ENTITIES_JOB_NAME,
+        items: sweeps,
+        getKey: (sweep: StaleSweep): string => {
+          return sweep.key;
+        },
+        deadline: deadline,
+        work: (sweep: StaleSweep): Promise<void> => {
+          return sweep.run();
+        },
+        onError: (sweep: StaleSweep, err: unknown): void => {
+          logger.error(
+            `PruneStaleEntities: ${sweep.failure}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        },
+      });
 
       if (totalEntities > 0 || totalEdges > 0) {
         logger.debug(

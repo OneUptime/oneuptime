@@ -17,6 +17,7 @@ import DataPipeline from "../../../Models/DatabaseModels/DataPipeline";
 import DataPipelineRun from "../../../Models/DatabaseModels/DataPipelineRun";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
+import Includes from "../../../Types/BaseDatabase/Includes";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import {
@@ -479,6 +480,7 @@ export default class DataAlertExplanationReader {
       .filter((id: ObjectID | undefined): id is ObjectID => {
         return Boolean(id);
       });
+    // ClickHouse's operator: Postgres's QueryHelper builds TypeORM's, which a ClickHouse read cannot send (#12542).
     const changes: Array<ChangeEvent> =
       serviceIds.length > 0
         ? await orNothing(
@@ -486,7 +488,7 @@ export default class DataAlertExplanationReader {
               query: {
                 projectId,
                 time: new InBetween(windowStart, windowEnd),
-                primaryEntityId: QueryHelper.any(serviceIds),
+                primaryEntityId: new Includes(serviceIds),
               },
               select: { title: true, primaryEntityId: true, time: true },
               sort: { time: SortOrder.Descending },

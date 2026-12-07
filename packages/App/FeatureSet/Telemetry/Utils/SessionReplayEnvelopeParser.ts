@@ -1,6 +1,8 @@
 import {
   MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST,
   MAX_SESSION_REPLAY_CHUNK_BYTES,
+  SESSION_REPLAY_MAX_OFFLINE_DELAY_MS,
+  SESSION_REPLAY_MAX_SESSION_MS,
   SESSION_REPLAY_MAX_TAG_KEYS,
   SESSION_REPLAY_MAX_TAG_KEY_LENGTH,
   SESSION_REPLAY_MAX_TAG_VALUE_LENGTH,
@@ -94,6 +96,44 @@ const MAX_META_STRING_LENGTH: number = 128;
 const MAX_PLAUSIBLE_CHUNK_INDEX: number = 1_000_000;
 
 /*
+ * The furthest after its session's start a chunk may begin or end.
+ *
+ * A recorder measures both offsets from the session's start on the
+ * device's clock, and rotates a session before it runs 4 hours
+ * (SESSION_REPLAY_MAX_SESSION_MS). The offline-queue bound
+ * (SESSION_REPLAY_MAX_OFFLINE_DELAY_MS, 3 days) rides on top as slack for
+ * a clock that moved while a chunk was open: a laptop asleep with the page
+ * open stamps what it records on waking days after the session began.
+ * 3 days 4 hours, 273,600,000 ms.
+ *
+ * A frame past it is refused on its own, and the rest of its request goes
+ * on (refusedFrames), because no row can say what it claims (#12594):
+ *
+ *  - the offset columns are Int32, so an offset past 2^31 - 1 (24.8 days)
+ *    wrapped without an error, and the chunk was dated centuries out;
+ *  - a chunk dated past 2262-04-11 23:47:16 is past what DateTime64(9)
+ *    holds, and ClickHouse refused the insert that carried it, with every
+ *    other frame of its request in it;
+ *  - and the start offset moves the instant ingest clamps the session's
+ *    start against: 30 days dragged the session, and its retention date,
+ *    30 days back, so its rows were deleted by their TTL as they arrived,
+ *    and through the session-start memo so were every later chunk's.
+ */
+export const MAX_SESSION_REPLAY_CHUNK_OFFSET_MS: number =
+  SESSION_REPLAY_MAX_SESSION_MS + SESSION_REPLAY_MAX_OFFLINE_DELAY_MS;
+
+/*
+ * The largest count an envelope may carry: 2^31 - 1, the most the Int32
+ * counter columns it lands in hold. Past it a count wrapped without an
+ * error (2^31 is stored as -2147483648), and from 1e21 up JSON writes it
+ * with an exponent, which ClickHouse will not read as an integer, so the
+ * insert carrying the row failed. Nothing a recorder counts in one chunk
+ * comes near it; a larger count is held at it, as the per-chunk caps below
+ * hold theirs.
+ */
+export const MAX_SESSION_REPLAY_ENVELOPE_COUNT: number = 2_147_483_647;
+
+/*
  * Reasons a body is refused, kept as codes rather than prose so the route
  * can map them to distinct status codes and the metrics can be labelled by
  * cause. The split that matters is SnapshotTooLarge (422) against
@@ -119,6 +159,26 @@ export enum SessionReplayEnvelopeError {
    * error at all (see MAX_PLAUSIBLE_CHUNK_INDEX).
    */
   ChunkIndexMalformed = "chunk-index-malformed",
+
+  /*
+   * A chunk that starts or ends past MAX_SESSION_REPLAY_CHUNK_OFFSET_MS.
+   * Refused per FRAME (RefusedSessionReplayFrame), so it is a body's error
+   * only when every frame in it is one, and then a 422 like
+   * SnapshotTooLarge: the next chunk from the same recorder can be fine.
+   */
+  ChunkOffsetOutOfBounds = "chunk-offset-out-of-bounds",
+}
+
+/*
+ * A frame left out of a body that otherwise parsed: well formed, and for the
+ * application the request was authorized against, but not storable. What is
+ * kept of it is what it is counted by.
+ */
+export interface RefusedSessionReplayFrame {
+  reason: SessionReplayEnvelopeError;
+  sessionId: string;
+  tabId: string;
+  chunkIndex: number;
 }
 
 export interface ParsedSessionReplayFrame {
@@ -143,7 +203,11 @@ export interface ParsedSessionReplayFrame {
 export type SessionReplayParseResult =
   | {
       isValid: true;
+      // At least one.
       frames: Array<ParsedSessionReplayFrame>;
+      // Left out of `frames`, in body order; usually none.
+      refusedFrames: Array<RefusedSessionReplayFrame>;
+      // Of `frames` alone.
       totalPayloadBytes: number;
     }
   | {
@@ -175,11 +239,16 @@ export default class SessionReplayEnvelopeParser {
     }
 
     const frames: Array<ParsedSessionReplayFrame> = [];
+    const refusedFrames: Array<RefusedSessionReplayFrame> = [];
     let offset: number = 0;
     let totalPayloadBytes: number = 0;
 
     while (offset < body.length) {
-      if (frames.length >= MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST) {
+      // A refused frame was read like any other, so it counts toward the cap.
+      if (
+        frames.length + refusedFrames.length >=
+        MAX_SESSION_REPLAY_CHUNKS_PER_REQUEST
+      ) {
         return {
           isValid: false,
           error: SessionReplayEnvelopeError.TooManyFrames,
@@ -347,6 +416,28 @@ export default class SessionReplayEnvelopeParser {
         };
       }
 
+      /*
+       * Past where any session reaches: this frame is left out, and the
+       * frames beside it are not (MAX_SESSION_REPLAY_CHUNK_OFFSET_MS). A
+       * chunk that ends before it starts is NOT refused: a device clock
+       * stepped back mid-chunk sends one, and what reads the offsets
+       * already treats that span as empty.
+       */
+      if (
+        this.isChunkOffsetOutOfBounds(raw["chunkStartOffsetMs"]) ||
+        this.isChunkOffsetOutOfBounds(raw["chunkEndOffsetMs"])
+      ) {
+        refusedFrames.push({
+          reason: SessionReplayEnvelopeError.ChunkOffsetOutOfBounds,
+          sessionId: sessionId,
+          tabId: tabId,
+          chunkIndex: chunkIndex,
+        });
+
+        offset = payloadEnd;
+        continue;
+      }
+
       const envelope: SessionReplayChunkEnvelope = {
         v: wireVersion,
         appIdentifier: appIdentifier,
@@ -462,6 +553,14 @@ export default class SessionReplayEnvelopeParser {
       offset = payloadEnd;
     }
 
+    if (frames.length === 0 && refusedFrames.length > 0) {
+      return {
+        isValid: false,
+        error: SessionReplayEnvelopeError.ChunkOffsetOutOfBounds,
+        message: `chunkStartOffsetMs and chunkEndOffsetMs may be at most ${MAX_SESSION_REPLAY_CHUNK_OFFSET_MS} ms after the session's start.`,
+      };
+    }
+
     if (frames.length === 0) {
       return {
         isValid: false,
@@ -473,6 +572,7 @@ export default class SessionReplayEnvelopeParser {
     return {
       isValid: true,
       frames: frames,
+      refusedFrames: refusedFrames,
       totalPayloadBytes: totalPayloadBytes,
     };
   }
@@ -497,6 +597,7 @@ export default class SessionReplayEnvelopeParser {
     return fallback;
   }
 
+  // Held at MAX_SESSION_REPLAY_ENVELOPE_COUNT, the most its column holds.
   private static readNonNegativeInteger(value: unknown): number {
     const parsed: number = this.readNumber(value, 0);
 
@@ -504,7 +605,18 @@ export default class SessionReplayEnvelopeParser {
       return 0;
     }
 
-    return parsed;
+    return Math.min(parsed, MAX_SESSION_REPLAY_ENVELOPE_COUNT);
+  }
+
+  /*
+   * A number past MAX_SESSION_REPLAY_CHUNK_OFFSET_MS, Infinity (what JSON
+   * reads 1e400 as) included. An offset that is not a usable number at all
+   * (absent, negative, fractional, a string) still reads as 0, as it did.
+   */
+  private static isChunkOffsetOutOfBounds(value: unknown): boolean {
+    return (
+      typeof value === "number" && value > MAX_SESSION_REPLAY_CHUNK_OFFSET_MS
+    );
   }
 
   private static readRecorderKind(value: unknown): SessionReplayRecorderKind {
@@ -707,7 +819,8 @@ export default class SessionReplayEnvelopeParser {
       return undefined;
     }
 
-    return value;
+    // Held as readNonNegativeInteger holds a count.
+    return Math.min(value, MAX_SESSION_REPLAY_ENVELOPE_COUNT);
   }
 
   /*

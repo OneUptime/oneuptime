@@ -268,7 +268,6 @@ export default class OpenStackCloud extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -420,6 +419,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -491,6 +491,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -523,6 +524,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Regions",
     description: "How many regions this cloud reports.",
@@ -554,6 +556,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Availability Zones",
     description: "How many availability zones this cloud reports.",
@@ -585,6 +588,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Hypervisors",
     description: "How many hypervisors this cloud reports.",
@@ -616,6 +620,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Instances",
     description: "How many instances this cloud reports, in every project.",
@@ -647,6 +652,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Active Instances",
     description: "How many instances are ACTIVE.",
@@ -678,6 +684,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Volumes",
     description: "How many volumes this cloud reports, in every project.",
@@ -709,6 +716,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Networks",
     description: "How many networks this cloud reports, in every project.",
@@ -740,6 +748,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Routers",
     description: "How many routers this cloud reports, in every project.",
@@ -771,6 +780,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Floating IPs",
     description: "How many floating IPs this cloud reports.",
@@ -802,6 +812,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Projects",
     description: "How many OpenStack projects this cloud reports.",
@@ -833,6 +844,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Services",
     description:
@@ -865,6 +877,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Services Down",
     description:
@@ -961,6 +974,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigPositiveNumber,
     title: "Memory Capacity",
     description:
@@ -1007,6 +1021,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigPositiveNumber,
     title: "Memory Allocated",
     description:
@@ -1053,6 +1068,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigPositiveNumber,
     title: "Storage Capacity",
     description: "Total size of the cloud's Cinder storage pools.",
@@ -1098,6 +1114,7 @@ export default class OpenStackCloud extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigPositiveNumber,
     title: "Storage Used",
     description: "How much of the cloud's Cinder storage pools is used.",
@@ -1160,8 +1177,7 @@ export default class OpenStackCloud extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -1300,8 +1316,7 @@ export default class OpenStackCloud extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -1897,6 +1912,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.JSON,
     title: "Capacity Snapshot",
@@ -1915,6 +1931,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.JSON,
     title: "Spend Snapshot",
@@ -1983,6 +2000,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(OpenStackCollectionStatus),
@@ -2080,6 +2098,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Collection At",
@@ -2098,6 +2117,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Collection At",
@@ -2116,6 +2136,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Successful Collection At",
@@ -2238,6 +2259,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -2256,6 +2278,7 @@ export default class OpenStackCloud extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

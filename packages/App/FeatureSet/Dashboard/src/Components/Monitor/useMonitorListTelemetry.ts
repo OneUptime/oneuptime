@@ -2,23 +2,43 @@ import {
   extractMonitorRowTelemetry,
   MonitorRowTelemetry,
 } from "./MonitorListTelemetry";
+import MonitorListTelemetryApi from "./MonitorListTelemetryApi";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
-import Includes from "Common/Types/BaseDatabase/Includes";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import MonitorType, {
-  MonitorTypeHelper,
-} from "Common/Types/Monitor/MonitorType";
+import { MonitorTypeHelper } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { MutableRefObject, useCallback, useRef, useState } from "react";
 
+/*
+ * How long a page's Last Checked and Response Time are kept through the
+ * list's own reads (#12436).
+ *
+ * A list that keeps itself current reads its rows again as monitors change
+ * - every 5 s while they do, in an outage all the time - and read the
+ * page's readings again with every read. Such a read of the same monitors
+ * now keeps the readings on show while they are younger than this, and
+ * reads them again once they are older: at most once a minute, and never
+ * while the tab is hidden, when the list reads nothing. A read the reader
+ * makes (a page, a search, a filter, Refresh) reads them, and so does a
+ * read that brings other monitors.
+ */
+export const MONITOR_TELEMETRY_KEPT_FOR_IN_MS: number = 60 * 1000;
+
+// What onMonitorsFetched is told of the read that brought the rows.
+export interface MonitorsFetchedRead {
+  // The list keeping itself current, not a read the reader made.
+  isBackground?: boolean | undefined;
+}
+
 export interface UseMonitorListTelemetryResult {
   getTelemetryForMonitor: (monitor: Monitor) => MonitorRowTelemetry;
   isTelemetryLoadingForMonitor: (monitor: Monitor) => boolean;
-  onMonitorsFetched: (monitors: Array<Monitor>) => void;
+  onMonitorsFetched: (
+    monitors: Array<Monitor>,
+    read?: MonitorsFetchedRead,
+  ) => void;
 }
 
 const getMonitorIdString: (monitor: Monitor) => string = (
@@ -28,37 +48,45 @@ const getMonitorIdString: (monitor: Monitor) => string = (
 };
 
 /*
- * Batches MonitorProbe telemetry reads for the current page of MonitorTable
- * (zero N+1 queries). Synthetic monitors are fetched without lastMonitoringLog
- * so base64 screenshots are never downloaded into the fleet list.
+ * Last Checked and Response Time for the current page of MonitorTable's
+ * probe-based monitors: one request for the page (zero N+1 queries) when
+ * the list is read, which the server answers with two values a monitor
+ * (MonitorListTelemetryApi, #12427). The probes' check responses never
+ * leave the server.
  */
 const useMonitorListTelemetry: () => UseMonitorListTelemetryResult =
   (): UseMonitorListTelemetryResult => {
-    const [probeRowsByMonitorId, setProbeRowsByMonitorId] = useState<
-      Record<string, Array<MonitorProbe>>
-    >({});
+    const [telemetryByMonitorId, setTelemetryByMonitorId] = useState<
+      Map<string, MonitorRowTelemetry>
+    >(new Map());
     const [loadingMonitorIds, setLoadingMonitorIds] = useState<Set<string>>(
       new Set(),
     );
     const requestIdRef: MutableRefObject<number> = useRef<number>(0);
 
-    const onMonitorsFetched: (monitors: Array<Monitor>) => void = useCallback(
-      (monitors: Array<Monitor>): void => {
-        requestIdRef.current = requestIdRef.current + 1;
-        const requestId: number = requestIdRef.current;
+    // The readings on show, or on their way: whose, and when they were asked.
+    const shownReadingsRef: MutableRefObject<{
+      key: string;
+      askedAt: number;
+    } | null> = useRef<{ key: string; askedAt: number } | null>(null);
 
+    const onMonitorsFetched: (
+      monitors: Array<Monitor>,
+      read?: MonitorsFetchedRead,
+    ) => void = useCallback(
+      (monitors: Array<Monitor>, read?: MonitorsFetchedRead): void => {
         const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
 
         if (
           !projectId ||
           !PermissionGate.check(new MonitorProbe(), ModelAction.Read).isAllowed
         ) {
+          requestIdRef.current = requestIdRef.current + 1;
+          shownReadingsRef.current = null;
           setLoadingMonitorIds(new Set());
           return;
         }
 
-        const fullProbeMonitorIds: Array<ObjectID> = [];
-        const lightProbeMonitorIds: Array<ObjectID> = [];
         const trackedIds: Set<string> = new Set();
 
         for (const monitor of monitors) {
@@ -73,94 +101,65 @@ const useMonitorListTelemetry: () => UseMonitorListTelemetryResult =
           }
 
           trackedIds.add(idString);
-
-          if (monitor.monitorType === MonitorType.SyntheticMonitor) {
-            lightProbeMonitorIds.push(new ObjectID(idString));
-          } else {
-            fullProbeMonitorIds.push(new ObjectID(idString));
-          }
         }
 
         if (trackedIds.size === 0) {
+          requestIdRef.current = requestIdRef.current + 1;
+          shownReadingsRef.current = null;
           setLoadingMonitorIds(new Set());
           return;
         }
 
-        setLoadingMonitorIds(trackedIds);
+        // The readings on show are these monitors', and recent: keep them.
+        const readingsKey: string = `${projectId.toString()}|${Array.from(
+          trackedIds,
+        )
+          .sort()
+          .join(",")}`;
+        const shownReadings: { key: string; askedAt: number } | null =
+          shownReadingsRef.current;
+
+        if (
+          read?.isBackground &&
+          shownReadings &&
+          shownReadings.key === readingsKey &&
+          Date.now() - shownReadings.askedAt < MONITOR_TELEMETRY_KEPT_FOR_IN_MS
+        ) {
+          return;
+        }
+
+        requestIdRef.current = requestIdRef.current + 1;
+        const requestId: number = requestIdRef.current;
+
+        shownReadingsRef.current = {
+          key: readingsKey,
+          askedAt: Date.now(),
+        };
+
+        /*
+         * A read the reader made shows the readings loading. One the list
+         * makes to keep itself current keeps those on show while it reads.
+         */
+        setLoadingMonitorIds(read?.isBackground ? new Set() : trackedIds);
 
         const fetchAll: () => Promise<void> = async (): Promise<void> => {
           try {
-            const requests: Array<Promise<ListResult<MonitorProbe>>> = [];
-
-            if (fullProbeMonitorIds.length > 0) {
-              requests.push(
-                ModelAPI.getList<MonitorProbe>({
-                  modelType: MonitorProbe,
-                  query: {
-                    projectId: projectId,
-                    monitorId: new Includes(fullProbeMonitorIds),
-                  },
-                  select: {
-                    monitorId: true,
-                    isEnabled: true,
-                    lastPingAt: true,
-                    lastMonitoringLog: true,
-                  },
-                  limit: LIMIT_PER_PROJECT,
-                  skip: 0,
-                  sort: {},
-                }),
+            const telemetry: Map<string, MonitorRowTelemetry> =
+              await MonitorListTelemetryApi.fetchTelemetry(
+                Array.from(trackedIds),
               );
-            }
-
-            if (lightProbeMonitorIds.length > 0) {
-              requests.push(
-                ModelAPI.getList<MonitorProbe>({
-                  modelType: MonitorProbe,
-                  query: {
-                    projectId: projectId,
-                    monitorId: new Includes(lightProbeMonitorIds),
-                  },
-                  select: {
-                    monitorId: true,
-                    isEnabled: true,
-                    lastPingAt: true,
-                  },
-                  limit: LIMIT_PER_PROJECT,
-                  skip: 0,
-                  sort: {},
-                }),
-              );
-            }
-
-            const results: Array<ListResult<MonitorProbe>> =
-              await Promise.all(requests);
 
             if (requestId !== requestIdRef.current) {
               return;
             }
 
-            const grouped: Record<string, Array<MonitorProbe>> = {};
-
-            for (const result of results) {
-              for (const row of result.data || []) {
-                const monitorId: string = row.monitorId?.toString() || "";
-
-                if (!monitorId) {
-                  continue;
-                }
-
-                if (!grouped[monitorId]) {
-                  grouped[monitorId] = [];
-                }
-
-                grouped[monitorId]!.push(row);
-              }
-            }
-
-            setProbeRowsByMonitorId(grouped);
+            setTelemetryByMonitorId(telemetry);
           } catch {
             // Telemetry is supplementary: leave cells as quiet dashes on failure.
+            if (requestId === requestIdRef.current) {
+              // The next read asks again.
+              shownReadingsRef.current = null;
+            }
           }
 
           if (requestId === requestIdRef.current) {
@@ -180,10 +179,10 @@ const useMonitorListTelemetry: () => UseMonitorListTelemetryResult =
 
           return extractMonitorRowTelemetry(
             monitor,
-            idString ? probeRowsByMonitorId[idString] : undefined,
+            idString ? telemetryByMonitorId.get(idString) : undefined,
           );
         },
-        [probeRowsByMonitorId],
+        [telemetryByMonitorId],
       );
 
     const isTelemetryLoadingForMonitor: (monitor: Monitor) => boolean =

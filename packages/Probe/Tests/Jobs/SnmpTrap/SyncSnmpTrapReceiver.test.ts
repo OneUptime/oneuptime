@@ -15,11 +15,12 @@ import URL from "Common/Types/API/URL";
 import { JSONObject } from "Common/Types/JSON";
 import SnmpAuthProtocol from "Common/Types/Monitor/SnmpMonitor/SnmpAuthProtocol";
 import SnmpSecurityLevel from "Common/Types/Monitor/SnmpMonitor/SnmpSecurityLevel";
-import {
+import SnmpTrapReceiverUtil, {
   SnmpTrapReceiverReport,
   SnmpTrapReceiverUser,
   SnmpTrapRefusalReason,
 } from "Common/Types/Probe/SnmpTrapReceiver";
+import ProbeInstance from "../../../Utils/ProbeInstance";
 import logger from "Common/Server/Utils/Logger";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
@@ -140,6 +141,43 @@ describe("the report", () => {
       probeId: process.env["PROBE_ID"],
       snmpTrapReceiver: REPORT,
     });
+  });
+
+  test("says which of the probe's replicas this is: one ID, the same every time this process reports", async () => {
+    const run: Harness = harness(() => {
+      return ok({ users: [] });
+    });
+
+    await syncSnmpTrapReceiver(run.dependencies);
+    await syncSnmpTrapReceiver(run.dependencies);
+
+    const first: unknown = run.sent[0]!.body["probeInstanceId"];
+
+    expect(typeof first).toBe("string");
+    expect(first).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    expect(run.sent[1]!.body["probeInstanceId"]).toBe(first);
+    expect(first).toBe(ProbeInstance.getId());
+  });
+
+  test("the ID is one OneUptime takes as a replica's", () => {
+    expect(SnmpTrapReceiverUtil.sanitizeInstanceId(ProbeInstance.getId())).toBe(
+      ProbeInstance.getId(),
+    );
+  });
+
+  test("a receiver that is off says which replica it is too: its probe's other replicas may be on", async () => {
+    const run: Harness = harness(
+      () => {
+        return ok({ users: [] });
+      },
+      { isEnabled: false, refusals: [] },
+    );
+
+    await syncSnmpTrapReceiver(run.dependencies);
+
+    expect(run.sent[0]!.body["probeInstanceId"]).toBe(ProbeInstance.getId());
   });
 });
 

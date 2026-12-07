@@ -60,6 +60,7 @@ import CloudAccountService from "../../Services/CloudAccountService";
 import CloudCommitmentService from "../../Services/CloudCommitmentService";
 import CloudCostSettingService from "../../Services/CloudCostSettingService";
 import logger from "../Logger";
+import JobRotation, { JobRotationResult, JobRun } from "../JobRotation";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import CloudBudgetEvaluator, {
   formatCloudBudgetAlertDay,
@@ -365,9 +366,17 @@ export default class CloudCommitmentAlertEvaluator {
     };
   }
 
-  // Every project with commitments or cloud cost settings: the hourly worker.
+  /*
+   * Every project with commitments or cloud cost settings: the hourly
+   * worker. A project at a time, from the one after the project the job's
+   * last run started last, until the run's deadline passes (JobRotation):
+   * the next run starts with the projects this one did not reach (#12154).
+   * How many projects were started.
+   */
   @CaptureSpan()
-  public static async evaluateAll(): Promise<number> {
+  public static async evaluateAll(
+    jobRun?: JobRun | undefined,
+  ): Promise<number> {
     const projectIds: Set<string> = new Set<string>();
 
     for (const row of await CloudCommitmentService.findBy({
@@ -394,13 +403,23 @@ export default class CloudCommitmentAlertEvaluator {
       }
     }
 
-    for (const projectId of projectIds) {
-      await CloudCommitmentAlertEvaluator.evaluateProject(
-        new ObjectID(projectId),
-      );
-    }
+    // evaluateProject never throws: one project's trouble is its own.
+    const rotation: JobRotationResult = await JobRotation.forEach({
+      jobName: jobRun?.jobName || "CloudCommitmentAlertEvaluator",
+      keepPlace: Boolean(jobRun),
+      deadline: jobRun?.deadline,
+      items: Array.from(projectIds),
+      getKey: (projectId: string): string => {
+        return projectId;
+      },
+      work: async (projectId: string): Promise<void> => {
+        await CloudCommitmentAlertEvaluator.evaluateProject(
+          new ObjectID(projectId),
+        );
+      },
+    });
 
-    return projectIds.size;
+    return rotation.started;
   }
 
   /*

@@ -302,10 +302,10 @@ describe("bulk writes: Set Site sends { siteId }, one device at a time", () => {
 
   test("re-rolls the health of the site the device left and the site it joined", async () => {
     const { internals } = buildDeviceService();
-    const recompute: SpyInstance<
-      typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
+    const request: SpyInstance<
+      typeof NetworkSiteService.requestRollupsForSitesAndAncestors
     > = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined);
 
     await internals.onUpdateSuccess(
@@ -318,15 +318,12 @@ describe("bulk writes: Set Site sends { siteId }, one device at a time", () => {
       [DEVICE_ID],
     );
 
-    const rerolled: Array<string> = recompute.mock.calls.map(
-      (call: Array<unknown>): string => {
-        return String(call[0]);
-      },
-    );
-
-    expect(rerolled.sort()).toEqual(
-      [BUILDING_A.toString(), BUILDING_B.toString()].sort(),
-    );
+    // Asked of the device's project's rollup job, once for both (#12526).
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith([
+      { projectId: PROJECT_ID, siteId: BUILDING_B },
+      { projectId: PROJECT_ID, siteId: BUILDING_A },
+    ]);
   });
 });
 
@@ -353,10 +350,10 @@ describe("bulk writes: Clear Site sends { siteId: null }", () => {
 
   test("re-rolls only the site the device left", async () => {
     const { internals } = buildDeviceService();
-    const recompute: SpyInstance<
-      typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
+    const request: SpyInstance<
+      typeof NetworkSiteService.requestRollupsForSitesAndAncestors
     > = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined);
 
     await internals.onUpdateSuccess(
@@ -369,11 +366,10 @@ describe("bulk writes: Clear Site sends { siteId: null }", () => {
       [DEVICE_ID],
     );
 
-    expect(
-      recompute.mock.calls.map((call: Array<unknown>): string => {
-        return String(call[0]);
-      }),
-    ).toEqual([BUILDING_B.toString()]);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith([
+      { projectId: PROJECT_ID, siteId: BUILDING_B },
+    ]);
   });
 });
 

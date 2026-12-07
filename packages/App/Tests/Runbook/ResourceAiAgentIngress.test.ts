@@ -254,6 +254,9 @@ async function call(
       wire.headers[String(name)] = String(value);
       return res;
     });
+  // A claim may wait for work (#12448): it listens for the agent leaving.
+  res["writableFinished"] = false;
+  res["on"] = jest.fn().mockReturnValue(res);
 
   for (const handler of handlers) {
     let proceeded: boolean = false;

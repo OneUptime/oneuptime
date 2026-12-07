@@ -115,6 +115,9 @@ const READABLE_BELOW_PLAN_TABLES: ReadonlyArray<string> = [
   "DashboardSSO",
   "FormOIDC",
   "FormSSO",
+  // The holidays a schedule layer is off on (#12639): they keep deciding who is paged after a downgrade, as the schedules do.
+  "Holiday",
+  "HolidayCalendar",
   "OnCallDutyPolicySchedule",
   "ProjectOIDC",
   "ProjectSCIM",

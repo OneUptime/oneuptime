@@ -67,14 +67,16 @@ helm upgrade --install my-oneuptime oneuptime/oneuptime \
 
 | Profile | Target Footprint | What it turns on automatically |
 |---|---|---|
-| `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker` + `telemetryWriter`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. |
-| `medium` | ~16+ vCPU / 32+ GiB RAM | HA replicas (`2` each), PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. |
+| `small` | ~4-6 vCPU / 8-12 GiB RAM | Dedicated `worker`, Burstable resource requests/limits on every workload, auto-tuned PostgreSQL memory. No `telemetryWriter`: one worker that does not autoscale keeps ClickHouse's inserts bounded already (set `telemetryWriter.enabled: true` to run it anyway). |
+| `medium` | ~16+ vCPU / 32+ GiB RAM | The `telemetryWriter` tier, which keeps ClickHouse's inserts at a fixed count as the workers autoscale, HA replicas (`2` each), PodDisruptionBudgets, HPA (`minReplicas: 2`), PgBouncer with pool math divided across replicas, 2 GiB ClickHouse mark cache, Valkey I/O threads. |
 | `large` | ~64+ vCPU / 128+ GiB RAM | Dedicated stateless `ingest` tier (`APP_ROLE=ingest`), `3-4` replicas per tier, `max_connections=1000`, 3x PgBouncer, 5 GiB ClickHouse mark cache, 1 TiB ClickHouse storage. |
 | `petabyte` | ~160+ vCPU / 512+ GiB RAM | `4-8` replicas per tier, 16 GiB app/worker pods with lifted `NODE_MAX_HEAP_MB`, 64 GiB Postgres/ClickHouse sizing, 10 GiB ClickHouse mark cache (pair with Altinity ClickHouse + S3 cold tiering + CloudNativePG HA). |
 
 Every explicit value in your `values.yaml` or `--set` flags always overrides the
 profile. Leave `scale` empty (`""`, the default) for the stock single-replica
-defaults.
+defaults: each service requests a little CPU and memory, and each Node.js
+service gets a memory limit (see
+[Resources](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#resources)).
 
 ## Documentation
 
@@ -88,6 +90,7 @@ The docs are split into focused guides:
 | [Local AI with vLLM](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/ai-vllm.md) | Run local LLMs in-cluster for OneUptime's AI features. |
 | [Custom domains](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/custom-domains.md) | Custom status page domains and Let's Encrypt. |
 | [Production checklist](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/production-checklist.md) | What every install needs before real traffic, then high availability and scaling when you need them. |
+| [Sizing](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/sizing.md) | What each `scale` profile runs, a report of what your configuration runs, and when to move up. |
 | [Troubleshooting](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/troubleshooting.md) | Diagnose performance and health issues. |
 | [Releases & upgrade notes](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/upgrade-notes.md) | Release cadence, breaking changes, and chart dependencies. |
 

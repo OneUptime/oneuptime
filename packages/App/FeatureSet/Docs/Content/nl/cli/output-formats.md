@@ -149,6 +149,7 @@ Records en aantallen gaan naar de standaarduitvoer, en fouten en waarschuwingen 
 | Een `list` die niets vindt | `No results found.` | `[]` |
 | Een `get` of een `create` | Een rij per veld | Het record |
 | Een `count` | Het getal | Het getal |
+| Een `count-by-group` | Een rij per groep, met het aantal | `groups` en `hasMore` |
 | Een `update` | Een lege regel | `{}` |
 | Een `delete` | `Monitor <id> deleted successfully.` | De `_id` van het record en `"deleted": true` |
 | Een `acknowledge`, `resolve`, `start` of `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | De `_id` van het record, de `action`, of het veranderd is (`changed`), en zijn `state` |

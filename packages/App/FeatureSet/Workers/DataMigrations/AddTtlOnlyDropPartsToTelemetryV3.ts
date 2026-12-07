@@ -21,7 +21,10 @@ import logger from "Common/Server/Utils/Logger";
  * clears the setting wherever it is set: by this migration on an install that
  * ran it before the analytics schema became a cluster (on the cluster it is
  * baselined, never run), or by the models, which declared it until then and
- * no longer do. MetricItemAggMV1mByHost was never here:
+ * no longer do. The span, exception and profile tables went for the same
+ * reason - retention per service, and per span status on top - and
+ * UnpinDayPartitionsFromLongestRetention clears the setting on them (#12219).
+ * MetricItemAggMV1mByHost was never here:
  * it is sipHash-partitioned and DropUnusedTelemetryTables drops it later in the
  * chain (or the operator renames it to `…_backup` pre-upgrade); fresh V3
  * installs use the model-owned …ByHostV2 instead.
@@ -36,13 +39,7 @@ export default class AddTtlOnlyDropPartsToTelemetryV3 extends DataMigrationBase 
   }
 
   public override async migrate(): Promise<void> {
-    const tables: Array<string> = [
-      "SpanItemV3",
-      "ExceptionItemV3",
-      "ProfileItemV3",
-      "ProfileSampleItemV3",
-      "MetricBaselineHourly",
-    ];
+    const tables: Array<string> = ["MetricBaselineHourly"];
     for (const table of tables) {
       try {
         await MetricService.execute(

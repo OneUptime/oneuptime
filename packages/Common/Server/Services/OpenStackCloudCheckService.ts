@@ -105,6 +105,14 @@ export class Service extends ProjectReferencesService<Model> {
     return await OpenStackCheckStore.claimApiChecks(this as never, data);
   }
 
+  // When this probe's next check comes due, after a claim found none (#12300).
+  public async getNextCheckDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    return await OpenStackCheckStore.getNextCheckDueAt(this as never, data);
+  }
+
   public async claimLifecycleChecks(data: {
     probeId: ObjectID;
     runningIds: Array<string>;

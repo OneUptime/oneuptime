@@ -1,9 +1,9 @@
 # Kubernetes-kostnadsobserverbarhet
 
-Se vad varje Kubernetes-arbetsbelastning kostar — utgifter per namespace, arbetsbelastning och podd, ledig kapacitet och hur mycket av varje request som används — bredvid de mätvärden, loggar och spår som [Kubernetes-agenten](/docs/telemetry/kubernetes-agent) redan samlar in. Det är på som standard, utan molninloggningsuppgifter: klustrets översikt visar vad det kostar, dess sida **Kostnader** visar vilka requests som bör minskas, och kostnadsmätvärdena kan visas i diagram och larmas på som alla andra mätvärden.
+Se vad varje Kubernetes-arbetsbelastning kostar — utgifter per namespace, arbetsbelastning och podd, ledig kapacitet och hur mycket av varje request som används — bredvid de mätvärden, loggar och spår som [Kubernetes-agenten](/docs/telemetry/kubernetes-agent) redan samlar in. En enda `helm upgrade` slår på det, utan molninloggningsuppgifter: klustrets översikt visar vad det kostar, dess sida **Kostnader** visar vilka requests som bör minskas, och kostnadsmätvärdena kan visas i diagram och larmas på som alla andra mätvärden.
 
 :::cards
-- [Slå på det](#slå-på-kostnadsobserverbarhet): På som standard; en enda `helm upgrade` där det inte är det.
+- [Slå på det](#slå-på-kostnadsobserverbarhet): Avstängt som standard; en enda `helm upgrade` slår på det.
 - [Larm på kostnader](#larm-på-kostnader): Kostnad per kluster, namespace och arbetsbelastning, som mätvärden.
 - [Din egen motor](#kör-du-redan-kubecost-eller-opencost): Kubecost eller OpenCost som du redan kör hittas och läses.
 - [Right-sizing](#right-sizing): Rekommendationer för requests, och hur de tas fram.
@@ -12,7 +12,7 @@ Se vad varje Kubernetes-arbetsbelastning kostar — utgifter per namespace, arbe
 
 ## Så fungerar det
 
-Med kostnadsövervakningen påslagen, som den är som standard (`cost.enabled: auto`), kör chartet fyra saker bredvid agenten:
+Med kostnadsövervakningen påslagen (`cost.enabled: true` eller `auto`) kör chartet fyra saker bredvid agenten:
 
 ```mermaid title="Var kostnadssiffrorna kommer ifrån"
 flowchart TB
@@ -32,11 +32,11 @@ flowchart TB
 
 OpenCost prissätter noder utifrån molnleverantörens offentliga listpriser (AWS, Google Cloud, Azure), utan inloggningsuppgifter. På andra ställen använder den sina standardpriser, som en egen [prislista](#prissättning-för-lokala-kluster-och-bare-metal) ersätter.
 
-De tre poddarna begär tillsammans ungefär 150m CPU och 450Mi minne. Kostnadsövervakningen är avstängd som standard med presetarna `gke-autopilot` och `eks-fargate`: de plattformarna debiterar varje podd efter vad den begär, så kostnadspoddarna skulle öka just den räkning som de mäter, och OpenCost prissätter noder, vilket inte är så någon av plattformarna tar betalt.
+De tre poddarna begär tillsammans ungefär 150m CPU och 450Mi minne. `cost.enabled: auto` och `profile=full` låter kostnadsövervakningen vara avstängd med presetarna `gke-autopilot` och `eks-fargate`: de plattformarna debiterar varje podd efter vad den begär, så kostnadspoddarna skulle öka just den räkning som de mäter, och OpenCost prissätter noder, vilket inte är så någon av plattformarna tar betalt.
 
 ## Slå på kostnadsobserverbarhet
 
-En ny installation behöver ingenting: kostnadsövervakningen är på som standard. Uppgradera en agent som installerades innan den var det, eller slå på den med presetet `gke-autopilot` eller `eks-fargate`:
+Kostnadsövervakningen är avstängd som standard. Slå på den med en uppgradering, med vilket preset som helst:
 
 :::steps
 ### Uppgradera agenten
@@ -112,7 +112,7 @@ Alla är valfria; chartets `values.yaml` har den fullständiga listan:
 
 ```yaml title="values.yaml"
 cost:
-  enabled: auto           # on, except with the gke-autopilot and eks-fargate presets
+  enabled: true           # default false; auto: on, except with the gke-autopilot and eks-fargate presets
   agent:
     windowSeconds: 3600   # allocation window length (hourly = native)
     includeIdle: true     # ship the engine's __idle__ allocation
@@ -183,7 +183,7 @@ Kostnadsrader lagras i ClickHouse, en per kluster, fönster, namespace, kontroll
 ## Felsökning
 
 :::details Costs-sidorna är tomma
-Med presetarna `gke-autopilot` och `eks-fargate` är kostnadsövervakningen avstängd som standard: slå på den med `--set cost.enabled=true`. Läs annars kostnadspollerns loggar: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (Deploymenten heter `<release>-kubernetes-agent-cost` när releasenamnet inte innehåller `kubernetes-agent`; `kubectl get deploy -n oneuptime-agent` listar dem.) `HTTP 401` betyder att OneUptime nekade intagningsnyckeln. `did not answer any known allocation path` betyder att motorn inte är igång än (den medföljande OpenCost behöver några minuter för att prissätta sina första timmar) eller att `cost.engine.url` är fel.
+Kostnadsövervakningen är avstängd som standard: slå på den med `--set cost.enabled=true` (med presetarna `gke-autopilot` och `eks-fargate` låter `auto` och `profile=full` den vara avstängd). Läs annars kostnadspollerns loggar: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (Deploymenten heter `<release>-kubernetes-agent-cost` när releasenamnet inte innehåller `kubernetes-agent`; `kubectl get deploy -n oneuptime-agent` listar dem.) `HTTP 401` betyder att OneUptime nekade intagningsnyckeln. `did not answer any known allocation path` betyder att motorn inte är igång än (den medföljande OpenCost behöver några minuter för att prissätta sina första timmar) eller att `cost.engine.url` är fel.
 :::
 
 :::details Den medföljande OpenCost är inte redo

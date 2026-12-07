@@ -144,6 +144,21 @@ interface TimeoutRecordAccess {
   readTimeline: (recordId: ObjectID) => Promise<Array<TimeoutTimelineRow>>;
 }
 
+// A run's clock to stop if it still reads the time it was read with.
+interface RunClock {
+  executionLogId: ObjectID;
+  expectedStartedAt: Date;
+}
+
+/*
+ * What starting a policy's clock for a record takes (planClockOfRuns): the
+ * run whose clock starts, and the clocks of its other runs that stop.
+ */
+interface ClockOfRunsPlan {
+  start: ObjectID;
+  stops: Array<RunClock>;
+}
+
 // How many rows of a record's state timeline are read to find who acknowledged it.
 const TIMELINE_ROWS_READ: number = 100;
 
@@ -764,6 +779,104 @@ export default class OnCallAcknowledgementTimeout {
     } catch (err) {
       logger.error(
         `Could not start or stop the acknowledgement timeout of ${data.kind} ${data.recordId.toString()} after its state changed.`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+      logger.error(err as Error);
+    }
+  }
+
+  /*
+   * RECORDS OF ONE KIND MOVED INTO ONE STATE TOGETHER, BY ONEUPTIME - an
+   * episode's alerts with it, an incident's linked alerts (AlertStatesChange,
+   * #12329): what onRecordStateChanged does for each of them, with one read
+   * of their runs for them all, and one write of each kind its clocks need.
+   *
+   *   - Resolved: every clock of each of them stops.
+   *   - Acknowledged: the clocks of each one that was not acknowledged before
+   *     start now, each on its policy's latest run for it.
+   *
+   * Nobody changed them, so no page is answered (OnCallPersonPageAnswer).
+   * Never throws: a clock that could not start is logged, and the state
+   * changes stand.
+   */
+  @CaptureSpan()
+  public static async onRecordsStateChanged(data: {
+    kind: OnCallTimeoutRecordKind;
+    projectId: ObjectID;
+    // The state they are in now.
+    stateId: ObjectID;
+    // Each, with the state it moved from (none for its first).
+    records: Array<{
+      recordId: ObjectID;
+      previousStateId?: ObjectID | null | undefined;
+    }>;
+  }): Promise<void> {
+    if (data.records.length === 0) {
+      return;
+    }
+
+    try {
+      const access: TimeoutRecordAccess = RECORD_ACCESS[data.kind];
+      const states: Array<unknown> = await access.readStates(data.projectId);
+
+      if (
+        ResolvedStateUtil.isResolved({
+          list: access.list,
+          states: states,
+          stateId: data.stateId,
+        })
+      ) {
+        await this.stopEveryClockOfRecords({
+          access: access,
+          recordIds: data.records.map(
+            (record: { recordId: ObjectID }): ObjectID => {
+              return record.recordId;
+            },
+          ),
+        });
+
+        return;
+      }
+
+      if (
+        !AcknowledgedStateUtil.isAcknowledged({
+          list: access.list,
+          states: states,
+          stateId: data.stateId,
+        })
+      ) {
+        return;
+      }
+
+      // A new acknowledgement only: moving on within the acknowledged states starts nothing.
+      const acknowledgedNow: Array<ObjectID> = [];
+
+      for (const record of data.records) {
+        const wasAcknowledged: boolean = record.previousStateId
+          ? AcknowledgedStateUtil.isAcknowledged({
+              list: access.list,
+              states: states,
+              stateId: record.previousStateId,
+            })
+          : false;
+
+        if (!wasAcknowledged) {
+          acknowledgedNow.push(record.recordId);
+        }
+      }
+
+      if (acknowledgedNow.length === 0) {
+        return;
+      }
+
+      await this.startClocksOfRecords({
+        access: access,
+        recordIds: acknowledgedNow,
+        startedAt: OneUptimeDate.getCurrentDate(),
+      });
+    } catch (err) {
+      logger.error(
+        `Could not start or stop the acknowledgement timeouts of ${data.records.length} ${data.kind}s after their state changed together.`,
         { projectId: data.projectId.toString() } as LogAttributes,
       );
       logger.error(err as Error);
@@ -1409,10 +1522,56 @@ export default class OnCallAcknowledgementTimeout {
       return !isOnCallObserverPage(run);
     });
 
+    await this.startClockOfRuns({
+      runs: runs,
+      startedAt: data.startedAt,
+      onlyOnRunId: data.onlyOnRunId,
+    });
+  }
+
+  /*
+   * Starts a policy's clock for a record on the latest of `runs` - its runs
+   * for the record that paged responders, the latest first - and stops any
+   * other of their clocks (startClock).
+   */
+  private static async startClockOfRuns(data: {
+    runs: Array<OnCallDutyPolicyExecutionLog>;
+    startedAt: Date;
+    onlyOnRunId?: ObjectID | undefined;
+  }): Promise<void> {
+    const plan: ClockOfRunsPlan | null = this.planClockOfRuns(data);
+
+    if (!plan) {
+      return;
+    }
+
+    for (const stop of plan.stops) {
+      await OnCallDutyPolicyExecutionLogService.stopAcknowledgementTimeoutClock(
+        stop,
+      );
+    }
+
+    await OnCallDutyPolicyExecutionLogService.startAcknowledgementTimeoutClock({
+      executionLogId: plan.start,
+      startedAt: data.startedAt,
+    });
+  }
+
+  /*
+   * What starting a policy's clock for a record on the latest of `runs`
+   * takes (startClockOfRuns): that run's clock starts, and every other of
+   * their clocks stops. None when the policy has paged again as often as it
+   * may, or its latest run is not `onlyOnRunId`, when given.
+   */
+  private static planClockOfRuns(data: {
+    runs: Array<OnCallDutyPolicyExecutionLog>;
+    onlyOnRunId?: ObjectID | undefined;
+  }): ClockOfRunsPlan | null {
+    const runs: Array<OnCallDutyPolicyExecutionLog> = data.runs;
     const latest: OnCallDutyPolicyExecutionLog | undefined = runs[0];
 
     if (!latest || !latest.id) {
-      return;
+      return null;
     }
 
     if (
@@ -1420,30 +1579,27 @@ export default class OnCallAcknowledgementTimeout {
       latest.id.toString().toLowerCase() !==
         data.onlyOnRunId.toString().toLowerCase()
     ) {
-      return;
+      return null;
     }
 
     if (!hasOnCallPagesAgainLeft(this.getPagesAgainSoFar(runs))) {
-      return;
+      return null;
     }
+
+    const stops: Array<RunClock> = [];
 
     for (const run of runs.slice(1)) {
       if (run.id && run.acknowledgementTimeoutStartedAt) {
-        await OnCallDutyPolicyExecutionLogService.stopAcknowledgementTimeoutClock(
-          {
-            executionLogId: run.id,
-            expectedStartedAt: OneUptimeDate.fromString(
-              run.acknowledgementTimeoutStartedAt,
-            ),
-          },
-        );
+        stops.push({
+          executionLogId: run.id,
+          expectedStartedAt: OneUptimeDate.fromString(
+            run.acknowledgementTimeoutStartedAt,
+          ),
+        });
       }
     }
 
-    await OnCallDutyPolicyExecutionLogService.startAcknowledgementTimeoutClock({
-      executionLogId: latest.id,
-      startedAt: data.startedAt,
-    });
+    return { start: latest.id, stops: stops };
   }
 
   // Every clock of a record stops: it is resolved.
@@ -1478,6 +1634,156 @@ export default class OnCallAcknowledgementTimeout {
         );
       }
     }
+  }
+
+  /*
+   * Every clock of each of the records stops: they are resolved. One read of
+   * their runs whose clocks run, and one write stopping them all - each if
+   * it still reads what was read, as stopEveryClockOfRecord stops one.
+   */
+  private static async stopEveryClockOfRecords(data: {
+    access: TimeoutRecordAccess;
+    recordIds: Array<ObjectID>;
+  }): Promise<void> {
+    const runs: Array<OnCallDutyPolicyExecutionLog> =
+      await OnCallDutyPolicyExecutionLogService.findBy({
+        query: {
+          [data.access.runColumn]: QueryHelper.any(data.recordIds),
+          acknowledgementTimeoutStartedAt: QueryHelper.notNull(),
+        },
+        select: {
+          _id: true,
+          acknowledgementTimeoutStartedAt: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    const clocks: Array<RunClock> = [];
+
+    for (const run of runs) {
+      if (run.id && run.acknowledgementTimeoutStartedAt) {
+        clocks.push({
+          executionLogId: run.id,
+          expectedStartedAt: OneUptimeDate.fromString(
+            run.acknowledgementTimeoutStartedAt,
+          ),
+        });
+      }
+    }
+
+    await OnCallDutyPolicyExecutionLogService.stopAcknowledgementTimeoutClocks(
+      clocks,
+    );
+  }
+
+  /*
+   * startClocksOfRecord for each of the records, with one read of their
+   * runs - every run of a policy about them, the latest first, which is
+   * what startClock reads of each record and policy - for them all, and one
+   * write stopping the clocks that stop and one starting those that start.
+   */
+  private static async startClocksOfRecords(data: {
+    access: TimeoutRecordAccess;
+    recordIds: Array<ObjectID>;
+    startedAt: Date;
+  }): Promise<void> {
+    const runs: Array<OnCallDutyPolicyExecutionLog> =
+      await OnCallDutyPolicyExecutionLogService.findBy({
+        query: {
+          [data.access.runColumn]: QueryHelper.any(data.recordIds),
+          onCallDutyPolicyId: QueryHelper.notNull(),
+        },
+        select: {
+          ...PAIR_RUN_SELECT,
+          [data.access.runColumn]: true,
+          onCallDutyPolicy: {
+            _id: true,
+            isArchived: true,
+            acknowledgementTimeoutInMinutes: true,
+          },
+        },
+        sort: {
+          createdAt: SortOrder.Descending,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      });
+
+    /*
+     * A read that came back full may have left out the oldest runs, which
+     * say how often a policy has paged again: each record is read on its
+     * own instead, as one record's change reads it.
+     */
+    if (runs.length >= LIMIT_PER_PROJECT) {
+      for (const recordId of data.recordIds) {
+        await this.startClocksOfRecord({
+          access: data.access,
+          recordId: recordId,
+          startedAt: data.startedAt,
+        });
+      }
+
+      return;
+    }
+
+    // Each record's runs of each policy, the latest first, as they were read.
+    const runsOfPairs: Map<
+      string,
+      Array<OnCallDutyPolicyExecutionLog>
+    > = new Map<string, Array<OnCallDutyPolicyExecutionLog>>();
+
+    for (const run of runs) {
+      const recordId: ObjectID | undefined = run[data.access.runColumn];
+
+      if (!recordId || !run.onCallDutyPolicyId) {
+        continue;
+      }
+
+      const pair: string = `${recordId.toString().toLowerCase()} ${run.onCallDutyPolicyId.toString().toLowerCase()}`;
+      runsOfPairs.set(pair, [...(runsOfPairs.get(pair) || []), run]);
+    }
+
+    const stops: Array<RunClock> = [];
+    const starts: Array<ObjectID> = [];
+
+    for (const runsOfPair of runsOfPairs.values()) {
+      // The policy pages again after an acknowledgement (startClocksOfRecord).
+      if (
+        !runsOfPair.some((run: OnCallDutyPolicyExecutionLog): boolean => {
+          return this.doesPolicyPageAgain(run);
+        })
+      ) {
+        continue;
+      }
+
+      // Its runs that paged responders (startClock).
+      const plan: ClockOfRunsPlan | null = this.planClockOfRuns({
+        runs: runsOfPair.filter(
+          (run: OnCallDutyPolicyExecutionLog): boolean => {
+            return !isOnCallObserverPage(run);
+          },
+        ),
+      });
+
+      if (plan) {
+        stops.push(...plan.stops);
+        starts.push(plan.start);
+      }
+    }
+
+    // As for one record: the other clocks stop before the latest starts.
+    await OnCallDutyPolicyExecutionLogService.stopAcknowledgementTimeoutClocks(
+      stops,
+    );
+    await OnCallDutyPolicyExecutionLogService.startAcknowledgementTimeoutClocks(
+      {
+        executionLogIds: starts,
+        startedAt: data.startedAt,
+      },
+    );
   }
 
   /*

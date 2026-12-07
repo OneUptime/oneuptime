@@ -19,6 +19,7 @@ import { Mock } from "jest-mock";
 import * as React from "react";
 import { MemoryRouter } from "react-router-dom";
 import AutoRemediationRule from "../../../Models/DatabaseModels/AutoRemediationRule";
+import CloudSavingsAction from "../../../Models/DatabaseModels/CloudSavingsAction";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import {
   CloudEnvironmentSource,
@@ -47,6 +48,7 @@ import {
   RuleCriteriaOperator,
 } from "../../../Types/Rules/RuleCriteria";
 import { Translator, createTranslator } from "../../../Types/Translator";
+import { REFRESH_SIDEBAR_COUNT_EVENT } from "../../../UI/Components/SideMenu/SideMenuCountRefresh";
 import Toast from "../../../UI/Utils/Toast";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
@@ -64,6 +66,11 @@ import CloudSavingsApplyModal, {
 import CloudSavingsActionsStrip, {
   hasCloudSavingsActivity,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Savings/CloudSavingsActionsStrip";
+import {
+  CloudSavingsActionDialogs,
+  DISMISS_REASON_PLACEHOLDER,
+  useCloudSavingsActionDialogs,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Savings/CloudSavingsActionsCards";
 import CloudOffHoursPreviewModal from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Savings/CloudOffHoursPreviewModal";
 import { getSavingsRuleMatchText } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/Savings/CloudSavingsAiRulesTable";
 import {
@@ -690,5 +697,233 @@ describe("the words a savings rule and a schedule are read in", () => {
         "Write the time on a 24-hour clock, such as 08:00 or 19:00.",
       );
     }
+  });
+});
+
+/*
+ * THE COUNT BESIDE SAVINGS COUNTS AGAIN (#12553): the side menu counts the
+ * changes waiting for an owner, so every press that can add one or answer
+ * one asks it to count again - an Apply, made at once or waiting for an
+ * owner, and an owner's Approve, Dismiss or Undo - as a change made from a
+ * list does (SideMenuCountRefresh).
+ */
+describe("the count of changes waiting, beside Savings, counts again (#12553)", () => {
+  const ACTION_ID: string = "20000000-0000-4000-8000-0000000000d1";
+  let recounts: number = 0;
+  const onRecount: () => void = (): void => {
+    recounts += 1;
+  };
+
+  function waitingAction(): CloudSavingsAction {
+    const action: CloudSavingsAction = new CloudSavingsAction();
+    action._id = ACTION_ID;
+    action.kind = CloudSavingsActionKind.StopInstance;
+    action.resourceName = "orders-dev";
+    action.undo = CloudSavingsActionUndo.Undoable;
+    action.status = CloudSavingsActionStatus.Proposed;
+    return action;
+  }
+
+  // The Savings page's Approve, Dismiss and Undo, on one waiting change.
+  const OwnerAnswers: React.FunctionComponent<{
+    onChanged: () => void;
+  }> = (props: { onChanged: () => void }): React.ReactElement => {
+    const dialogs: CloudSavingsActionDialogs = useCloudSavingsActionDialogs(
+      props.onChanged,
+    );
+
+    return (
+      <div>
+        <button
+          data-testid="owner-approve"
+          onClick={() => {
+            dialogs.approve(waitingAction());
+          }}
+        >
+          Approve
+        </button>
+        <button
+          data-testid="owner-dismiss"
+          onClick={() => {
+            dialogs.dismiss(waitingAction());
+          }}
+        >
+          Dismiss
+        </button>
+        <button
+          data-testid="owner-undo"
+          onClick={() => {
+            dialogs.undo(waitingAction());
+          }}
+        >
+          Undo
+        </button>
+        {dialogs.dialogs}
+      </div>
+    );
+  };
+
+  async function openOwnerAnswers(): Promise<Mock<() => void>> {
+    const onChanged: Mock<() => void> = jest.fn<() => void>();
+
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <OwnerAnswers onChanged={onChanged} />
+        </MemoryRouter>,
+      );
+    });
+
+    return onChanged;
+  }
+
+  beforeEach(() => {
+    recounts = 0;
+    window.addEventListener(REFRESH_SIDEBAR_COUNT_EVENT, onRecount);
+  });
+
+  afterEach(() => {
+    window.removeEventListener(REFRESH_SIDEBAR_COUNT_EVENT, onRecount);
+  });
+
+  test("an Apply that waits for an owner asks it to count again, as one made at once does", async () => {
+    for (const [canApprove, status] of [
+      [false, CloudSavingsActionStatus.Proposed],
+      [true, CloudSavingsActionStatus.Applying],
+    ] as Array<[boolean, CloudSavingsActionStatus]>) {
+      recounts = 0;
+      getJestSpyOn(CloudSavingsApi, "apply").mockResolvedValue({
+        actionId: ACTION_ID,
+        status: status,
+      });
+      const { onClose } = await openApply(offerOf({ canApprove }));
+
+      expect(recounts).toBe(0);
+
+      await act(async () => {
+        fireEvent.click(submitButton()!);
+      });
+
+      await waitFor(() => {
+        expect(onClose).toHaveBeenCalledTimes(1);
+      });
+      expect({ status, recounts }).toEqual({ status, recounts: 1 });
+
+      cleanup();
+    }
+  });
+
+  test("an Apply refused in the dialog adds nothing waiting: it asks no count again", async () => {
+    getJestSpyOn(CloudSavingsApi, "apply").mockResolvedValue({
+      actionId: ACTION_ID,
+      status: CloudSavingsActionStatus.Failed,
+      summary: "AWS refused ec2:StopInstances.",
+    });
+    await openApply(offerOf());
+
+    await act(async () => {
+      fireEvent.click(submitButton()!);
+    });
+
+    expect(
+      await screen.findByText("AWS refused ec2:StopInstances."),
+    ).toBeInTheDocument();
+    expect(recounts).toBe(0);
+  });
+
+  test("an owner's Approve asks it to count again once it is answered", async () => {
+    const approve: jest.SpyInstance = getJestSpyOn(
+      CloudSavingsApi,
+      "approve",
+    ).mockResolvedValue({
+      actionId: ACTION_ID,
+      status: CloudSavingsActionStatus.Applying,
+    });
+    const onChanged: Mock<() => void> = await openOwnerAnswers();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("owner-approve"));
+    });
+    // Asked first: nothing counted while the dialog only opened.
+    expect(recounts).toBe(0);
+
+    await act(async () => {
+      fireEvent.click(submitButton()!);
+    });
+
+    await waitFor(() => {
+      expect(recounts).toBe(1);
+    });
+    expect(approve).toHaveBeenCalledWith(new ObjectID(ACTION_ID));
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test("an owner's Dismiss, with its reason, asks it to count again", async () => {
+    const dismiss: jest.SpyInstance = getJestSpyOn(
+      CloudSavingsApi,
+      "dismiss",
+    ).mockResolvedValue({
+      actionId: ACTION_ID,
+      status: CloudSavingsActionStatus.Dismissed,
+    });
+    await openOwnerAnswers();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("owner-dismiss"));
+    });
+    await act(async () => {
+      fireEvent.change(
+        screen.getByPlaceholderText(DISMISS_REASON_PLACEHOLDER),
+        { target: { value: "This server runs the nightly batch." } },
+      );
+    });
+    await act(async () => {
+      fireEvent.click(submitButton()!);
+    });
+
+    await waitFor(() => {
+      expect(recounts).toBe(1);
+    });
+    expect(dismiss).toHaveBeenCalledWith(
+      new ObjectID(ACTION_ID),
+      "This server runs the nightly batch.",
+    );
+  });
+
+  test("an Undo asks it to count again, and so does a press that failed: the count is read, not guessed", async () => {
+    getJestSpyOn(CloudSavingsApi, "undo").mockResolvedValue({
+      actionId: ACTION_ID,
+      status: CloudSavingsActionStatus.Undoing,
+    });
+    await openOwnerAnswers();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("owner-undo"));
+    });
+    await act(async () => {
+      fireEvent.click(submitButton()!);
+    });
+
+    await waitFor(() => {
+      expect(recounts).toBe(1);
+    });
+
+    cleanup();
+    recounts = 0;
+    getJestSpyOn(CloudSavingsApi, "approve").mockRejectedValue(
+      new Error("Network error"),
+    );
+    await openOwnerAnswers();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("owner-approve"));
+    });
+    await act(async () => {
+      fireEvent.click(submitButton()!);
+    });
+
+    await waitFor(() => {
+      expect(recounts).toBe(1);
+    });
   });
 });

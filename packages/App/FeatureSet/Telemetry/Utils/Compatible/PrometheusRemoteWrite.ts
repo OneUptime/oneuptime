@@ -3,6 +3,8 @@ import path from "path";
 import { JSONObject } from "Common/Types/JSON";
 import { PROMETHEUS_REMOTE_WRITE_MAX_ELEMENTS } from "Common/Types/Telemetry/CompatibleIngest";
 import OtlpJson, { OtlpKeyValue } from "./OtlpJson";
+import { PrometheusMetricType, metricTypeOf } from "./PrometheusMetricType";
+import PrometheusRemoteWriteV1Reader from "./PrometheusRemoteWriteV1Reader";
 import ProtobufElementCounter, {
   ProtobufCountSchema,
   ProtobufElementCount,
@@ -88,6 +90,12 @@ import ProtobufElementCounter, {
  * A body is counted before it is decoded (ProtobufElementCount): one that
  * would become more than PROMETHEUS_REMOTE_WRITE_MAX_ELEMENTS objects is
  * refused with 413 without being decoded.
+ *
+ * READING THE BODY
+ *
+ * A 1.0 body is read straight from the wire into the series and metadata
+ * below, in one pass (PrometheusRemoteWriteV1Reader, #12491); a 2.0 body is
+ * decoded by protobufjs and read from the object it gives.
  */
 
 export enum PrometheusRemoteWriteVersion {
@@ -95,17 +103,8 @@ export enum PrometheusRemoteWriteVersion {
   V2 = "2.0",
 }
 
-// A Prometheus metric type, from metadata.
-export enum PrometheusMetricType {
-  Unknown = "unknown",
-  Counter = "counter",
-  Gauge = "gauge",
-  Histogram = "histogram",
-  GaugeHistogram = "gaugehistogram",
-  Summary = "summary",
-  Info = "info",
-  StateSet = "stateset",
-}
+// A Prometheus metric type, from metadata (PrometheusMetricType.ts).
+export { PrometheusMetricType };
 
 // Why a series, a sample or a histogram was refused.
 export enum PrometheusRefusalReason {
@@ -328,18 +327,6 @@ export const REMOTE_WRITE_V2_COUNT: ProtobufCountSchema = {
   },
 };
 
-// 1.0's and 2.0's metric type enums share their numbers.
-const METRIC_TYPE_BY_NUMBER: ReadonlyArray<PrometheusMetricType> = [
-  PrometheusMetricType.Unknown,
-  PrometheusMetricType.Counter,
-  PrometheusMetricType.Gauge,
-  PrometheusMetricType.Histogram,
-  PrometheusMetricType.GaugeHistogram,
-  PrometheusMetricType.Summary,
-  PrometheusMetricType.Info,
-  PrometheusMetricType.StateSet,
-];
-
 // How one series is written as OTLP.
 enum OtlpShape {
   Gauge = "gauge",
@@ -460,22 +447,28 @@ export default class PrometheusRemoteWrite {
       throw notAWriteRequest();
     }
 
+    // 1.0 in one pass, failing where protobufjs' decode failed (#12491).
+    if (version !== PrometheusRemoteWriteVersion.V2) {
+      try {
+        return PrometheusRemoteWriteV1Reader.read(body);
+      } catch {
+        throw notAWriteRequest();
+      }
+    }
+
     let decoded: JSONObject;
 
     try {
-      const type: protobuf.Type =
-        version === PrometheusRemoteWriteVersion.V2
-          ? WriteRequestV2
-          : WriteRequestV1;
-      const message: protobuf.Message = type.decode(body);
-      decoded = type.toObject(message, TO_OBJECT_OPTIONS) as JSONObject;
+      const message: protobuf.Message = WriteRequestV2.decode(body);
+      decoded = WriteRequestV2.toObject(
+        message,
+        TO_OBJECT_OPTIONS,
+      ) as JSONObject;
     } catch {
       throw notAWriteRequest();
     }
 
-    return version === PrometheusRemoteWriteVersion.V2
-      ? PrometheusRemoteWrite.fromV2(decoded)
-      : PrometheusRemoteWrite.fromV1(decoded);
+    return PrometheusRemoteWrite.fromV2(decoded);
   }
 
   public static toOtlp(
@@ -795,71 +788,6 @@ export default class PrometheusRemoteWrite {
     return `Refused ${parts.join("; ")}. The rest of the request (${translation.samplesWritten} samples and ${translation.histogramsWritten} native histograms) was accepted.`;
   }
 
-  private static fromV1(decoded: JSONObject): PrometheusWriteRequest {
-    const metadata: Map<string, PrometheusMetadata> = new Map<
-      string,
-      PrometheusMetadata
-    >();
-
-    for (const entry of PrometheusRemoteWrite.objects(decoded["metadata"])) {
-      const familyName: string = PrometheusRemoteWrite.text(
-        entry["metricFamilyName"],
-      );
-
-      if (!familyName) {
-        continue;
-      }
-
-      metadata.set(familyName, {
-        type: PrometheusRemoteWrite.metricType(entry["type"]),
-        help: PrometheusRemoteWrite.text(entry["help"]),
-        unit: PrometheusRemoteWrite.text(entry["unit"]),
-      });
-    }
-
-    const v1Labels: (value: unknown) => Array<PrometheusLabel> = (
-      value: unknown,
-    ): Array<PrometheusLabel> => {
-      return PrometheusRemoteWrite.objects(value).map(
-        (label: JSONObject): PrometheusLabel => {
-          return {
-            name: PrometheusRemoteWrite.text(label["name"]),
-            value: PrometheusRemoteWrite.text(label["value"]),
-          };
-        },
-      );
-    };
-
-    const series: Array<PrometheusSeries> = PrometheusRemoteWrite.objects(
-      decoded["timeseries"],
-    ).map((timeSeries: JSONObject): PrometheusSeries => {
-      return {
-        labels: v1Labels(timeSeries["labels"]),
-        samples: PrometheusRemoteWrite.samples(timeSeries["samples"]),
-        histograms: PrometheusRemoteWrite.histograms(timeSeries["histograms"]),
-        exemplars: PrometheusRemoteWrite.objects(timeSeries["exemplars"]).map(
-          (exemplar: JSONObject): PrometheusExemplar => {
-            return {
-              labels: v1Labels(exemplar["labels"]),
-              value: PrometheusRemoteWrite.number(exemplar["value"], 0),
-              timestampMs: PrometheusRemoteWrite.number(
-                exemplar["timestamp"],
-                0,
-              ),
-            };
-          },
-        ),
-        type: PrometheusMetricType.Unknown,
-        help: "",
-        unit: "",
-        createdTimestampMs: 0,
-        invalidLabels: false,
-      };
-    });
-
-    return { series: series, metadata: metadata };
-  }
-
   private static fromV2(decoded: JSONObject): PrometheusWriteRequest {
     const symbols: Array<string> = Array.isArray(decoded["symbols"])
       ? (decoded["symbols"] as Array<unknown>).map((symbol: unknown) => {
@@ -947,7 +875,7 @@ export default class PrometheusRemoteWrite {
         samples: PrometheusRemoteWrite.samples(timeSeries["samples"]),
         histograms: PrometheusRemoteWrite.histograms(timeSeries["histograms"]),
         exemplars: exemplars,
-        type: PrometheusRemoteWrite.metricType(metadata["type"]),
+        type: metricTypeOf(metadata["type"]),
         help: symbol(metadata["helpRef"]) ?? "",
         unit: symbol(metadata["unitRef"]) ?? "",
         createdTimestampMs:
@@ -1636,14 +1564,6 @@ export default class PrometheusRemoteWrite {
     return series.labels.some((label: PrometheusLabel): boolean => {
       return label.name === "" && label.value !== "";
     });
-  }
-
-  private static metricType(value: unknown): PrometheusMetricType {
-    if (typeof value === "number" && Number.isInteger(value)) {
-      return METRIC_TYPE_BY_NUMBER[value] ?? PrometheusMetricType.Unknown;
-    }
-
-    return PrometheusMetricType.Unknown;
   }
 
   private static labelValue(

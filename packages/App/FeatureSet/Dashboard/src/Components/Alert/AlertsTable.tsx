@@ -13,6 +13,7 @@ import Dictionary from "Common/Types/Dictionary";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import {
   ModalTableBulkDefaultActions,
+  ModelTableRead,
   SaveFilterProps,
 } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -40,6 +41,7 @@ import AlertOwnerTeam from "Common/Models/DatabaseModels/AlertOwnerTeam";
 import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import AlertStateUtil from "../../Utils/AlertState";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import buildAffectedResourcesFacet from "../AffectedResources/buildAffectedResourcesFacet";
 import { getAffectedResourcesExportValue } from "../AffectedResources/AffectedResourceNames";
@@ -87,8 +89,8 @@ import {
 } from "../CreateFromRecord/CreateFromRecord";
 import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-
-const ACTIVE_QUEUE_POLL_INTERVAL_IN_MS: number = 20000;
+import { ACTIVE_QUEUE_POLL_INTERVAL_IN_MS } from "Common/UI/Components/ModelTable/LiveRows";
+import { ALERTS_LIST_URL_STATE_KEY } from "../../Utils/ListUrlStateKeys";
 
 export interface ComponentProps {
   query?: Query<Alert> | undefined;
@@ -533,7 +535,7 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
    * per-table id for the pages that embed this table without saved views.
    */
   const tableUrlStateKey: string =
-    props.saveFilterProps?.tableId || "alerts-table";
+    props.saveFilterProps?.tableId || ALERTS_LIST_URL_STATE_KEY;
 
   /*
    * One chip per custom field this project has defined, appended after the
@@ -583,33 +585,20 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // Fetch alert states on mount
+  /*
+   * The project's alert states, as an alert's page draws them, through the
+   * cache (#12706): going from the list to an alert and back reads them once
+   * a minute, one entry shared with the alert's page. The Alert States
+   * settings page drops them when it changes one.
+   */
   useEffect(() => {
     const fetchAlertStates: () => Promise<void> = async (): Promise<void> => {
       try {
-        const result: ListResult<AlertState> =
-          await ModelAPI.getList<AlertState>({
-            modelType: AlertState,
-            query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
-            },
-            limit: 99,
-            skip: 0,
-            select: {
-              _id: true,
-              name: true,
-              color: true,
-              order: true,
-              isArchived: true,
-              isResolvedState: true,
-              isAcknowledgedState: true,
-              isCreatedState: true,
-            },
-            sort: {
-              order: SortOrder.Ascending,
-            },
-          });
-        setAlertStates(result.data);
+        setAlertStates(
+          await AlertStateUtil.getAlertStatesToDraw(
+            ProjectUtil.getCurrentProjectId(),
+          ),
+        );
       } catch (err) {
         setErrorWhatFailed(
           translationKey("The alert states could not be loaded."),
@@ -694,9 +683,14 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery(props.query)}
-        onFetchSuccess={(data: Array<Alert>) => {
+        onFetchSuccess={(
+          data: Array<Alert>,
+          _totalCount: number,
+          read?: ModelTableRead,
+        ) => {
           setVisibleAlerts(data);
-          onResourcesFetched(data);
+          // The list's own reads keep recent owners of the same rows (#12431).
+          onResourcesFetched(data, { isBackground: read?.isBackground });
         }}
         isEditable={false}
         isCreateable={false}

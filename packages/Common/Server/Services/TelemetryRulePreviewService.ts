@@ -1,16 +1,19 @@
 import ExceptionInstanceService from "./ExceptionInstanceService";
 import LogService from "./LogService";
 import SpanService from "./SpanService";
-import TelemetryExceptionService from "./TelemetryExceptionService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "../Utils/Monitor/ExceptionMonitorExclusion";
 import TelemetryReadScopeUtil, {
   TelemetryReadScope,
 } from "../Utils/Telemetry/TelemetryReadScope";
+import Select from "../Types/AnalyticsDatabase/Select";
+import Sort from "../Types/AnalyticsDatabase/Sort";
 import ExceptionInstance from "../../Models/AnalyticsModels/ExceptionInstance";
 import Log from "../../Models/AnalyticsModels/Log";
 import Span from "../../Models/AnalyticsModels/Span";
 import InBetween from "../../Types/BaseDatabase/InBetween";
-import IncludesNone from "../../Types/BaseDatabase/IncludesNone";
 import Query from "../../Types/BaseDatabase/Query";
 import OneUptimeDate from "../../Types/Date";
 import MonitorStepExceptionMonitor, {
@@ -27,6 +30,7 @@ import TelemetryRulePreviewUtil, {
   TelemetryRulePreviewRange,
 } from "../../Types/Monitor/TelemetryRulePreview";
 import ObjectID from "../../Types/ObjectID";
+import BadDataException from "../../Types/Exception/BadDataException";
 
 /*
  * The counts a Logs, Traces or Exceptions monitor's rule compares, one
@@ -133,33 +137,94 @@ export default class TelemetryRulePreviewService {
     query.projectId = data.projectId;
     query.time = new InBetween(range.startTime, range.endTime);
 
-    const excludeResolved: boolean = !data.exceptionMonitor.includeResolved;
-    const excludeArchived: boolean = !data.exceptionMonitor.includeArchived;
-
-    if (excludeResolved || excludeArchived) {
-      const excludedFingerprints: Array<string> =
-        await TelemetryExceptionService.getResolvedOrArchivedFingerprints({
-          projectId: data.projectId,
-          telemetryServiceIds: data.exceptionMonitor.telemetryServiceIds,
-          resolved: excludeResolved,
-          archived: excludeArchived,
-        });
-
-      if (excludedFingerprints.length > 0) {
-        query.fingerprint = new IncludesNone(excludedFingerprints);
-      }
-    }
+    /*
+     * Left out as the check leaves them out: counted per fingerprint, and
+     * added up without them (ExceptionMonitorExclusion, #12264).
+     */
+    const excluded: ExcludedExceptions = await ExceptionMonitorExclusion.read({
+      projectId: data.projectId,
+      config: data.exceptionMonitor,
+    });
 
     return TelemetryRulePreviewService.toAnswer({
       range,
-      windows: await ExceptionInstanceService.countPerWindow({
-        query,
-        timeColumnName: "time",
+      windows: await ExceptionMonitorExclusion.countKeptPerWindow({
+        countQuery: query,
+        excluded,
         windowInSeconds: range.windowInSeconds,
         // The newest window ends at now, as the monitor's check counts.
         windowsStartAt: range.startTime,
-        props: { isRoot: true },
       }),
+    });
+  }
+
+  /*
+   * A page of the occurrences an Exceptions monitor's filters match: the
+   * list under its form's "Matching exceptions" (#12661). The query is the
+   * form's - the monitor's filters and any the reader added to the list -
+   * narrowed to the services the reader may read. Like the check, the
+   * occurrences of exceptions marked resolved or archived are left out
+   * unless the monitor counts them, those merged into them too: the
+   * query's occurrences are counted per fingerprint, and the page is read
+   * without those left out (ExceptionMonitorExclusion.withExcludedOf), so
+   * the read names at most WINDOW_FINGERPRINT_LIST_LIMIT fingerprints. The
+   * form sent their fingerprints itself, up to 5,000 in one parameter, and
+   * past about 1,800 ClickHouse refused it ("Field value too long").
+   * A query that names fingerprints itself is refused: the page's own
+   * condition on them would take its place.
+   */
+  @CaptureSpan()
+  public static async listExceptions(data: {
+    projectId: ObjectID;
+    exceptionMonitor: Pick<
+      MonitorStepExceptionMonitor,
+      "includeResolved" | "includeArchived" | "telemetryServiceIds"
+    >;
+    query: Query<ExceptionInstance>;
+    select: Select<ExceptionInstance>;
+    sort: Sort<ExceptionInstance>;
+    skip: number;
+    limit: number;
+    scope: TelemetryReadScope;
+  }): Promise<Array<ExceptionInstance>> {
+    if (data.query.fingerprint !== undefined) {
+      throw new BadDataException(
+        "The list of an Exceptions monitor's matching exceptions takes no fingerprint filter.",
+      );
+    }
+
+    const query: Query<ExceptionInstance> = TelemetryReadScopeUtil.applyToQuery(
+      { ...data.query },
+      "primaryEntityId",
+      data.scope,
+    );
+
+    query.projectId = data.projectId;
+
+    const excluded: ExcludedExceptions = await ExceptionMonitorExclusion.read({
+      projectId: data.projectId,
+      config: data.exceptionMonitor,
+    });
+
+    const pageQuery: Query<ExceptionInstance> =
+      excluded.size === 0
+        ? query
+        : ExceptionMonitorExclusion.withExcludedOf(
+            query,
+            await ExceptionInstanceService.countByFingerprint({
+              query,
+              props: { isRoot: true },
+            }),
+            excluded,
+          );
+
+    return await ExceptionInstanceService.findBy({
+      query: pageQuery,
+      select: data.select,
+      sort: data.sort,
+      skip: data.skip,
+      limit: data.limit,
+      props: { isRoot: true },
     });
   }
 

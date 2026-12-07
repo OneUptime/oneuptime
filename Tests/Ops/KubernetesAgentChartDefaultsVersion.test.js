@@ -131,15 +131,12 @@ describe("the kubernetes-agent chart carries its own version in values.yaml", ()
     );
   });
 
-  test("release.yml puts the repository's values.yaml back after packaging, before it copies the chart's source", () => {
+  test("release.yml puts the repository's values.yaml back after packaging each chart, before it copies the charts' source", () => {
     const lines = packageStepScript()
       .split("\n")
       .map((line) => {
         return line.trim();
       });
-    const packageLine = lines.findIndex((line) => {
-      return /^helm package\b.*\bkubernetes-agent\b/.test(line);
-    });
     const restores = lines
       .map((line, index) => {
         return { line, index };
@@ -151,20 +148,42 @@ describe("the kubernetes-agent chart carries its own version in values.yaml", ()
       return /^cp -r \.\/Public\/\* /.test(line);
     });
 
+    /*
+     * Each chart's values.yaml is stamped for its package only: the
+     * oneuptime chart's with its images' release tags, this chart's with
+     * chartDefaultsVersion. Each is put back after its own package, before
+     * the charts' source is copied.
+     */
     expect(
       restores.map((entry) => {
         return entry.line;
       }),
-    ).toEqual(["git checkout -- kubernetes-agent/values.yaml"]);
-    expect(packageLine).toBeGreaterThan(-1);
-    expect(restores[0].index).toBeGreaterThan(packageLine);
-    expect(copy).toBeGreaterThan(restores[0].index);
-    // It runs where the chart was packaged, so its path is the stamped file.
-    expect(
-      lines.slice(packageLine, restores[0].index).filter((line) => {
-        return /^cd\b/.test(line);
-      }),
-    ).toEqual([]);
+    ).toEqual([
+      "git checkout -- oneuptime/values.yaml",
+      "git checkout -- kubernetes-agent/values.yaml",
+    ]);
+    for (const chart of ["oneuptime", "kubernetes-agent"]) {
+      // The chart is the argument before --version: the key's name holds "oneuptime" too.
+      const packageLine = lines.findIndex((line) => {
+        return new RegExp(`^helm package\\b.* ${chart} --version `).test(line);
+      });
+      const restore = restores.find((entry) => {
+        return entry.line === `git checkout -- ${chart}/values.yaml`;
+      });
+
+      expect({ chart, packaged: packageLine > -1 }).toEqual({
+        chart,
+        packaged: true,
+      });
+      expect(restore.index).toBeGreaterThan(packageLine);
+      expect(copy).toBeGreaterThan(restore.index);
+      // It runs where the chart was packaged, so its path is the stamped file.
+      expect(
+        lines.slice(packageLine, restore.index).filter((line) => {
+          return /^cd\b/.test(line);
+        }),
+      ).toEqual([]);
+    }
   });
 
   test("the stamp sets exactly that one value, and the grep after it accepts the result", () => {

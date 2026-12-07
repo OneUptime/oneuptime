@@ -126,7 +126,9 @@ import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
+import PermissionDescriptions from "Common/Types/PermissionDescriptions";
 import IncidentPostmortemPublication, {
   PostmortemNotificationAction,
 } from "Common/Types/StatusPage/IncidentPostmortemPublication";
@@ -731,6 +733,13 @@ const POSTMORTEM_COMMENT_COMPOSER: string = readDashboardSource(
 const POSTMORTEM_HISTORY_MODAL: string = readDashboardSource(
   "Components/Postmortem/Document/PostmortemHistoryModal.tsx",
 );
+// The postmortem written full screen (#12705), and the keys that leave it.
+const POSTMORTEM_FULL_SCREEN: string = readDashboardSource(
+  "Components/Postmortem/Document/usePostmortemFullScreen.ts",
+);
+const POSTMORTEM_FULL_SCREEN_KEYS: string = readDashboardSource(
+  "Components/Postmortem/Document/PostmortemFullScreenKeys.ts",
+);
 const COLLABORATIVE_EDITOR: string = readCommonSource(
   "UI/Components/CollaborativeEditor/CollaborativeEditor.tsx",
 );
@@ -839,6 +848,43 @@ const MONITOR_STATUS_SERVICE: string = readCommonSource(
 const MONITOR_PROBE_SERVICE: string = readCommonSource(
   "Server/Services/MonitorProbeService.ts",
 );
+
+/*
+ * The due rows the probes' claim reads (MonitorProbeService.getClaimableSql,
+ * its "dueRows"), once they are checked to be the only rows it reads: every
+ * read of the claim - one, or two with a synthetic limit (#12299) - selects
+ * them, and nothing else in it reads the monitor probes.
+ */
+function claimDueRowsSource(monitorProbeService: string): string {
+  const start: number = monitorProbeService.indexOf(
+    "public static getClaimableSql(",
+  );
+  expect(start).toBeGreaterThan(-1);
+
+  const claimableSql: string = monitorProbeService.slice(
+    start,
+    monitorProbeService.indexOf("\n  }\n", start),
+  );
+  const reads: Array<string> = claimableSql.split("SELECT ${columns}").slice(1);
+
+  expect(reads.length).toBeGreaterThan(0);
+
+  for (const read of reads) {
+    expect(read.trimStart().startsWith("${dueRows}")).toBe(true);
+  }
+
+  expect(claimableSql.split('FROM "MonitorProbe"')).toHaveLength(2);
+
+  const dueRowsStart: number = claimableSql.indexOf(
+    "const dueRows: string = `",
+  );
+  expect(dueRowsStart).toBeGreaterThan(-1);
+
+  return claimableSql.slice(
+    dueRowsStart,
+    claimableSql.indexOf("`;", dueRowsStart),
+  );
+}
 const MONITOR_GROUP_SERVICE: string = readCommonSource(
   "Server/Services/MonitorGroupService.ts",
 );
@@ -1884,10 +1930,13 @@ describe("when a criteria's incidents and alerts open and close", () => {
      * The probes' claim hands out only the monitor probes its one rule
      * (MonitorProbeService.getProbeableSql) says may be probed, and the
      * maintenance pause flag is in it: the rows its one statement takes
-     * (#10819) are read under that rule.
+     * (#10819) are its claimable rows, read from the due rows under that
+     * rule.
      */
-    expect(MONITOR_PROBE_SERVICE).toContain(
-      '            AND ${Service.getProbeableSql("$4")}\n          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC\n          LIMIT $3\n          FOR NO KEY UPDATE OF mp SKIP LOCKED',
+    expect(MONITOR_PROBE_SERVICE).toContain("WITH ${Service.getClaimableSql({");
+    expect(MONITOR_PROBE_SERVICE).toContain('FROM "claimable" c');
+    expect(claimDueRowsSource(MONITOR_PROBE_SERVICE)).toContain(
+      'AND ${Service.getProbeableSql("$4")}',
     );
     expect(MONITOR_PROBE_SERVICE).toContain(
       '`m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false`,',
@@ -2341,9 +2390,12 @@ describe("changing a monitor's criteria", () => {
     expect(CRITERIA_LIST_FORM).toContain(
       "if (addedCriteriaIds.current.has(criteriaId)) {\n      return false;\n    }",
     );
-    // The drag handle is the first thing in a criteria's header.
+    /*
+     * The drag handle is the first thing in a criteria's header: drawn at
+     * once, and wired up once the drag library is there (#12416).
+     */
     const handle: number = CRITERIA_LIST_FORM.indexOf(
-      "{...draggableProvided.dragHandleProps}",
+      "{...draggableProvided?.dragHandleProps}",
     );
     const toggle: number = CRITERIA_LIST_FORM.indexOf(
       "aria-expanded={!isCollapsed}",
@@ -4053,8 +4105,12 @@ describe("where a postmortem is written", () => {
       "export const DocumentSaveStatus",
     );
 
-    const header: string = compact(
-      between(POSTMORTEM_WORKSPACE, "rightElement={", "buttons={["),
+    const presence: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const presence: ReactElement = (",
+        "const commentsToggle:",
+      ),
     );
 
     // Each writer's cursor, by their name.
@@ -4062,10 +4118,11 @@ describe("where a postmortem is written", () => {
       "user: { name: person.name, color: person.color },",
     );
     // Who else has it open, and whether the edits are kept, in the card's header.
-    expect(header).toContain(compact("<DocumentPeople people={people} />"));
-    expect(header).toContain(
+    expect(presence).toContain(compact("<DocumentPeople people={people} />"));
+    expect(presence).toContain(
       compact("<DocumentSaveStatus state={syncState} />"),
     );
+    expect(POSTMORTEM_WORKSPACE).toContain("rightElement={presence}");
     expect(compact(statusLook)).toContain(
       compact(
         'case DocumentSyncStatus.Saving:\n      return {\n        icon: IconProp.ArrowPath,\n        label: "Saving…",',
@@ -4078,6 +4135,88 @@ describe("where a postmortem is written", () => {
     );
     expect(writing).toContain(
       "Everyone who has the postmortem open can write it at the same time: each edit shows for the others as it is typed, with the writer's cursor and name. The card's header shows who else has it open, and whether your edits are kept: **Saving…**, then **Saved**.",
+    );
+  });
+
+  it("is written full screen from Full Screen beside the card's ⋯ or in it, under a bar that keeps who is there, the saving, the comments and the ⋯, and left by Exit Full Screen or Esc", () => {
+    const header: string = compact(
+      between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
+    );
+    const toggle: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const fullScreenToggle:",
+        "const incidentName:",
+      ),
+    );
+    const bar: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const renderFullScreenBar:",
+        "const renderDocument:",
+      ),
+    );
+    const keys: string = between(
+      POSTMORTEM_FULL_SCREEN_KEYS,
+      "export function getPostmortemFullScreenKeyAction(",
+      "return PostmortemFullScreenKeyAction.Exit;",
+    );
+
+    expectLabelDeclared(POSTMORTEM_MORE_MENU, "FULL_SCREEN", "Full Screen");
+    expectLabelDeclared(
+      POSTMORTEM_MORE_MENU,
+      "EXIT_FULL_SCREEN",
+      "Exit Full Screen",
+    );
+    // The square beside the ⋯ in the card's header, for anyone who reads it...
+    expect(header).toContain(
+      compact("buttons={[commentsToggle, fullScreenToggle, moreMenu]}"),
+    );
+    expect(toggle).toContain(compact("icon={IconProp.Expand}"));
+    expect(toggle).toContain(compact("ariaLabel={FULL_SCREEN}"));
+    expect(toggle).not.toContain("isDisabled");
+    // ...and the last item of the ⋯.
+    expect(compact(POSTMORTEM_MORE_MENU)).toContain(
+      compact("text={props.isFullScreen ? EXIT_FULL_SCREEN : FULL_SCREEN}"),
+    );
+    expect(POSTMORTEM_MORE_MENU.indexOf('key="full-screen"')).toBeGreaterThan(
+      POSTMORTEM_MORE_MENU.indexOf('key="download-markdown"'),
+    );
+    expect(
+      POSTMORTEM_MORE_MENU.indexOf(
+        "items.push(",
+        POSTMORTEM_MORE_MENU.indexOf('key="full-screen"'),
+      ),
+    ).toBe(-1);
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "onToggleFullScreen={isFullScreen ? fullScreen.exit : fullScreen.enter}",
+    );
+    // The bar: the incident named, who is there, the saving, the comments and the ⋯.
+    expect(bar).toContain(compact("{incidentName}"));
+    expect(bar).toContain(compact("{presence}"));
+    expect(bar).toContain(compact("{commentsToggle}"));
+    expect(bar).toContain(compact("{moreMenu}"));
+    // The comments beside it on a wide screen, held in view as it scrolls.
+    expect(POSTMORTEM_WORKSPACE).toContain("lg:sticky lg:top-6");
+    // Nothing opened again: the same card, its header hidden under the bar.
+    expect(POSTMORTEM_WORKSPACE).toContain("isHeaderHidden={isFullScreen}");
+    // The words being read stay where they were on the screen.
+    expect(POSTMORTEM_FULL_SCREEN).toContain(
+      "scroller.scrollTop += now - before;",
+    );
+    // Exit Full Screen, and Esc, which does the same...
+    expect(toggle).toContain(compact("title={EXIT_FULL_SCREEN}"));
+    expect(toggle).toContain(compact('shortcutHint="Esc"'));
+    expect(keys).toContain(
+      'if (event.key !== "Escape" && event.key !== "Esc") {',
+    );
+    // ...unless a menu, a dialog or the / list took it first.
+    expect(keys).toContain("event.defaultPrevented ||");
+    expect(keys).toContain(
+      "if (data.hasOpenLayer || data.isBrowserFullScreen) {",
+    );
+    expect(writing).toContain(
+      "To write with nothing else on the screen, click **Full Screen**, the square button beside the **⋯** in the card's header, or in the **⋯** menu. The postmortem then fills the window, under a bar that names the incident and keeps in view who else has it open, whether your edits are kept, the comments and the **⋯** menu. On a wide screen, the comments stay beside the postmortem as you scroll. Nothing is opened again on the way in or out: the words you were reading stay where they were, and so does a comment you were writing. **Exit Full Screen**, or Esc, brings it back to the page; an Esc that closes a menu, a dialog or the `/` list does only that. Anyone who can read the postmortem can read it full screen.",
     );
   });
 
@@ -4795,7 +4934,9 @@ describe("commenting on a postmortem and mentioning people", () => {
       ),
     );
     expect(
-      PermissionHelper.getDescription(Permission.EditIncidentPostmortemComment),
+      PermissionDescriptions.getDescription(
+        Permission.EditIncidentPostmortemComment,
+      ),
     ).toContain("resolve and reopen anyone's");
     expect(rolesOf(comment.getReadPermissions())).toEqual(
       rolesOf(incident.getReadPermissions()),
@@ -4980,8 +5121,19 @@ describe("a postmortem's version history", () => {
 
   it("copies or downloads the postmortem as Markdown from the same ⋯ as Version History, for anyone who reads it", () => {
     const header: string = compact(
-      between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
+      between(
+        POSTMORTEM_WORKSPACE,
+        "const moreMenu: ReactElement = (",
+        "const fullScreenToggle:",
+      ),
     );
+
+    // The card's ⋯ is the one its header draws.
+    expect(
+      compact(
+        between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
+      ),
+    ).toContain("moreMenu]");
 
     expectLabelDeclared(
       POSTMORTEM_MORE_MENU,

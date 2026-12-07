@@ -1,5 +1,9 @@
 import LogCountBaselineService from "../../../Server/Services/LogCountBaselineService";
 import SpanCountBaselineService from "../../../Server/Services/SpanCountBaselineService";
+import {
+  getQuerySettings,
+  INTERACTIVE_READ_TIME_LIMIT,
+} from "../../../Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
 import { CountBaselineSummary } from "../../../Server/Utils/Monitor/Criteria/CountAnomaly";
 import CountWindowBaseline, {
   CountBaselinePlan,
@@ -251,8 +255,31 @@ describe.each(CASES)("$name.getBaseline", (serviceCase: ServiceCase) => {
     expect(executeQuery).toHaveBeenCalledTimes(2);
     expect(sqlOf(1)).toContain("min(toDate(day))");
     expect(sqlOf(1)).toContain("day <= toDate('2026-10-26')");
-    expect(sqlOf(1)).not.toContain("day >=");
+    // As far back as the rollup holds: nothing bounds the days it reads.
+    expect(sqlOf(1).split("WHERE")[1]).not.toContain("day >=");
     expect(summary).toMatchObject({ mean: 0, stddev: 1, isReliable: true });
+  });
+
+  /*
+   * A check waits on both reads: each stops at a search's 45 seconds, and
+   * does not hold the check until the client gives up at 58 (#12275).
+   */
+  test("both reads stop at a search's time limit", async () => {
+    answer([], [{ c: "40", firstDay: "2026-08-20" }]);
+
+    await serviceCase.read({});
+
+    const settings: string = getQuerySettings({
+      ...INTERACTIVE_READ_TIME_LIMIT,
+    });
+
+    expect(executeQuery).toHaveBeenCalledTimes(2);
+
+    for (const sql of [sqlOf(0), sqlOf(1)]) {
+      expect(sql.endsWith(settings)).toBe(true);
+      expect(sql).toContain("max_execution_time = 45");
+      expect(sql).toContain("timeout_overflow_mode = 'throw'");
+    }
   });
 
   test("a scope nothing has been heard from has no baseline", async () => {

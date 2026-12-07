@@ -77,7 +77,7 @@ Setzen Sie das Tag auf jede Seite, mit Ihrem Schlüssel und der Kennung Ihrer An
 Öffnen Sie eine Ihrer Seiten und klicken Sie ein paar Sekunden lang herum. Nach etwa einer Minute steht die Sitzung auf der Seite **Sitzungswiedergabe** der Anwendung, markiert mit **Zeichnet jetzt auf**. Wenn nicht, sagt die Seite **Integrität** der Anwendung, warum: siehe [Aufzeichnungszustand](#aufzeichnungszustand).
 :::
 
-Das Skript unter `/v1/recorder.js` ist ein kleiner Loader. Er prüft Do Not Track, ruft die Richtlinie Ihrer Anwendung ab und lädt erst dann `/latest/recorder.js`. Richtlinie und Recorder werden beide mit `no-store` ausgeliefert, daher erreicht eine Änderung an einem von beiden den nächsten Seitenaufruf, ohne dass ein Browser-Cache ablaufen muss.
+Das Skript unter `/v1/recorder.js` ist ein kleiner Loader. Er prüft Do Not Track, ruft die Richtlinie Ihrer Anwendung ab und lädt erst dann den Recorder-Build, den die Richtlinie nennt; jeder Build hat eine eigene Adresse, die der Browser behält. Nennt Ihre Seite ihren Besucher nicht (kein `data-oneuptime-user-ref` oder `userRef`), behält der Browser auch die Richtlinie bis zu einer Minute, sodass eine Änderung daran neue Seitenaufrufe innerhalb von zwei Minuten erreicht. Eine Seite, die ihren Besucher nennt, ruft die Richtlinie bei jedem Laden ab, und eine Seite, die bereits aufzeichnet, behält die Richtlinie, mit der sie begonnen hat.
 
 ### Attribute des Script-Tags
 

@@ -19,12 +19,13 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
 import { OpenStackPlacementOfKubernetesCluster } from "../../../Components/OpenStack/Part/OpenStackPlacementOfHost";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -36,6 +37,7 @@ import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import KubernetesResourceUtils, {
   KubernetesResource,
+  KubernetesTopPods,
 } from "../Utils/KubernetesResourceUtils";
 import KubernetesCpuUtils, {
   NodeAllocatableCpu,
@@ -124,11 +126,8 @@ import YAxis, {
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
-import {
-  AutoRefreshInterval,
-  getAutoRefreshIntervalInMs,
-} from "Common/Types/Dashboard/DashboardViewConfig";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
+import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import {
   RESOURCE_HERO_CONTROLS_CLASS_NAME,
   RESOURCE_HERO_CONTROLS_TEST_ID,
@@ -158,7 +157,10 @@ import {
   getNotMonitoredRegions,
 } from "../../../Utils/ReceivingGaps";
 import ValueFormatter from "Common/Utils/ValueFormatter";
-import { computeNetworkRate } from "../Utils/KubernetesNetworkUtils";
+import {
+  NETWORK_SERIES_KEYS,
+  computeNetworkRate,
+} from "../Utils/KubernetesNetworkUtils";
 import GoldenMetricTile, {
   tileColorClasses,
 } from "../../../Components/Infrastructure/GoldenMetricTile";
@@ -209,6 +211,17 @@ import {
   getBytesReading,
 } from "../../../Components/TelemetryResource/telemetryFormat";
 import Link from "Common/UI/Components/Link/Link";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 interface ResourceLink {
   title: string;
@@ -271,6 +284,27 @@ const formatBytesPerSec: (value: number | null) => string = (
 };
 
 const TILE_WINDOW_MINUTES: number = 5;
+
+// How many pods each Top pods card lists.
+const TOP_PODS_COUNT: number = 5;
+
+/*
+ * The attributes each golden metric's series are told apart by, and all
+ * the page reads of them (#12428). The server groups by these keys alone,
+ * so each row carries them and not its series' whole attribute map:
+ *   - CPU and memory: the node, summed across nodes per bucket;
+ *   - filesystem: a node's mount (or volume) and device, as usage and
+ *     available are joined on them;
+ *   - network: a node's interface and direction, as each counter's rate is
+ *     taken on its own series.
+ */
+const NODE_SERIES_KEYS: Array<string> = [NODE_NAME_ATTRIBUTE];
+const FILESYSTEM_SERIES_KEYS: Array<string> = [
+  NODE_NAME_ATTRIBUTE,
+  "mountpoint",
+  "device",
+  "resource.k8s.volume.name",
+];
 
 /*
  * Allocatable CPU - what the CPU chart divides by - is only sampled every
@@ -558,21 +592,6 @@ const KubernetesClusterOverview: FunctionComponent<
    * Last Seen and Agent Version along with the rest of the page.
    */
   const [detailsRefresher, setDetailsRefresher] = useState<boolean>(false);
-  const [autoRefreshInterval, setAutoRefreshInterval] =
-    useState<AutoRefreshInterval>(() => {
-      if (typeof window === "undefined") {
-        return AutoRefreshInterval.THIRTY_SECONDS;
-      }
-      const stored: string | null =
-        window.localStorage?.getItem(REFRESH_STORAGE_KEY) ?? null;
-      if (
-        stored &&
-        (Object.values(AutoRefreshInterval) as Array<string>).includes(stored)
-      ) {
-        return stored as AutoRefreshInterval;
-      }
-      return AutoRefreshInterval.THIRTY_SECONDS;
-    });
 
   const loadOpenShiftHealth: (
     clusterIdentifier: string,
@@ -663,98 +682,22 @@ const KubernetesClusterOverview: FunctionComponent<
     }
   };
 
-  const loadTopPods: (clusterIdentifier: string) => Promise<void> = async (
-    clusterIdentifier: string,
-  ): Promise<void> => {
+  /*
+   * Top pods: the five using the most CPU, as a share of their node's
+   * allocatable CPU, and the five using the most memory - the latest
+   * reading of each pod, as the Pods list shows it, ordered and cut on the
+   * server (KubernetesResourceUtils.fetchTopPods, #12428).
+   */
+  const loadTopPods: () => Promise<void> = async (): Promise<void> => {
     try {
-      const allocatableEnd: Date = OneUptimeDate.getCurrentDate();
-      const allocatableStart: Date = OneUptimeDate.addRemoveHours(
-        allocatableEnd,
-        -2,
-      );
-      const [pods, allocatable, nodeAllocatableMemory]: [
-        Array<KubernetesResource>,
-        NodeAllocatableCpu,
-        Map<string, number>,
-      ] = await Promise.all([
-        KubernetesResourceUtils.fetchResourceListWithMemory({
-          clusterIdentifier: clusterIdentifier,
-          metricName: "k8s.pod.cpu.utilization",
-          resourceNameAttribute: "resource.k8s.pod.name",
-          memoryMetricName: "k8s.pod.memory.usage",
-          additionalAttributes: [NODE_NAME_ATTRIBUTE],
-        }),
-        KubernetesCpuUtils.fetchNodeAllocatableCpu({
-          clusterIdentifier: clusterIdentifier,
-          startDate: allocatableStart,
-          endDate: allocatableEnd,
-        }),
-        KubernetesResourceUtils.fetchNodeAllocatableMemory(modelId),
-      ]);
+      const topPods: KubernetesTopPods =
+        await KubernetesResourceUtils.fetchTopPods({
+          kubernetesClusterId: modelId,
+          count: TOP_PODS_COUNT,
+        });
 
-      /*
-       * `k8s.pod.cpu.utilization` is CPU cores in use per pod, not a
-       * ratio. Convert to a true "% of the pod's node capacity" using
-       * that node's allocatable CPU so the value reads as a real
-       * percentage instead of raw cores.
-       */
-      for (const pod of pods) {
-        if (pod.cpuUtilization === null || pod.cpuUtilization === undefined) {
-          continue;
-        }
-        const nodeName: string =
-          pod.additionalAttributes[NODE_NAME_ATTRIBUTE] || "";
-        const denominator: number = allocatable.denominatorForNode(nodeName);
-        // Keep raw cores if allocatable is unavailable for the cluster.
-        if (denominator > 0) {
-          pod.cpuUtilization = (pod.cpuUtilization / denominator) * 100;
-        }
-      }
-
-      /*
-       * Mirror the CPU normalization for memory: turn raw pod memory
-       * bytes into a true "% of the pod's node allocatable memory" so
-       * the panel reads as a percentage, consistent with the CPU panel
-       * and the list views. Left unset when the node's allocatable
-       * memory is unknown — the render then falls back to bytes.
-       */
-      for (const pod of pods) {
-        if (
-          pod.memoryUsageBytes === null ||
-          pod.memoryUsageBytes === undefined
-        ) {
-          continue;
-        }
-        const nodeName: string =
-          pod.additionalAttributes[NODE_NAME_ATTRIBUTE] || "";
-        const nodeMemory: number | undefined =
-          nodeAllocatableMemory.get(nodeName);
-        if (nodeMemory && nodeMemory > 0) {
-          pod.memoryUtilization = (pod.memoryUsageBytes / nodeMemory) * 100;
-        }
-      }
-
-      const sortedByCpu: Array<KubernetesResource> = [...pods]
-        .filter((p: KubernetesResource) => {
-          return p.cpuUtilization !== null && p.cpuUtilization !== undefined;
-        })
-        .sort((a: KubernetesResource, b: KubernetesResource) => {
-          return (b.cpuUtilization ?? 0) - (a.cpuUtilization ?? 0);
-        })
-        .slice(0, 5);
-      setTopCpuPods(sortedByCpu);
-
-      const sortedByMemory: Array<KubernetesResource> = [...pods]
-        .filter((p: KubernetesResource) => {
-          return (
-            p.memoryUsageBytes !== null && p.memoryUsageBytes !== undefined
-          );
-        })
-        .sort((a: KubernetesResource, b: KubernetesResource) => {
-          return (b.memoryUsageBytes ?? 0) - (a.memoryUsageBytes ?? 0);
-        })
-        .slice(0, 5);
-      setTopMemoryPods(sortedByMemory);
+      setTopCpuPods(topPods.byCpu);
+      setTopMemoryPods(topPods.byMemory);
     } catch {
       // Top-N is supplementary; leave lists empty on failure.
     } finally {
@@ -899,29 +842,26 @@ const KubernetesClusterOverview: FunctionComponent<
         "k8s.node.cpu.utilization",
         AggregationType.Avg,
       );
-      /*
-       * Grouping by attributes preserves the node dimension so we
-       * can average per-bucket across nodes client-side.
-       */
-      cpuAgg.groupBy = { attributes: true };
+      // One series a node, summed across nodes per bucket below.
+      cpuAgg.groupByAttributeKeys = NODE_SERIES_KEYS;
 
       const memAgg: AggregateBy<Metric> = buildAggregateBy(
         NODE_MEMORY_WORKING_SET_METRIC,
         AggregationType.Avg,
       );
-      memAgg.groupBy = { attributes: true };
+      memAgg.groupByAttributeKeys = NODE_SERIES_KEYS;
 
       const fsUsageAgg: AggregateBy<Metric> = buildAggregateBy(
         "k8s.node.filesystem.usage",
         AggregationType.Avg,
       );
-      fsUsageAgg.groupBy = { attributes: true };
+      fsUsageAgg.groupByAttributeKeys = FILESYSTEM_SERIES_KEYS;
 
       const fsAvailableAgg: AggregateBy<Metric> = buildAggregateBy(
         "k8s.node.filesystem.available",
         AggregationType.Avg,
       );
-      fsAvailableAgg.groupBy = { attributes: true };
+      fsAvailableAgg.groupByAttributeKeys = FILESYSTEM_SERIES_KEYS;
 
       /*
        * kubeletstats v0.96 ships network IO as a single
@@ -935,7 +875,7 @@ const KubernetesClusterOverview: FunctionComponent<
         "k8s.node.network.io",
         AggregationType.Max,
       );
-      networkAgg.groupBy = { attributes: true };
+      networkAgg.groupByAttributeKeys = NETWORK_SERIES_KEYS;
 
       const heartbeatAgg: AggregateBy<Metric> = buildAggregateBy(
         "oneuptime.host.heartbeat",
@@ -1338,7 +1278,7 @@ const KubernetesClusterOverview: FunctionComponent<
          */
         void loadSummary(modelId, item.clusterIdentifier);
         void loadAttention(modelId);
-        void loadTopPods(item.clusterIdentifier);
+        void loadTopPods();
         void loadWarnings(item.clusterIdentifier);
         void loadGoldenMetricsRef.current(item.clusterIdentifier);
       } else {
@@ -1378,53 +1318,43 @@ const KubernetesClusterOverview: FunctionComponent<
      */
   }, [timeRange]);
 
-  useEffect(() => {
-    const ms: number | null = getAutoRefreshIntervalInMs(autoRefreshInterval);
-    if (ms === null) {
-      return undefined;
+  /*
+   * One round of every section, not just the golden charts — health,
+   * counts, top consumers, and warnings would otherwise freeze at their
+   * page-load values while the control claims to refresh. Each section
+   * still paints as soon as its own read lands; the round settles once the
+   * last one has, so an auto-refresh tick that comes while a round is still
+   * running waits for it instead of starting a second one on top.
+   */
+  const refreshAll: () => Promise<void> = async (): Promise<void> => {
+    const clusterIdentifier: string | undefined = cluster?.clusterIdentifier;
+    if (!clusterIdentifier) {
+      return;
     }
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      if (cluster?.clusterIdentifier) {
-        /*
-         * Refresh every section, not just the golden charts — health,
-         * counts, top consumers, and warnings would otherwise freeze at
-         * their page-load values while the control claims to refresh.
-         */
-        void loadGoldenMetricsRef.current(cluster.clusterIdentifier);
-        void loadSummary(modelId, cluster.clusterIdentifier);
-        void loadAttention(modelId);
-        void loadTopPods(cluster.clusterIdentifier);
-        void loadWarnings(cluster.clusterIdentifier);
-        setDetailsRefresher((prev: boolean) => {
-          return !prev;
-        });
-      }
-    }, ms);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [autoRefreshInterval, cluster?.clusterIdentifier]);
-
-  const onAutoRefreshIntervalChange: (interval: AutoRefreshInterval) => void = (
-    interval: AutoRefreshInterval,
-  ): void => {
-    setAutoRefreshInterval(interval);
-    if (typeof window !== "undefined") {
-      window.localStorage?.setItem(REFRESH_STORAGE_KEY, interval);
-    }
+    const round: Promise<Array<void>> = Promise.all([
+      loadGoldenMetricsRef.current(clusterIdentifier),
+      loadSummary(modelId, clusterIdentifier),
+      loadAttention(modelId),
+      loadTopPods(),
+      loadWarnings(clusterIdentifier),
+    ]);
+    setDetailsRefresher((prev: boolean) => {
+      return !prev;
+    });
+    await round;
   };
 
+  /*
+   * Pauses while the tab is hidden and catches up with one round when it is
+   * shown again; the reader's interval is kept under REFRESH_STORAGE_KEY.
+   */
+  const { autoRefreshInterval, setAutoRefreshInterval } = useAutoRefresh({
+    storageKey: REFRESH_STORAGE_KEY,
+    onRefresh: refreshAll,
+  });
+
   const onManualRefresh: () => void = (): void => {
-    if (cluster?.clusterIdentifier) {
-      void loadGoldenMetricsRef.current(cluster.clusterIdentifier);
-      void loadSummary(modelId, cluster.clusterIdentifier);
-      void loadAttention(modelId);
-      void loadTopPods(cluster.clusterIdentifier);
-      void loadWarnings(cluster.clusterIdentifier);
-      setDetailsRefresher((prev: boolean) => {
-        return !prev;
-      });
-    }
+    void refreshAll();
   };
 
   /*
@@ -1710,7 +1640,7 @@ const KubernetesClusterOverview: FunctionComponent<
     return (
       <AutoRefreshControl
         autoRefreshInterval={autoRefreshInterval}
-        onAutoRefreshIntervalChange={onAutoRefreshIntervalChange}
+        onAutoRefreshIntervalChange={setAutoRefreshInterval}
         onManualRefresh={onManualRefresh}
         isRefreshing={isRefreshing}
         lastRefreshedAt={lastRefreshedAt}
@@ -2823,11 +2753,13 @@ const KubernetesClusterOverview: FunctionComponent<
        * What Security Events found about it this week, for whoever
        * may read it (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.KubernetesCluster}
-        modelId={modelId}
-        refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.KubernetesCluster}
+          modelId={modelId}
+          refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
+        />
+      </Suspense>
       <OpenStackPlacementOfKubernetesCluster clusterId={modelId} />
 
       {/*

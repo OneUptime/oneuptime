@@ -27,6 +27,7 @@ import {
 import {
   SECURITY_BLOCKLIST_FIRST_RETRY_IN_MS,
   SECURITY_BLOCKLIST_LONGEST_RETRY_IN_MS,
+  SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS,
 } from "Common/Server/Utils/SecurityBlocklist/SecurityBlocklistReconciler";
 import CrowdSecConnector, {
   CrowdSecLapiSettings,
@@ -449,6 +450,23 @@ describe("how the CrowdSec page says a ban is made and ends", () => {
     expect(CROWDSEC_RENEW_WHEN_LEFT_IN_MS).toBe(3 * DAY_IN_MS);
     expect(page()).toContain(
       "A block until it is lifted is a ban of 7 days, renewed once 3 days or less are left",
+    );
+  });
+
+  /*
+   * A lift queues the project's pass at once; a ban someone removed is
+   * found when CrowdSec is next read back, every few minutes while nothing
+   * changes (#12162), not every minute.
+   */
+  it("is removed within a minute of a lift, and made again within a few minutes when CrowdSec loses it", () => {
+    const lift: string = readRepoFile(
+      "Common/Server/Services/SecurityBlockService.ts",
+    );
+
+    expect(lift).toContain("await SecurityBlocklistJobs.queueReconcile(");
+    expect(SECURITY_BLOCKLIST_READ_BACK_INTERVAL_IN_MS).toBe(5 * 60 * 1000);
+    expect(page()).toContain(
+      "- **Lift** removes the ban within a minute. A ban removed in CrowdSec, by `cscli decisions delete` or a flush, is made again within a few minutes while the block lasts.",
     );
   });
 

@@ -1,4 +1,5 @@
 import Redis from "../../../../Server/Infrastructure/Redis";
+import ValkeySubscriptions from "../../../../Server/Infrastructure/ValkeySubscriptions";
 import GracefulShutdown from "../../../../Server/Utils/GracefulShutdown";
 import logger from "../../../../Server/Utils/Logger";
 import RealtimeAccessChanges, {
@@ -95,6 +96,7 @@ type MessageListener = (channel: string, message: string) => void;
 // Just enough of an ioredis client: publish, and a duplicate that subscribes.
 class FakeSubscriber {
   public subscribed: Array<string> = [];
+  public unsubscribed: Array<string> = [];
   public disconnected: boolean = false;
   public failSubscribe: boolean = false;
   private listeners: Map<string, Array<(...args: Array<unknown>) => void>> =
@@ -108,13 +110,18 @@ class FakeSubscriber {
     return this;
   }
 
-  public async subscribe(channel: string): Promise<number> {
+  public async subscribe(...channels: Array<string>): Promise<number> {
     if (this.failSubscribe) {
       throw new Error("Valkey refused the subscription");
     }
 
-    this.subscribed.push(channel);
+    this.subscribed.push(...channels);
     return 1;
+  }
+
+  public async unsubscribe(...channels: Array<string>): Promise<number> {
+    this.unsubscribed.push(...channels);
+    return 0;
   }
 
   public disconnect(): void {
@@ -190,6 +197,7 @@ describe("RealtimeAccessChanges", () => {
 
   afterEach(async () => {
     await RealtimeAccessChanges.stopListening();
+    ValkeySubscriptions.reset();
     RealtimeAccessChanges.onSignInRulesChanged(null);
     jest.useRealTimers();
     jest.restoreAllMocks();
@@ -405,14 +413,68 @@ describe("RealtimeAccessChanges", () => {
   });
 
   describe("listening for the changes other servers announce", () => {
-    test("listens on its own connection, to the one channel, once", async () => {
+    test("listens to the one channel, once, on the connection every channel of the process is heard on", async () => {
       await RealtimeAccessChanges.listen();
       await RealtimeAccessChanges.listen();
 
       expect(client.subscriber.subscribed).toEqual([
         RealtimeAccessChanges.CHANNEL,
       ]);
-      expect(GracefulShutdown.registerHandler).toHaveBeenCalledTimes(1);
+
+      // Its own handler, once (ValkeySubscriptions registers the connection's).
+      const registered: Array<unknown> = (
+        GracefulShutdown.registerHandler as unknown as jest.Mock
+      ).mock.calls.filter((call: Array<unknown>): boolean => {
+        return call[0] === "RealtimeAccessChanges";
+      });
+      expect(registered).toHaveLength(1);
+    });
+
+    test("one connection whatever else listens: a channel of another feature rides the same one", async () => {
+      const otherHeard: Array<string> = [];
+      const other: (channel: string, message: string) => void = (
+        _channel: string,
+        message: string,
+      ): void => {
+        otherHeard.push(message);
+      };
+
+      await ValkeySubscriptions.subscribe(["another-feature"], other);
+      const duplicate: jest.SpyInstance = jest.spyOn(client, "duplicate");
+
+      await RealtimeAccessChanges.listen();
+
+      expect(duplicate).not.toHaveBeenCalled();
+      expect(client.subscriber.subscribed).toEqual([
+        "another-feature",
+        RealtimeAccessChanges.CHANNEL,
+      ]);
+
+      client.subscriber.deliver("another-feature", "for the other feature");
+      client.subscriber.deliver(
+        RealtimeAccessChanges.CHANNEL,
+        JSON.stringify({
+          origin: "another-server",
+          change: {
+            kind: RealtimeAccessChangeKind.SessionsEnded,
+            sessionIds: [SESSION],
+          },
+        }),
+      );
+
+      expect(otherHeard).toEqual(["for the other feature"]);
+      expect(endWhere).toHaveBeenCalledTimes(1);
+
+      // Stopping gives up only its own channel: the other feature still hears.
+      await RealtimeAccessChanges.stopListening();
+
+      expect(client.subscriber.disconnected).toBe(false);
+      expect(client.subscriber.unsubscribed).toEqual([
+        RealtimeAccessChanges.CHANNEL,
+      ]);
+
+      await ValkeySubscriptions.unsubscribe(["another-feature"], other);
+      expect(client.subscriber.disconnected).toBe(true);
     });
 
     test("a change another server announced is applied here", async () => {

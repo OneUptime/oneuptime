@@ -11,6 +11,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
 import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
 import ActiveMonitorLimit from "../Utils/Billing/ActiveMonitorLimit";
+import ActiveMonitorUsageReportJob from "../Utils/Billing/ActiveMonitorUsageReportJob";
 import QueryHelper from "../Types/Database/QueryHelper";
 import ProjectReferencesService from "./ProjectReferencesService";
 import CustomFieldMappingService from "./CustomFieldMappingService";
@@ -32,6 +33,7 @@ import MonitorStatusTimelineService, {
   MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
   MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 } from "./MonitorStatusTimelineService";
+import MonitorStatusChangeBatch from "../Utils/Monitor/MonitorStatusChangeBatch";
 import ServerException from "../../Types/Exception/ServerException";
 import Sleep from "../../Types/Sleep";
 import ProbeService from "./ProbeService";
@@ -80,6 +82,7 @@ import Dictionary from "../../Types/Dictionary";
 import { SMSMessage } from "../../Types/SMS/SMS";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import SharedReads from "../Utils/SharedReads";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
 import Query from "../Types/Database/Query";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -220,6 +223,25 @@ const WRITES_TIED_BY_ADDRESS: WeakSet<NetworkDeviceWrite> =
  * this size instead of all at once, so it cannot exhaust the connection pool.
  */
 const PROBE_FAN_OUT_CONCURRENCY: number = 50;
+
+/*
+ * How many monitors' status changes one change of many makes at once
+ * (changeMonitorStatus, #12189): a maintenance event starting or ending, an
+ * incident declared on them or resolved. Each is a status timeline row
+ * written under its own monitor's lock - the row before it read and
+ * closed, the monitor's status written, its feed item filed - so two
+ * monitors never wait on each other, and an event on 1,000 monitors no
+ * longer waits for each one's writes before it starts the next. Few
+ * enough to leave the server's other work most of its database
+ * connections (DATABASE_MAX_OPEN_CONNECTIONS, 50 by default).
+ */
+export const MONITOR_STATUS_CHANGES_AT_ONCE: number = 8;
+
+/*
+ * How many deleted monitors one delete of their status page resources
+ * names (onBeforeDelete, #12198): one uuid[] parameter, however many.
+ */
+export const MONITORS_CLEANED_UP_PER_DELETE: number = 1000;
 
 export interface MonitorDestinationInfo {
   monitorDestination: string;
@@ -707,35 +729,46 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * The monitors the delete removes, and the delete held to them: only
      * their status page resources go and only their channels are archived.
+     * Read with the channels each posts to, so the monitors with none - most
+     * of them - are not read again to find that out (#12198).
      */
     const monitorsPendingDeletion: Array<Model> =
       await this.findRowsAndHoldDeleteToThem(deleteBy, {
         _id: true,
         projectId: true,
+        postUpdatesToWorkspaceChannels: true,
       });
+
+    const monitorIdsPendingDeletion: Array<ObjectID> = monitorsPendingDeletion
+      .map((monitor: Model) => {
+        return monitor.id;
+      })
+      .filter((id: ObjectID | null): id is ObjectID => {
+        return Boolean(id);
+      });
+
+    // All their status page resources, in one delete (#12198).
+    await this.deleteStatusPageResourcesOfMonitors(monitorIdsPendingDeletion);
 
     for (const monitor of monitorsPendingDeletion) {
       if (!monitor.id) {
         continue;
       }
 
-      // delete all the status page resources for this monitor.
-      await StatusPageResourceService.deleteBy({
-        query: {
-          monitorId: monitor.id,
-        },
-        limit: LIMIT_MAX,
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      });
-
       const projectId: ObjectID | undefined = monitor.projectId as
         | ObjectID
         | undefined;
 
       if (!projectId) {
+        continue;
+      }
+
+      /*
+       * A monitor that posts to no channel has none to archive: the archive
+       * would read the monitor again for each workspace type to find that
+       * out (#12198).
+       */
+      if ((monitor.postUpdatesToWorkspaceChannels || []).length === 0) {
         continue;
       }
 
@@ -776,14 +809,6 @@ export class Service extends ProjectReferencesService<Model> {
      */
     let networkDeviceIdsToRefresh: Array<ObjectID> = [];
 
-    const monitorIdsPendingDeletion: Array<ObjectID> = monitorsPendingDeletion
-      .map((monitor: Model) => {
-        return monitor.id;
-      })
-      .filter((id: ObjectID | null): id is ObjectID => {
-        return Boolean(id);
-      });
-
     if (monitorIdsPendingDeletion.length > 0) {
       try {
         const boundDevices: Array<NetworkDevice> =
@@ -822,6 +847,46 @@ export class Service extends ProjectReferencesService<Model> {
         networkDeviceIdsToRefresh: networkDeviceIdsToRefresh,
       },
     };
+  }
+
+  /*
+   * Deletes the status page resources of the monitors a delete removes, as
+   * StatusPageResourceService deletes them: one delete for up to
+   * MONITORS_CLEANED_UP_PER_DELETE monitors, not one a monitor (#12198). A
+   * delete of 1,000 monitors - a network alert policy's, a device's - made
+   * 1,000 deletes, each reading its rows first. A delete that reaches
+   * LIMIT_MAX rows is made again until it removes fewer, so every resource
+   * goes, as each monitor's own delete took up to LIMIT_MAX.
+   */
+  private async deleteStatusPageResourcesOfMonitors(
+    monitorIds: Array<ObjectID>,
+  ): Promise<void> {
+    for (
+      let start: number = 0;
+      start < monitorIds.length;
+      start += MONITORS_CLEANED_UP_PER_DELETE
+    ) {
+      const chunk: Array<ObjectID> = monitorIds.slice(
+        start,
+        start + MONITORS_CLEANED_UP_PER_DELETE,
+      );
+
+      let deleted: number = 0;
+
+      do {
+        deleted = await StatusPageResourceService.deleteBy({
+          query: {
+            // One uuid[] parameter, not one parameter a monitor.
+            monitorId: QueryHelper.anyOfIds(chunk),
+          },
+          limit: LIMIT_MAX,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+      } while (deleted >= LIMIT_MAX);
+    }
   }
 
   @CaptureSpan()
@@ -878,7 +943,8 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * Every project the deleted monitors were in is counted again: its bill
      * and Project.currentActiveMonitorsCount (ActiveMonitorLimit
-     * .refreshCount). Taken from the monitors the delete removed
+     * .refreshCount), a little later and once for a burst of deletes
+     * (reportActiveMonitorsOf). Taken from the monitors the delete removed
      * (onBeforeDelete) rather than from the request's project, which a
      * delete made as OneUptime - a master admin's, a job's - does not
      * name, and which left the count behind until the next day's report.
@@ -886,9 +952,7 @@ export class Service extends ProjectReferencesService<Model> {
     if (IsBillingEnabled) {
       for (const projectId of this.getProjectIdsOfDeletedMonitors(onDelete)) {
         try {
-          await ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider(
-            projectId,
-          );
+          await this.reportActiveMonitorsOf(projectId);
         } catch (error) {
           logger.error(
             `Error while reporting active monitor quantity to billing provider for project ${projectId.toString()}: ${error}`,
@@ -931,6 +995,24 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     return Array.from(projectIds.values());
+  }
+
+  /*
+   * The project's active monitors, counted and reported to the payment
+   * provider after a monitor create or delete: queued to run a little
+   * later, once for a burst of creates and deletes - a Terraform apply, an
+   * import, an auto-import rule - with the count it ends at
+   * (ActiveMonitorUsageReportJob, #12372). Reported now where Valkey, or
+   * the queue, cannot take the job.
+   */
+  public async reportActiveMonitorsOf(projectId: ObjectID): Promise<void> {
+    if (await ActiveMonitorUsageReportJob.queue({ projectId: projectId })) {
+      return;
+    }
+
+    await ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider(
+      projectId,
+    );
   }
 
   @CaptureSpan()
@@ -3868,9 +3950,7 @@ export class Service extends ProjectReferencesService<Model> {
       .then(async () => {
         try {
           if (IsBillingEnabled) {
-            return await ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider(
-              createdItem.projectId!,
-            );
+            return await this.reportActiveMonitorsOf(createdItem.projectId!);
           }
           return Promise.resolve();
         } catch (error) {
@@ -4997,62 +5077,75 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       vars["isOwner"] = "true";
     }
 
-    for (const owner of owners) {
-      // send email to the owner.
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((owner: User): ObjectID | null => {
+        return owner.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const owner of owners) {
+        // send email to the owner.
 
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.MonitorProbesStatus,
-        vars: vars,
-        subject: `[${enabledStatus} Monitor Probes] ${monitor.name!}`,
-        isSubjectLiteral: true,
-      };
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.MonitorProbesStatus,
+          vars: vars,
+          subject: `[${enabledStatus} Monitor Probes] ${monitor.name!}`,
+          isSubjectLiteral: true,
+        };
 
-      const sms: SMSMessage = {
-        message: buildNotificationSms(
-          `Probes for monitor ${monitor.name} is ${enabledStatus}.`,
-        ),
-      };
+        const sms: SMSMessage = {
+          message: buildNotificationSms(
+            `Probes for monitor ${monitor.name} is ${enabledStatus}.`,
+          ),
+        };
 
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} is ${enabledStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
-          },
-        ],
-      };
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} is ${enabledStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+            },
+          ],
+        };
 
-      const eventType: NotificationSettingEventType =
-        NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR;
+        const eventType: NotificationSettingEventType =
+          NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR;
 
-      const whatsAppMessage: WhatsAppMessagePayload =
-        createWhatsAppMessageFromTemplate({
+        const whatsAppMessage: WhatsAppMessagePayload =
+          createWhatsAppMessageFromTemplate({
+            eventType,
+            templateVariables: {
+              monitor_name: monitor.name!,
+              probe_status: enabledStatus,
+              monitor_link: vars["monitorViewLink"] || "",
+            },
+          });
+
+        await UserNotificationSettingService.sendUserNotification({
+          userId: owner.id!,
+          projectId: monitor.projectId!,
+          emailEnvelope: emailMessage,
+          smsMessage: sms,
+          callRequestMessage: callMessage,
+          pushNotificationMessage:
+            PushNotificationUtil.createMonitorProbeStatusNotification({
+              title: "OneUptime: Monitor Probe Status",
+              body: `Probes for monitor ${monitor.name} is ${enabledStatus}`,
+              tag: "monitor-probe-status",
+              monitorId: monitor.id!.toString(),
+              monitorName: monitor.name!,
+            }),
+          whatsAppMessage,
           eventType,
-          templateVariables: {
-            monitor_name: monitor.name!,
-            probe_status: enabledStatus,
-            monitor_link: vars["monitorViewLink"] || "",
-          },
+          monitorId: monitor.id!,
         });
-
-      await UserNotificationSettingService.sendUserNotification({
-        userId: owner.id!,
-        projectId: monitor.projectId!,
-        emailEnvelope: emailMessage,
-        smsMessage: sms,
-        callRequestMessage: callMessage,
-        pushNotificationMessage:
-          PushNotificationUtil.createMonitorProbeStatusNotification({
-            title: "OneUptime: Monitor Probe Status",
-            body: `Probes for monitor ${monitor.name} is ${enabledStatus}`,
-            tag: "monitor-probe-status",
-            monitorId: monitor.id!.toString(),
-            monitorName: monitor.name!,
-          }),
-        whatsAppMessage,
-        eventType,
-        monitorId: monitor.id!,
-      });
-    }
+      }
+    });
   }
 
   @CaptureSpan()
@@ -5130,62 +5223,75 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       vars["isOwner"] = "true";
     }
 
-    for (const owner of owners) {
-      // send email to the owner.
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((owner: User): ObjectID | null => {
+        return owner.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const owner of owners) {
+        // send email to the owner.
 
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.MonitorProbesStatus,
-        vars: vars,
-        subject: `[${status} Monitor Probes] ${monitor.name!}`,
-        isSubjectLiteral: true,
-      };
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.MonitorProbesStatus,
+          vars: vars,
+          subject: `[${status} Monitor Probes] ${monitor.name!}`,
+          isSubjectLiteral: true,
+        };
 
-      const sms: SMSMessage = {
-        message: buildNotificationSms(
-          `Probes for monitor ${monitor.name} are ${status}.`,
-        ),
-      };
+        const sms: SMSMessage = {
+          message: buildNotificationSms(
+            `Probes for monitor ${monitor.name} are ${status}.`,
+          ),
+        };
 
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} are ${status}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
-          },
-        ],
-      };
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} are ${status}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+            },
+          ],
+        };
 
-      const eventType: NotificationSettingEventType =
-        NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES;
+        const eventType: NotificationSettingEventType =
+          NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES;
 
-      const whatsAppMessage: WhatsAppMessagePayload =
-        createWhatsAppMessageFromTemplate({
+        const whatsAppMessage: WhatsAppMessagePayload =
+          createWhatsAppMessageFromTemplate({
+            eventType,
+            templateVariables: {
+              monitor_name: monitor.name!,
+              probe_status: status,
+              monitor_link: vars["monitorViewLink"] || "",
+            },
+          });
+
+        await UserNotificationSettingService.sendUserNotification({
+          userId: owner.id!,
+          projectId: monitor.projectId!,
+          emailEnvelope: emailMessage,
+          smsMessage: sms,
+          callRequestMessage: callMessage,
+          pushNotificationMessage:
+            PushNotificationUtil.createMonitorProbeStatusNotification({
+              title: "OneUptime: Monitor Probe Status",
+              body: `Probes for monitor ${monitor.name} are ${status}`,
+              tag: "monitor-probe-status",
+              monitorId: monitor.id!.toString(),
+              monitorName: monitor.name!,
+            }),
+          whatsAppMessage,
           eventType,
-          templateVariables: {
-            monitor_name: monitor.name!,
-            probe_status: status,
-            monitor_link: vars["monitorViewLink"] || "",
-          },
+          monitorId: monitor.id!,
         });
-
-      await UserNotificationSettingService.sendUserNotification({
-        userId: owner.id!,
-        projectId: monitor.projectId!,
-        emailEnvelope: emailMessage,
-        smsMessage: sms,
-        callRequestMessage: callMessage,
-        pushNotificationMessage:
-          PushNotificationUtil.createMonitorProbeStatusNotification({
-            title: "OneUptime: Monitor Probe Status",
-            body: `Probes for monitor ${monitor.name} are ${status}`,
-            tag: "monitor-probe-status",
-            monitorId: monitor.id!.toString(),
-            monitorName: monitor.name!,
-          }),
-        whatsAppMessage,
-        eventType,
-        monitorId: monitor.id!,
-      });
-    }
+      }
+    });
   }
 
   /*
@@ -5819,40 +5925,55 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       .addQueryParam("probeId", data.probeId.toString())
       .toString();
 
-    for (const recipient of recipients) {
-      await this.notifySafely(
-        `grouped probe status notification to user ${recipient.user.id?.toString()}`,
-        async () => {
-          const content: ProbeMonitorsNotificationContent =
-            ProbeMonitorsNotification.buildContent({
-              probeName: data.probeName,
-              projectName: projectName,
-              isProbeDisconnected: data.isProbeDisconnected,
-              recipient: recipient,
-              viewMonitorsLink: viewMonitorsLink,
-            });
-
-          await UserNotificationSettingService.sendUserNotification({
-            userId: recipient.user.id!,
-            projectId: projectId,
-            emailEnvelope: content.emailEnvelope,
-            smsMessage: content.smsMessage,
-            callRequestMessage: content.callRequestMessage,
-            pushNotificationMessage: content.pushNotificationMessage,
-            whatsAppMessage: content.whatsAppMessage,
-            eventType: ProbeMonitorsNotification.EVENT_TYPE,
-            /*
-             * The notification logs can point at one monitor only. Tag the
-             * message when it is about exactly one, so it still shows in
-             * that monitor's Notification Logs.
-             */
-            ...(recipient.monitors.length === 1
-              ? { monitorId: recipient.monitors[0]!.monitorId }
-              : {}),
-          });
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: recipients.map(
+        (recipient: ProbeMonitorsRecipient): ObjectID | null => {
+          return recipient.user.id;
         },
-      );
-    }
+      ),
+    }).run(async (): Promise<void> => {
+      for (const recipient of recipients) {
+        await this.notifySafely(
+          `grouped probe status notification to user ${recipient.user.id?.toString()}`,
+          async () => {
+            const content: ProbeMonitorsNotificationContent =
+              ProbeMonitorsNotification.buildContent({
+                probeName: data.probeName,
+                projectName: projectName,
+                isProbeDisconnected: data.isProbeDisconnected,
+                recipient: recipient,
+                viewMonitorsLink: viewMonitorsLink,
+              });
+
+            await UserNotificationSettingService.sendUserNotification({
+              userId: recipient.user.id!,
+              projectId: projectId,
+              emailEnvelope: content.emailEnvelope,
+              smsMessage: content.smsMessage,
+              callRequestMessage: content.callRequestMessage,
+              pushNotificationMessage: content.pushNotificationMessage,
+              whatsAppMessage: content.whatsAppMessage,
+              eventType: ProbeMonitorsNotification.EVENT_TYPE,
+              /*
+               * The notification logs can point at one monitor only. Tag the
+               * message when it is about exactly one, so it still shows in
+               * that monitor's Notification Logs.
+               */
+              ...(recipient.monitors.length === 1
+                ? { monitorId: recipient.monitors[0]!.monitorId }
+                : {}),
+            });
+          },
+        );
+      }
+    });
   }
 
   @CaptureSpan()
@@ -5887,77 +6008,176 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     props: DatabaseCommonInteractionProps,
     startsAt?: Date | undefined,
   ): Promise<void> {
-    for (const monitorId of monitorIds) {
-      // get last monitor status timeline.
-      const lastMonitorStatusTimeline: MonitorStatusTimeline | null =
-        await MonitorStatusTimelineService.findOneBy({
-          query: {
-            monitorId: monitorId,
-            projectId: projectId,
-          },
-          select: {
-            _id: true,
-            monitorStatusId: true,
-          },
-          sort: {
-            startsAt: SortOrder.Descending,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+    const changeEachMonitorStatus: () => Promise<void> = (): Promise<void> => {
+      return this.changeEachMonitorStatus(
+        projectId,
+        monitorIds,
+        monitorStatusId,
+        notifyOwners,
+        rootCause,
+        statusChangeLog,
+        props,
+        startsAt,
+      );
+    };
 
-      if (
-        lastMonitorStatusTimeline &&
-        lastMonitorStatusTimeline.monitorStatusId &&
-        lastMonitorStatusTimeline.monitorStatusId.toString() ===
-          monitorStatusId.toString()
-      ) {
-        // status is same as last status. do not create new status timeline.
-        continue;
-      }
-
-      const statusTimeline: MonitorStatusTimeline = new MonitorStatusTimeline();
-
-      statusTimeline.monitorId = monitorId;
-      statusTimeline.monitorStatusId = monitorStatusId;
-      statusTimeline.projectId = projectId;
-
-      /*
-       * Whether the owners are told, and the evidence of the change, are
-       * OneUptime's to give, also when the row is written as the person
-       * whose incident changed the status (createStatusTimelineWithRetry):
-       * nobody may create either column, so the values are marked as
-       * OneUptime's on the row (ServerSetColumns).
-       */
-      ServerSetColumns.set(statusTimeline, {
-        isOwnerNotified: !notifyOwners,
-        statusChangeLog: statusChangeLog || undefined,
-      });
-
-      if (rootCause) {
-        statusTimeline.rootCause = rootCause;
-      }
-
-      if (startsAt) {
-        statusTimeline.startsAt = startsAt;
-      }
-
-      /*
-       * The network-site rollup bridge (stamping the NetworkDevices these
-       * monitors report on and refreshing their sites) is NOT called from
-       * here. It runs inside MonitorStatusTimelineService.onCreateSuccess,
-       * which this create reaches, so calling it here as well stamped every
-       * device twice - and that hook is the only place the PROBE path
-       * (which never comes through changeMonitorStatus) passes through.
-       */
-      await this.createStatusTimelineWithRetry({
-        statusTimeline: statusTimeline,
-        props: props,
-        projectId: projectId,
-        monitorId: monitorId,
-      });
+    /*
+     * Many monitors at once - a maintenance event starting, an incident
+     * declared on them or edited - are followed up together: each status
+     * change files its feed item as it is made, then the network devices
+     * of all of them are stamped at once, and each Slack and Microsoft Teams
+     * channel is told once of the monitors it would have heard of
+     * (MonitorStatusTimelineService.followUpTogether, #12330). One monitor's
+     * status change is followed up as it is made, as always.
+     */
+    if (monitorIds.length > 1) {
+      return await this.followUpStatusChangesTogether(changeEachMonitorStatus);
     }
+
+    return await changeEachMonitorStatus();
+  }
+
+  /*
+   * Runs `work` - a loop that changes the status of many monitors, one at
+   * a time - and follows their status changes up together once it is done
+   * (MonitorStatusTimelineService.followUpTogether, #12330).
+   */
+  public async followUpStatusChangesTogether<T>(
+    work: () => Promise<T>,
+  ): Promise<T> {
+    return await MonitorStatusTimelineService.followUpTogether(work);
+  }
+
+  /*
+   * Each monitor's status changed (changeMonitorStatus), a few at a time
+   * (MONITOR_STATUS_CHANGES_AT_ONCE, #12189):
+   *
+   *   - The status each monitor is in is read for all of them at once, not
+   *     one read a monitor (MonitorStatusTimelineService
+   *     .getCurrentStatusIdsOfMonitors). One already in this status is left
+   *     as it is, as before: its lock is not taken, nor its timeline read
+   *     again.
+   *   - The others' status changes are made at most
+   *     MONITOR_STATUS_CHANGES_AT_ONCE at once, in the order given. Each is
+   *     made under its own monitor's lock, so none waits on another's, and
+   *     one whose lock is busy waits for it without holding up the rest.
+   *   - What follows them is as it was one at a time: in a change of many
+   *     (MonitorStatusChangeBatch), they are followed up together, in the
+   *     order given (forEachInOrder).
+   *   - An error a status change does not absorb (createStatusTimelineWithRetry)
+   *     stops the monitors not yet started, waits for those started, and is
+   *     passed on.
+   *
+   * A monitor listed twice is changed once.
+   */
+  private async changeEachMonitorStatus(
+    projectId: ObjectID,
+    monitorIds: Array<ObjectID>,
+    monitorStatusId: ObjectID,
+    notifyOwners: boolean,
+    rootCause: string | undefined,
+    statusChangeLog: JSONObject | undefined,
+    props: DatabaseCommonInteractionProps,
+    startsAt?: Date | undefined,
+  ): Promise<void> {
+    const uniqueMonitorIds: Array<ObjectID> = [];
+    const listed: Set<string> = new Set<string>();
+
+    for (const monitorId of monitorIds) {
+      const key: string = monitorId.toString().toLowerCase();
+
+      if (!listed.has(key)) {
+        listed.add(key);
+        uniqueMonitorIds.push(monitorId);
+      }
+    }
+
+    const currentStatusIds: Map<string, string> =
+      await MonitorStatusTimelineService.getCurrentStatusIdsOfMonitors({
+        projectId: projectId,
+        monitorIds: uniqueMonitorIds,
+      });
+
+    const statusId: string = monitorStatusId.toString().toLowerCase();
+
+    // A monitor already in this status gets no new status timeline row.
+    const monitorsToChange: Array<ObjectID> = uniqueMonitorIds.filter(
+      (monitorId: ObjectID): boolean => {
+        return (
+          currentStatusIds.get(monitorId.toString().toLowerCase()) !== statusId
+        );
+      },
+    );
+
+    await MonitorStatusChangeBatch.forEachInOrder({
+      items: monitorsToChange,
+      concurrency: MONITOR_STATUS_CHANGES_AT_ONCE,
+      work: (monitorId: ObjectID): Promise<void> => {
+        return this.changeOneMonitorStatus({
+          projectId: projectId,
+          monitorId: monitorId,
+          monitorStatusId: monitorStatusId,
+          notifyOwners: notifyOwners,
+          rootCause: rootCause,
+          statusChangeLog: statusChangeLog,
+          props: props,
+          startsAt: startsAt,
+        });
+      },
+    });
+  }
+
+  // One monitor's status changed, as one of many (changeEachMonitorStatus).
+  private async changeOneMonitorStatus(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+    monitorStatusId: ObjectID;
+    notifyOwners: boolean;
+    rootCause: string | undefined;
+    statusChangeLog: JSONObject | undefined;
+    props: DatabaseCommonInteractionProps;
+    startsAt?: Date | undefined;
+  }): Promise<void> {
+    const statusTimeline: MonitorStatusTimeline = new MonitorStatusTimeline();
+
+    statusTimeline.monitorId = data.monitorId;
+    statusTimeline.monitorStatusId = data.monitorStatusId;
+    statusTimeline.projectId = data.projectId;
+
+    /*
+     * Whether the owners are told, and the evidence of the change, are
+     * OneUptime's to give, also when the row is written as the person
+     * whose incident changed the status (createStatusTimelineWithRetry):
+     * nobody may create either column, so the values are marked as
+     * OneUptime's on the row (ServerSetColumns).
+     */
+    ServerSetColumns.set(statusTimeline, {
+      isOwnerNotified: !data.notifyOwners,
+      statusChangeLog: data.statusChangeLog || undefined,
+    });
+
+    if (data.rootCause) {
+      statusTimeline.rootCause = data.rootCause;
+    }
+
+    if (data.startsAt) {
+      statusTimeline.startsAt = data.startsAt;
+    }
+
+    /*
+     * The network-site rollup bridge (stamping the NetworkDevices these
+     * monitors report on and refreshing their sites) is NOT called from
+     * here. It runs inside MonitorStatusTimelineService.onCreateSuccess,
+     * which this create reaches, so calling it here as well stamped every
+     * device twice - and that hook is the only place the PROBE path
+     * (which never comes through changeMonitorStatus) passes through.
+     */
+    await this.createStatusTimelineWithRetry({
+      statusTimeline: statusTimeline,
+      props: data.props,
+      projectId: data.projectId,
+      monitorId: data.monitorId,
+    });
   }
 
   /*

@@ -96,7 +96,11 @@ const PLAIN_HOST_ADDRESS_REGEX: RegExp = new RegExp(PLAIN_HOST_ADDRESS_PATTERN);
 const PRIVATE_IP_ADDRESS_REGEX: RegExp = new RegExp(PRIVATE_IP_ADDRESS_PATTERN);
 const UPPERCASE_ASCII_REGEX: RegExp = /[A-Z]+/g;
 
-const SPAN_TABLE: string = `oneuptime.${AnalyticsTableName.Span}`;
+/*
+ * Named without a database, so the connection's own: CLICKHOUSE_DATABASE
+ * names it (#12647).
+ */
+const SPAN_TABLE: string = AnalyticsTableName.Span;
 
 // SQL over the lowercased raw address, for the row order.
 const ADDRESS_SQL: string = "lower(serverAddress)";

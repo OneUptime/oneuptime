@@ -33,7 +33,7 @@ import {
   SERVER_DOWN_MESSAGE,
   UNEXPLAINED_ERROR_MESSAGES,
 } from "../../../Types/Exception/UnexplainedError";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import {
   UserGlobalAccessPermission,
@@ -46,11 +46,14 @@ import {
   REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
   SessionEndReason,
 } from "../../../Types/UserSession/SessionLength";
-import API, { AuthRetryContext } from "../../../Utils/API";
+import API, { APIFetchOptions, AuthRetryContext } from "../../../Utils/API";
+import type AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import type BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { IDENTITY_URL } from "../../Config";
 import { registerPageErrorReader } from "../ErrorReader";
 import BlockedProject from "../BlockedProject";
 import Reauthentication from "../Reauthentication";
+import RequestsInFlight from "./RequestsInFlight";
 
 /*
  * One in-flight refresh per session, shared by every caller in this tab: the
@@ -115,6 +118,29 @@ class BaseAPI extends API {
 
   public static fromURL(url: URL): BaseAPI {
     return new BaseAPI(url.protocol, url.hostname, url.route);
+  }
+
+  /*
+   * Each request, as it leaves, is handed to whoever watches the page's
+   * requests (RequestsInFlight): a dashboard's auto-refresh waits for the
+   * reads its last round sent before it sends the next (#12438). get, post
+   * and the rest send through here, and so do ModelAPI and AnalyticsModelAPI.
+   */
+  public static override async fetch<
+    T extends
+      | JSONObject
+      | JSONArray
+      | BaseModel
+      | Array<BaseModel>
+      | AnalyticsBaseModel
+      | Array<AnalyticsBaseModel>,
+  >(options: APIFetchOptions): Promise<HTTPResponse<T> | HTTPErrorResponse> {
+    const request: Promise<HTTPResponse<T> | HTTPErrorResponse> =
+      super.fetch<T>(options);
+
+    RequestsInFlight.add(request);
+
+    return await request;
   }
 
   /*

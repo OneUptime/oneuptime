@@ -116,6 +116,41 @@ const SERIES_STEPS_SQL: string =
   "arrayPopFront(arrayMap(seriesPoint -> seriesPoint.2, seriesPoints)), " +
   "arrayPopBack(arrayMap(seriesPoint -> seriesPoint.2, seriesPoints))))";
 
+/*
+ * One group per series of a cumulative counter (its attributes and its
+ * start time); a delta series needs no identity - its points add up the
+ * same either way - so every delta point of a group shares one.
+ */
+const SERIES_IDENTITY_SQL: string =
+  "aggregationTemporality, " +
+  `if(${IS_CUMULATIVE_SQL}, cityHash64(mapKeys(attributes), mapValues(attributes)), 0), ` +
+  `if(${IS_CUMULATIVE_SQL}, ifNull(startTimeUnixNano, 0), 0)`;
+
+// The two keys a point may name its provider under, as sent.
+const SYSTEM_SQL: string = "attributes['gen_ai.system']";
+const PROVIDER_NAME_SQL: string = "attributes['gen_ai.provider.name']";
+
+// A project's range, read whole: every budget of the project takes its scope from it.
+export interface LlmBudgetScopesReadQuery {
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+}
+
+/*
+ * One metric's points of one service, provider and model, and one token
+ * type, each as sent ('' for none): a total row, as a read narrowed to
+ * that scope answers it. A point names its provider under either key.
+ */
+export interface LlmBudgetScopeMetricRow extends LlmMetricUsageRow {
+  // gen_ai.system's value.
+  llmSystem: string;
+  // gen_ai.provider.name's value.
+  llmProviderName: string;
+  // The first model key's value (LlmMetricModelAttributeKeys).
+  llmModel: string;
+}
+
 export interface LlmMetricUsageReadQuery extends TelemetryServiceFilter {
   projectId: ObjectID;
   startTime: Date;
@@ -217,6 +252,95 @@ export default class LlmMetricUsageReader {
       statement.append("'' AS groupKey, '' AS groupAttribute, ");
     }
 
+    LlmMetricUsageReader.appendSeries(statement, query);
+
+    statement.append(
+      ` GROUP BY metric, serviceKey, groupKey, groupAttribute, tokenType, ${SERIES_IDENTITY_SQL}`,
+    );
+
+    /*
+     * Each service's totals, and - grouped - each group's rows: a total's
+     * groupKey is '' (a group's is never, it carries the prefix), so the
+     * totals sort first and a cut never reaches them.
+     */
+    statement.append(
+      grouped
+        ? ") GROUP BY GROUPING SETS ((metric, serviceKey, tokenType), (metric, serviceKey, groupKey, groupAttribute, tokenType))"
+        : ") GROUP BY metric, serviceKey, groupKey, groupAttribute, tokenType",
+    );
+    statement.append(" ORDER BY groupKey = '' DESC, value DESC");
+    statement.append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: LLM_METRIC_USAGE_MAX_ROWS + 1,
+      }}`,
+    );
+    statement.append(QUERY_SETTINGS);
+
+    return statement;
+  }
+
+  /*
+   * A project's GenAI metrics of a range, added up per metric, service,
+   * provider (gen_ai.system and gen_ai.provider.name, each as sent) and
+   * model (the first model key a point carries), and token type: the rows
+   * every cost budget of the project takes its spend from
+   * (LlmCostBudgetEvaluator, #12262). A budget keeps the rows of its own
+   * scope, which add up to what a read narrowed to that scope
+   * (buildStatement) answers: a scope is a whole series' (its attributes
+   * name the provider and the model), so each series counts the same.
+   */
+  public static buildBudgetScopesStatement(
+    query: LlmBudgetScopesReadQuery,
+  ): Statement {
+    const statement: Statement = new Statement();
+
+    statement.append(
+      "SELECT metric, serviceKey, systemKey, providerNameKey, modelKey, tokenType, sum(seriesIncrease) AS value FROM (SELECT name AS metric, toString(primaryEntityId) AS serviceKey, " +
+        `${SYSTEM_SQL} AS systemKey, ${PROVIDER_NAME_SQL} AS providerNameKey, `,
+    );
+    LlmMetricUsageReader.appendFirstValue(statement, [
+      ...LlmMetricModelAttributeKeys,
+    ]);
+    statement.append(" AS modelKey, ");
+
+    LlmMetricUsageReader.appendSeries(statement, {
+      projectId: query.projectId,
+      startTime: query.startTime,
+      endTime: query.endTime,
+      dimension: LlmMetricUsageDimension.None,
+    });
+
+    statement.append(
+      ` GROUP BY metric, serviceKey, systemKey, providerNameKey, modelKey, tokenType, ${SERIES_IDENTITY_SQL}`,
+    );
+    statement.append(
+      ") GROUP BY metric, serviceKey, systemKey, providerNameKey, modelKey, tokenType",
+    );
+    statement.append(
+      " ORDER BY value DESC, metric ASC, serviceKey ASC, systemKey ASC, providerNameKey ASC, modelKey ASC, tokenType ASC",
+    );
+    statement.append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: LLM_METRIC_USAGE_MAX_ROWS + 1,
+      }}`,
+    );
+    statement.append(QUERY_SETTINGS);
+
+    return statement;
+  }
+
+  /*
+   * The series the metric reads add up, after the keys they are grouped
+   * by: each point's token type, and each series' growth in the range (a
+   * cumulative counter's) or sum (a delta's), from the GenAI metric points
+   * of the read's project, range and scopes.
+   */
+  private static appendSeries(
+    statement: Statement,
+    query: LlmMetricUsageReadQuery,
+  ): void {
     LlmMetricUsageReader.appendFirstValue(statement, [
       ...LlmTokenTypeAttributeKeys,
     ]);
@@ -273,38 +397,6 @@ export default class LlmMetricUsageReader {
     }
 
     LlmMetricUsageReader.appendScopeFilters(statement, query);
-
-    /*
-     * One group per series of a cumulative counter (its attributes and its
-     * start time); a delta series needs no identity - its points add up the
-     * same either way - so every delta point of a group shares one.
-     */
-    statement.append(
-      " GROUP BY metric, serviceKey, groupKey, groupAttribute, tokenType, aggregationTemporality, " +
-        `if(${IS_CUMULATIVE_SQL}, cityHash64(mapKeys(attributes), mapValues(attributes)), 0), ` +
-        `if(${IS_CUMULATIVE_SQL}, ifNull(startTimeUnixNano, 0), 0)`,
-    );
-
-    /*
-     * Each service's totals, and - grouped - each group's rows: a total's
-     * groupKey is '' (a group's is never, it carries the prefix), so the
-     * totals sort first and a cut never reaches them.
-     */
-    statement.append(
-      grouped
-        ? ") GROUP BY GROUPING SETS ((metric, serviceKey, tokenType), (metric, serviceKey, groupKey, groupAttribute, tokenType))"
-        : ") GROUP BY metric, serviceKey, groupKey, groupAttribute, tokenType",
-    );
-    statement.append(" ORDER BY groupKey = '' DESC, value DESC");
-    statement.append(
-      SQL` LIMIT ${{
-        type: TableColumnType.Number,
-        value: LLM_METRIC_USAGE_MAX_ROWS + 1,
-      }}`,
-    );
-    statement.append(QUERY_SETTINGS);
-
-    return statement;
   }
 
   // The optional scopes: a provider, a model, a person, a team.
@@ -317,11 +409,11 @@ export default class LlmMetricUsageReader {
         query.llmSystem,
       );
 
-      statement.append(" AND (attributes['gen_ai.system'] IN (");
+      statement.append(` AND (${SYSTEM_SQL} IN (`);
       statement.append(
         SQL`${{ type: TableColumnType.Text, value: new Includes(spellings) }})`,
       );
-      statement.append(" OR attributes['gen_ai.provider.name'] IN (");
+      statement.append(` OR ${PROVIDER_NAME_SQL} IN (`);
       statement.append(
         SQL`${{ type: TableColumnType.Text, value: new Includes(spellings) }}))`,
       );
@@ -384,6 +476,53 @@ export default class LlmMetricUsageReader {
         value: Number.isFinite(value) ? value : 0,
       };
     });
+  }
+
+  // The budget scopes' rows ClickHouse answered, every field read defensively.
+  public static toBudgetScopeRows(
+    data: Array<JSONObject>,
+  ): Array<LlmBudgetScopeMetricRow> {
+    const text: (value: unknown) => string = (value: unknown): string => {
+      return typeof value === "string" ? value : "";
+    };
+
+    return (data || []).map((row: JSONObject): LlmBudgetScopeMetricRow => {
+      // A total row: the figures read as every metric row's are.
+      const figures: LlmMetricUsageRow = LlmMetricUsageReader.toRows([
+        { ...row, groupKey: "", groupAttribute: "" },
+      ])[0]!;
+
+      return {
+        ...figures,
+        llmSystem: text(row["systemKey"]),
+        llmProviderName: text(row["providerNameKey"]),
+        llmModel: text(row["modelKey"]),
+      };
+    });
+  }
+
+  /*
+   * A project's GenAI metrics of a range by service, provider and model,
+   * and whether there were more rows than one read returns.
+   */
+  @CaptureSpan()
+  public static async readBudgetScopeRows(
+    query: LlmBudgetScopesReadQuery,
+  ): Promise<{ rows: Array<LlmBudgetScopeMetricRow>; truncated: boolean }> {
+    const result: Results = await MetricService.executeQuery(
+      LlmMetricUsageReader.buildBudgetScopesStatement(query),
+    );
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const data: Array<JSONObject> = (response.data || []) as Array<JSONObject>;
+
+    return {
+      rows: LlmMetricUsageReader.toBudgetScopeRows(
+        data.slice(0, LLM_METRIC_USAGE_MAX_ROWS),
+      ),
+      truncated: data.length > LLM_METRIC_USAGE_MAX_ROWS,
+    };
   }
 
   /*

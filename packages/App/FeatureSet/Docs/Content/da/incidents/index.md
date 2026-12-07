@@ -203,7 +203,7 @@ En hændelses **Oversigt** har et kort, **Hvem fik besked**. Det viser, hvem One
 - Dets første ord tæller de personer og kanaler, der fik besked, siger, hvem der bekræftede hændelsen og hvor længe efter det første tilkald, og hvor mange notifikationer der mislykkedes.
 - Hver person får én linje: hvordan tilkaldet nåede dem (vagtpolitikken, niveauet, teamet eller vagtplanen), hvordan, og hvor de står: **Bekræftet**, **Underrettet**, **Sender**, **Mislykkedes** eller **Ikke kaldt**. **Vis detaljer** viser hvert tilkald og hver notifikation i tidsorden, med hvorfor en mislykkedes, eller hvorfor nogen ikke blev kaldt.
 - Et team eller en vagtplan, der ikke nåede nogen, en politik, der ikke har kaldt endnu (for eksempel en, der venter på arbejdstiden), de kanaler, der blev skrevet i, og statussidens abonnenter får også hver en linje. En travl hændelse viser sine første personer, og resten er et klik væk.
-- Så længe hændelsen er åben, læser kortet igen med få sekunders mellemrum.
+- Så længe hændelsen er åben, læser kortet igen med få sekunders mellemrum i hændelsens første fem minutter og derefter én gang i minuttet.
 - Det viser kun det, du allerede kan læse: en privat hændelses kort er for dem, der kan åbne hændelsen, og notifikationer eller kørsler af vagtpolitikker, du ikke kan åbne, tælles under listen og nævnes aldrig. **Notifikationslogs** har hver besked i fuld længde.
 
 ## Sådan passer hændelser ind i resten af OneUptime

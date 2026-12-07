@@ -142,7 +142,6 @@ export default class CloudCommitment extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(READ_ONLY)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -542,6 +541,7 @@ export default class CloudCommitment extends BaseModel {
 
   @ColumnAccessControl(READ_ONLY)
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,

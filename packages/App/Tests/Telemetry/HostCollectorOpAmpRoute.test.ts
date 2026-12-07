@@ -30,7 +30,7 @@ import { AddressInfo } from "net";
 
 /*
  * POST /telemetry/opamp/v1, over HTTP: where the supervisor on every host
- * OneUptime manages asks for the host's config, every 30 seconds, with the
+ * OneUptime manages asks for the host's config, every 2 minutes, with the
  * project's ingestion key - and POST /opamp/v1, where every host installed
  * before the installers moved under /telemetry still asks, and gets the same
  * answer. The key is checked as on every ingest route - a missing,

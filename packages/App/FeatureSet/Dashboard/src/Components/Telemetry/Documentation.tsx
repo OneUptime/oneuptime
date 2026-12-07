@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
@@ -12,6 +13,7 @@ import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngesti
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -93,6 +95,9 @@ export { canCarryServiceName, withServiceName };
  */
 export const KUBERNETES_AGENT_PROFILING_COMMAND: string =
   getKubernetesAgentUpgradeCommand(["--set profiling.enabled=true"]);
+
+// How often the profiles guide looks for the first profile while it waits.
+export const PROFILES_VERIFY_POLL_MS: number = 5000;
 
 export type TelemetryType =
   | "logs"
@@ -693,83 +698,99 @@ const TelemetryDocumentation: FunctionComponent<ComponentProps> = (
     ? `${httpProtocol}://${HOST}/pyroscope`
     : "<YOUR_ONEUPTIME_PYROSCOPE_URL>";
 
+  /*
+   * Only the profiles guide renders the verification step, so other
+   * telemetry types must not generate background traffic. Once data is
+   * confirmed it looks no more.
+   */
+  const isWaitingForProfiles: boolean = isProfiles && !isProfileDataConfirmed;
+
+  /*
+   * Bumped when the guide stops looking - the data is confirmed, or the
+   * guide goes away: a look that answers after that changes nothing.
+   */
+  const profilesCheckRun: React.MutableRefObject<number> = useRef<number>(0);
+
+  const checkForProfiles: () => Promise<void> = async (): Promise<void> => {
+    const run: number = profilesCheckRun.current;
+
+    try {
+      /*
+       * Recompute the window on every poll — a window captured once
+       * would drift out of "now" while the user is still wiring up
+       * their agent. 15 minutes comfortably covers agent flush
+       * intervals without picking up stale data from older runs.
+       */
+      const endTime: Date = OneUptimeDate.getCurrentDate();
+      const startTime: Date = OneUptimeDate.addRemoveMinutes(endTime, -15);
+
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.post({
+          url: URL.fromString(APP_API_URL.toString()).addRoute(
+            "/telemetry/profiles/service-activity",
+          ),
+          data: {
+            startTime: startTime.toISOString(),
+            endTime: endTime.toISOString(),
+          },
+          headers: {
+            ...ModelAPI.getCommonHeaders(),
+          },
+        });
+
+      if (run !== profilesCheckRun.current) {
+        return;
+      }
+
+      if (response instanceof HTTPErrorResponse) {
+        throw response;
+      }
+
+      const activity: Array<JSONObject> = (response.data["activity"] ||
+        []) as unknown as Array<JSONObject>;
+
+      if (activity.length > 0) {
+        setProfileSourceCount(activity.length);
+        setIsProfileDataConfirmed(true);
+      } else {
+        setHasProfileVerifyError(false);
+      }
+    } catch {
+      /*
+       * Transient failures (network blips, gateway restarts) are
+       * expected mid-setup. Surface a quiet retry note instead of an
+       * alarming error state — polling continues regardless.
+       */
+      if (run === profilesCheckRun.current) {
+        setHasProfileVerifyError(true);
+      }
+    }
+  };
+
+  // The first look, at once, as the profiles guide opens.
   useEffect(() => {
-    /*
-     * Only the profiles guide renders the verification step, so other
-     * telemetry types must not generate background traffic. Once data is
-     * confirmed the dependency change re-runs this effect, which bails
-     * out immediately — the previous run's cleanup clears the interval.
-     */
-    if (!isProfiles || isProfileDataConfirmed) {
+    if (!isWaitingForProfiles) {
       return;
     }
 
-    let cancelled: boolean = false;
-
-    const checkForProfiles: () => Promise<void> = async (): Promise<void> => {
-      try {
-        /*
-         * Recompute the window on every poll — a window captured once
-         * would drift out of "now" while the user is still wiring up
-         * their agent. 15 minutes comfortably covers agent flush
-         * intervals without picking up stale data from older runs.
-         */
-        const endTime: Date = OneUptimeDate.getCurrentDate();
-        const startTime: Date = OneUptimeDate.addRemoveMinutes(endTime, -15);
-
-        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
-          await API.post({
-            url: URL.fromString(APP_API_URL.toString()).addRoute(
-              "/telemetry/profiles/service-activity",
-            ),
-            data: {
-              startTime: startTime.toISOString(),
-              endTime: endTime.toISOString(),
-            },
-            headers: {
-              ...ModelAPI.getCommonHeaders(),
-            },
-          });
-
-        if (cancelled) {
-          return;
-        }
-
-        if (response instanceof HTTPErrorResponse) {
-          throw response;
-        }
-
-        const activity: Array<JSONObject> = (response.data["activity"] ||
-          []) as unknown as Array<JSONObject>;
-
-        if (activity.length > 0) {
-          setProfileSourceCount(activity.length);
-          setIsProfileDataConfirmed(true);
-        } else {
-          setHasProfileVerifyError(false);
-        }
-      } catch {
-        /*
-         * Transient failures (network blips, gateway restarts) are
-         * expected mid-setup. Surface a quiet retry note instead of an
-         * alarming error state — polling continues regardless.
-         */
-        if (!cancelled) {
-          setHasProfileVerifyError(true);
-        }
-      }
-    };
-
     checkForProfiles().catch(() => {});
-    const pollIntervalId: ReturnType<typeof setInterval> = setInterval(() => {
-      checkForProfiles().catch(() => {});
-    }, 5000);
 
     return () => {
-      cancelled = true;
-      clearInterval(pollIntervalId);
+      profilesCheckRun.current += 1;
     };
-  }, [isProfiles, isProfileDataConfirmed]);
+  }, [isWaitingForProfiles]);
+
+  /*
+   * Then a look every PROFILES_VERIFY_POLL_MS until the first profile is
+   * in, paused while the tab is hidden (#12692): none while it is hidden,
+   * one on coming back, and none while the last look is still running.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return checkForProfiles().catch(() => {});
+    },
+    isWaitingForProfiles ? PROFILES_VERIFY_POLL_MS : null,
+  );
 
   // Get token string for code snippets
   const tokenValue: string =

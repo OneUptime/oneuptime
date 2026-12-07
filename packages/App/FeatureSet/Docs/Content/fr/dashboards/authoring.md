@@ -108,7 +108,7 @@ En lecture, le sélecteur de plage temporelle de la barre d'outils fixe la fenê
 
 Les listes d'incidents, d'alertes, de moniteurs et de ressources montrent leur état actuel, quelle que soit la plage temporelle.
 
-À côté de la plage temporelle, le menu d'actualisation automatique relit chaque widget toutes les 5 secondes, 10 secondes, 30 secondes, 1 minute, 5 minutes ou 15 minutes, avec un compte à rebours jusqu'à la prochaine actualisation. Laissez-la désactivée pendant une enquête, pour que la vue reste immobile. Le tableau de bord s'ouvre avec son actualisation automatique par défaut : désactivée, sauf si quelqu'un en choisit une autre en le modifiant.
+À côté de la plage temporelle, le menu d'actualisation automatique relit chaque widget toutes les 5 secondes, 10 secondes, 30 secondes, 1 minute, 5 minutes ou 15 minutes, avec un compte à rebours jusqu'à la prochaine actualisation. Un widget sorti de la vue en faisant défiler la page est relu quand vous revenez jusqu'à lui. Si les lectures de la dernière actualisation ne sont pas toutes revenues à l'heure de la suivante, par exemple quand le serveur est lent, le tableau de bord saute cette actualisation au lieu de tout redemander. Laissez-la désactivée pendant une enquête, pour que la vue reste immobile. Le tableau de bord s'ouvre avec son actualisation automatique par défaut : désactivée, sauf si quelqu'un en choisit une autre en le modifiant.
 
 Le sélecteur de plage temporelle, les variables et l'actualisation automatique apparaissent dès que le tableau de bord a un widget.
 

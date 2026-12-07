@@ -770,6 +770,7 @@ class WorkspaceNotificationSummary extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Next Send At",
     description: "When the next summary should be sent",
@@ -811,6 +812,7 @@ class WorkspaceNotificationSummary extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Sent At",
     description: "When the last summary was sent",
@@ -906,8 +908,7 @@ class WorkspaceNotificationSummary extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -22,12 +22,16 @@ import Dictionary from "../../Types/Dictionary";
 import PartialEntity from "../../Types/Database/PartialEntity";
 import { ProbeVersionReport } from "../../Types/Probe/ProbeReportedVersion";
 import ProbeInterfaceAddressesUtil from "../../Types/Probe/ProbeInterfaceAddresses";
+import ProbeDevicePollCapacityUtil, {
+  ProbeDevicePollCapacity,
+} from "../../Types/Probe/ProbeDevicePollCapacity";
 import SnmpTrapReceiverUtil, {
   SnmpTrapReceiverReport,
 } from "../../Types/Probe/SnmpTrapReceiver";
 import NetworkAddressBlockUtil from "../../Utils/NetworkTraffic/NetworkAddressBlock";
 import OneUptimeDate from "../../Types/Date";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import SharedReads from "../Utils/SharedReads";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
 import logger, { LogAttributes } from "../Utils/Logger";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
@@ -51,6 +55,7 @@ import PresentedKey from "../Utils/PresentedKey/PresentedKey";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ComponentKeyWrite from "../Utils/ComponentKeyWrite";
 import GlobalCache from "../Infrastructure/GlobalCache";
+import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil";
 import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
 
@@ -113,6 +118,28 @@ const PROBE_AUTH_KEY_REVOKED_SENTINEL: string = "revoked";
  * the database, exactly as we do when Redis rejects.
  */
 const PROBE_CACHE_OPERATION_TIMEOUT_IN_MS: number = 2000;
+
+/*
+ * What a probe's owners are told when it is behind on its network device
+ * polls and that holds its devices' monitors back: while a probe is behind,
+ * the devices waiting in its queue keep their monitors' last status rather
+ * than being called offline (NetworkDeviceStalePoll), and its owners hear of
+ * it once a spell (NetworkDeviceProbeBehindNotice), as "Probe status
+ * changed": a probe's status is Connected, Disconnected or Behind.
+ */
+export interface ProbeDevicePollsBehind {
+  // When the probe fell behind (ProbeBehindUtil.getDevicePollsBehindSince).
+  behindSince: Date;
+  // How far behind it is, in words ("21 minutes"), when known.
+  behindBy?: string | undefined;
+  // How many of its devices have gone their whole window without a poll.
+  waitingDeviceCount: number;
+  /*
+   * How many devices it polls a minute, how many it needs to, and what to
+   * set to keep up, when OneUptime can tell (ProbeDevicePollCapacity).
+   */
+  capacity?: ProbeDevicePollCapacity | undefined;
+}
 
 export class Service extends ProjectReferencesService<Model> {
   /*
@@ -1066,6 +1093,20 @@ export class Service extends ProjectReferencesService<Model> {
       });
     }
 
+    /*
+     * Whether a probe is global, and whose it is, says whose devices and
+     * sites hand it their SNMPv3 users: its trap receiver is handed them
+     * anew at its next ask (SnmpTrapReceiverUsersGeneration, #12308). Never
+     * throws.
+     */
+    if (
+      SnmpTrapReceiverUsersGeneration.isProbeWrite(
+        Object.keys(onUpdate.updateBy.data || {}),
+      )
+    ) {
+      await SnmpTrapReceiverUsersGeneration.bumpProbes(updatedItemIds);
+    }
+
     if (
       onUpdate.carryForward &&
       onUpdate.carryForward.probesToNotifyOwners.length > 0
@@ -1103,9 +1144,39 @@ export class Service extends ProjectReferencesService<Model> {
     return Promise.resolve(onDelete);
   }
 
+  /*
+   * What a Behind notice says beyond the probe's status (statusDetails in
+   * the email): why its devices' monitors keep their last status, and where
+   * to read what lets it catch up.
+   */
+  public static getDevicePollsBehindDetails(
+    devicePollsBehind: ProbeDevicePollsBehind,
+  ): string {
+    const count: number = devicePollsBehind.waitingDeviceCount;
+    const devices: string =
+      count === 1
+        ? "1 of its network devices has"
+        : `${count} of its network devices have`;
+    const behindBy: string = devicePollsBehind.behindBy
+      ? ` by ${devicePollsBehind.behindBy}`
+      : "";
+
+    const capacity: string = devicePollsBehind.capacity
+      ? ProbeDevicePollCapacityUtil.describe(devicePollsBehind.capacity)
+      : "";
+
+    return `${devices} gone longer than three polling intervals without a poll because the probe is behind${behindBy}. Their Network Device monitors keep the status of their last poll until the probe polls them, rather than saying the devices are offline, and a device that is down opens its incident when its poll comes.${capacity ? ` ${capacity}` : ""} The probe's page says what lets it catch up.`;
+  }
+
+  /*
+   * Tells the probe's owners - or the project's owners when it has none -
+   * that its status changed: Connected or Disconnected, as it is now, or
+   * Behind on its network device polls when devicePollsBehind says so.
+   */
   @CaptureSpan()
   public async notifyOwnersOnStatusChange(data: {
     probeId: ObjectID;
+    devicePollsBehind?: ProbeDevicePollsBehind | undefined;
   }): Promise<void> {
     const probe: Model | null = await this.findOneById({
       id: data.probeId,
@@ -1154,107 +1225,138 @@ export class Service extends ProjectReferencesService<Model> {
       return; // no owners to notify.
     }
 
-    const connectionStatus: string =
-      probe.connectionStatus === ProbeConnectionStatus.Connected
+    const devicePollsBehind: ProbeDevicePollsBehind | undefined =
+      data.devicePollsBehind;
+
+    const connectionStatus: string = devicePollsBehind
+      ? "Behind"
+      : probe.connectionStatus === ProbeConnectionStatus.Connected
         ? "Connected"
         : "Disconnected";
 
-    for (const user of owners) {
-      try {
-        const vars: Dictionary<string> = {
-          title: `${probe.name} is ${connectionStatus}`,
-          probeName: probe.name || "Probe",
-          probeDescription: probe.description || "No description provided",
-          projectName: probe.project?.name || "Project",
-          probeStatus: connectionStatus || "Unknown",
-          lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-            date: probe.lastAlive || OneUptimeDate.getCurrentDate(),
-            timezones: user.timezone ? [user.timezone] : [],
-            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
-          }),
-          viewProbesLink: (
-            await this.getLinkInDashboard(probe.projectId!, probe.id!)
-          ).toString(),
-        };
+    const devicePollsBehindDetails: string | undefined = devicePollsBehind
+      ? Service.getDevicePollsBehindDetails(devicePollsBehind)
+      : undefined;
 
-        if (doesResourceHasOwners === true) {
-          vars["isOwner"] = "true";
-        }
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const user of owners) {
+        try {
+          const vars: Dictionary<string> = {
+            title: `${probe.name} is ${connectionStatus}`,
+            probeName: probe.name || "Probe",
+            probeDescription: probe.description || "No description provided",
+            projectName: probe.project?.name || "Project",
+            probeStatus: connectionStatus || "Unknown",
+            // The email's Status Since: when it fell behind, or last checked in.
+            lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+              date:
+                devicePollsBehind?.behindSince ||
+                probe.lastAlive ||
+                OneUptimeDate.getCurrentDate(),
+              timezones: user.timezone ? [user.timezone] : [],
+              use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
+            }),
+            viewProbesLink: (
+              await this.getLinkInDashboard(probe.projectId!, probe.id!)
+            ).toString(),
+          };
 
-        const emailMessage: EmailEnvelope = {
-          templateType: EmailTemplateType.ProbeConnectionStatusChange,
-          vars: vars,
-          subject: `[Probe ${connectionStatus}] ${probe.name}`,
-          isSubjectLiteral: true,
-        };
+          if (devicePollsBehindDetails) {
+            vars["statusDetails"] = devicePollsBehindDetails;
+          }
 
-        const sms: SMSMessage = {
-          message: buildNotificationSms(
-            `Probe ${probe.name} is ${connectionStatus}.`,
-          ),
-        };
+          if (doesResourceHasOwners === true) {
+            vars["isOwner"] = "true";
+          }
 
-        const callMessage: CallRequestMessage = {
-          data: [
-            {
-              sayMessage: `This is a message from OneUptime. Probe ${probe.name} is ${connectionStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
-            },
-          ],
-        };
+          const emailMessage: EmailEnvelope = {
+            templateType: EmailTemplateType.ProbeConnectionStatusChange,
+            vars: vars,
+            subject: `[Probe ${connectionStatus}] ${probe.name}`,
+            isSubjectLiteral: true,
+          };
 
-        const pushMessageParams: {
-          probeName: string;
-          projectName: string;
-          connectionStatus: string;
-          clickAction?: string;
-        } = {
-          probeName: probe.name!,
-          projectName: probe.project?.name || "Project",
-          connectionStatus: connectionStatus,
-        };
+          const sms: SMSMessage = {
+            message: buildNotificationSms(
+              devicePollsBehind
+                ? `Probe ${probe.name} is ${connectionStatus} on its network device polls. The monitors of ${devicePollsBehind.waitingDeviceCount} of its devices keep their last status until it polls them.`
+                : `Probe ${probe.name} is ${connectionStatus}.`,
+            ),
+          };
 
-        if (vars["viewProbesLink"]) {
-          pushMessageParams.clickAction = vars["viewProbesLink"];
-        }
+          const callMessage: CallRequestMessage = {
+            data: [
+              {
+                sayMessage: `This is a message from OneUptime. Probe ${probe.name} is ${connectionStatus}.${devicePollsBehind ? " The monitors of its network devices keep their last status until it polls them." : ""} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+              },
+            ],
+          };
 
-        const pushMessage: PushNotificationMessage =
-          PushNotificationUtil.createProbeStatusChangedNotification(
-            pushMessageParams,
-          );
+          const pushMessageParams: {
+            probeName: string;
+            projectName: string;
+            connectionStatus: string;
+            clickAction?: string;
+          } = {
+            probeName: probe.name!,
+            projectName: probe.project?.name || "Project",
+            connectionStatus: connectionStatus,
+          };
 
-        const eventType: NotificationSettingEventType =
-          NotificationSettingEventType.SEND_PROBE_STATUS_CHANGED_OWNER_NOTIFICATION;
+          if (vars["viewProbesLink"]) {
+            pushMessageParams.clickAction = vars["viewProbesLink"];
+          }
 
-        const whatsAppMessage: WhatsAppMessagePayload =
-          createWhatsAppMessageFromTemplate({
+          const pushMessage: PushNotificationMessage =
+            PushNotificationUtil.createProbeStatusChangedNotification(
+              pushMessageParams,
+            );
+
+          const eventType: NotificationSettingEventType =
+            NotificationSettingEventType.SEND_PROBE_STATUS_CHANGED_OWNER_NOTIFICATION;
+
+          const whatsAppMessage: WhatsAppMessagePayload =
+            createWhatsAppMessageFromTemplate({
+              eventType,
+              templateVariables: {
+                probe_name: probe.name!,
+                probe_status: connectionStatus,
+                probe_link: vars["viewProbesLink"] || "",
+              },
+            });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: user.id!,
+            projectId: probe.projectId!,
+            emailEnvelope: emailMessage,
+            smsMessage: sms,
+            callRequestMessage: callMessage,
+            pushNotificationMessage: pushMessage,
+            whatsAppMessage,
             eventType,
-            templateVariables: {
-              probe_name: probe.name!,
-              probe_status: connectionStatus,
-              probe_link: vars["viewProbesLink"] || "",
-            },
           });
-
-        await UserNotificationSettingService.sendUserNotification({
-          userId: user.id!,
-          projectId: probe.projectId!,
-          emailEnvelope: emailMessage,
-          smsMessage: sms,
-          callRequestMessage: callMessage,
-          pushNotificationMessage: pushMessage,
-          whatsAppMessage,
-          eventType,
-        });
-      } catch (e) {
-        logger.error(
-          "Error in sending incident created resource notification",
-          { projectId: probe.projectId?.toString() } as LogAttributes,
-        );
-        logger.error(e, {
-          projectId: probe.projectId?.toString(),
-        } as LogAttributes);
+        } catch (e) {
+          logger.error(
+            "Error in sending incident created resource notification",
+            { projectId: probe.projectId?.toString() } as LogAttributes,
+          );
+          logger.error(e, {
+            projectId: probe.projectId?.toString(),
+          } as LogAttributes);
+        }
       }
-    }
+    });
   }
 
   /*

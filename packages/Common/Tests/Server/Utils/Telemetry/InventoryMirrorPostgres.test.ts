@@ -43,6 +43,10 @@ import { DataSource } from "typeorm";
  *      the real queries, against the real NetworkSite and NetworkDeviceRole
  *      tables.
  *
+ *   4. A table's orphans are swept only when it has lost a row (#12160),
+ *      by the count of deleted rows Postgres keeps for it: deletes and a
+ *      cascade's count, and updates do not.
+ *
  * Opt in with RUN_POSTGRES_INVENTORY_MIRROR_TESTS=true against a Postgres
  * migrated to the current head — the Postgres Schema Drift workflow's
  * database right after its drift check. The NetworkDevice, NetworkSite,
@@ -740,6 +744,165 @@ describePostgres("inventory mirror reconcile against Postgres", () => {
       updated: 0,
       deleted: 0,
       archived: 0,
+    });
+  });
+
+  /*
+   * #12160: a table's orphans are swept only when Postgres has counted a
+   * row deleted from it since the table's last complete sweep
+   * (readDeletedRowCount). These pin that count on a real Postgres:
+   *   - a DELETE counts, and so does a cascade's;
+   *   - an update or an archive does not;
+   *   - a table Postgres does not know has no count, and so is swept.
+   * They use a NetworkDevice table of their own, on one connection. A
+   * backend hands its counts to the statistics as it goes idle, at most
+   * once a second, so each read first asks it to hand them over at once
+   * (pg_stat_force_next_flush, Docs/migrations/README.md).
+   */
+  describe("the deleted-row count a table's orphan sweep goes by", () => {
+    const countsSchema: string = `${schema}_counts`;
+    let counting: DataSource;
+
+    beforeAll(async () => {
+      counting = new DataSource({
+        type: "postgres",
+        host: process.env["INVENTORY_MIRROR_TEST_DATABASE_HOST"] || "localhost",
+        port: Number(
+          process.env["INVENTORY_MIRROR_TEST_DATABASE_PORT"] || "5400",
+        ),
+        username: process.env["DATABASE_USERNAME"] || "postgres",
+        password: process.env["DATABASE_PASSWORD"] || "password",
+        database:
+          process.env["INVENTORY_MIRROR_TEST_DATABASE_NAME"] ||
+          process.env["DATABASE_NAME"] ||
+          "oneuptimedb",
+        entities: Entities,
+        schema: countsSchema,
+        synchronize: false,
+        // One connection: its counts are flushed before it answers.
+        extra: { options: `-c search_path=${countsSchema}`, max: 1 },
+      });
+      await counting.initialize();
+      await counting.query(`CREATE SCHEMA "${countsSchema}"`);
+      await counting.query(
+        `CREATE TABLE "${countsSchema}"."NetworkDevice" (LIKE public."NetworkDevice" INCLUDING ALL)`,
+      );
+      const columns: Array<{ column_name: string }> = await counting.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = 'NetworkDevice'
+           AND is_nullable = 'NO'`,
+        [countsSchema],
+      );
+      for (const column of columns) {
+        if (!KEPT_NOT_NULL.includes(column.column_name)) {
+          await counting.query(
+            `ALTER TABLE "${countsSchema}"."NetworkDevice" ALTER COLUMN "${column.column_name}" DROP NOT NULL`,
+          );
+        }
+      }
+      // A project whose deletion takes its devices with it, as Project's does.
+      await counting.query(
+        `CREATE TABLE "${countsSchema}"."CountedProject" ("_id" uuid PRIMARY KEY)`,
+      );
+      await counting.query(
+        `ALTER TABLE "${countsSchema}"."NetworkDevice"
+           ADD CONSTRAINT "FK_COUNTED_DEVICE_PROJECT" FOREIGN KEY ("projectId")
+           REFERENCES "${countsSchema}"."CountedProject" ("_id") ON DELETE CASCADE`,
+      );
+    });
+
+    afterAll(async () => {
+      if (counting?.isInitialized) {
+        await counting.query(`DROP SCHEMA IF EXISTS "${countsSchema}" CASCADE`);
+        await counting.destroy();
+      }
+    });
+
+    beforeEach(async () => {
+      jest
+        .spyOn(PostgresAppInstance, "getDataSource")
+        .mockReturnValue(counting);
+      await counting.query(`DELETE FROM "${countsSchema}"."NetworkDevice"`);
+      await counting.query(`DELETE FROM "${countsSchema}"."CountedProject"`);
+    });
+
+    // What the mirror reads for the table, every count so far flushed.
+    async function deletedRowCount(
+      resourceType: string = "NetworkDevice",
+    ): Promise<string | null> {
+      await counting.query("SELECT pg_stat_force_next_flush()");
+      await counting.query("SELECT pg_stat_clear_snapshot()");
+      return sourceFor(resourceType).readDeletedRowCount!();
+    }
+
+    async function addProjectWithDevices(
+      count: number,
+    ): Promise<{ projectId: string; deviceIds: Array<string> }> {
+      const projectId: string = ObjectID.generate().toString();
+      await counting.query(
+        `INSERT INTO "${countsSchema}"."CountedProject" ("_id") VALUES ($1)`,
+        [projectId],
+      );
+      const deviceIds: Array<string> = [];
+      for (let index: number = 0; index < count; index++) {
+        const id: string = ObjectID.generate().toString();
+        await counting.query(
+          `INSERT INTO "${countsSchema}"."NetworkDevice"
+             ("_id", "projectId", "name", "slug", "isArchived", "version")
+           VALUES ($1, $2, $3, $3, false, 1)`,
+          [id, projectId, `switch-${index}`],
+        );
+        deviceIds.push(id);
+      }
+      return { projectId, deviceIds };
+    }
+
+    test("each row deleted from the table is counted; a row renamed or archived is not", async () => {
+      const { deviceIds } = await addProjectWithDevices(3);
+      const [renamed, archived, deleted] = deviceIds as [
+        string,
+        string,
+        string,
+      ];
+      const before: number = Number(await deletedRowCount());
+
+      await counting.query(
+        `UPDATE "${countsSchema}"."NetworkDevice" SET "name" = 'core-sw-02' WHERE "_id" = $1`,
+        [renamed],
+      );
+      await counting.query(
+        `UPDATE "${countsSchema}"."NetworkDevice" SET "isArchived" = true WHERE "_id" = $1`,
+        [archived],
+      );
+      expect(Number(await deletedRowCount())).toBe(before);
+
+      await counting.query(
+        `DELETE FROM "${countsSchema}"."NetworkDevice" WHERE "_id" = $1`,
+        [deleted],
+      );
+      expect(Number(await deletedRowCount())).toBe(before + 1);
+    });
+
+    test("so is each row a cascade deletes: a deleted project's devices, which no service hook sees", async () => {
+      const { projectId } = await addProjectWithDevices(2);
+      const before: number = Number(await deletedRowCount());
+
+      await counting.query(
+        `DELETE FROM "${countsSchema}"."CountedProject" WHERE "_id" = $1`,
+        [projectId],
+      );
+
+      expect(
+        await counting.query(
+          `SELECT count(*)::int AS "left" FROM "${countsSchema}"."NetworkDevice"`,
+        ),
+      ).toEqual([{ left: 0 }]);
+      expect(Number(await deletedRowCount())).toBe(before + 2);
+    });
+
+    test("a table Postgres does not know has no count, so its orphans are swept", async () => {
+      // Only this schema's NetworkDevice is on the connection's search path.
+      expect(await deletedRowCount("DockerHost")).toBeNull();
     });
   });
 });

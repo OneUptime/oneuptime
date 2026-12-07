@@ -54,13 +54,13 @@ Dove un percorso qui sotto riporta `{statusPageIdOrDomain}`, puoi inviare l'ID d
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | La pagina in breve: lo stato generale, lo stato di ogni risorsa e se una manutenzione in corso la riguarda, gli incidenti attivi, e la manutenzione in corso e in arrivo. |
 | `/uptime/{statusPageId}` | `POST` | Le percentuali di disponibilità per risorsa e per gruppo, in un intervallo di date. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Gli incidenti che la pagina elenca, con le loro note pubbliche e i cambi di stato. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Un incidente. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Gli episodi di incidenti che la pagina elenca. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Un episodio. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Un incidente. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Gli episodi di incidenti che la pagina elenca. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Un episodio. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Gli eventi di manutenzione che la pagina elenca, con le loro note pubbliche e i cambi di stato. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Un evento di manutenzione. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Un evento di manutenzione. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Gli annunci che la pagina elenca. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Un annuncio. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Un annuncio. |
 
 Gli endpoint seguono le impostazioni della pagina stessa, nella scheda **Cosa mostra la tua pagina di stato** (vedi [Scegliere che cosa compare sulla pagina](/docs/status-pages/index#scegliere-che-cosa-compare-sulla-pagina)):
 
@@ -77,6 +77,8 @@ Gli endpoint seguono le impostazioni della pagina stessa, nella scheda **Cosa mo
 La panoramica è una sola richiesta per l'intera pagina. Sono gli stessi dati che disegna la pagina di stato, e hanno al massimo 15 secondi.
 
 I giorni delle barre di disponibilità sono giorni UTC, a meno che non indichiate un fuso orario: aggiungete `?timezone=Asia/Shanghai` a una `GET`, oppure inviate `{"timezone": "Asia/Shanghai"}` come corpo di una `POST`, e `uptimeDailyAggregate` e `monitorGroupUptimeDailyAggregate` vengono divisi nei giorni di quel fuso, come la pagina di stato chiede per ogni visitatore. Un fuso che il server non conosce vale UTC, ed entrambi dicono nel loro `timezone` in quale fuso sono stati divisi.
+
+`monitorStatusTimelines` contiene i cambi di stato dei monitor della pagina nel periodo delle barre di disponibilità, i più recenti per primi, al massimo 10.000: su una pagina i cui monitor oscillano, la maggior parte della risposta. La pagina di stato non ne disegna nulla e chiede la panoramica senza di essi, e potete farlo anche voi: aggiungete `?monitorStatusTimelines=false` a una `GET`, oppure inviate `{"monitorStatusTimelines": false}` come corpo di una `POST`. Le barre e le percentuali di disponibilità vengono lette da `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` e `monitorGroupMergedDowntime`, che il server misura a partire da ogni cambio di stato.
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ Lo stato complessivo è il peggior stato attuale dei monitor e dei gruppi di mon
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Lo stato attuale di ogni gruppo di monitor della pagina, e i monitor che contiene. |
 | `notMonitoredResourceIds` | Gli ID delle risorse che la pagina mostra come **Non monitorato**: un monitor con il monitoraggio disattivato, o un gruppo di monitor i cui monitor lo hanno tutti disattivato. Include anche le risorse di `notMonitoredYetResourceIds`. Non decidono alcuno stato, e un gruppo così non ha voce in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Gli ID delle risorse che la pagina mostra come **Non ancora monitorato**: un monitor che niente ha ancora controllato, ancora nello stato operativo in cui parte ogni monitor, o un gruppo di monitor in cui nessun monitor è stato ancora controllato. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ciò da cui vengono disegnate le barre di disponibilità, e le regole di colore delle barre della pagina. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ciò da cui vengono disegnate le barre di disponibilità, e le regole di colore delle barre della pagina. |
+| `monitorStatusTimelines` | I cambi di stato dei monitor della pagina nel periodo delle barre di disponibilità, i più recenti per primi, al massimo 10.000. Assenti quando chiedete la panoramica senza di essi. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Gli incidenti non risolti che la pagina mostra, le loro note pubbliche e i cambi di stato, e gli stati degli incidenti del progetto. |
 | `timelineIncidents` | Gli incidenti nella finestra delle barre di disponibilità, compresi quelli risolti, per i tooltip delle barre. |
 | `timelineEpisodes` | Su una pagina che mostra gli episodi ma non gli incidenti, ciò che elencano al loro posto i tooltip delle barre di disponibilità e la finestra di dialogo di ogni giorno: ogni episodio dietro un incidente nella finestra delle barre e, di ciascuno dei suoi incidenti che la pagina mostrerebbe singolarmente, solo il `declaredAt` e i `monitors` della pagina. Vuoto su ogni altra pagina. |
@@ -343,7 +346,7 @@ Il tempo conta come inattività quando il suo stato di monitor è uno degli stat
 
 ## Incidenti, episodi, manutenzione e annunci
 
-Gli endpoint degli elenchi rispondono a `GET` oltre che a `POST`; quelli del singolo elemento e quelli degli episodi rispondono a `POST`.
+Ciascuno di questi endpoint, quelli degli elenchi come quelli del singolo elemento, risponde a `GET` oltre che a `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Gli endpoint degli elenchi rispondono a `GET` oltre che a `POST`; quelli del sin
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

@@ -3,6 +3,10 @@
  * the local setup). The Workflow queue is renamed so parallel Jest workers
  * sharing one Valkey cannot touch each other's jobs. Only the database is
  * faked: an in-memory "workflow table" behind WorkflowService.
+ *
+ * The reconciler that keeps the queue in step with the rows when nothing is
+ * saved (WorkflowScheduleReconciler, #12147) has tests of its own:
+ * WorkflowScheduleReconciler.test.ts and WorkflowScheduleReconcileRedis.test.ts.
  */
 jest.mock("Common/Server/Infrastructure/Queue", () => {
   const actual: {
@@ -22,6 +26,7 @@ import ObjectID from "Common/Types/ObjectID";
 import ComponentID from "Common/Types/Workflow/ComponentID";
 import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
+import Redis from "Common/Server/Infrastructure/Redis";
 import Components from "Common/Server/Types/Workflow/Components/Index";
 import TriggerCode from "Common/Server/Types/Workflow/TriggerCode";
 
@@ -42,12 +47,51 @@ jest.mock("Common/Server/Services/WorkflowService", () => {
         ? pick(row)
         : null;
     },
-    findBy: async () => {
-      return [...table.values()].map((r: Row) => {
-        return pick(r);
-      });
+    // Rows by id (QueryHelper.anyOfIds), or every row.
+    findBy: async (a: { query: Row }) => {
+      const ids: Array<string> | undefined = Object.values(
+        a.query["_id"]?.objectLiteralParameters || {},
+      )[0] as Array<string> | undefined;
+
+      return [...table.values()]
+        .filter((r: Row) => {
+          return !ids || ids.includes(r["_id"]);
+        })
+        .map((r: Row) => {
+          return pick(r);
+        });
+    },
+    // The reconciler's pages: the rows its query names, by _id.
+    forEachBatchByKeyset: async (a: {
+      query: Row;
+      onBatch: (batch: Array<Row>) => Promise<boolean | void>;
+    }) => {
+      const rows: Array<Row> = [...table.values()]
+        .filter((r: Row) => {
+          return Object.entries(a.query).every(([k, v]: [string, unknown]) => {
+            return r[k] === v;
+          });
+        })
+        .sort((x: Row, y: Row) => {
+          return x["_id"] < y["_id"] ? -1 : 1;
+        })
+        .map((r: Row) => {
+          return pick(r)!;
+        });
+
+      if (rows.length > 0) {
+        await a.onBatch(rows);
+      }
+
+      return rows.length;
     },
     updateOneById: async (a: { id: ObjectID; data: Row }) => {
+      const row: Row | undefined = table.get(a.id.toString());
+      if (row) {
+        Object.assign(row, a.data);
+      }
+    },
+    updateColumnsByIdWithoutHooks: async (a: { id: ObjectID; data: Row }) => {
       const row: Row | undefined = table.get(a.id.toString());
       if (row) {
         Object.assign(row, a.data);
@@ -90,6 +134,9 @@ jest.mock("Common/Server/Services/WorkflowVariableService", () => {
       findBy: async () => {
         return [];
       },
+      forEachBatchByKeyset: async () => {
+        return 0;
+      },
     },
   };
 });
@@ -110,7 +157,12 @@ jest.mock("Common/Server/Utils/Response", () => {
 });
 
 import QueueWorkflow from "../../../FeatureSet/Workflow/Services/QueueWorkflow";
+import WorkflowScheduleReconciler, {
+  WorkflowScheduleReconcileOutcome,
+  WorkflowScheduleReconcileResult,
+} from "../../../FeatureSet/Workflow/Services/WorkflowScheduleReconciler";
 import WorkflowAPI from "../../../FeatureSet/Workflow/API/Workflow";
+import WorkflowService from "Common/Server/Services/WorkflowService";
 
 const EVERY_SECOND: string = "* * * * * *";
 const sleep: (ms: number) => Promise<void> = (ms: number) => {
@@ -161,16 +213,31 @@ const notify: (id: string) => Promise<void> = async (id: string) => {
 const id1: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const id2: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
+// Valkey lost its data: the queue's, and the marker the last pass left.
+const loseQueueData: () => Promise<void> = async () => {
+  await Queue.getQueue(QueueName.Workflow).obliterate({ force: true });
+  const client: any = await Queue.getQueue(QueueName.Workflow).client;
+  await client.del(WorkflowScheduleReconciler.getMarkerKey());
+};
+
 describe("Workflow schedule lifecycle (real Valkey)", () => {
   const runs: Record<string, number> = {};
   let worker: ReturnType<typeof QueueWorker.getWorker> | null = null;
 
   beforeAll(async () => {
+    // The reconciler's lock is taken in the cache's Valkey.
+    await Redis.connect();
+
     const trigger: TriggerCode = Components[
       ComponentID.Schedule
     ] as TriggerCode;
     trigger.scheduleWorkflow = QueueWorkflow.addWorkflowToQueue;
     trigger.removeWorkflow = QueueWorkflow.removeWorkflow;
+
+    // As ComponentCodeAPI.init sets it in every process.
+    Queue.setReconnectHandler(QueueName.Workflow, async () => {
+      await WorkflowScheduleReconciler.onQueueReconnected();
+    });
 
     // As a started server does: its workers take jobs (QueueWorker).
     QueueWorker.startProcessingJobs();
@@ -191,14 +258,19 @@ describe("Workflow schedule lifecycle (real Valkey)", () => {
     for (const k of Object.keys(runs)) {
       delete runs[k];
     }
-    await Queue.getQueue(QueueName.Workflow).obliterate({ force: true });
+    await loseQueueData();
+  });
+
+  afterEach(() => {
+    WorkflowScheduleReconciler.stop();
   });
 
   afterAll(async () => {
     // Open connections would keep the Jest worker from exiting.
     await worker?.close();
-    await Queue.getQueue(QueueName.Workflow).obliterate({ force: true });
+    await loseQueueData();
     await Queue.getQueue(QueueName.Workflow).close();
+    await Redis.disconnect();
   });
 
   test("A: schedule -> manual removes the repeatable; no run after the next boundary", async () => {
@@ -241,7 +313,7 @@ describe("Workflow schedule lifecycle (real Valkey)", () => {
     expect(runs[id1]).toBeUndefined();
   });
 
-  test("D: startup sweep removes orphans, keeps valid and unrelated repeatables", async () => {
+  test("D: a reconcile pass removes orphans, keeps valid and unrelated repeatables", async () => {
     addRow(id1); // valid
     await notify(id1);
 
@@ -273,8 +345,15 @@ describe("Workflow schedule lifecycle (real Valkey)", () => {
       expect.arrayContaining([id1, id2, "unrelated-housekeeping"]),
     );
 
-    const removed: number = await QueueWorkflow.reconcileAllSchedules();
-    expect(removed).toBe(1);
+    const result: WorkflowScheduleReconcileResult =
+      await WorkflowScheduleReconciler.reconcile();
+    expect(result).toMatchObject({
+      live: 1,
+      kept: 1,
+      registered: 0,
+      removed: 1,
+      failed: 0,
+    });
 
     const after: Array<string> = await repeatableNames();
     expect(after).toContain(id1);
@@ -325,57 +404,112 @@ describe("Workflow schedule lifecycle (real Valkey)", () => {
   });
 
   /*
-   * Kill the connection server-side; ioredis reconnects and the Queue's
-   * "ready" handler replays its registry (through the guard).
+   * Kill the connection server-side; ioredis reconnects, and the Workflow
+   * queue's reconnect handler has this process check whether a pass is due
+   * (no process replays the schedules it registered itself any more: with
+   * each doing so, a Valkey restart re-added every schedule once per
+   * process). Answers what that check came to.
    */
-  const reconnect: () => Promise<void> = async () => {
-    const client: any = await Queue.getQueue(QueueName.Workflow).client;
-    const ready: Promise<void> = new Promise((r: () => void) => {
-      client.once("ready", r);
-    });
-    client.disconnect(true);
-    await ready;
-    await sleep(500);
-  };
+  const reconnect: () => Promise<WorkflowScheduleReconcileOutcome | null> =
+    async () => {
+      const realCheck: typeof WorkflowScheduleReconciler.check =
+        WorkflowScheduleReconciler.check.bind(WorkflowScheduleReconciler);
+      const onReconnect: {
+        done: Promise<WorkflowScheduleReconcileOutcome | null> | null;
+      } = { done: null };
+      const spy: jest.SpyInstance = jest
+        .spyOn(WorkflowScheduleReconciler, "check")
+        .mockImplementation((reason: string) => {
+          const done: Promise<WorkflowScheduleReconcileOutcome | null> =
+            realCheck(reason);
+          if (reason === "Valkey reconnected") {
+            onReconnect.done = done;
+          }
+          return done;
+        });
 
-  const guardWithDatabase: () => void = () => {
-    Queue.setReconnectGuard(
-      QueueName.Workflow,
-      async (name: string, cron?: string) => {
-        return await QueueWorkflow.isScheduleCurrent(new ObjectID(name), cron);
-      },
+      try {
+        const client: any = await Queue.getQueue(QueueName.Workflow).client;
+        const ready: Promise<void> = new Promise((r: () => void) => {
+          client.once("ready", r);
+        });
+        client.disconnect(true);
+        await ready;
+
+        for (let waited: number = 0; waited < 50; waited++) {
+          if (onReconnect.done) {
+            break;
+          }
+          await sleep(100);
+        }
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(onReconnect.done).not.toBeNull();
+      return await onReconnect.done!;
+    };
+
+  // A process that works the queue, as it starts: it runs the first pass.
+  const startKeepingSchedules: () => Promise<void> = async () => {
+    WorkflowScheduleReconciler.start();
+    expect(await WorkflowScheduleReconciler.check("test: startup")).toBe(
+      WorkflowScheduleReconcileOutcome.Reconciled,
     );
   };
 
+  const patternsOf: (id: string) => Promise<Array<string | null>> = async (
+    id: string,
+  ) => {
+    return (await Queue.getQueue(QueueName.Workflow).getRepeatableJobs())
+      .filter((r: { name: string }) => {
+        return r.name === id;
+      })
+      .map((r: { pattern?: string | null }) => {
+        return r.pattern || null;
+      });
+  };
+
   test("H: a schedule removed by a delete is not resurrected on reconnect", async () => {
-    guardWithDatabase();
+    await startKeepingSchedules();
     addRow(id1);
     await notify(id1);
     table.delete(id1);
     await notify(id1);
-    await reconnect();
+
+    // Valkey kept its data: the pass's marker says nothing is due.
+    expect(await reconnect()).toBe(
+      WorkflowScheduleReconcileOutcome.AlreadyReconciled,
+    );
+    expect(await repeatableNames()).not.toContain(id1);
+
+    // Valkey lost it: a pass reads the rows, where the workflow is gone.
+    await loseQueueData();
+    expect(await reconnect()).toBe(WorkflowScheduleReconcileOutcome.Reconciled);
     expect(await repeatableNames()).not.toContain(id1);
   });
 
-  test("I: a registry entry for a schedule another pod removed is not re-added", async () => {
-    guardWithDatabase();
+  test("I: a schedule another pod removed is not re-added by the pod that registered it", async () => {
+    await startKeepingSchedules();
     addRow(id1);
-    await notify(id1);
-    /*
-     * another pod: persisted state changes and the repeatable goes, this
-     * process's registry still holds it
-     */
+    await notify(id1); // this process registers it
+    // another pod: persisted state changes and the repeatable goes
     table.get(id1)!["triggerId"] = ComponentID.Manual;
     const q: any = Queue.getQueue(QueueName.Workflow);
     for (const r of await q.getRepeatableJobs()) {
       await q.removeRepeatableByKey(r.key);
     }
+
     await reconnect();
+    expect(await repeatableNames()).not.toContain(id1);
+
+    await loseQueueData();
+    expect(await reconnect()).toBe(WorkflowScheduleReconcileOutcome.Reconciled);
     expect(await repeatableNames()).not.toContain(id1);
   });
 
   test("J: a stale cron is not restored when the workflow now has another", async () => {
-    guardWithDatabase();
+    await startKeepingSchedules();
     addRow(id1);
     await notify(id1); // this process registers EVERY_SECOND
     table.get(id1)!["triggerArguments"] = { schedule: "0 0 1 1 *" };
@@ -385,41 +519,69 @@ describe("Workflow schedule lifecycle (real Valkey)", () => {
     }
     // another pod registered the new cron
     await q.add(id1, {}, { repeat: { pattern: "0 0 1 1 *", jobId: id1 } });
+
     await reconnect();
-    const patterns: Array<string | null> = (await q.getRepeatableJobs())
-      .filter((r: any) => {
-        return r.name === id1;
-      })
-      .map((r: any) => {
-        return r.pattern;
-      });
-    expect(patterns).toEqual(["0 0 1 1 *"]);
+    expect(await patternsOf(id1)).toEqual(["0 0 1 1 *"]);
+
+    // Valkey lost it all: the pass registers the new cron, not the old.
+    await loseQueueData();
+    expect(await reconnect()).toBe(WorkflowScheduleReconcileOutcome.Reconciled);
+    expect(await patternsOf(id1)).toEqual(["0 0 1 1 *"]);
   });
 
   test("K: a schedule that is still wanted is re-added after Valkey lost it", async () => {
-    guardWithDatabase();
+    await startKeepingSchedules();
     addRow(id1);
     await notify(id1);
-    const q: any = Queue.getQueue(QueueName.Workflow);
-    for (const r of await q.getRepeatableJobs()) {
-      await q.removeRepeatableByKey(r.key);
-    }
-    await reconnect();
-    expect(await repeatableNames()).toContain(id1);
+
+    await loseQueueData();
+    expect(await repeatableNames()).not.toContain(id1);
+
+    expect(await reconnect()).toBe(WorkflowScheduleReconcileOutcome.Reconciled);
+    expect(await patternsOf(id1)).toEqual([EVERY_SECOND]);
   });
 
-  test("L: a schedule is still re-added when the guard cannot answer", async () => {
+  test("L: a pass that cannot read the workflows when Valkey comes back runs again at the next check", async () => {
+    await startKeepingSchedules();
     addRow(id1);
     await notify(id1);
-    Queue.setReconnectGuard(QueueName.Workflow, async () => {
-      throw new Error("database unreachable");
-    });
-    const q: any = Queue.getQueue(QueueName.Workflow);
-    for (const r of await q.getRepeatableJobs()) {
-      await q.removeRepeatableByKey(r.key);
+    await loseQueueData();
+
+    const pages: jest.SpyInstance = jest
+      .spyOn(WorkflowService, "forEachBatchByKeyset")
+      .mockRejectedValueOnce(new Error("database unreachable"));
+
+    try {
+      // The check fails, and leaves no marker.
+      expect(await reconnect()).toBeNull();
+      expect(await repeatableNames()).not.toContain(id1);
+
+      // The next one, a minute later, puts it back.
+      expect(await WorkflowScheduleReconciler.check("periodic check")).toBe(
+        WorkflowScheduleReconcileOutcome.Reconciled,
+      );
+      expect(await patternsOf(id1)).toEqual([EVERY_SECOND]);
+    } finally {
+      pages.mockRestore();
     }
-    await reconnect();
-    expect(await repeatableNames()).toContain(id1);
+  });
+
+  test("N: a process that does not work the queue does nothing when Valkey comes back", async () => {
+    addRow(id1);
+    await notify(id1);
+    await loseQueueData();
+
+    // Not started: an api-role process (DISABLE_QUEUE_WORKERS=true).
+    const client: any = await Queue.getQueue(QueueName.Workflow).client;
+    const ready: Promise<void> = new Promise((r: () => void) => {
+      client.once("ready", r);
+    });
+    client.disconnect(true);
+    await ready;
+    await sleep(500);
+
+    // Neither replays what it registered nor runs a pass: a worker does.
+    expect(await repeatableNames()).not.toContain(id1);
   });
 
   test("M: a reconcile that fails still answers the save and runs the trigger's update", async () => {

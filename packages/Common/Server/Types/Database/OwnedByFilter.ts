@@ -7,6 +7,7 @@ import QueryHelper, { FindOperator, OwnerTableColumns } from "./QueryHelper";
  */
 import type { OwnerTablePair } from "./Permissions/OwnerTableRegistry";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import OwnedBy from "../../../Types/BaseDatabase/OwnedBy";
 import BadDataException from "../../../Types/Exception/BadDataException";
 
@@ -66,9 +67,51 @@ export default class OwnedByFilter {
   }
 
   /*
+   * `query` with its filter by owners read for the person asking, when it
+   * says me or myTeams (OwnedBy.withReader, #12702): me as the person the
+   * request is made by, myTeams as the teams they are a member of in its
+   * project - both as the request knows them (props.userId, and
+   * props.userTeamIds, their accepted memberships). Every read, update and
+   * delete is read for its caller before its permissions are checked
+   * (BasePermission.checkPermissions, DeletePermission), so a view saved
+   * with "Owner is Me" lists the records of whoever opens it, and nobody can
+   * name another person's teams by it. A filter by ids alone, and every
+   * other key, are left as they are; the query is not changed in place.
+   */
+  public static readForCaller<TQuery>(
+    query: TQuery,
+    props: DatabaseCommonInteractionProps,
+  ): TQuery {
+    if (!query || typeof query !== "object") {
+      return query;
+    }
+
+    let read: Record<string, unknown> | null = null;
+
+    for (const [key, value] of Object.entries(
+      query as unknown as Record<string, unknown>,
+    )) {
+      if (!(value instanceof OwnedBy) || !value.isReadForReader) {
+        continue;
+      }
+
+      read = read || { ...(query as unknown as Record<string, unknown>) };
+      read[key] = value.withReader({
+        userId: props.userId,
+        teamIds: props.userTeamIds,
+      });
+    }
+
+    return read ? (read as unknown as TQuery) : query;
+  }
+
+  /*
    * The condition `ownedBy` puts on the ids of `modelType`'s records
-   * (QueryHelper.ownedBy). A kind without owners is refused: a filter that
-   * cannot be answered is never left out, which would list every record.
+   * (QueryHelper.ownedBy): the people and teams it names, and the person
+   * reading and their teams where it says me or myTeams (readForCaller). A
+   * kind without owners is refused, and so is a filter that says me or
+   * myTeams and was read for nobody: a filter that cannot be answered is
+   * never left out, which would list every record.
    */
   public static getIdCondition(
     modelType: { new (): BaseModel },
@@ -83,8 +126,8 @@ export default class OwnedByFilter {
 
     return QueryHelper.ownedBy({
       match: ownedBy.match,
-      userIds: ownedBy.userIds,
-      teamIds: ownedBy.teamIds,
+      userIds: ownedBy.getOwnerUserIds(),
+      teamIds: ownedBy.getOwnerTeamIds(),
       userTable: tables.userTable,
       teamTable: tables.teamTable,
     }) as FindOperator<any>;

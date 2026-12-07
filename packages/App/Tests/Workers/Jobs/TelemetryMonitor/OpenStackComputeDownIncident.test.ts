@@ -51,6 +51,8 @@ import {
   readOpenStackScene,
 } from "Common/Tests/Helpers/OpenStackRecordings";
 import { mockProjectStates } from "Common/Tests/Server/TestingUtils/Services/ProjectStatesHelper";
+import MonitorHandOver from "Common/Tests/Server/TestingUtils/MonitorHandOver";
+import CreateBy from "Common/Server/Types/Database/CreateBy";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import { JSONObject } from "Common/Types/JSON";
 import MetricMonitorResponse from "Common/Types/Monitor/MetricMonitor/MetricMonitorResponse";
@@ -337,25 +339,33 @@ function useReplay(replay: Replay): void {
   jest.spyOn(IncidentService, "findBy").mockImplementation(() => {
     return Promise.resolve([...replay.openIncidents]) as never;
   });
-  jest
-    .spyOn(IncidentService, "create")
-    .mockImplementation((createBy: unknown) => {
-      const incident: Incident = (createBy as { data: Incident }).data;
-      incident.id = ObjectID.generate();
-      replay.opened.push(incident);
-      replay.openIncidents.push(incident);
-      return Promise.resolve(incident) as never;
-    });
+  /*
+   * Its chain adds what the monitor handed over with the create - the rule on
+   * the project's owners, the notices (#12533) - as the real one does.
+   */
+  jest.spyOn(IncidentService, "create").mockImplementation((async (
+    createBy: CreateBy<Incident>,
+  ) => {
+    const incident: Incident = createBy.data;
+    incident.id = ObjectID.generate();
+    replay.opened.push(incident);
+    replay.openIncidents.push(incident);
+    await MonitorHandOver.applyToIncident(createBy, incident);
+    return incident;
+  }) as never);
   jest.spyOn(AlertService, "findBy").mockImplementation(() => {
     return Promise.resolve([...replay.openAlerts]) as never;
   });
-  jest.spyOn(AlertService, "create").mockImplementation((createBy: unknown) => {
-    const alert: Alert = (createBy as { data: Alert }).data;
+  jest.spyOn(AlertService, "create").mockImplementation((async (
+    createBy: CreateBy<Alert>,
+  ) => {
+    const alert: Alert = createBy.data;
     alert.id = ObjectID.generate();
     replay.openedAlerts.push(alert);
     replay.openAlerts.push(alert);
-    return Promise.resolve(alert) as never;
-  });
+    await MonitorHandOver.applyToAlert(createBy, alert);
+    return alert;
+  }) as never);
   jest
     .spyOn(AlertStateTimelineService, "create")
     .mockImplementation((createBy: unknown) => {

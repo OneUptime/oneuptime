@@ -185,7 +185,7 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | **Política de guardia** | Cada política que activan esas reglas: a quién alcanza ahora mismo su primera regla de escalamiento y por qué medio, y a quién no alcanza, y por qué. |
 | **Páginas de estado** | Las páginas de estado que lo muestran, cada una con el grupo de monitores a través del cual muestra el monitor. |
 | **Canales de mensajería** | Reglas de notificación de Slack, Microsoft Teams y Mattermost coincidentes que publican ante cambios de estado, incidentes o alertas. |
-| **Regla de agrupación** | La regla de agrupación de alertas o incidentes que coincide y las políticas de guardia de episodio a las que redirige. |
+| **Regla de agrupación** | La regla de agrupación de alertas o incidentes que lo agrupa en un episodio, y a quién avisa ese episodio: las reglas de guardia de episodio que coinciden con él, las reglas de etiquetas de episodio cuyas etiquetas hacen que coincidan, y cada política con la que avisa, con las personas a las que llega ahora mismo. Una regla que abre el episodio solo cuando hay varios incidentes o alertas coincidentes en curso indica cuántos. |
 | **Regla de incidentes** | Para una alerta: la regla de incidentes de alertas que declara un incidente a partir de ella, de inmediato o cuando la alerta ha seguido abierta, y ese incidente, descrito como cualquier incidente. |
 | **Flujos de trabajo** | Flujos de trabajo habilitados que se activan cuando este monitor cambia de estado o abre un incidente o alerta pública. |
 | **Dependencias** | Monitores superiores de los que depende este monitor, indicando cuándo uno está suprimiendo alertas actualmente. |
@@ -207,7 +207,7 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | Al proyecto no le queda saldo para SMS y llamadas (OneUptime Cloud). | **Abrir facturación** |
 | El servidor aún no puede enviar correos ni SMS, ni hacer llamadas. | **Abrir el Panel de administración**, para los administradores del servidor |
 
-Una alerta que una regla de incidentes de alertas convierte en un incidente que avisa a alguien no es una interrupción: se comprueban las políticas del incidente.
+Una alerta que una regla de incidentes de alertas convierte en un incidente que avisa a alguien no es una interrupción: se comprueban las políticas del incidente. Tampoco lo es un incidente o una alerta por los que solo avisa el episodio que abre su regla de agrupación: se comprueban las políticas del episodio.
 
 Los propietarios que no reciben correo aparecen después de las interrupciones, cada uno con el motivo y el lugar donde se indican: alguien que no es miembro del proyecto, un equipo sin nadie que lo sea (**Abrir equipo**), o un equipo de otro proyecto, indicado en los criterios (**Abrir criterios**), en el dispositivo de red que vigila el monitor (**Abrir dispositivo de red**) o por una regla del propietario (**Abrir reglas del propietario**). El correo se envía igualmente, a los propietarios a los que llega o a los Propietarios del proyecto, así que no son interrupciones. La salud de la configuración también los muestra, como algo que conviene corregir.
 

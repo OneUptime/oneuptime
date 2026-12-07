@@ -133,33 +133,12 @@
   <% } %>
 
   <!-- Preload critical resources -->
-  <link rel="preload" href="/dashboard/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+  <%- include('../../../../Common/Server/Views/Partials/InterFontPreload') -%>
   <link rel="preload" href="/dashboard/assets/fonts/CourierPrime-Regular.woff2" as="font" type="font/woff2" crossorigin>
 
   <style>
-    @font-face {
-      font-family: 'Inter';
-      font-style: normal;
-      font-weight: 100 900;
-      font-display: swap;
-      src: url('/dashboard/assets/fonts/InterVariable.woff2') format('woff2') tech('variations'),
-           url('/dashboard/assets/fonts/InterVariable.woff2') format('woff2-variations');
-    }
-    /*
-     * Arabic and Persian letters, which Inter does not have, in Vazirmatn
-     * (SIL Open Font License 1.1). The same family name, so every font
-     * list that names Inter draws them; the unicode-range means a page
-     * downloads the file only when it shows one of those letters.
-     */
-    @font-face {
-      font-family: 'Inter';
-      font-style: normal;
-      font-weight: 100 900;
-      font-display: swap;
-      src: url('/dashboard/assets/fonts/VazirmatnArabicVariable.woff2') format('woff2') tech('variations'),
-           url('/dashboard/assets/fonts/VazirmatnArabicVariable.woff2') format('woff2-variations');
-      unicode-range: U+0600-06FF, U+0750-077F, U+0870-088E, U+0890-0891, U+0897-08E1, U+08E3-08FF, U+200C-200D, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
-    }
+    <%- include('../../../../Common/Server/Views/Partials/InterFontFaces') -%>
+    <%- include('../../../../Common/Server/Views/Partials/ArabicScriptFontFace') -%>
     @font-face {
       font-family: 'Courier Prime';
       font-style: normal;
@@ -211,8 +190,22 @@
     }
   </style>
 
+  <%#
+    The stylesheet this frontend's build compiled (#12407), linked last in
+    <head> (Partials/TailwindStylesheet.ejs). Where the partial has none
+    to link - npm run dev before the first build - it draws nothing, and
+    the page loads Tailwind's runtime, as before.
+  -%>
+  <%
+    var tailwindStylesheet = include('../../../../Common/Server/Views/Partials/TailwindStylesheet', {
+      href: typeof tailwindStylesheetHref === 'string' ? tailwindStylesheetHref : '',
+      runtimeDirectory: '/dashboard/assets/js/'
+    }).trim();
+  -%>
+  <% if (!tailwindStylesheet) { -%>
   <!-- Preload Tailwind to reduce FOUC/CLS -->
   <link rel="preload" href="/dashboard/assets/js/tailwind-3.4.5.js" as="script">
+  <% } -%>
 
   <!-- Critical CSS to prevent layout shift before Tailwind loads -->
   <style>
@@ -223,11 +216,23 @@
     #root { min-height: 100vh; }
   </style>
 
+  <% if (!tailwindStylesheet) { -%>
   <script src="/dashboard/assets/js/tailwind-3.4.5.js"></script>
   <%# Left and right follow the reading direction (Common/UI/Styles/TailwindReadingDirection.js) -%>
   <script src="/dashboard/assets/js/tailwind-reading-direction.js"></script>
+  <% } -%>
 
+  <%#
+    The app's environment, written here by the server that renders the page
+    so that the page waits on no request for it (#12423). Where the server
+    writes none - a standalone Dashboard server - the page loads env.js, as
+    it always did.
+  -%>
+  <% if (typeof frontendEnvironmentScript !== 'undefined' && frontendEnvironmentScript) { %>
+  <script><%- frontendEnvironmentScript %></script>
+  <% } else { %>
   <script src="/dashboard/env.js"></script>
+  <% } %>
 
 
   <title><%= brandName %> Dashboard</title>
@@ -246,6 +251,7 @@
       work correctly both with client-side routing and a non-root public URL.
       Learn how to configure a non-root public URL by running `npm run build`.
     -->
+  <%- tailwindStylesheet %>
 </head>
 
 <body class="h-full bg-gray-50">
@@ -256,13 +262,14 @@
     languageStorageKey: 'oneuptimeLang'
   }) -%>
 
-  <script type="module" src="/dashboard/dist/Index.js"></script>
+  <%# The entry its build named (entryScriptSrc, Common/Server/Utils/FrontendEntryScript.ts): a production build's Index-<HASH>.js, kept a year, or Index.js. -%>
+  <script type="module" src="<%= typeof entryScriptSrc === 'string' && entryScriptSrc ? entryScriptSrc : '/dashboard/dist/Index.js' %>"></script>
   <%#
     Tailwind's runtime is missing when the connection dropped before it
     arrived: there is nothing to configure, and the card the page draws then
     (Partials/EntryLoadFailure.ejs) brings its own styles.
   -%>
-  <script>
+  <script id="oneuptime-tailwind-config">
     if (window.tailwind) tailwind.config = {
       darkMode: 'class',
       theme: {

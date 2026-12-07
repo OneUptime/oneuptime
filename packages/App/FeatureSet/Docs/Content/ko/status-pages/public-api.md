@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지를 간추린 것입니다. 전체 상태, 각 리소스의 상태와 진행 중인 유지 관리의 영향 여부, 활성 인시던트, 진행 중이거나 예정된 유지 관리. |
 | `/uptime/{statusPageId}` | `POST` | 기간별, 리소스별, 그룹별 가동률 백분율. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 인시던트와 그 공개 메모, 상태 변경. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 인시던트 하나. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | 페이지가 목록에 올리는 인시던트 에피소드. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 에피소드 하나. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 인시던트 하나. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 인시던트 에피소드. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 에피소드 하나. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 유지 관리 이벤트와 그 공개 메모, 상태 변경. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 유지 관리 이벤트 하나. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 유지 관리 이벤트 하나. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 공지. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 공지 하나. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 공지 하나. |
 
 엔드포인트는 **상태 페이지에 표시되는 내용** 카드에 있는 페이지 자체의 설정을 따릅니다([페이지에 무엇을 표시할지 고르기](/docs/status-pages/index#페이지에-무엇을-표시할지-고르기) 참고).
 
@@ -77,6 +77,8 @@ flowchart TB
 개요는 페이지 전체를 위한 요청 하나입니다. 상태 페이지가 그리는 것과 같은 데이터이며, 길어야 15초 전 데이터입니다.
 
 가동률 막대의 날짜는 시간대를 지정하지 않으면 UTC 기준 날짜입니다. `GET`에 `?timezone=Asia/Shanghai`를 붙이거나 `POST`의 본문으로 `{"timezone": "Asia/Shanghai"}`를 보내면, 상태 페이지가 방문자마다 요청하는 것처럼 `uptimeDailyAggregate`와 `monitorGroupUptimeDailyAggregate`가 그 시간대의 날짜로 나뉩니다. 서버가 모르는 시간대는 UTC가 되며, 둘 다 어느 시간대로 나뉘었는지를 `timezone`에 표시합니다.
+
+`monitorStatusTimelines`에는 가동률 막대 기간 동안 페이지 모니터의 상태 변경이 최신순으로 최대 10,000개 들어 있습니다. 모니터 상태가 자주 바뀌는 페이지에서는 이것이 응답의 대부분을 차지합니다. 상태 페이지는 여기서 아무것도 그리지 않으며 이것을 뺀 개요를 요청하고, 여러분도 그렇게 할 수 있습니다. `GET`에 `?monitorStatusTimelines=false`를 붙이거나 `POST`의 본문으로 `{"monitorStatusTimelines": false}`를 보내세요. 막대와 가동률은 서버가 모든 상태 변경에서 측정하는 `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`에서 읽습니다.
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | 페이지에 있는 각 모니터 그룹의 현재 상태와 그 안의 모니터. |
 | `notMonitoredResourceIds` | 페이지가 **모니터링되지 않음**으로 표시하는 리소스의 ID. 모니터링이 꺼진 모니터나, 모든 모니터에서 모니터링이 꺼진 모니터 그룹입니다. `notMonitoredYetResourceIds` 의 리소스도 여기에 포함됩니다. 어떤 상태도 결정하지 않으며, 그런 그룹은 `monitorGroupCurrentStatuses` 에 항목이 없습니다. |
 | `notMonitoredYetResourceIds` | 페이지가 **아직 모니터링되지 않음**으로 표시하는 리소스의 ID. 아직 아무것도 확인하지 않아 모든 모니터가 시작하는 정상 상태에 그대로 있는 모니터나, 어떤 모니터도 아직 확인되지 않은 모니터 그룹입니다. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | 가동률 막대를 그리는 데이터와 페이지의 막대 색상 규칙. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | 가동률 막대를 그리는 데이터와 페이지의 막대 색상 규칙. |
+| `monitorStatusTimelines` | 가동률 막대 기간 동안 페이지 모니터의 상태 변경. 최신순, 최대 10,000개. 이것을 뺀 개요를 요청하면 빠집니다. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | 페이지가 보여 주는 해결되지 않은 인시던트, 그 공개 메모와 상태 변경, 프로젝트의 인시던트 상태. |
 | `timelineIncidents` | 가동률 막대 기간 안의 인시던트(해결된 것 포함). 막대의 툴팁에 쓰입니다. |
 | `timelineEpisodes` | 에피소드는 표시하지만 인시던트는 표시하지 않는 페이지에서, 가동률 막대의 툴팁과 각 날짜의 대화 상자가 대신 나열하는 것. 막대 기간 안의 인시던트가 속한 각 에피소드이며, 그 인시던트 중 페이지가 단독으로도 보여 줄 인시던트마다 `declaredAt`과 페이지의 `monitors`만 붙습니다. 다른 페이지에서는 모두 비어 있습니다. |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## 인시던트, 에피소드, 유지 관리, 공지
 
-목록 엔드포인트는 `POST`뿐 아니라 `GET`에도 응답합니다. 단일 항목 엔드포인트와 에피소드 엔드포인트는 `POST`에 응답합니다.
+이 엔드포인트들은 목록이든 단일 항목이든 모두 `POST`뿐 아니라 `GET`에도 응답합니다.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

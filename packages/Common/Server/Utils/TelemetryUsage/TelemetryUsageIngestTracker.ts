@@ -135,15 +135,13 @@ export default class TelemetryUsageIngestTracker {
     }
 
     if (typeof value === "string") {
-      // ASCII fast-path avoids Buffer allocation for common telemetry strings.
-      let isAscii: boolean = true;
-      for (let i: number = 0; i < value.length; i++) {
-        if (value.charCodeAt(i) > 0x7f) {
-          isAscii = false;
-          break;
-        }
-      }
-      return (isAscii ? value.length : Buffer.byteLength(value, "utf8")) + 1;
+      /*
+       * Its UTF-8 bytes, counted natively, with nothing allocated (#12287):
+       * a pass over its characters in JavaScript, to tell an ASCII string
+       * by its length, cost several times as much on the bodies and
+       * attributes of every stored row, for the very same number.
+       */
+      return Buffer.byteLength(value, "utf8") + 1;
     }
 
     if (typeof value === "number" || typeof value === "bigint") {
@@ -253,25 +251,33 @@ export default class TelemetryUsageIngestTracker {
         options.timestampColumn ||
         (options.tableName === AnalyticsTableName.Span ? "startTime" : "time");
       const now: Date = new Date();
+      const isMetric: boolean = options.tableName === AnalyticsTableName.Metric;
       let recordedAny: boolean = false;
+
+      /*
+       * A batch's rows come a resource at a time - one project, one service,
+       * nearly always one day - so a row whose project, entity and type (as
+       * the row holds them, before they are trimmed), bucket and day are the
+       * row before it's is counted where that row was, with no key built or
+       * looked up (#12287). The same values make the same key, so it is
+       * counted where it always was; any other row is looked up as before.
+       */
+      let previous: PendingDelta | null = null;
+      let previousProjectId: unknown = undefined;
+      let previousEntityId: unknown = undefined;
+      let previousEntityType: unknown = undefined;
+      /*
+       * The day the last timestamp text began with, as the pattern read it:
+       * a text that begins with it too is of that day, with no pattern run.
+       */
+      let previousDay: string = "";
 
       for (const row of options.rows) {
         if (!row) {
           continue;
         }
 
-        const projectId: string =
-          typeof row["projectId"] === "string" ? row["projectId"].trim() : "";
-        const primaryEntityId: string =
-          typeof row["primaryEntityId"] === "string"
-            ? row["primaryEntityId"].trim()
-            : "";
-
-        if (!projectId || !primaryEntityId) {
-          continue;
-        }
-
-        if (options.tableName === AnalyticsTableName.Metric) {
+        if (isMetric) {
           const metricName: string =
             typeof row["name"] === "string" ? row["name"] : "";
           if (metricName && TRACKER_EXCLUDED_METRIC_NAMES.has(metricName)) {
@@ -288,34 +294,81 @@ export default class TelemetryUsageIngestTracker {
           continue;
         }
 
-        const rawType: unknown = row["primaryEntityType"];
-        const primaryEntityType: string =
-          typeof rawType === "string" && rawType.trim() ? rawType.trim() : "";
-        const utcDay: string = TelemetryUsageIngestTracker.extractUtcDay(
-          row,
-          timestampColumn,
-          now,
-        );
-        const estimatedBytes: number =
-          TelemetryUsageIngestTracker.estimateRowBytes(row);
+        const rawTime: unknown = row[timestampColumn];
+        let utcDay: string;
 
-        const key: string = `${bucket}|${projectId}|${utcDay}|${primaryEntityId}|${primaryEntityType}`;
-        const existing: PendingDelta | undefined =
-          TelemetryUsageIngestTracker.pending.get(key);
-        if (existing) {
-          existing.rows += 1;
-          existing.bytes += estimatedBytes;
+        if (
+          previousDay &&
+          typeof rawTime === "string" &&
+          rawTime.startsWith(previousDay)
+        ) {
+          utcDay = previousDay;
         } else {
-          TelemetryUsageIngestTracker.pending.set(key, {
-            bucket,
-            projectId,
-            utcDay,
-            primaryEntityId,
-            primaryEntityType,
-            rows: 1,
-            bytes: estimatedBytes,
-          });
+          utcDay = TelemetryUsageIngestTracker.extractUtcDay(
+            row,
+            timestampColumn,
+            now,
+          );
+          // A day not read from the text (a Date, or today's) is not one to compare texts with.
+          previousDay =
+            typeof rawTime === "string" && rawTime.startsWith(utcDay)
+              ? utcDay
+              : "";
         }
+
+        const rawProjectId: unknown = row["projectId"];
+        const rawEntityId: unknown = row["primaryEntityId"];
+        const rawType: unknown = row["primaryEntityType"];
+        let delta: PendingDelta;
+
+        if (
+          previous &&
+          rawProjectId === previousProjectId &&
+          rawEntityId === previousEntityId &&
+          rawType === previousEntityType &&
+          bucket === previous.bucket &&
+          utcDay === previous.utcDay
+        ) {
+          delta = previous;
+        } else {
+          const projectId: string =
+            typeof rawProjectId === "string" ? rawProjectId.trim() : "";
+          const primaryEntityId: string =
+            typeof rawEntityId === "string" ? rawEntityId.trim() : "";
+
+          if (!projectId || !primaryEntityId) {
+            continue;
+          }
+
+          const primaryEntityType: string =
+            typeof rawType === "string" && rawType.trim() ? rawType.trim() : "";
+          const key: string = `${bucket}|${projectId}|${utcDay}|${primaryEntityId}|${primaryEntityType}`;
+          const existing: PendingDelta | undefined =
+            TelemetryUsageIngestTracker.pending.get(key);
+
+          if (existing) {
+            delta = existing;
+          } else {
+            delta = {
+              bucket,
+              projectId,
+              utcDay,
+              primaryEntityId,
+              primaryEntityType,
+              rows: 0,
+              bytes: 0,
+            };
+            TelemetryUsageIngestTracker.pending.set(key, delta);
+          }
+
+          previous = delta;
+          previousProjectId = rawProjectId;
+          previousEntityId = rawEntityId;
+          previousEntityType = rawType;
+        }
+
+        delta.rows += 1;
+        delta.bytes += TelemetryUsageIngestTracker.estimateRowBytes(row);
         recordedAny = true;
       }
 

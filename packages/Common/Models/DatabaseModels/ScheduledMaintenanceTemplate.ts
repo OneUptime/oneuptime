@@ -387,7 +387,6 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -455,8 +454,7 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -1928,6 +1926,7 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     type: TableColumnType.Date,
     computed: true,

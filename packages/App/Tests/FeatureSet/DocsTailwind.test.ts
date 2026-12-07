@@ -148,6 +148,24 @@ describe.each(
   });
 });
 
+describe("the docs' build", () => {
+  /*
+   * The page scripts left the views for Static/js (#12600), and they add
+   * classes no view names: the drawer's overlay fades in with opacity-100,
+   * and the page under it stops scrolling with overflow-hidden.
+   */
+  it("reads the page scripts, which add classes no view names", () => {
+    const scripts: string = path.join(FEATURE_SETS, "Docs", "Static", "js");
+
+    expect(contentFiles(getDocsTailwindSite("docs"))).toContain(
+      path.join(scripts, "**", "*.js"),
+    );
+    expect(fs.readFileSync(path.join(scripts, "docs.js"), "utf8")).toContain(
+      "document.body.classList.add('overflow-hidden');",
+    );
+  });
+});
+
 describe("a site by its name", () => {
   it("is the docs or the reference, and nothing else", () => {
     expect(getDocsTailwindSite("docs").hrefPrefix).toBe("/docs/tailwind/");

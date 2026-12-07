@@ -4,17 +4,17 @@ import {
   IsBillingEnabled,
   IsDevelopment,
 } from "Common/Server/EnvironmentConfig";
-import ProjectService from "Common/Server/Services/ProjectService";
-import TeamMemberService from "Common/Server/Services/TeamMemberService";
-import QueryHelper from "Common/Server/Types/Database/QueryHelper";
-import logger from "Common/Server/Utils/Logger";
-import Project from "Common/Models/DatabaseModels/Project";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import SeatReconciliation from "../SeatReconciliation";
 
 /*
  * Keep the existing name so previously registered repeatable jobs still have a
- * handler. Reconcile every subscribed project: a missed membership-triggered
- * update can leave an older, non-null count, while a failed provider call leaves
- * an unknown count. Matching counts do not call the payment provider again.
+ * handler. Reconciles the subscribed projects whose acknowledged seats are
+ * not the people they have: a missed membership-triggered sync can leave an
+ * older count, a failed provider call an unknown (null) one. One statement
+ * finds them (SeatReconciliation, #12371); a run with nothing drifted calls
+ * no lock and no payment provider. It stops at its deadline, between
+ * projects.
  */
 RunCron(
   "PaymentProvider:UpdateTeamMembersIfNull",
@@ -22,36 +22,11 @@ RunCron(
     schedule: IsDevelopment ? EVERY_MINUTE : EVERY_FIFTEEN_MINUTE,
     runOnStartup: false,
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled) {
       return;
     }
 
-    const projects: Array<Project> = await ProjectService.findAllBy({
-      query: {
-        paymentProviderSubscriptionId: QueryHelper.notNull(),
-        paymentProviderPlanId: QueryHelper.notNull(),
-      },
-      select: {
-        _id: true,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    for (const project of projects) {
-      try {
-        await TeamMemberService.updateSubscriptionSeatsByUniqueTeamMembersInProject(
-          project.id!,
-        );
-      } catch (err) {
-        logger.error(
-          "Could not reconcile subscription seats. The next scheduled sweep will retry this project.",
-          { projectId: project.id?.toString() },
-        );
-        logger.error(err, { projectId: project.id?.toString() });
-      }
-    }
+    await SeatReconciliation.reconcile({ deadline: deadline });
   },
 );

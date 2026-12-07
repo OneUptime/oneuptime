@@ -343,18 +343,63 @@ describe("AlertStateTimelineService: the state change line in Slack and Microsof
 // White space, which formatting may move: the guard reads the code without it.
 const WHITE_SPACE: RegExp = /\s+/g;
 
+// What a state change posts to Slack and Microsoft Teams, as the guard reads it.
+const POSTS_ONLY_AFTER_THE_FIRST_STATE: string =
+  "sendWorkspaceNotification:WorkspaceStateChangePosting.postsToWorkspace({stateBeforeThis:onCreate.carryForward.statusTimelineBeforeThisStatus,stateAfterThis:onCreate.carryForward.statusTimelineAfterThisStatus,";
+
 describe("every state timeline holds its first state back from Slack and Microsoft Teams", () => {
   const SERVICES_DIR: string = path.resolve(
     __dirname,
     "../../../Server/Services",
   );
 
+  /*
+   * An incident's or an alert's change is written into a post as it is
+   * made (StateChangePost), which the record's follow-up job may post later
+   * (#12321): the post holds the first state back, and the feed item it
+   * files sends what the post says.
+   */
   test.each([
     [
       "IncidentStateTimelineService.ts",
       "IncidentFeedEventType.IncidentStateChanged",
     ],
     ["AlertStateTimelineService.ts", "AlertFeedEventType.AlertStateChanged"],
+  ])(
+    "%s writes into its post that only a later state is posted, and its feed item sends what the post says",
+    (file: string, eventType: string) => {
+      const source: string = fs.readFileSync(
+        path.join(SERVICES_DIR, file),
+        "utf8",
+      );
+
+      const postAt: number = source.indexOf(
+        "const stateChangePost: StateChangePost = {",
+      );
+      expect(postAt).toBeGreaterThan(-1);
+
+      const post: string = source
+        .slice(postAt, source.indexOf("};", postAt))
+        .replace(WHITE_SPACE, "");
+
+      expect(post).toContain(POSTS_ONLY_AFTER_THE_FIRST_STATE);
+      expect(post).not.toContain("sendWorkspaceNotification:true");
+
+      const at: number = source.indexOf(eventType);
+      expect(at).toBeGreaterThan(-1);
+
+      const call: string = source
+        .slice(at, source.indexOf("});", at))
+        .replace(WHITE_SPACE, "");
+
+      expect(call).toContain(
+        "sendWorkspaceNotification:data.post.sendWorkspaceNotification",
+      );
+      expect(call).not.toContain("sendWorkspaceNotification:true");
+    },
+  );
+
+  test.each([
     [
       "IncidentEpisodeStateTimelineService.ts",
       "IncidentEpisodeFeedEventType.EpisodeStateChanged",
@@ -381,9 +426,7 @@ describe("every state timeline holds its first state back from Slack and Microso
       const call: string = source.slice(at, source.indexOf("});", at));
       const compact: string = call.replace(WHITE_SPACE, "");
 
-      expect(compact).toContain(
-        "sendWorkspaceNotification:WorkspaceStateChangePosting.postsToWorkspace({stateBeforeThis:onCreate.carryForward.statusTimelineBeforeThisStatus,stateAfterThis:onCreate.carryForward.statusTimelineAfterThisStatus,",
-      );
+      expect(compact).toContain(POSTS_ONLY_AFTER_THE_FIRST_STATE);
       expect(compact).not.toContain("sendWorkspaceNotification:true");
     },
   );

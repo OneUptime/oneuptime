@@ -11,7 +11,9 @@
  * exception, naming it - and counted nowhere.
  *
  * The register the two are paired in (Valkey) and the lock around it stand
- * in memory; the dSYM table is the one ingest would read.
+ * in memory; the dSYM table is the one ingest would read. A crash a release
+ * brings, arriving from many devices at once, has its build's table read
+ * once for all of them (#12295).
  */
 const registered: Map<string, string> = new Map<string, string>();
 
@@ -504,6 +506,90 @@ describe("An iOS app's crash, reported by KSCrash and MetricKit", () => {
           .sort(),
       );
       expect(upsertedPayloads).toHaveLength(2);
+    });
+  });
+
+  describe("a crash wave: one read of the build's table (#12295)", () => {
+    const WAVE: number = 20;
+
+    // The event loop's turns a job of the wave may take to ask for its table.
+    const MOST_TURNS: number = 1000;
+
+    test("twenty devices' reports of one crash, ingested at once, read the build's table once, and each is named by it", async () => {
+      /*
+       * Postgres answers once every job has asked for the table: a read of
+       * several MB is still under way when the wave's other jobs arrive.
+       */
+      let answer!: () => void;
+      const answered: Promise<void> = new Promise<void>(
+        (resolve: () => void) => {
+          answer = resolve;
+        },
+      );
+
+      tablesRead.mockImplementation(
+        async (data: {
+          debugIds: Array<string>;
+        }): Promise<Map<string, AppleSymbolTable>> => {
+          await answered;
+
+          return new Map<string, AppleSymbolTable>(
+            data.debugIds.includes(APP_UUID) ? [[APP_UUID, BUILD_TABLE]] : [],
+          );
+        },
+      );
+
+      const asked: jest.SpiedFunction<typeof AppleSymbolication.getTables> =
+        jest.spyOn(AppleSymbolication, "getTables");
+
+      const installs: Array<string> = Array.from(
+        { length: WAVE },
+        (_value: unknown, index: number): string => {
+          return `8C1A0C4E-0E5B-4F3D-9F0A-${String(index).padStart(12, "0")}`;
+        },
+      );
+
+      const jobs: Array<Promise<void>> = installs.map(
+        (install: string): Promise<void> => {
+          return OtelLogsIngestService.processLogsFromQueue(
+            kscrashRequest({ install }),
+          );
+        },
+      );
+
+      for (
+        let turn: number = 0;
+        turn < MOST_TURNS && asked.mock.calls.length < WAVE;
+        turn++
+      ) {
+        await new Promise<void>((resolve: () => void) => {
+          setImmediate(resolve);
+        });
+      }
+
+      const askedBeforeTheAnswer: number = asked.mock.calls.length;
+
+      answer();
+      await Promise.all(jobs);
+      await TelemetryFanInWriter.flushAll();
+
+      // Every job asked for the table while the first read was under way.
+      expect(askedBeforeTheAnswer).toBe(WAVE);
+      expect(tablesRead).toHaveBeenCalledTimes(1);
+      expect(tablesRead).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        debugIds: [APP_UUID],
+      });
+
+      const rows: Array<JSONObject> = insertedRows(exceptionInsertSpy);
+
+      expect(rows).toHaveLength(WAVE);
+
+      for (const row of rows) {
+        expect(String(row["stackTrace"])).toContain(
+          "0x100004000 + 229796 (CartViewController.checkout() + 732)",
+        );
+      }
     });
   });
 });

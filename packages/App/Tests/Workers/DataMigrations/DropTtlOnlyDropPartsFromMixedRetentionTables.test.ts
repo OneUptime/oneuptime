@@ -72,6 +72,7 @@ import DataMigrationBase from "../../../FeatureSet/Workers/DataMigrations/DataMi
 import DropTtlOnlyDropPartsFromMixedRetentionTables, {
   MIXED_RETENTION_TELEMETRY_TABLES,
 } from "../../../FeatureSet/Workers/DataMigrations/DropTtlOnlyDropPartsFromMixedRetentionTables";
+import { UNPINNED_DAY_PARTITION_MODELS } from "../../../FeatureSet/Workers/DataMigrations/UnpinDayPartitionsFromLongestRetention";
 
 type MockFunction = ReturnType<typeof jest.fn>;
 type MockSpy = ReturnType<typeof jest.spyOn>;
@@ -588,13 +589,21 @@ describe("AddTtlOnlyDropPartsToTelemetryV3, the migration that used to set it", 
     }
   });
 
-  test("still sets it on the tables it was left with", async () => {
-    expect(await tablesItSetsTheSettingOn()).toEqual([
-      "SpanItemV3",
-      "ExceptionItemV3",
-      "ProfileItemV3",
-      "ProfileSampleItemV3",
-      "MetricBaselineHourly",
-    ]);
+  test("still sets it on the one table it was left with", async () => {
+    /*
+     * The span, exception and profile tables went too:
+     * UnpinDayPartitionsFromLongestRetention clears the setting on them
+     * (#12219). The hourly baseline expires by its own `day`, the time it
+     * is partitioned on, so whole parts do expire together there.
+     */
+    expect(await tablesItSetsTheSettingOn()).toEqual(["MetricBaselineHourly"]);
+  });
+
+  test("no longer sets it on any table UnpinDayPartitionsFromLongestRetention clears", async () => {
+    const tables: Array<string> = await tablesItSetsTheSettingOn();
+
+    for (const modelType of UNPINNED_DAY_PARTITION_MODELS) {
+      expect(tables).not.toContain(new modelType().tableName);
+    }
   });
 });

@@ -266,6 +266,30 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
       migration: "1809188420000-AddCollaborativePostmortems.ts",
     };
   }),
+  // The edits of a postmortem's live document, kept as they are made (#12174).
+  {
+    table: "IncidentPostmortemDocumentEdit",
+    migration: "1809188570000-AddIncidentPostmortemDocumentEditLog.ts",
+  },
+  // A source map's JSON, kept once for its service and compressed (#12293).
+  {
+    table: "TelemetrySourceMapContent",
+    migration: "1809188900000-AddTelemetrySourceMapContent.ts",
+  },
+  // When each blocklist destination was last read back (#12499).
+  {
+    table: "SecurityBlockDestinationConfirmation",
+    migration: "1809188930000-AddSecurityBlockDestinationConfirmation.ts",
+  },
+  // A project's holiday calendars and the holidays in them (#12639).
+  ...["HolidayCalendar", "Holiday"].map(
+    (table: string): { table: string; migration: string } => {
+      return {
+        table,
+        migration: "1809189480000-AddHolidayCalendars.ts",
+      };
+    },
+  ),
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(

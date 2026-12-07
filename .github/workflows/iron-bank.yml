@@ -197,10 +197,26 @@ jobs:
         if: steps.registry1.outputs.available == 'true' && matrix.project == 'App'
         run: bash ./Scripts/GHA/check_app_image_edition.sh --image "$IMAGE" --edition enterprise
 
+      # The image is the pinned release's, so it boots under that release's own
+      # runtime suite, in that release's tree: its compose file, its config and
+      # its checks. This branch's suite checks the image this branch builds
+      # (the Build workflow runs it), which can be ahead of any release: from
+      # 18.4.0 the App builds its OpenAPI spec in a worker thread and ships it
+      # prebuilt (#12168, #12497), and names each frontend's entry for its
+      # content (#12411), and no image of an earlier release passes those
+      # checks. The tree's dependencies install as every workflow's do,
+      # retried on network errors (.github/actions/npm-install).
       - name: Boot the App with its datastores
         if: steps.registry1.outputs.available == 'true' && matrix.project == 'App'
-        working-directory: Tests/Ops
-        run: RUN_APP_IMAGE_RUNTIME_TESTS=1 APP_IMAGE_TAG="$IMAGE_TAG" npx jest --config ./jest.config.json AppImageRuntime
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          RELEASE_TREE="$RUNNER_TEMP/oneuptime-${VERSION}"
+          git fetch --no-tags --depth=1 origin "refs/tags/${VERSION}:refs/tags/${VERSION}"
+          git worktree add --detach "$RELEASE_TREE" "refs/tags/${VERSION}"
+          cd "$RELEASE_TREE/Tests/Ops"
+          bash "${GITHUB_WORKSPACE}/Scripts/GHA/npm_install.sh" ci
+          RUN_APP_IMAGE_RUNTIME_TESTS=1 APP_IMAGE_TAG="$IMAGE_TAG" npx jest --config ./jest.config.json AppImageRuntime
 
       - name: Smoke-test the image
         if: steps.registry1.outputs.available == 'true' && matrix.project != 'App'

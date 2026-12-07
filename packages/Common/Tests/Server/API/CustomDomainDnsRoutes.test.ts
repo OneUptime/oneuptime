@@ -104,6 +104,10 @@ import Response from "../../../Server/Utils/Response";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import CustomDomainServerReadiness from "../../../Server/Utils/CustomDomain/CustomDomainServerReadiness";
 import {
+  CNAME_CHECK_HOURLY_AFTER_IN_MS,
+  CNAME_CHECK_RUN_INTERVAL_IN_MINUTES,
+} from "../../../Server/Utils/CustomDomain/CnameCheckSchedule";
+import {
   ExpressRequest,
   ExpressResponse,
   NextFunction,
@@ -414,7 +418,7 @@ const describeKind: (kind: KindCase) => void = (kind: KindCase): void => {
 
       expect(error).toBeInstanceOf(BadDataException);
       expect(error.message).toBe(
-        `We looked up the CNAME record of status.acme.com and got other.example.net, but expected ${kind.target}. Change the record's value to ${kind.target}. We keep checking every 15 minutes.`,
+        `We looked up the CNAME record of status.acme.com and got other.example.net, but expected ${kind.target}. Change the record's value to ${kind.target}. We keep checking every 15 minutes for the next hour, and less often after that.`,
       );
     });
 
@@ -531,6 +535,15 @@ describe("the refusal's words", () => {
       "We looked up the CNAME record of status.acme.com and got nothing, but the name answers with the address 104.21.3.4.",
     );
     expect(message).toContain("statuspage.example.com");
-    expect(message.endsWith("We keep checking every 15 minutes.")).toBe(true);
+    /*
+     * The refusal's own check starts the sweeps' schedule over: every run
+     * for an hour, then less often (CnameCheckSchedule, #12687).
+     */
+    expect(CNAME_CHECK_HOURLY_AFTER_IN_MS).toBe(60 * 60 * 1000);
+    expect(
+      message.endsWith(
+        `We keep checking every ${CNAME_CHECK_RUN_INTERVAL_IN_MINUTES} minutes for the next hour, and less often after that.`,
+      ),
+    ).toBe(true);
   });
 });

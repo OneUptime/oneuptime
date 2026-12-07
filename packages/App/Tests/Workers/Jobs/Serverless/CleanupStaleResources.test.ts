@@ -19,10 +19,11 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *      failure is logged and the prune still runs;
  *   2. the prune scans only functions still marked "connected" (an idle
  *      function keeps its last-known inventory on purpose);
- *   3. the cutoff handed to deleteStaleForFunction is the function's OWN
+ *   3. the cutoff handed to deleteStaleForFunctions is the function's OWN
  *      lastSeenAt minus the threshold — anchored, not wall-clock — and a
  *      function with no lastSeenAt yet falls back to the clock;
- *   4. one function's prune failure is logged and the loop continues;
+ *   4. a page of functions is pruned in one statement (#12362), and one
+ *      page's failure is logged while the next page is still pruned;
  *   5. the handler never throws, whatever fails underneath it;
  *   6. the worker Index actually imports the job — a job file that is not
  *      imported never registers, which is the exact latent bug this fixes.
@@ -94,7 +95,7 @@ jest.mock("Common/Server/Services/ServerlessFunctionInstanceService", () => {
     __esModule: true,
     default: {
       getStaleThresholdDate: jest.fn(),
-      deleteStaleForFunction: jest.fn(),
+      deleteStaleForFunctions: jest.fn(),
     },
   };
 });
@@ -121,7 +122,7 @@ interface FunctionServiceMock {
 
 interface InstanceServiceMock {
   getStaleThresholdDate: jest.Mock;
-  deleteStaleForFunction: jest.Mock;
+  deleteStaleForFunctions: jest.Mock;
 }
 
 interface LoggerMock {
@@ -174,10 +175,11 @@ function makeFunction(data: {
   return serverlessFunction;
 }
 
+// Every function a prune was asked for, across the pages' statements.
 function deleteCalls(): Array<DeleteStaleArgs> {
-  return instanceService.deleteStaleForFunction.mock.calls.map(
-    (call: Array<unknown>): DeleteStaleArgs => {
-      return call[0] as DeleteStaleArgs;
+  return instanceService.deleteStaleForFunctions.mock.calls.flatMap(
+    (call: Array<unknown>): Array<DeleteStaleArgs> => {
+      return call[0] as Array<DeleteStaleArgs>;
     },
   );
 }
@@ -201,7 +203,7 @@ beforeEach(() => {
   functionService.markDisconnectedFunctions.mockResolvedValue(undefined);
   functionService.findBy.mockResolvedValue([]);
   instanceService.getStaleThresholdDate.mockImplementation(thresholdFor);
-  instanceService.deleteStaleForFunction.mockResolvedValue(0);
+  instanceService.deleteStaleForFunctions.mockResolvedValue(0);
 });
 
 describe("the cron registers itself", () => {
@@ -289,11 +291,11 @@ describe("step 2: which functions are pruned", () => {
   test("prunes nothing when no function is connected", async () => {
     await runTick();
 
-    expect(instanceService.deleteStaleForFunction).not.toHaveBeenCalled();
+    expect(instanceService.deleteStaleForFunctions).not.toHaveBeenCalled();
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 
-  test("prunes every connected function it was handed, by id", async () => {
+  test("prunes every connected function it was handed, by id, in one statement for the page", async () => {
     functionService.findBy.mockResolvedValue([
       makeFunction({ id: FUNCTION_A_ID, lastSeenAt: NOW }),
       makeFunction({ id: FUNCTION_B_ID, lastSeenAt: NOW }),
@@ -301,11 +303,32 @@ describe("step 2: which functions are pruned", () => {
 
     await runTick();
 
+    expect(instanceService.deleteStaleForFunctions).toHaveBeenCalledTimes(1);
     expect(
       deleteCalls().map((call: DeleteStaleArgs): string => {
         return call.serverlessFunctionId.toString();
       }),
     ).toEqual([FUNCTION_A_ID.toString(), FUNCTION_B_ID.toString()]);
+  });
+
+  test("a page of 10,000 connected functions and one more are two statements, not 10,001", async () => {
+    const fullPage: Array<ServerlessFunction> = Array.from(
+      { length: LIMIT_MAX },
+      (): ServerlessFunction => {
+        return makeFunction({ id: ObjectID.generate(), lastSeenAt: NOW });
+      },
+    );
+    functionService.findBy
+      .mockResolvedValueOnce(fullPage)
+      .mockResolvedValueOnce([
+        makeFunction({ id: FUNCTION_A_ID, lastSeenAt: NOW }),
+      ]);
+
+    await runTick();
+
+    expect(functionService.findBy).toHaveBeenCalledTimes(2);
+    expect(instanceService.deleteStaleForFunctions).toHaveBeenCalledTimes(2);
+    expect(deleteCalls()).toHaveLength(LIMIT_MAX + 1);
   });
 
   test("skips a row that came back without an id", async () => {
@@ -315,7 +338,7 @@ describe("step 2: which functions are pruned", () => {
 
     await runTick();
 
-    expect(instanceService.deleteStaleForFunction).not.toHaveBeenCalled();
+    expect(deleteCalls()).toHaveLength(0);
     expect(mockedLogger.error).not.toHaveBeenCalled();
   });
 });
@@ -365,26 +388,36 @@ describe("the prune cutoff", () => {
 });
 
 describe("resilience", () => {
-  test("one function's prune failure is logged and the loop continues to the next", async () => {
-    functionService.findBy.mockResolvedValue([
-      makeFunction({ id: FUNCTION_A_ID, lastSeenAt: NOW }),
-      makeFunction({ id: FUNCTION_B_ID, lastSeenAt: NOW }),
-    ]);
-    instanceService.deleteStaleForFunction.mockImplementation(
-      (args: DeleteStaleArgs): Promise<number> => {
-        if (args.serverlessFunctionId.toString() === FUNCTION_A_ID.toString()) {
-          return Promise.reject(new Error("db connection reset"));
-        }
-        return Promise.resolve(1);
+  test("one page's prune failure is logged and the next page is still pruned", async () => {
+    const fullPage: Array<ServerlessFunction> = Array.from(
+      { length: LIMIT_MAX },
+      (): ServerlessFunction => {
+        return makeFunction({ id: ObjectID.generate(), lastSeenAt: NOW });
       },
     );
+    functionService.findBy
+      .mockResolvedValueOnce(fullPage)
+      .mockResolvedValueOnce([
+        makeFunction({ id: FUNCTION_A_ID, lastSeenAt: NOW }),
+      ]);
+    instanceService.deleteStaleForFunctions
+      .mockRejectedValueOnce(new Error("db connection reset"))
+      .mockResolvedValueOnce(1);
 
     await expect(runTick()).resolves.toBeUndefined();
 
-    expect(deleteCalls()).toHaveLength(2);
+    expect(instanceService.deleteStaleForFunctions).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        instanceService.deleteStaleForFunctions.mock
+          .calls[1]![0] as Array<DeleteStaleArgs>
+      ).map((call: DeleteStaleArgs): string => {
+        return call.serverlessFunctionId.toString();
+      }),
+    ).toEqual([FUNCTION_A_ID.toString()]);
     expect(mockedLogger.error).toHaveBeenCalledTimes(1);
     expect(mockedLogger.error).toHaveBeenCalledWith(
-      expect.stringContaining(FUNCTION_A_ID.toString()),
+      expect.stringContaining(`${LIMIT_MAX} serverless function(s)`),
     );
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("db connection reset"),
@@ -402,7 +435,7 @@ describe("resilience", () => {
     expect(mockedLogger.error).toHaveBeenCalledWith(
       expect.stringContaining("postgres down"),
     );
-    expect(instanceService.deleteStaleForFunction).not.toHaveBeenCalled();
+    expect(instanceService.deleteStaleForFunctions).not.toHaveBeenCalled();
   });
 
   test("a failing disconnect sweep AND a failing prune together still never throw", async () => {
@@ -412,7 +445,7 @@ describe("resilience", () => {
     functionService.findBy.mockResolvedValue([
       makeFunction({ id: FUNCTION_A_ID, lastSeenAt: NOW }),
     ]);
-    instanceService.deleteStaleForFunction.mockRejectedValue(
+    instanceService.deleteStaleForFunctions.mockRejectedValue(
       new Error("db connection reset"),
     );
 
@@ -428,9 +461,7 @@ describe("reporting", () => {
       makeFunction({ id: FUNCTION_A_ID, lastSeenAt: NOW }),
       makeFunction({ id: FUNCTION_B_ID, lastSeenAt: NOW }),
     ]);
-    instanceService.deleteStaleForFunction
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(3);
+    instanceService.deleteStaleForFunctions.mockResolvedValueOnce(5);
 
     await runTick();
 

@@ -137,7 +137,6 @@ export default class TelemetrySourceMap extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -301,6 +300,12 @@ export default class TelemetrySourceMap extends BaseModel {
    * when built with sourcesContent the map contains the full original
    * source code of the application, which is exactly what teams using
    * hidden source maps are trying not to publish.
+   *
+   * Given on every create, and read as before, but kept on the row only by
+   * maps uploaded before #12293. Since then the row names its JSON by hash
+   * (contentHash) and the JSON is kept once for the service, compressed
+   * (TelemetrySourceMapContent): TelemetrySourceMapService moves it there as
+   * the row is created, and puts it back on a read that selects it.
    */
   @ColumnAccessControl({
     create: [
@@ -316,16 +321,59 @@ export default class TelemetrySourceMap extends BaseModel {
     update: [],
   })
   @TableColumn({
-    required: true,
+    required: false,
     type: TableColumnType.VeryLongText,
     title: "Source Map Content",
-    description: "The source map JSON (version 3) for this bundle",
+    description:
+      "The source map JSON (version 3) for this bundle. Required on create.",
   })
   @Column({
-    nullable: false,
+    nullable: true,
     type: ColumnType.VeryLongText,
   })
   public content?: string = undefined;
+
+  /*
+   * What the map's JSON is kept under (#12293): its SHA-256, in hex. The
+   * JSON itself is kept once for the service, compressed, however many
+   * releases upload it (TelemetrySourceMapContent). Written by
+   * TelemetrySourceMapService as the row is created, and read with the same
+   * permissions as the JSON. Empty on maps uploaded before, which keep their
+   * JSON in content.
+   *
+   * Indexed on its own: once maps are deleted, the JSON they named goes if
+   * no map names it any more (TelemetrySourceMapContentService
+   * .forgetUnnamed), which looks for such a map by its hash.
+   */
+  @Index()
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateTelemetrySourceMap,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ReadTelemetrySourceMap,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Content Hash",
+    description:
+      "SHA-256 of the source map JSON, in hex. Maps with the same JSON share one stored copy of it.",
+    example: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public contentHash?: string = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -394,8 +442,7 @@ export default class TelemetrySourceMap extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

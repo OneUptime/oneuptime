@@ -16,9 +16,9 @@ import {
 import { JSONObject } from "Common/Types/JSON";
 import Permission, {
   PRODUCT_LEVEL_PERMISSIONS,
-  PermissionHelper,
   ProductLevelPermissions,
 } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { PRODUCT_RECORD_TABLES } from "Common/Types/Product/ProductRecordTables";
 import { SpanStatus } from "Common/Models/AnalyticsModels/Span";
@@ -48,6 +48,11 @@ import {
   SourceMapRetentionInDays,
 } from "Common/Server/EnvironmentConfig";
 import { INTERACTIVE_READ_TIME_LIMIT } from "Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
+import CacheGenerations from "Common/Server/Infrastructure/CacheGenerations";
+import {
+  TELEMETRY_CONFIG_TABLES,
+  TelemetryConfigKind,
+} from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import LogPipelineService, {
   LoadedPipeline,
 } from "../../../FeatureSet/Telemetry/Services/LogPipelineService";
@@ -1675,17 +1680,28 @@ describe("Log Pipelines", () => {
     );
   });
 
-  it("applies a change within about a minute, the pipeline cache's lifetime", () => {
+  it("applies a change within a few seconds: every server is told of a write of a pipeline or a processor (#12534)", () => {
     const service: string = readSource(
       "App/FeatureSet/Telemetry/Services/LogPipelineService.ts",
     );
 
-    expect(service).toContain(
-      "const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds",
+    // A project's pipelines are kept until a write of them says they changed.
+    expect(service).toContain("TelemetryConfigKind.LogPipelines");
+    expect(TELEMETRY_CONFIG_TABLES["LogPipeline"]).toBe(
+      TelemetryConfigKind.LogPipelines,
     );
+    // A processor is its pipelines' change: they are read with it.
+    expect(TELEMETRY_CONFIG_TABLES["LogPipelineProcessor"]).toBe(
+      TelemetryConfigKind.LogPipelines,
+    );
+    // Every server reads where the kind stands once a second at most.
+    expect(CacheGenerations.SHARED_READ_TTL_MS).toBe(1000);
+
     expect(page).toContain(
-      "Changing a pipeline affects the logs that arrive afterwards, within about a minute",
+      "Changing a pipeline affects the logs that arrive afterwards, within a few seconds",
     );
+    expect(page).toContain("New logs are processed within a few seconds.");
+    expect(page).not.toContain("within about a minute");
   });
 
   it("opens the processor form on the defaults the page gives", () => {

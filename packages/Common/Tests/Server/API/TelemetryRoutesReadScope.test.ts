@@ -21,6 +21,7 @@ import LlmUsageReader, {
 } from "../../../Server/Utils/Telemetry/LlmUsageReader";
 import { emptyLlmUsageResponse } from "../../../Types/Telemetry/LlmUsageApi";
 import Metric from "../../../Models/AnalyticsModels/Metric";
+import Profile from "../../../Models/AnalyticsModels/Profile";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import LlmSetupCheckReader, {
   LlmSetupCheckQuery,
@@ -57,6 +58,7 @@ import {
 import Response from "../../../Server/Utils/Response";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import InBetween from "../../../Types/BaseDatabase/InBetween";
 import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import { JSONObject } from "../../../Types/JSON";
@@ -655,9 +657,17 @@ const ROUTE_CASES: Array<RouteCase> = [
   aggregationCase(
     "/telemetry/logs/error-pattern-correlation",
     LogAggregationService,
-    "getErrorPatternTimeline",
+    "getErrorPatternDetail",
     { pattern: "connection refused" },
-    [],
+    {
+      timeline: [],
+      attributes: [],
+      resources: [],
+      traces: [],
+      coOccurringPatterns: [],
+      samples: [],
+      failedReads: [],
+    },
     true,
   ),
   aggregationCase(
@@ -1245,6 +1255,123 @@ describe("/telemetry/profiles/:profileId/pprof", () => {
       }
     },
   );
+
+  // When the profile ran, as ProfileAggregationService.getProfileSampleTime answers it.
+  const RAN_FROM: Date = new Date("2026-11-23T11:10:00.000Z");
+  const RAN_TO: Date = new Date("2026-11-23T11:30:45.000Z");
+
+  function foundProfile(): Profile {
+    const profile: Profile = new Profile();
+    profile.profileId = "profile-1";
+    profile.profileType = "cpu";
+    profile.startTime = new Date("2026-11-23T11:20:00.000Z");
+    profile.endTime = new Date("2026-11-23T11:20:45.000Z");
+    return profile;
+  }
+
+  test.each(PRINCIPALS)(
+    "a %s reader's download of a profile found reads its samples over when it ran, narrowed as before (#12260)",
+    async (principalName: PrincipalName) => {
+      currentPrincipal = principalFor(principalName, Permission.ProjectMember);
+      spyOn(ProfileService, "findBy").mockResolvedValue([foundProfile()]);
+      const sampleTime: Spy = spyOn(
+        ProfileAggregationService,
+        "getProfileSampleTime",
+      );
+      sampleTime.mockResolvedValue({ startTime: RAN_FROM, endTime: RAN_TO });
+      const sampleRead: Spy = spyOn(ProfileSampleService, "findBy");
+      sampleRead.mockResolvedValue([]);
+
+      const result: CallResult = await callRoute({
+        method: "GET",
+        uri: "/telemetry/profiles/:profileId/pprof",
+        principal: currentPrincipal,
+        params: { profileId: "profile-1" },
+      });
+
+      expect(result.errorResponse).toBeUndefined();
+      expect(result.thrownToNext).toBeUndefined();
+
+      // Its time, by its id alone: the caller may read the profile.
+      expect(sampleTime.mock.calls).toHaveLength(1);
+      const lookup: Record<string, unknown> = sampleTime.mock
+        .calls[0]![0] as Record<string, unknown>;
+      expect(Object.keys(lookup).sort()).toEqual(["profileId", "projectId"]);
+      expect(String(lookup["projectId"])).toBe(PROJECT_ID.toString());
+      expect(lookup["profileId"]).toBe("profile-1");
+
+      expect(sampleRead.mock.calls).toHaveLength(1);
+      const query: Record<string, unknown> = (
+        sampleRead.mock.calls[0]![0] as { query: Record<string, unknown> }
+      ).query;
+      expect(query["profileId"]).toBe("profile-1");
+      expect(query["time"]).toBeInstanceOf(InBetween);
+      expect((query["time"] as InBetween<Date>).startValue).toEqual(RAN_FROM);
+      expect((query["time"] as InBetween<Date>).endValue).toEqual(RAN_TO);
+
+      const expected: ExpectedFilter = EXPECTED[principalName];
+      const operator: unknown = query["primaryEntityId"];
+
+      if (expected.serviceIds.length > 0) {
+        expect(operator).toBeInstanceOf(Includes);
+        expect(sortedIds(...(operator as Includes).values.map(String))).toEqual(
+          expected.serviceIds,
+        );
+      } else if (expected.excludedServiceIds.length > 0) {
+        expect(operator).toBeInstanceOf(IncludesNone);
+        expect(
+          sortedIds(...(operator as IncludesNone).values.map(String)),
+        ).toEqual(expected.excludedServiceIds);
+      } else {
+        expect(operator).toBeUndefined();
+      }
+    },
+  );
+
+  test("a profile whose time is not found has its samples read by its id, as before", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    spyOn(ProfileService, "findBy").mockResolvedValue([foundProfile()]);
+    spyOn(ProfileAggregationService, "getProfileSampleTime").mockResolvedValue(
+      null,
+    );
+    const sampleRead: Spy = spyOn(ProfileSampleService, "findBy");
+    sampleRead.mockResolvedValue([]);
+
+    const result: CallResult = await callRoute({
+      method: "GET",
+      uri: "/telemetry/profiles/:profileId/pprof",
+      principal: currentPrincipal,
+      params: { profileId: "profile-1" },
+    });
+
+    expect(result.errorResponse).toBeUndefined();
+    expect(result.thrownToNext).toBeUndefined();
+
+    const query: Record<string, unknown> = (
+      sampleRead.mock.calls[0]![0] as { query: Record<string, unknown> }
+    ).query;
+    expect(Object.keys(query).sort()).toEqual(["profileId", "projectId"]);
+  });
+
+  test("a profile not found looks no time up", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    spyOn(ProfileService, "findBy").mockResolvedValue([]);
+    const sampleTime: Spy = spyOn(
+      ProfileAggregationService,
+      "getProfileSampleTime",
+    );
+    sampleTime.mockResolvedValue({ startTime: RAN_FROM, endTime: RAN_TO });
+
+    const result: CallResult = await callRoute({
+      method: "GET",
+      uri: "/telemetry/profiles/:profileId/pprof",
+      principal: currentPrincipal,
+      params: { profileId: "profile-1" },
+    });
+
+    expect(String(result.errorResponse)).toContain("Profile not found");
+    expect(sampleTime.mock.calls).toHaveLength(0);
+  });
 });
 
 describe("/telemetry/profiles/monitor-preview", () => {
@@ -1314,6 +1441,168 @@ describe("/telemetry/profiles/monitor-preview", () => {
         (share.mock.calls[0]![0] as { profileQuery: Record<string, unknown> })
           .profileQuery,
       );
+    },
+  );
+});
+
+/*
+ * The Profiles overview's service hot spots (#12259) read every service asked
+ * for at once: the read keeps to the ones the caller may read, and the
+ * answer names only those, each under the id it was asked by - never a
+ * service the caller did not ask for, never the no-resource id a reader who
+ * may read none of them is read with.
+ */
+describe("/telemetry/profiles/service-hot-spots", () => {
+  const URI: string = "/telemetry/profiles/service-hot-spots";
+
+  // The read answers every service it is handed, as the real one does.
+  function stubHotSpots(): Spy {
+    const read: Spy = spyOn(ProfileAggregationService, "getServiceHotSpots");
+
+    read.mockImplementation(
+      async (request: { serviceIds: Array<ObjectID> }) => {
+        return request.serviceIds.map((serviceId: ObjectID) => {
+          return {
+            serviceId: serviceId.toString(),
+            functions: [],
+            windowTotal: 7,
+            windowSampleCount: 3,
+            truncated: false,
+          };
+        });
+      },
+    );
+
+    return read;
+  }
+
+  function answeredServices(): Array<string> {
+    const body: JSONObject = (
+      Response.sendJsonObjectResponse as unknown as jest.Mock
+    ).mock.calls[0]![2] as JSONObject;
+
+    return (body["services"] as Array<JSONObject>)
+      .map((service: JSONObject): string => {
+        return String(service["serviceId"]);
+      })
+      .sort();
+  }
+
+  test.each(PRINCIPALS)(
+    "a %s reader asking for services A and C reads, and hears of, only those they may read",
+    async (principalName: PrincipalName) => {
+      currentPrincipal = principalFor(principalName, Permission.ProjectMember);
+      const read: Spy = stubHotSpots();
+
+      const result: CallResult = await callRoute({
+        uri: URI,
+        principal: currentPrincipal,
+        body: {
+          ...LAST_HOUR,
+          serviceIds: [SERVICE_A.toString(), SERVICE_C.toString()],
+        },
+      });
+
+      expect(result.thrownToNext).toBeUndefined();
+      expect(result.errorResponse).toBeUndefined();
+      // One read, whatever the number of services.
+      expect(read.mock.calls.length).toBe(1);
+      expect(filterOf(read.mock.calls[0]![0])).toEqual(
+        EXPECTED_WHEN_ASKING_FOR_A_AND_C[principalName],
+      );
+      expect(answeredServices()).toEqual(
+        EXPECTED_WHEN_ASKING_FOR_A_AND_C[principalName].serviceIds.filter(
+          (id: string): boolean => {
+            return id !== NO_RESOURCE;
+          },
+        ),
+      );
+    },
+  );
+
+  test("reads the window and the profile types asked for", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    const read: Spy = stubHotSpots();
+
+    await callRoute({
+      uri: URI,
+      principal: currentPrincipal,
+      body: {
+        ...LAST_HOUR,
+        serviceIds: [SERVICE_A.toString()],
+        profileTypes: ["cpu", "samples", ""],
+      },
+    });
+
+    const request: JSONObject = read.mock.calls[0]![0] as JSONObject;
+
+    expect(String(request["projectId"])).toBe(PROJECT_ID.toString());
+    expect((request["startTime"] as Date).toISOString()).toBe(
+      LAST_HOUR["startTime"],
+    );
+    expect((request["endTime"] as Date).toISOString()).toBe(
+      LAST_HOUR["endTime"],
+    );
+    expect(request["profileTypes"]).toEqual(["cpu", "samples"]);
+  });
+
+  test("a service asked for in capitals, or twice, is read once and answered under the id it was first asked by", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    const read: Spy = stubHotSpots();
+    const asked: string = SERVICE_A.toString().toUpperCase();
+
+    await callRoute({
+      uri: URI,
+      principal: currentPrincipal,
+      body: { ...LAST_HOUR, serviceIds: [asked, SERVICE_A.toString()] },
+    });
+
+    expect(filterOf(read.mock.calls[0]![0]).serviceIds).toEqual([
+      SERVICE_A.toString(),
+    ]);
+    expect(answeredServices()).toEqual([asked]);
+  });
+
+  test.each([
+    { name: "no services", serviceIds: undefined },
+    { name: "an empty list", serviceIds: [] },
+    { name: "no id among them", serviceIds: ["", 7, null] },
+    {
+      name: "more services than one read answers",
+      serviceIds: [
+        SERVICE_A,
+        SERVICE_B,
+        SERVICE_C,
+        ObjectID.generate(),
+        ObjectID.generate(),
+        ObjectID.generate(),
+        ObjectID.generate(),
+      ].map((id: ObjectID): string => {
+        return id.toString();
+      }),
+    },
+  ])(
+    "$name: refused, and nothing read",
+    async ({ serviceIds }: { serviceIds: unknown }) => {
+      currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+      const read: Spy = stubHotSpots();
+
+      const result: CallResult = await callRoute({
+        uri: URI,
+        principal: currentPrincipal,
+        body: {
+          ...LAST_HOUR,
+          ...(serviceIds !== undefined && {
+            serviceIds: serviceIds as JSONObject,
+          }),
+        },
+      });
+
+      expect(result.errorResponse).toBeInstanceOf(BadDataException);
+      expect(String((result.errorResponse as Error).message)).toMatch(
+        /^[A-Z].*\.$/,
+      );
+      expect(read.mock.calls.length).toBe(0);
     },
   );
 });
@@ -1466,6 +1755,99 @@ describe("/telemetry/{logs,traces,exceptions}/monitor-preview", () => {
       expect(count.mock.calls).toHaveLength(0);
     });
   });
+});
+
+/*
+ * The list under an Exceptions monitor form's "Matching exceptions" reads
+ * the form's query, less the exceptions the monitor does not count
+ * (TelemetryRulePreviewService.listExceptions, #12661): what it counts per
+ * fingerprint and the page it reads must keep to the services the reader
+ * may read, and to the reader's project, whatever the query names.
+ */
+describe("/telemetry/exceptions/monitor-preview/list", () => {
+  const URI: string = "/telemetry/exceptions/monitor-preview/list";
+
+  const BODY: JSONObject = {
+    query: {
+      exceptionType: { _type: "Includes", value: ["TypeError"] },
+      // Another project's id: the reader's own is read.
+      projectId: { _type: "ObjectID", value: SERVICE_C.toString() },
+    },
+    select: { message: true, time: true },
+    sort: { time: "Descending" },
+    exceptionMonitor: {
+      includeResolved: false,
+      includeArchived: false,
+      telemetryServiceIds: [],
+    },
+  };
+
+  test.each(PRINCIPALS)(
+    `${URI}: a %s reader's list counts and reads only the services they may read`,
+    async (principalName: PrincipalName) => {
+      currentPrincipal = principalFor(principalName, Permission.ProjectMember);
+      const count: Spy = spyOn(ExceptionInstanceService, "countByFingerprint");
+      count.mockResolvedValue(
+        new Map<string, number>([
+          ["fingerprint-open", 3],
+          ["fingerprint-resolved", 2],
+        ]),
+      );
+      const find: Spy = spyOn(ExceptionInstanceService, "findBy");
+      find.mockResolvedValue([]);
+      spyOn(
+        TelemetryExceptionService,
+        "getResolvedOrArchivedFingerprints",
+      ).mockResolvedValue(["fingerprint-resolved"]);
+
+      const result: CallResult = await callRoute({
+        uri: URI,
+        principal: currentPrincipal,
+        body: BODY,
+      });
+
+      expect(result.thrownToNext).toBeUndefined();
+      expect(result.errorResponse).toBeUndefined();
+      expect(count.mock.calls).toHaveLength(1);
+      expect(find.mock.calls).toHaveLength(1);
+
+      const expected: ExpectedFilter = EXPECTED[principalName];
+
+      for (const call of [count.mock.calls[0]!, find.mock.calls[0]!]) {
+        const query: Record<string, unknown> = (
+          call[0] as { query: Record<string, unknown> }
+        ).query;
+
+        expect(String(query["projectId"])).toBe(PROJECT_ID.toString());
+
+        const operator: unknown = query["primaryEntityId"];
+
+        if (expected.serviceIds.length > 0) {
+          expect(operator).toBeInstanceOf(Includes);
+          expect(
+            sortedIds(...(operator as Includes).values.map(String)),
+          ).toEqual(expected.serviceIds);
+        } else if (expected.excludedServiceIds.length > 0) {
+          expect(operator).toBeInstanceOf(IncludesNone);
+          expect(
+            sortedIds(...(operator as IncludesNone).values.map(String)),
+          ).toEqual(expected.excludedServiceIds);
+        } else {
+          expect(operator).toBeUndefined();
+        }
+      }
+
+      // The page leaves out the resolved one the window holds, by name.
+      const pageQuery: Record<string, unknown> = (
+        find.mock.calls[0]![0] as { query: Record<string, unknown> }
+      ).query;
+
+      expect(pageQuery["fingerprint"]).toBeInstanceOf(IncludesNone);
+      expect((pageQuery["fingerprint"] as IncludesNone).values).toEqual([
+        "fingerprint-resolved",
+      ]);
+    },
+  );
 });
 
 describe("a block with no labels", () => {
@@ -2150,8 +2532,12 @@ describe("every /telemetry/* route", () => {
       "this file: a Traces monitor's rule preview counts its own span query",
     "/telemetry/exceptions/monitor-preview":
       "this file: an Exceptions monitor's rule preview counts its own query",
+    "/telemetry/exceptions/monitor-preview/list":
+      "this file: the list under an Exceptions monitor form's Matching exceptions",
     "/telemetry/profiles/get-attributes":
       "this file: profiles have no attributes to scope",
+    "/telemetry/profiles/service-hot-spots":
+      "this file: the hot spots of the services asked for, only those the caller may read",
     "/telemetry/exceptions/resolve-stack-trace":
       "this file: frames of a service the caller may not read",
     "/telemetry/traces/health":

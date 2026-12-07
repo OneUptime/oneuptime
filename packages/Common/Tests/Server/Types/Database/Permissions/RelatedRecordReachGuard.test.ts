@@ -58,6 +58,11 @@ const MODELS: Array<{ new (): BaseModel }> = Entities as Array<{
 
 // Models with held columns whose own rows are about no label.
 const ABOUT_NO_LABEL: ReadonlyArray<string> = [
+  /*
+   * A project's holidays, kept once for every schedule layer and on-call
+   * rule that names the calendar (#12639): it carries no labels of its own.
+   */
+  "HolidayCalendar",
   "SecurityEventConnection",
   // Read through its security case, whose labels it is weighed by.
   "SecurityPlaybookRun",

@@ -1,6 +1,6 @@
 # Verter
 
-Legg til en Linux-, Windows- eller macOS-maskin i OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på verten, og OneUptime sender innsamleren konfigurasjonen og holder den oppdatert: Det finnes ingen `config.yaml` å skrive, kopiere til hver vert eller holde i takt. For å endre hva vertene dine samler inn, redigerer du en innsamlerkonfigurasjon én gang, og hver vert den gjelder for, får endringen innen et minutt.
+Legg til en Linux-, Windows- eller macOS-maskin i OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på verten, og OneUptime sender innsamleren konfigurasjonen og holder den oppdatert: Det finnes ingen `config.yaml` å skrive, kopiere til hver vert eller holde i takt. For å endre hva vertene dine samler inn, redigerer du en innsamlerkonfigurasjon én gang, og hver vert den gjelder for, får endringen innen to minutter.
 
 :::cards
 - [Legg til en vert](#legg-til-en-vert): Én kommando på Linux, Windows eller macOS.
@@ -17,13 +17,13 @@ Kommandoen installerer to programmer fra utgivelsene til OpenTelemetry Collector
 ```mermaid title="Én kommando, så holder OneUptime verten konfigurert"
 flowchart TB
     command["Installasjonskommandoen<br/>på verten"] --> supervisor["opampsupervisor"]
-    supervisor -->|"ber om konfigurasjonen sin<br/>hvert 30. sekund"| oneuptime["OneUptime"]
+    supervisor -->|"ber om konfigurasjonen sin<br/>hvert 2. minutt"| oneuptime["OneUptime"]
     oneuptime -->|"konfigurasjonen<br/>verten kjører"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-Supervisoren ber OneUptime om vertens konfigurasjon omtrent hvert 30. sekund, med inntaksnøkkelen din, og rapporterer hvilken konfigurasjon verten kjører og om den startet. Verten registreres under **Verter** når supervisoren kobler til første gang, med maskinens navn, og sidene fylles ut etter hvert som målingene og loggene kommer.
+Supervisoren ber OneUptime om vertens konfigurasjon omtrent hvert 2. minutt, med inntaksnøkkelen din, og rapporterer hvilken konfigurasjon verten kjører og om den startet. Verten registreres under **Verter** når supervisoren kobler til første gang, med maskinens navn, og sidene fylles ut etter hvert som målingene og loggene kommer.
 
 Hver vert kjører én konfigurasjon, valgt i denne rekkefølgen:
 
@@ -76,7 +76,7 @@ Hver OneUptime leverer sine egne installasjonsprogrammer, så en selvdriftet One
 
 ### Vent på verten
 
-Det siste trinnet i dialogen viser når verten kobler til, med en lenke til den. I listen vises den som **Starter** til de første målingene kommer, vanligvis innen et minutt, og deretter med tilstanden sin, **Feilfri** når ingenting på den bør sjekkes, og innsamleren **Kjører**. Vertens side **Topologi** tegner på ett kart hva som kjører på den, hva som kaller den og hva den kaller: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
+Det siste trinnet i dialogen følger verten: det viser når verten kobler til og når de første dataene kommer, vanligvis innen et minutt, med en lenke til verten. Hvis innsamleren på verten melder om et problem, for eksempel en konfigurasjon som ikke startet, sier trinnet hva det er, med en lenke til vertens side **Innsamler**. Hvis verten ikke har koblet til eller sendt data etter noen minutter, sier trinnet hva du bør sjekke, med kommandoen som leser innsamlerens logg på verten. I listen vises den som **Starter** til de første målingene kommer, og deretter med tilstanden sin, **Feilfri** når ingenting på den bør sjekkes, og innsamleren **Kjører**. Vertens side **Topologi** tegner på ett kart hva som kjører på den, hva som kaller den og hva den kaller: se [Topologi](/docs/telemetry/topology#åpne-en-ressurs-sitt-eget-kart).
 :::
 
 ## Hva som teller som en vert
@@ -144,10 +144,12 @@ Velg **Rediger konfigurasjon** på konfigurasjonens side, endre YAML-koden og la
 
 ### Se den nå vertene
 
-Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den innen et minutt. Konfigurasjonens fane **Verter** viser hver vert, tilstanden til innsamleren og versjonen den kjører.
+Hver lagrede endring er en ny versjon, og vertene den gjelder for, får den innen to minutter. Konfigurasjonens fane **Verter** viser hver vert, tilstanden til innsamleren og versjonen den kjører.
 :::
 
 En vert kjører den første konfigurasjonen i listen som gjelder for den: Dra radene under **Innsamlerkonfigurasjoner** for å endre rekkefølgen. Legg de smaleste konfigurasjonene først, for eksempel en for webservere med `env:production`, og de brede, for eksempel en for alle Linux-verter, etter dem. Hver rad viser hvor mange verter som kjører konfigurasjonen, og på hvor mange den mislyktes. Kortet **OneUptime-standarder** under listen viser hva en vert kjører når ingen konfigurasjon gjelder, og hvor mange verter som kjører det. For å endre det for et system velger du **Vis konfigurasjon** på standarden og deretter **Opprett en konfigurasjon fra den**.
+
+OneUptimes standard for Windows leser bare de hendelsene fra hendelsesloggen Security som [Sikkerhetshendelser](/docs/telemetry/security-events) leser: pålogginger, startede prosesser, endringer i kontoer, grupper, tjenester, planlagte oppgaver og overvåkingspolicyen, og tømming av loggen. Nettverks- og tjenestepålogginger, avlogginger og Kerberos-billetter, det meste av loggen til en domenekontroller eller en filserver, blir værende på verten. For å sende hele loggen, lag en konfigurasjon fra Windows-standarden, og i mottakeren `windows_event_log/security` setter du `channel: Security` i stedet for `query`: mottakeren tar det ene eller det andre, ikke begge.
 
 ### Versjoner og gjenoppretting
 
@@ -218,6 +220,7 @@ Kjør kommandoen igjen for å endre noen av disse, eller for å gå over til en 
 | `--version VERSION` | `-Version VERSION` | Innsamlerutgivelsen som installeres, 0.165.0 som standard. |
 | `--download-url URL` | `-DownloadUrl URL` | Laster ned utgivelsene fra et speil med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender nedlastingene og all trafikken til innsamleren gjennom en HTTP-proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Hvor mye minne innsamleren høyst kan bruke, i MiB: 1024 som standard, minst 512, eller 0 for ingen grense. På Linux startes innsamleren på nytt hvis den bruker mer. |
 | `--replace-existing` | `-ReplaceExisting` | Stopper og deaktiverer en innsamler som ble installert manuelt. |
 | `--uninstall` | `-Uninstall` | Fjerner innsamleren og alt kommandoen installerte. |
 
@@ -252,6 +255,10 @@ HTTP `404`: Adressen der innsamleren ber om konfigurasjonen sin, OneUptime-URL-e
 
 :::details Verten dukker ikke opp
 Sjekk at verten når OneUptime-URL-en din over HTTPS, og les deretter innsamlerens logg med kommandoen for systemet under [Sjekk innsamleren til en vert](#sjekk-innsamleren-til-en-vert).
+:::
+
+:::details Verten kobler til, men ingen data kommer
+Innsamleren kobler til på OneUptime-URL-en din etterfulgt av `/telemetry/opamp/v1`, men sender dataene sine til OneUptime-URL-en din etterfulgt av `/otlp`. Hvis en proxy, brannmur eller lastbalanserer står mellom verten og OneUptime, må den også slippe gjennom `/otlp`. Innsamlerens logg sier hva den ikke kunne sende: se [Sjekk innsamleren til en vert](#sjekk-innsamleren-til-en-vert).
 :::
 
 :::details Verten sier at konfigurasjonen mislyktes

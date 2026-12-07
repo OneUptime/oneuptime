@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident، monitor<br/>و هر منبع دیگر"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## دستورهای منابع
 
-`<resource>` دستور یک نوع رکورد است، از جدول [منابع](#منابع)، مانند `incident` یا `monitor`. یک منبع عملیاتی را دارد که API برای آن می‌پذیرد، بیشترشان هر شش عملیات را، و `oneuptime <resource> --help` عملیات خود آن را فهرست می‌کند. برای نمونه‌ها [عملیات روی منابع](/docs/cli/resource-operations) را ببینید.
+`<resource>` دستور یک نوع رکورد است، از جدول [منابع](#منابع)، مانند `incident` یا `monitor`. یک منبع عملیاتی را دارد که API برای آن می‌پذیرد، بیشترشان هر هفت عملیات را، و `oneuptime <resource> --help` عملیات خود آن را فهرست می‌کند. برای نمونه‌ها [عملیات روی منابع](/docs/cli/resource-operations) را ببینید.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | گزینه | الزامی | چیست |
 | --- | --- | --- |
+| `--query <json>` | خیر | یک فیلتر، به‌صورت JSON. بدون آن، هر رکوردی که کلید می‌تواند بخواند |
+
+### `oneuptime <resource> count-by-group`
+
+رکوردها را بر اساس مقدارهای یک تا سه فیلد می‌شمارد و برای هر مقدار یک ردیف با تعدادش چاپ می‌کند، بزرگ‌ترها اول، تا ۱٬۰۰۰ ردیف.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| گزینه | الزامی | چیست |
+| --- | --- | --- |
+| `--group-by <fields>` | بله | یک تا سه فیلد که با ویرگول از هم جدا می‌شوند، مانند `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` فیلدهایی را که یک منبع بر اساس آن‌ها گروه‌بندی می‌شود فهرست می‌کند |
 | `--query <json>` | خیر | یک فیلتر، به‌صورت JSON. بدون آن، هر رکوردی که کلید می‌تواند بخواند |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ CLI همراه با OneUptime منتشر می‌شود، پس `oneuptime resourc
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | هیچ، یا `miscDataProps` با `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` و `groupBy` |
 
 یک کنش وضعیت‌های پروژهٔ شما و رکورد را می‌خواند، سپس همان‌طور که دکمهٔ داشبورد می‌کند، یک سطر در خط زمانی وضعیت رکورد می‌سازد: `acknowledge` روی یک حادثه یک `incident-state-timeline` می‌سازد. `add-note` یک `incident-internal-note` می‌سازد، یا با `--public` یک `incident-public-note`. یک پرچم ایمیل نخست اعضای تیم پروژه را که آن نشانی را دارند فهرست می‌کند. وقتی OneUptime فیلدی را که کلید نمی‌تواند بخواند رد کند، یک list یا یک get بدون آن دوباره می‌خواهد.
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-پس از یک ساخت، از CI یا یک مرحلهٔ ساخت Xcode، فایل‌های dSYM یک برنامهٔ iOS را می‌فرستد تا فریم‌های کرش‌ها و هنگ‌های آن در **استثناها** با نام تابع‌هایشان نام‌گذاری شوند و از یک انتشار به انتشار بعدی بر اساس همین تابع‌ها گروه‌بندی شوند. هر dSYM را روی دستگاه شما می‌خواند: یک بستهٔ `.dSYM`، پوشه‌ای از آن‌ها مانند پوشهٔ `dSYMs` یک آرشیو، یک فایل zip از آن‌ها به همان شکلی که App Store Connect می‌دهد، یا فایل DWARF یک dSYM. تنها UUID، معماری و نام تابع‌های هر فایل باینری را می‌فرستد، و با یک کلید دریافت دادهٔ تله‌متری می‌نویسد، نه با کلید API. فایل باینری‌ای که تابع‌هایش از آن حذف شده باشد با یک هشدار کنار گذاشته می‌شود. [فایل‌های dSYM را بارگذاری کنید](/docs/rum/mobile-setup#فایلهای-dsym-را-بارگذاری-کنید) را ببینید.
+پس از یک ساخت، از CI یا یک مرحلهٔ ساخت Xcode، فایل‌های dSYM یک برنامهٔ iOS را می‌فرستد تا فریم‌های کرش‌ها و هنگ‌های آن در **استثناها** با نام تابع‌هایشان نام‌گذاری شوند و از یک انتشار به انتشار بعدی بر اساس همین تابع‌ها گروه‌بندی شوند. هر dSYM را روی دستگاه شما می‌خواند: یک بستهٔ `.dSYM`، پوشه‌ای از آن‌ها مانند پوشهٔ `dSYMs` یک آرشیو، یک فایل zip از آن‌ها به همان شکلی که App Store Connect می‌دهد، یا فایل DWARF یک dSYM. تنها UUID، معماری و نام تابع‌های هر فایل باینری را می‌فرستد، و با یک کلید دریافت دادهٔ تله‌متری می‌نویسد، نه با کلید API. فایل باینری‌ای که تابع‌هایش از آن حذف شده باشد با یک هشدار کنار گذاشته می‌شود. وقتی OneUptime مشغول است و می‌خواهد که صبر کند، همان‌قدر که خواسته شده و حداکثر یک دقیقه صبر می‌کند و آن‌ها را دوباره می‌فرستد؛ پس از پنجمین تلاش، با خطا پایان می‌یابد. [فایل‌های dSYM را بارگذاری کنید](/docs/rum/mobile-setup#فایلهای-dsym-را-بارگذاری-کنید) را ببینید.
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | خیر | فیلتر متن لاگ‌هایی که با این عبارت هم‌خوانی دارند | |
 | `--limit <n>` | خیر | بیشینهٔ تعداد ردیف‌های لاگ در هر پرس‌وجو | `50` |
 | `-f, --follow` | خیر | ادامهٔ بررسی برای لاگ‌های جدید تا زمان توقف | |
-| `--interval <seconds>` | خیر | بازهٔ بررسی بر حسب ثانیه هنگام فعال بودن `--follow` | `2` |
+| `--interval <seconds>` | خیر | بازهٔ بررسی بر حسب ثانیه هنگام فعال بودن `--follow`. پس از هر بررسی بدون لاگ تازه، زمان انتظار دو برابر می‌شود، تا حداکثر ۳۰ ثانیه، و با رسیدن لاگ‌های تازه به همین بازه برمی‌گردد | `2` |
 
 ### `oneuptime completion`
 

@@ -105,6 +105,7 @@ import {
   formatList,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   FunctionComponent,
   MutableRefObject,
@@ -463,20 +464,17 @@ const MerakiConnectionsCard: FunctionComponent<ComponentProps> = (
   }, [connections]);
 
   /*
-   * While a read watched here runs, ask now and then whether it ended - of
-   * the one connection, so the list does not flicker - and load the list
-   * and the page's traffic again once it has.
+   * While a read watched here runs, ask every five seconds whether it ended -
+   * of the one connection, so the list does not flicker - and load the list
+   * and the page's traffic again once it has. Paused while the tab is
+   * hidden, once on coming back, and never on top of a look still running
+   * (#12692). A read is let go seven minutes after it started, by the clock:
+   * time the tab spent hidden counts too.
    */
-  useEffect(() => {
-    const ids: Array<string> = Object.keys(watching);
-
-    if (ids.length === 0) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
       const check: () => Promise<void> = async (): Promise<void> => {
-        for (const id of ids) {
+        for (const id of Object.keys(watching)) {
           const read: WatchedRead | undefined = watching[id];
 
           if (!read) {
@@ -518,21 +516,19 @@ const MerakiConnectionsCard: FunctionComponent<ComponentProps> = (
         }
       };
 
-      check().catch(() => {
+      return check().catch(() => {
         // the next tick asks again.
       });
-    }, READ_NOW_POLL_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [watching]);
+    },
+    Object.keys(watching).length > 0 ? READ_NOW_POLL_MS : null,
+  );
 
   /*
-   * While devices are being added from a connection, ask now and then how
-   * far it got - of that connection alone, so the list does not flicker -
-   * and load the list and the page again once it is done: the devices are
-   * on the page by then.
+   * While devices are being added from a connection, ask every five seconds
+   * how far it got - of that connection alone, so the list does not flicker
+   * - and load the list and the page again once it is done: the devices are
+   * on the page by then. Paused while the tab is hidden, once on coming
+   * back, and never on top of a look still running (#12692).
    */
   const addingIds: Array<string> = connections
     .filter((connection: NetworkControllerConnection): boolean => {
@@ -546,12 +542,8 @@ const MerakiConnectionsCard: FunctionComponent<ComponentProps> = (
     })
     .filter(Boolean);
 
-  useEffect(() => {
-    if (addingIds.length === 0) {
-      return;
-    }
-
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
       const check: () => Promise<void> = async (): Promise<void> => {
         let isAnyDone: boolean = false;
 
@@ -610,15 +602,12 @@ const MerakiConnectionsCard: FunctionComponent<ComponentProps> = (
         }
       };
 
-      check().catch(() => {
+      return check().catch(() => {
         // the next tick asks again.
       });
-    }, READ_NOW_POLL_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [addingIds.join(",")]);
+    },
+    addingIds.length > 0 ? READ_NOW_POLL_MS : null,
+  );
 
   /*
    * A connection saved or turned back on is read again within a minute

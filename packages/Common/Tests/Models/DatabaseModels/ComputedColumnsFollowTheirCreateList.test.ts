@@ -17,10 +17,10 @@ import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, {
-  PermissionHelper,
   PermissionProps,
   UserPermission,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { ON_HIGHEST_PLAN } from "../../Server/TestingUtils/RequestPlan";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";

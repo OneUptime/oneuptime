@@ -8,7 +8,8 @@ import OwnedBy, {
   OWNED_BY_QUERY_KEY,
 } from "Common/Types/BaseDatabase/OwnedBy";
 import ObjectID from "Common/Types/ObjectID";
-import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { formatList } from "Common/Types/Translator";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import type { SharedNameFacts } from "Common/UI/Utils/SharedNameOptions";
 
 /*
@@ -31,6 +32,14 @@ import type { SharedNameFacts } from "Common/UI/Utils/SharedNameOptions";
  * order, so a team that owned more lost the rest - and its "is empty" and
  * "is not empty" filtered nothing at all (the one listed nothing, the other
  * everything). React-free, so the App's tests read it.
+ *
+ * Above the people and teams the chip lists Me and My teams (#12702): the
+ * person reading the list and the teams they are a member of, picked as
+ * words ("me", "my-teams") that stay words in the link and in a saved view.
+ * The filter carries them as words too (OwnedBy.me, myTeams) and the server
+ * reads them for each request, so a view saved as "Owner is Me" lists the
+ * records of whoever opens it, and My teams follows a person into and out
+ * of teams. Nothing in the browser turns them into ids.
  */
 
 // What a picked key names: a person or a team.
@@ -40,6 +49,19 @@ export const OWNER_KEY_PREFIX: { user: "user:"; team: "team:" } = {
   user: "user:",
   team: "team:",
 };
+
+// The keys Me and My teams are picked by, kept as they are.
+export const OWNER_ME_KEY: string = "me";
+export const OWNER_MY_TEAMS_KEY: string = "my-teams";
+
+// Their names, drawn in the reader's words (translatesLabel).
+export const OWNER_ME_LABEL: string = translationKey("Me");
+export const OWNER_MY_TEAMS_LABEL: string = translationKey("My teams");
+
+// Under My teams, for a reader in no team who has it picked.
+export const OWNER_NO_TEAMS_SUBLABEL: string = translationKey(
+  "You are not in any team",
+);
 
 export interface OwnerKey {
   kind: OwnerSelectionKind;
@@ -111,24 +133,192 @@ export const getOwnerChipOption: (
   };
 };
 
+// The person signed in, as Me is drawn.
+export interface OwnerChipViewer {
+  userId: string;
+  // Their name, or their email where they have none: as the Owners column names them.
+  name: string;
+  hasProfilePicture: boolean;
+}
+
 /*
- * The people and the teams the picked keys name. A key that names neither,
- * or an id that is no id - a link edited by hand, a view saved before a
- * person was removed - names nobody, and is left out rather than refused,
- * as are picks past the most one filter names (a link, again).
+ * Me, as the chip lists it: named "Me" in the reader's words, and drawn as
+ * the Owners column draws the person signed in - their picture, or their
+ * initials in their colour - so it is plain who that is.
  */
-export const getPickedOwners: (ownerKeys: Array<string>) => {
+export const getMeOwnerChipOption: (
+  viewer: OwnerChipViewer | null,
+) => FilterChipDropdownOption = (
+  viewer: OwnerChipViewer | null,
+): FilterChipDropdownOption => {
+  return {
+    value: OWNER_ME_KEY,
+    label: OWNER_ME_LABEL,
+    translatesLabel: true,
+    person: {
+      kind: "user",
+      userId: viewer?.userId || undefined,
+      hasProfilePicture: Boolean(viewer?.userId && viewer.hasProfilePicture),
+      name: viewer?.name || undefined,
+    },
+  };
+};
+
+/*
+ * My teams, as the chip lists it: named "My teams" in the reader's words and
+ * drawn as teams, with `sublabel` under it (getMyTeamsSublabel).
+ */
+export const getMyTeamsOwnerChipOption: (
+  sublabel?: string | undefined,
+) => FilterChipDropdownOption = (
+  sublabel?: string | undefined,
+): FilterChipDropdownOption => {
+  return {
+    value: OWNER_MY_TEAMS_KEY,
+    label: OWNER_MY_TEAMS_LABEL,
+    translatesLabel: true,
+    ...(sublabel ? { sublabel: sublabel } : {}),
+    person: { kind: "team", isTeams: true },
+  };
+};
+
+/*
+ * What My teams says under it: the reader's teams by name ("Payments, SRE"),
+ * so it is plain which they are, or, for a reader in no team, that they are
+ * in none - nothing while their teams are not known (null).
+ */
+export const getMyTeamsSublabel: (data: {
+  teamNames: Array<string> | null;
+  translator: Translator;
+}) => string | undefined = (data: {
+  teamNames: Array<string> | null;
+  translator: Translator;
+}): string | undefined => {
+  if (!data.teamNames) {
+    return undefined;
+  }
+
+  if (data.teamNames.length > 0) {
+    return formatList(data.teamNames, data.translator);
+  }
+
+  return (
+    data.translator.translateText(OWNER_NO_TEAMS_SUBLABEL) ||
+    OWNER_NO_TEAMS_SUBLABEL
+  );
+};
+
+/*
+ * Me and My teams as a picked chip draws them, from a link or a saved view
+ * too: known without reading anything (FilterChipDropdown's knownOptions),
+ * so the chip never shows their keys while the people and teams are read.
+ */
+export const getOwnerChipKnownOptions: (
+  viewer: OwnerChipViewer | null,
+) => Array<FilterChipDropdownOption> = (
+  viewer: OwnerChipViewer | null,
+): Array<FilterChipDropdownOption> => {
+  return [getMeOwnerChipOption(viewer), getMyTeamsOwnerChipOption()];
+};
+
+/*
+ * What the chip lists first, above People and Teams: Me, and My teams for
+ * a reader in a team - or for one in none who has it picked, from a view or
+ * a link, so it can be taken out. While nothing is searched, or when the
+ * search is part of their name in the reader's words. `myTeamNames` is
+ * null when the reader's teams could not be read: My teams is then listed
+ * only when it is picked.
+ */
+export const getOwnerQuickPickOptions: (data: {
+  searchText: string;
+  viewer: OwnerChipViewer | null;
+  myTeamNames: Array<string> | null;
+  pickedKeys: Array<string>;
+  translator: Translator;
+}) => Array<FilterChipDropdownOption> = (data: {
+  searchText: string;
+  viewer: OwnerChipViewer | null;
+  myTeamNames: Array<string> | null;
+  pickedKeys: Array<string>;
+  translator: Translator;
+}): Array<FilterChipDropdownOption> => {
+  const search: string = (data.searchText || "").trim().toLocaleLowerCase();
+
+  const isSearchedFor: (label: string) => boolean = (
+    label: string,
+  ): boolean => {
+    if (!search) {
+      return true;
+    }
+
+    return (data.translator.translateText(label) || label)
+      .toLocaleLowerCase()
+      .includes(search);
+  };
+
+  const options: Array<FilterChipDropdownOption> = [];
+
+  if (isSearchedFor(OWNER_ME_LABEL)) {
+    options.push(getMeOwnerChipOption(data.viewer));
+  }
+
+  const isInATeam: boolean = Boolean(
+    data.myTeamNames && data.myTeamNames.length > 0,
+  );
+  const isMyTeamsPicked: boolean = (data.pickedKeys || []).includes(
+    OWNER_MY_TEAMS_KEY,
+  );
+
+  if ((isInATeam || isMyTeamsPicked) && isSearchedFor(OWNER_MY_TEAMS_LABEL)) {
+    options.push(
+      getMyTeamsOwnerChipOption(
+        getMyTeamsSublabel({
+          teamNames: data.myTeamNames,
+          translator: data.translator,
+        }),
+      ),
+    );
+  }
+
+  return options;
+};
+
+// What the picked keys name: people and teams by id, and Me and My teams.
+export interface PickedOwners {
   userIds: Array<string>;
   teamIds: Array<string>;
-} = (
+  me: boolean;
+  myTeams: boolean;
+}
+
+/*
+ * The people and the teams the picked keys name, and whether Me and My
+ * teams are among them. A key that names none of these, or an id that is
+ * no id - a link edited by hand, a view saved before a person was removed -
+ * names nobody, and is left out rather than refused, as are picks past the
+ * most one filter names (a link, again).
+ */
+export const getPickedOwners: (ownerKeys: Array<string>) => PickedOwners = (
   ownerKeys: Array<string>,
-): { userIds: Array<string>; teamIds: Array<string> } => {
+): PickedOwners => {
   const userIds: Array<string> = [];
   const teamIds: Array<string> = [];
+  let me: boolean = false;
+  let myTeams: boolean = false;
 
   for (const key of ownerKeys || []) {
+    if (key === OWNER_ME_KEY) {
+      me = true;
+      continue;
+    }
+
+    if (key === OWNER_MY_TEAMS_KEY) {
+      myTeams = true;
+      continue;
+    }
+
     if (userIds.length + teamIds.length >= MAX_OWNED_BY_IDS) {
-      break;
+      continue;
     }
 
     const owner: OwnerKey | null = parseOwnerKey(key);
@@ -144,7 +334,7 @@ export const getPickedOwners: (ownerKeys: Array<string>) => {
     }
   }
 
-  return { userIds, teamIds };
+  return { userIds, teamIds, me, myTeams };
 };
 
 /*
@@ -227,18 +417,25 @@ export const buildOwnerFacetQuery: (data: {
     return new OwnedBy({ match: OwnedByMatch.AnyOwner });
   }
 
-  const picked: { userIds: Array<string>; teamIds: Array<string> } =
-    getPickedOwners(data.ownerKeys);
+  const picked: PickedOwners = getPickedOwners(data.ownerKeys);
 
-  if (picked.userIds.length === 0 && picked.teamIds.length === 0) {
+  if (
+    picked.userIds.length === 0 &&
+    picked.teamIds.length === 0 &&
+    !picked.me &&
+    !picked.myTeams
+  ) {
     return null;
   }
 
+  // Me and My teams go as words, for the server to read for whoever asks.
   return new OwnedBy({
     match:
       data.operator === "is_not" ? OwnedByMatch.NoneOf : OwnedByMatch.AnyOf,
     userIds: picked.userIds,
     teamIds: picked.teamIds,
+    me: picked.me,
+    myTeams: picked.myTeams,
   });
 };
 

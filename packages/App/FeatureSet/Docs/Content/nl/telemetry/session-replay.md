@@ -77,7 +77,7 @@ Zet de tag op elke pagina, met je sleutel en de identifier van je applicatie:
 Open een van je pagina's en klik een paar seconden rond. Binnen ongeveer een minuut verschijnt de sessie op de pagina **Sessieherhaling** van de applicatie, gemarkeerd als **Wordt nu opgenomen**. Gebeurt dat niet, dan zegt de pagina **Gezondheid** van de applicatie waarom: zie [Opnamestatus](#opnamestatus).
 :::
 
-Het script op `/v1/recorder.js` is een kleine loader. Hij controleert Do Not Track, haalt het beleid van je applicatie op en laadt pas daarna `/latest/recorder.js`. Het beleid en de recorder worden met `no-store` geleverd, dus een wijziging in een van beide bereikt de volgende paginalading zonder te wachten tot een browsercache verloopt.
+Het script op `/v1/recorder.js` is een kleine loader. Hij controleert Do Not Track, haalt het beleid van je applicatie op en laadt pas daarna de build van de recorder die het beleid noemt; elke build heeft een eigen adres, dat de browser bewaart. Als je pagina haar bezoeker niet noemt (geen `data-oneuptime-user-ref` of `userRef`), bewaart de browser ook het beleid tot een minuut, dus een wijziging daarin bereikt nieuwe paginaladingen binnen twee minuten. Een pagina die haar bezoeker noemt, haalt het beleid bij elke lading op, en een pagina die al opneemt, houdt het beleid waarmee ze begon.
 
 ### Attributen van de scripttag
 

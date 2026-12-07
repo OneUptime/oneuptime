@@ -14,7 +14,13 @@ import Sleep from "../../Types/Sleep";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ClickhouseQuerySpans from "../Utils/Telemetry/ClickhouseQuerySpans";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
-import { onClusterClause } from "../Utils/AnalyticsDatabase/ClusterConfig";
+import {
+  getClusterHostsQuery,
+  getNamesOnEveryHostQuery,
+  onClusterClause,
+  toStringLiteral,
+} from "../Utils/AnalyticsDatabase/ClusterConfig";
+import { JSONObject } from "../../Types/JSON";
 
 export type ClickhouseClient = ClickHouseClient;
 
@@ -24,6 +30,15 @@ export default class ClickhouseDatabase {
   private options: ClickHouseClientConfigOptions;
   private readonly isReadReplica: boolean;
   private readonly poolRole: "read" | "ingest" | "migration" | undefined;
+
+  /*
+   * The options connect() made the pool's own client with. Its insert body
+   * clients are made with the same options (getInsertBodyClient).
+   */
+  private connectedOptions: ClickHouseClientConfigOptions | null = null;
+
+  // The pool's insert body clients, by the Content-Encoding they send.
+  private insertBodyClients: Map<string, ClickhouseClient> = new Map();
 
   /*
    * Each instance owns its own pool (App, Ingest, Migration), so each needs a
@@ -63,6 +78,72 @@ export default class ClickhouseDatabase {
 
   public isConnected(): boolean {
     return Boolean(this.dataSource);
+  }
+
+  /*
+   * The client a telemetry insert's body goes through instead of
+   * `ownClient`, the pool's own client (#12228, InsertBodyCompression). The
+   * caller has already compressed the body as `encoding` says, or left it as
+   * it is when `encoding` is null.
+   *
+   * @clickhouse/client gzips a request body itself, at level 6, whenever
+   * request compression is on, and it cannot set a header on one request.
+   * So a body the caller compressed goes through a client made for it. That
+   * client has the pool's options, with the client's own compression off and
+   * the body's Content-Encoding among its headers. One is made for each
+   * encoding the first time it is asked for, and kept until the pool
+   * disconnects. A body sent as it is goes through the pool's own client if
+   * that client does not compress requests.
+   *
+   * Returns null when `ownClient` is not the client this pool connected
+   * with, such as a stand-in a test gives the service. The caller then sends
+   * the body through `ownClient`, as that client is set up to send it.
+   *
+   * An insert body client has its own sockets, up to the pool's
+   * max_open_connections. Inserts are what the ingest pool is for, so the
+   * pool's own client is left with only the few other statements it runs.
+   */
+  public getInsertBodyClient(
+    ownClient: ClickhouseClient,
+    encoding: string | null,
+  ): ClickhouseClient | null {
+    const options: ClickHouseClientConfigOptions | null = this.connectedOptions;
+
+    if (!this.dataSource || ownClient !== this.dataSource || !options) {
+      return null;
+    }
+
+    if (!encoding && !options.compression?.request) {
+      return this.dataSource;
+    }
+
+    const key: string = encoding || "identity";
+    const existing: ClickhouseClient | undefined =
+      this.insertBodyClients.get(key);
+
+    if (existing) {
+      return existing;
+    }
+
+    const client: ClickhouseClient = createClient({
+      ...options,
+      compression: { request: false, response: false },
+      http_headers: {
+        ...(options.http_headers || {}),
+        ...(encoding ? { "Content-Encoding": encoding } : {}),
+      },
+    });
+
+    // The same CLIENT spans as the pool's own client.
+    ClickhouseQuerySpans.instrument(client, {
+      url: options.url,
+      database: options.database,
+      poolRole: this.poolRole,
+    });
+
+    this.insertBodyClients.set(key, client);
+
+    return client;
   }
 
   private static readonly CLUSTER_NOT_FOUND_PATTERN: RegExp =
@@ -110,6 +191,56 @@ export default class ClickhouseDatabase {
     return false;
   }
 
+  /*
+   * Whether every host of the cluster has the database already. connect()
+   * then leaves out its CREATE DATABASE IF NOT EXISTS ... ON CLUSTER, which
+   * would do nothing on any host, yet go through Keeper's DDL queue and wait
+   * for every host's DDLWorker - once for each of the App's three pools, on
+   * every start of every pod (#12138). false when that cannot be known (the
+   * cluster is not defined on this server, a host cannot be reached, the
+   * read fails): the CREATE then goes out, as before.
+   */
+  public static async isDatabaseOnEveryHost(
+    client: ClickhouseClient,
+    database: string,
+  ): Promise<boolean> {
+    const rowsOf: (query: string) => Promise<Array<JSONObject>> = async (
+      query: string,
+    ): Promise<Array<JSONObject>> => {
+      const result: { json: () => Promise<unknown> } = await client.query({
+        query,
+        format: "JSONEachRow",
+      });
+
+      return (await result.json()) as Array<JSONObject>;
+    };
+
+    try {
+      const hostRows: Array<JSONObject> = await rowsOf(getClusterHostsQuery());
+      const hosts: number = Number(hostRows[0]?.["hosts"] ?? 0);
+
+      if (!Number.isInteger(hosts) || hosts < 1) {
+        return false;
+      }
+
+      const named: Array<JSONObject> = await rowsOf(
+        getNamesOnEveryHostQuery({
+          hosts,
+          isLocal: Number(hostRows[0]?.["isLocal"] ?? 0) === 1,
+          systemTable: "databases",
+          condition: `name = ${toStringLiteral(database)}`,
+        }),
+      );
+
+      return named.length > 0;
+    } catch (error) {
+      logger.debug(
+        `Could not read whether every host of the ClickHouse cluster has database ${database} - creating it ON CLUSTER: ${(error as Error).message}`,
+      );
+      return false;
+    }
+  }
+
   public async ensureConnected(): Promise<ClickhouseClient> {
     if (this.dataSource) {
       return this.dataSource;
@@ -151,9 +282,21 @@ export default class ClickhouseDatabase {
               const clusterClause: string = onClusterClause();
               try {
                 try {
-                  await defaultDbClient.exec({
-                    query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}${clusterClause}`,
-                  });
+                  if (
+                    clusterClause &&
+                    (await ClickhouseDatabase.isDatabaseOnEveryHost(
+                      defaultDbClient,
+                      dataSourceOptions.database,
+                    ))
+                  ) {
+                    logger.debug(
+                      `ClickHouse database ${dataSourceOptions.database} exists on every host of the cluster - not issuing CREATE DATABASE IF NOT EXISTS ... ON CLUSTER.`,
+                    );
+                  } else {
+                    await defaultDbClient.exec({
+                      query: `CREATE DATABASE IF NOT EXISTS ${dataSourceOptions.database}${clusterClause}`,
+                    });
+                  }
                 } catch (createDbErr: unknown) {
                   /*
                    * Fall back to a local CREATE DATABASE only when the target
@@ -213,6 +356,7 @@ export default class ClickhouseDatabase {
             }
 
             this.dataSource = clickhouseClient;
+            this.connectedOptions = dataSourceOptions;
 
             logger.debug(
               `Clickhouse Database Connected: ${dataSourceOptions.url?.toString()}`,
@@ -256,6 +400,17 @@ export default class ClickhouseDatabase {
 
   @CaptureSpan()
   public async disconnect(): Promise<void> {
+    // The insert body clients go with the pool (getInsertBodyClient).
+    const insertBodyClients: Array<ClickhouseClient> = Array.from(
+      this.insertBodyClients.values(),
+    );
+    this.insertBodyClients.clear();
+    this.connectedOptions = null;
+
+    for (const client of insertBodyClients) {
+      await client.close();
+    }
+
     if (this.dataSource) {
       await this.dataSource.close();
       this.dataSource = null;

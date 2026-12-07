@@ -1,7 +1,12 @@
 import RunCron from "../../Utils/Cron";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import JobRotation, {
+  JobRotationResult,
+} from "Common/Server/Utils/JobRotation";
 import AutoCreateBudget from "../DatabaseServer/AutoCreateBudget";
 import logger from "Common/Server/Utils/Logger";
 import SpanService from "Common/Server/Services/SpanService";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import MetricService from "Common/Server/Services/MetricService";
 import ServiceService from "Common/Server/Services/ServiceService";
 import InventoryItemService from "Common/Server/Services/InventoryItemService";
@@ -129,6 +134,20 @@ import {
 // CronTime.ts has no ten-minute constant; this job is its only user.
 const EVERY_TEN_MINUTES: string = "*/10 * * * *";
 
+export const COMPUTE_SERVICE_DEPENDENCIES_JOB_NAME: string =
+  "TelemetryEntity:ComputeServiceDependencies";
+
+/*
+ * One run's time limit, two minutes short of the next run: more than the
+ * 30 s a run has past it to finish the project in flight
+ * (JOB_DEADLINE_GRACE_MS). No project is started once it has passed, and
+ * the next run starts with the projects this one did not reach
+ * (JobRotation). It was the 5-minute default, which only marked the run
+ * failed: the run went on through every project, and once that took ten
+ * minutes the next run started beside it (#12154).
+ */
+export const COMPUTE_SERVICE_DEPENDENCIES_TIME_LIMIT_MS: number = 8 * 60 * 1000;
+
 // Look slightly past the cron period so a slow/missed run leaves no gap.
 export const WINDOW_MINUTES: number = 15;
 
@@ -182,7 +201,7 @@ export async function findProjectsWithRecentTelemetry(window: {
 
   const spanSql: string = `
     SELECT DISTINCT projectId
-    FROM oneuptime.SpanItemV3
+    FROM ${AnalyticsTableName.Span}
     WHERE startTime >= ${window.startSql}
       AND startTime < ${window.endSql}
     LIMIT ${MAX_PROJECTS_PER_RUN}
@@ -190,7 +209,7 @@ export async function findProjectsWithRecentTelemetry(window: {
   `;
   const metricSql: string = `
     SELECT DISTINCT projectId
-    FROM oneuptime.MetricItemV3
+    FROM ${AnalyticsTableName.Metric}
     WHERE name = 'traces_service_graph_request_total'
       AND time >= ${window.startSql}
       AND time < ${window.endSql}
@@ -1197,9 +1216,13 @@ export async function computeDependenciesForProject(args: {
 }
 
 RunCron(
-  "TelemetryEntity:ComputeServiceDependencies",
-  { schedule: EVERY_TEN_MINUTES, runOnStartup: false },
-  async () => {
+  COMPUTE_SERVICE_DEPENDENCIES_JOB_NAME,
+  {
+    schedule: EVERY_TEN_MINUTES,
+    runOnStartup: false,
+    timeoutInMS: COMPUTE_SERVICE_DEPENDENCIES_TIME_LIMIT_MS,
+  },
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
       const endTime: Date = OneUptimeDate.getCurrentDate();
       const startTime: Date = OneUptimeDate.getSomeMinutesAgo(WINDOW_MINUTES);
@@ -1215,23 +1238,35 @@ RunCron(
       });
 
       let totalEdges: number = 0;
-      for (const projectId of projectIds) {
-        try {
+
+      /*
+       * A project at a time, from the one after the project the last run
+       * started last, until the run's deadline passes (JobRotation).
+       */
+      const rotation: JobRotationResult = await JobRotation.forEach({
+        jobName: COMPUTE_SERVICE_DEPENDENCIES_JOB_NAME,
+        items: projectIds,
+        getKey: (projectId: string): string => {
+          return projectId;
+        },
+        deadline: deadline,
+        work: async (projectId: string): Promise<void> => {
           totalEdges += await computeDependenciesForProject({
             projectId,
             startSql,
             endSql,
           });
-        } catch (err) {
+        },
+        onError: (projectId: string, err: unknown): void => {
           logger.error(
             `ComputeServiceDependencies: failed for project ${projectId}: ${err instanceof Error ? err.message : String(err)}`,
           );
-        }
-      }
+        },
+      });
 
       if (totalEdges > 0) {
         logger.debug(
-          `ComputeServiceDependencies: reconciled ${totalEdges} depends-on edge(s) across ${projectIds.length} project(s).`,
+          `ComputeServiceDependencies: reconciled ${totalEdges} depends-on edge(s) across ${rotation.started} of ${projectIds.length} project(s).`,
         );
       }
     } catch (err) {

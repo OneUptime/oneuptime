@@ -81,6 +81,12 @@ export interface SideMenuItemProps {
   countQuery?: Query<any>;
   requestOptions?: RequestOptions;
   onCountFetchInit?: () => void;
+  /*
+   * How close together two counts may come while the records it counts
+   * change (CountModelSideMenuItem): the live rows' pace unless the menu
+   * asks for a calmer one, as the Monitors menu does (#12671).
+   */
+  countMinIntervalInMs?: number | undefined;
 }
 
 export interface SideMenuSectionProps {
@@ -843,6 +849,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                         icon={item.icon}
                         className={item.className}
                         onCountFetchInit={item.onCountFetchInit}
+                        countMinIntervalInMs={item.countMinIntervalInMs}
                       />
                     );
                   }
@@ -897,6 +904,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                 icon={item.icon}
                 className={item.className}
                 onCountFetchInit={item.onCountFetchInit}
+                countMinIntervalInMs={item.countMinIntervalInMs}
               />,
             );
           } else {

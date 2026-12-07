@@ -18,11 +18,22 @@ import CloudCostViewService from "Common/Server/Services/CloudCostViewService";
 import KubernetesCostAllocationService from "Common/Server/Services/KubernetesCostAllocationService";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import { CLOUD_COST_GROUP_SPEND_EXTRAS } from "Common/Server/API/CloudCostGroupAPI";
+import CloudBudgetSpendReader, {
+  CloudBudgetScopeRead,
+} from "Common/Server/Utils/CloudCost/CloudBudgetSpendReader";
 import CloudCostAllocation, {
+  CLOUD_COST_ALLOCATION_ALL_EXTRAS,
   CloudCostAllocationClass,
 } from "Common/Server/Utils/CloudCost/CloudCostAllocation";
 import CloudCostAllocationFacts from "Common/Server/Utils/CloudCost/CloudCostAllocationFacts";
 import { emptyCloudCostQueryFacts } from "Common/Server/Utils/CloudCost/CloudCostAllocationQuery";
+import {
+  CloudCostBreakdownAnswer,
+  answerCloudCostBreakdown,
+} from "Common/Server/Utils/CloudCost/CloudCostBreakdownAnswer";
+import { getCloudCostServerReader } from "Common/Server/Utils/CloudCost/CloudCostServerReader";
+import { CloudBudgetScope } from "Common/Types/Cloud/CloudBudget";
 import {
   CloudCostAllocationGroupResult,
   CloudCostAllocationInterval,
@@ -50,6 +61,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * ------------------------------------------------------------------
@@ -1238,6 +1250,422 @@ integration("cost groups against ClickHouse", () => {
     expect(parted.unallocated.topOwnerTeams).toEqual(
       whole.unallocated.topOwnerTeams,
     );
+  });
+
+  /*
+   * #12255: a read leaves out what its caller never shows - a budget its
+   * group's tops and the view's unallocated tops, a group's spend the
+   * unallocated tops, a breakdown by group every top - and what it shows
+   * is what the whole read gives on the same costs. "The whole read" is
+   * the read as it was before: every extra worked out, whatever the caller.
+   */
+  describe("a read that leaves out what its caller never shows (#12255)", () => {
+    type StatementKind =
+      | "amounts"
+      | "wouldMatch"
+      | "top"
+      | "tagValues"
+      | "platform"
+      | "other";
+
+    interface ReadStatement {
+      kind: StatementKind;
+      // A top's group: 0 is the unallocated spend.
+      groupNumber?: number | undefined;
+    }
+
+    const BUDGET: CloudBudgetScopeRead = {
+      projectId: PROJECT,
+      scope: CloudBudgetScope.CostGroup,
+      cloudCostGroupId: new ObjectID(PAYMENTS),
+      currency: "USD",
+      props: { isRoot: true },
+      now: NOW,
+    };
+
+    function kindOf(statement: Statement | string): ReadStatement {
+      const query: string =
+        typeof statement === "string" ? statement : statement.query;
+      const params: Record<string, unknown> =
+        typeof statement === "string" ? {} : statement.query_params;
+
+      if (query.includes("ARRAY JOIN mapKeys(tags)")) {
+        return { kind: "tagValues" };
+      }
+
+      if (query.includes("AS wouldMatch1")) {
+        return { kind: "wouldMatch" };
+      }
+
+      if (query.startsWith("SELECT groupNumber, bucket, sum(spend * weight)")) {
+        return { kind: "amounts" };
+      }
+
+      if (query.startsWith("SELECT accountId, region, service, resourceId")) {
+        return { kind: "platform" };
+      }
+
+      if (query.startsWith("SELECT key, sum(spend * weight) AS amount")) {
+        const placeholder: RegExpMatchArray | null = query.match(
+          /WHERE groupNumber = \{(p\d+):[^}]+\}/,
+        );
+
+        return {
+          kind: "top",
+          groupNumber: placeholder
+            ? Number(params[placeholder[1]!])
+            : undefined,
+        };
+      }
+
+      return { kind: "other" };
+    }
+
+    // Every statement the reads run from here on, as they run them.
+    function recordStatements(): () => Array<ReadStatement> {
+      const executeQuery: SpyInstance<typeof CloudCostService.executeQuery> =
+        jest.spyOn(CloudCostService, "executeQuery");
+
+      return (): Array<ReadStatement> => {
+        return executeQuery.mock.calls.map(
+          (call: Parameters<typeof CloudCostService.executeQuery>) => {
+            return kindOf(call[0]);
+          },
+        );
+      };
+    }
+
+    function count(
+      statements: Array<ReadStatement>,
+      kind: StatementKind,
+      groupNumber?: number,
+    ): number {
+      return statements.filter((statement: ReadStatement): boolean => {
+        return (
+          statement.kind === kind &&
+          (groupNumber === undefined || statement.groupNumber === groupNumber)
+        );
+      }).length;
+    }
+
+    // The same reads as before #12255: every extra worked out.
+    async function asBefore<T>(run: () => Promise<T>): Promise<T> {
+      const actual: typeof CloudCostAllocation.read =
+        CloudCostAllocation.read.bind(CloudCostAllocation);
+      const everything: SpyInstance<typeof CloudCostAllocation.read> = jest
+        .spyOn(CloudCostAllocation, "read")
+        .mockImplementation(
+          (
+            request: Parameters<typeof CloudCostAllocation.read>[0],
+          ): ReturnType<typeof CloudCostAllocation.read> => {
+            return actual({
+              ...request,
+              extras: CLOUD_COST_ALLOCATION_ALL_EXTRAS,
+            });
+          },
+        );
+
+      try {
+        return await run();
+      } finally {
+        everything.mockRestore();
+      }
+    }
+
+    // A shared support plan split by spend: a read needs the months' spend too.
+    function withSharedSupport(): void {
+      groups.push(
+        group({
+          id: SUPPORT,
+          name: "Support",
+          order: 4,
+          isShared: true,
+          sharedSplit: CloudCostSharedSplit.Proportional,
+          rules: [
+            makeCloudCostRule({
+              field: CloudCostRuleField.Service,
+              value: SUPPORT_SERVICE,
+            }),
+          ],
+        }),
+      );
+    }
+
+    function withoutUnallocatedTops(
+      result: CloudCostAllocationResult,
+    ): CloudCostAllocationResult {
+      return {
+        ...result,
+        unallocated: {
+          ...result.unallocated,
+          topServices: [],
+          topAccounts: [],
+          topTagValues: [],
+          topOwnerTeams: [],
+        },
+      };
+    }
+
+    test("a view's read, told to work everything out or told nothing, is the same read", async () => {
+      withSharedSupport();
+
+      const statements: () => Array<ReadStatement> = recordStatements();
+      const untold: CloudCostAllocationResult = await read();
+      const untoldStatements: Array<ReadStatement> = statements();
+      const told: CloudCostAllocationResult = await read({
+        extras: CLOUD_COST_ALLOCATION_ALL_EXTRAS,
+      });
+
+      expect(told).toEqual(untold);
+      expect(statements().slice(untoldStatements.length)).toEqual(
+        untoldStatements,
+      );
+      /*
+       * The window, the month before and the months' spend; the rules'
+       * overlap; the unallocated services, accounts, tag values and owner
+       * teams (Search's rule reads owners).
+       */
+      expect(count(untoldStatements, "amounts")).toBe(3);
+      expect(count(untoldStatements, "wouldMatch")).toBe(1);
+      expect(count(untoldStatements, "top", 0)).toBe(3);
+      expect(count(untoldStatements, "tagValues")).toBe(1);
+      expect(untoldStatements).toHaveLength(8);
+      expect(untold.unallocated.topTagValues.length).toBeGreaterThan(0);
+      expect(byName(untold, "Payments").wouldMatch).toBe(420);
+    });
+
+    test("a cost-group budget's days and months are the same, read from two statements each: no tops, no tags", async () => {
+      withSharedSupport();
+
+      const statements: () => Array<ReadStatement> = recordStatements();
+      const days: Map<string, number> = await CloudBudgetSpendReader.readDays(
+        BUDGET,
+        NOVEMBER.startDate,
+        NOVEMBER.endDate,
+      );
+      const months: Map<string, number> =
+        await CloudBudgetSpendReader.readMonths(
+          BUDGET,
+          OCTOBER.startDate,
+          NOVEMBER.endDate,
+        );
+      const ran: Array<ReadStatement> = statements();
+
+      // Each read: its window's sums, and the months' spend the split weighs.
+      expect(ran).toEqual([
+        { kind: "amounts" },
+        { kind: "amounts" },
+        { kind: "amounts" },
+        { kind: "amounts" },
+      ]);
+
+      const before: {
+        days: Map<string, number>;
+        months: Map<string, number>;
+      } = await asBefore(async () => {
+        return {
+          days: await CloudBudgetSpendReader.readDays(
+            BUDGET,
+            NOVEMBER.startDate,
+            NOVEMBER.endDate,
+          ),
+          months: await CloudBudgetSpendReader.readMonths(
+            BUDGET,
+            OCTOBER.startDate,
+            NOVEMBER.endDate,
+          ),
+        };
+      });
+      const ranBefore: Array<ReadStatement> = statements().slice(ran.length);
+
+      expect(days).toEqual(before.days);
+      expect(months).toEqual(before.months);
+      /*
+       * Before, each read also ran the rules' overlap, the unallocated
+       * services, accounts, tag values and owner teams, and the group's
+       * services, resources and accounts: ten statements, not two.
+       */
+      expect(ranBefore).toHaveLength(2 * 10);
+      expect(count(ranBefore, "tagValues")).toBe(2);
+      expect(count(ranBefore, "top", 0)).toBe(2 * 3);
+      expect(count(ranBefore, "top", 1)).toBe(2 * 3);
+      // Payments: 14 a day, and its share of the support plan.
+      expect(days.size).toBe(30);
+      expect(days.get("2026-11-01")).toBeCloseTo(14 + (20 * 420) / 780, 2);
+      expect(Array.from(months.keys())).toEqual(["2026-10", "2026-11"]);
+    });
+
+    test("read in parts, a cost-group budget still asks two statements a part", async () => {
+      withSharedSupport();
+
+      const whole: Map<string, number> = await asBefore(() => {
+        return CloudBudgetSpendReader.readDays(
+          BUDGET,
+          NOVEMBER.startDate,
+          NOVEMBER.endDate,
+        );
+      });
+
+      const actual: typeof CloudCostAllocationClass.partition =
+        CloudCostAllocationClass.partition.bind(CloudCostAllocationClass);
+      let partCount: number = 0;
+      jest
+        .spyOn(CloudCostAllocationClass, "partition")
+        .mockImplementation(
+          (
+            ctx: Parameters<typeof CloudCostAllocationClass.partition>[0],
+          ): ReturnType<typeof CloudCostAllocationClass.partition> => {
+            const parts: ReturnType<typeof CloudCostAllocationClass.partition> =
+              actual(ctx, 1);
+            partCount = parts.length;
+            return parts;
+          },
+        );
+
+      const statements: () => Array<ReadStatement> = recordStatements();
+      const days: Map<string, number> = await CloudBudgetSpendReader.readDays(
+        BUDGET,
+        NOVEMBER.startDate,
+        NOVEMBER.endDate,
+      );
+      const ran: Array<ReadStatement> = statements();
+
+      expect(partCount).toBeGreaterThan(1);
+      expect(ran).toHaveLength(2 * partCount);
+      expect(count(ran, "amounts")).toBe(2 * partCount);
+      expect(Array.from(days.keys())).toEqual(Array.from(whole.keys()));
+
+      for (const [day, amount] of whole.entries()) {
+        expect(days.get(day)).toBeCloseTo(amount, 2);
+      }
+    });
+
+    test("a budget alert's top services are the group's own, read with its figures alone", async () => {
+      withSharedSupport();
+
+      const statements: () => Array<ReadStatement> = recordStatements();
+      const services: Array<{ service: string; amount: number }> =
+        await CloudBudgetSpendReader.readTopServices(
+          BUDGET,
+          NOVEMBER.startDate,
+          NOVEMBER.endDate,
+          5,
+        );
+      const ran: Array<ReadStatement> = statements();
+
+      // Its figures, the months' spend, and its own services.
+      expect(ran).toEqual([
+        { kind: "amounts" },
+        { kind: "amounts" },
+        { kind: "top", groupNumber: 1 },
+      ]);
+      expect(services).toEqual([{ service: "Amazon EC2", amount: 420 }]);
+      expect(
+        await asBefore(() => {
+          return CloudBudgetSpendReader.readTopServices(
+            BUDGET,
+            NOVEMBER.startDate,
+            NOVEMBER.endDate,
+            5,
+          );
+        }),
+      ).toEqual(services);
+    });
+
+    test("a group's own spend sends what the whole read gives, with no unallocated top read", async () => {
+      withSharedSupport();
+
+      const statements: () => Array<ReadStatement> = recordStatements();
+      const spend: Awaited<ReturnType<typeof CloudCostAllocation.readGroup>> =
+        await CloudCostAllocation.readGroup({
+          projectId: PROJECT,
+          groupId: new ObjectID(PAYMENTS),
+          ...NOVEMBER,
+          currency: "USD",
+          extras: CLOUD_COST_GROUP_SPEND_EXTRAS,
+          props: { isRoot: true },
+          now: NOW,
+        });
+      const ran: Array<ReadStatement> = statements();
+
+      expect(count(ran, "top", 0)).toBe(0);
+      expect(count(ran, "tagValues")).toBe(0);
+      // Its own services, resources and accounts, and its rules' overlap.
+      expect(count(ran, "top", 1)).toBe(3);
+      expect(count(ran, "wouldMatch")).toBe(1);
+      // The window, the month before and the months' spend.
+      expect(count(ran, "amounts")).toBe(3);
+      expect(ran).toHaveLength(7);
+
+      const whole: Awaited<ReturnType<typeof CloudCostAllocation.readGroup>> =
+        await CloudCostAllocation.readGroup({
+          projectId: PROJECT,
+          groupId: new ObjectID(PAYMENTS),
+          ...NOVEMBER,
+          currency: "USD",
+          props: { isRoot: true },
+          now: NOW,
+        });
+
+      // The group's entry and the read's own figures: all the route sends.
+      expect(spend.group).toEqual(whole.group);
+      expect(spend.group.topServices).toEqual([
+        { key: "Amazon EC2", amount: 420 },
+      ]);
+      expect(spend.group.wouldMatch).toBe(420);
+      expect(spend.allocation).toEqual(
+        withoutUnallocatedTops(whole.allocation),
+      );
+      expect(spend.allocation.unallocated.topServices).toEqual([]);
+    });
+
+    test("a breakdown by group reads each group's figures alone, and answers as before", async () => {
+      const statements: () => Array<ReadStatement> = recordStatements();
+      const allocation: CloudCostAllocationResult =
+        await getCloudCostServerReader({
+          projectId: PROJECT,
+          props: { isRoot: true },
+          now: NOW,
+        }).readAllocation({
+          viewId: VIEW,
+          ...NOVEMBER,
+          currency: "USD",
+        });
+      const ran: Array<ReadStatement> = statements();
+
+      // The window and the month before: nothing else.
+      expect(ran).toEqual([{ kind: "amounts" }, { kind: "amounts" }]);
+
+      const whole: CloudCostAllocationResult = await read();
+
+      expect(totals(allocation)).toEqual(totals(whole));
+      expect(allocation.previousTotal).toBe(whole.previousTotal);
+      expect(allocation.unallocated.previousTotal).toBe(
+        whole.unallocated.previousTotal,
+      );
+
+      const ask: () => Promise<CloudCostBreakdownAnswer> =
+        (): Promise<CloudCostBreakdownAnswer> => {
+          return answerCloudCostBreakdown({
+            projectId: PROJECT,
+            props: { isRoot: true },
+            now: NOW,
+            request: {
+              by: "group",
+              viewId: VIEW,
+              window: {
+                start: NOVEMBER.startDate,
+                lastDay: NOVEMBER.endDate,
+              },
+              currency: "USD",
+              compareWithPrevious: true,
+              format: "json",
+            },
+          });
+        };
+
+      expect(await ask()).toEqual(await asBefore(ask));
+    });
   });
 
   describe("on each cost basis (#11007)", () => {

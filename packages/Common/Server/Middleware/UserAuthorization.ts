@@ -142,7 +142,164 @@ type MultiTenantProjectAnswer =
   // Their permission set in it, read for every such project together.
   | { kind: "member" };
 
+/*
+ * An SSO sign-in a request carries, as JSONWebToken.decode answered it the
+ * first time it was asked for while the request's SSO requirement was being
+ * answered (UserMiddleware.decodeSsoSignIn): its claims, or why it was
+ * refused.
+ */
+type SsoSignInDecode =
+  | { kind: "decoded"; tokenData: JSONWebTokenData }
+  | { kind: "refused"; error: unknown };
+
+/*
+ * A refusal decodeSsoSignIn has answered before for the same request. It is
+ * thrown again, wrapped in this, so the reader that logs a refusal logs it
+ * once.
+ */
+class SsoSignInRefusedAgain extends Error {
+  public readonly refusal: unknown;
+
+  public constructor(refusal: unknown) {
+    super(
+      refusal instanceof Error ? refusal.message : "SSO sign-in was refused",
+    );
+    this.refusal = refusal;
+  }
+}
+
 export default class UserMiddleware {
+  /*
+   * DECODING THE SSO SIGN-INS OF A REQUEST ONCE (#12171).
+   *
+   * An SSO requirement is checked for each project a request reaches: one
+   * project for a project's own routes, and every project at once for a
+   * request across a person's projects (with the server-wide Require SSO
+   * on, that is all of them). Each check (isSsoSatisfiedForProject)
+   * decoded:
+   *   - every SSO sign-in the request carries, every sso-* cookie and every
+   *     x-sso-tokens entry, to learn which project it is for (getSsoTokens);
+   *   - the project's own sign-in again;
+   *   - and the Global one.
+   * For 100 projects and 5 sign-ins that was 600 to 700 signature checks
+   * for one request, and the dashboard's header sends five such requests on
+   * every page.
+   *
+   * While those checks run (withSsoSignInsDecodedOnce), each token the
+   * request carries is decoded the first time it is asked for. Every later
+   * check gets the same claims, or the same refusal. No check is weakened:
+   *   - a token's signature and purpose cannot change: the cache is keyed
+   *     by the token itself;
+   *   - its expiry is checked again at every check, against the expiry
+   *     decode read from its signed claims (JSONWebToken.getExpiresAtMs). A
+   *     token that has expired since is decoded again, and refused as
+   *     decode refuses an expired one;
+   *   - the project, the user and the provider are compared at every
+   *     check, as before.
+   *
+   * The cache belongs to the request object, and lasts only until the
+   * check that started it is answered. The next check, or a request whose
+   * cookies have changed since, decodes afresh.
+   */
+  private static readonly ssoSignInDecodes: WeakMap<
+    ExpressRequest,
+    Map<string, SsoSignInDecode>
+  > = new WeakMap<ExpressRequest, Map<string, SsoSignInDecode>>();
+
+  /*
+   * Answers `answer`, with each SSO sign-in `req` carries decoded at most
+   * once (decodeSsoSignIn). If a check of the same request is already doing
+   * that, it joins that check's cache.
+   */
+  private static async withSsoSignInsDecodedOnce<T>(
+    req: ExpressRequest,
+    answer: () => Promise<T>,
+  ): Promise<T> {
+    if (
+      typeof req !== "object" ||
+      req === null ||
+      UserMiddleware.ssoSignInDecodes.has(req)
+    ) {
+      return await answer();
+    }
+
+    UserMiddleware.ssoSignInDecodes.set(
+      req,
+      new Map<string, SsoSignInDecode>(),
+    );
+
+    try {
+      return await answer();
+    } finally {
+      UserMiddleware.ssoSignInDecodes.delete(req);
+    }
+  }
+
+  /*
+   * The claims of `token`, an SSO sign-in that `req` carries, as
+   * JSONWebToken.decode reads them. Throws as decode throws.
+   *
+   * Inside withSsoSignInsDecodedOnce, a token is decoded once: a later call
+   * gets the same claims, or the same refusal, wrapped in
+   * SsoSignInRefusedAgain. A token that has expired since its claims were
+   * kept is decoded again.
+   */
+  private static decodeSsoSignIn(
+    req: ExpressRequest,
+    token: string,
+  ): JSONWebTokenData {
+    const decodes: Map<string, SsoSignInDecode> | undefined =
+      typeof req === "object" && req !== null
+        ? UserMiddleware.ssoSignInDecodes.get(req)
+        : undefined;
+    const kept: SsoSignInDecode | undefined = decodes?.get(token);
+
+    if (kept?.kind === "refused") {
+      throw new SsoSignInRefusedAgain(kept.error);
+    }
+
+    if (kept?.kind === "decoded") {
+      const expiresAtMs: number | undefined = JSONWebToken.getExpiresAtMs(
+        kept.tokenData,
+      );
+
+      if (expiresAtMs === undefined || Date.now() < expiresAtMs) {
+        return kept.tokenData;
+      }
+    }
+
+    try {
+      const tokenData: JSONWebTokenData = JSONWebToken.decode(
+        token,
+        JsonWebTokenPurpose.SsoSignIn,
+      );
+
+      decodes?.set(token, { kind: "decoded", tokenData: tokenData });
+
+      return tokenData;
+    } catch (error) {
+      decodes?.set(token, { kind: "refused", error: error });
+
+      throw error;
+    }
+  }
+
+  /*
+   * A refusal from decodeSsoSignIn, logged the first time only, and at
+   * debug (#12175): an SSO sign-in that has expired or does not verify is
+   * the client's, and JSONWebToken has said why it refused it.
+   */
+  private static logSsoSignInRefusal(
+    req: ExpressRequest,
+    error: unknown,
+  ): void {
+    if (error instanceof SsoSignInRefusedAgain) {
+      return;
+    }
+
+    logger.debug(error, getLogAttributesFromRequest(req as OneUptimeRequest));
+  }
+
   /*
    * Description: Checking if user is authorized to access the page and decode jwt to get user data.
    * Params:
@@ -378,15 +535,12 @@ export default class UserMiddleware {
         let projectId: string | undefined = undefined;
 
         try {
-          projectId = JSONWebToken.decode(
+          projectId = UserMiddleware.decodeSsoSignIn(
+            req,
             value as string,
-            JsonWebTokenPurpose.SsoSignIn,
           ).projectId?.toString();
         } catch (err) {
-          logger.error(
-            err,
-            getLogAttributesFromRequest(req as OneUptimeRequest),
-          );
+          UserMiddleware.logSsoSignInRefusal(req, err);
           continue;
         }
 
@@ -422,24 +576,22 @@ export default class UserMiddleware {
           }
 
           try {
-            const decoded: JSONWebTokenData = JSONWebToken.decode(
+            const decoded: JSONWebTokenData = UserMiddleware.decodeSsoSignIn(
+              req,
               token,
-              JsonWebTokenPurpose.SsoSignIn,
             );
 
             if (decoded.projectId?.toString() === projectId) {
               ssoTokens[projectId] = token;
             }
           } catch (err) {
-            logger.error(
-              err,
-              getLogAttributesFromRequest(req as OneUptimeRequest),
-            );
+            UserMiddleware.logSsoSignInRefusal(req, err);
             continue;
           }
         }
       } catch (err) {
-        logger.error(err, getLogAttributesFromRequest(req as OneUptimeRequest));
+        // A header that is not JSON is the client's, and holds no SSO sign-in (#12175).
+        logger.debug(err, getLogAttributesFromRequest(req as OneUptimeRequest));
       }
     }
 
@@ -500,9 +652,9 @@ export default class UserMiddleware {
     }
 
     try {
-      const decodedData: JSONWebTokenData = JSONWebToken.decode(
+      const decodedData: JSONWebTokenData = UserMiddleware.decodeSsoSignIn(
+        req,
         rawToken,
-        JsonWebTokenPurpose.SsoSignIn,
       );
 
       if (
@@ -514,7 +666,7 @@ export default class UserMiddleware {
 
       return null;
     } catch (err) {
-      logger.error(err, getLogAttributesFromRequest(req as OneUptimeRequest));
+      UserMiddleware.logSsoSignInRefusal(req, err);
       return null;
     }
   }
@@ -548,9 +700,9 @@ export default class UserMiddleware {
     }
 
     try {
-      const decodedData: JSONWebTokenData = JSONWebToken.decode(
+      const decodedData: JSONWebTokenData = UserMiddleware.decodeSsoSignIn(
+        req,
         rawToken,
-        JsonWebTokenPurpose.SsoSignIn,
       );
 
       /*
@@ -850,9 +1002,28 @@ export default class UserMiddleware {
    * the provider that gave it (isProjectScopedSsoSignInAuthorizedForProject).
    * A Global SSO token has to survive the provider-trust and
    * project-governance checks above. Either one satisfies the requirement.
+   *
+   * The request's SSO sign-ins are decoded once for the whole answer, and
+   * once for a whole request across projects that asks it of each
+   * (withSsoSignInsDecodedOnce).
    */
   @CaptureSpan()
   public static async isSsoSatisfiedForProject(data: {
+    req: ExpressRequest;
+    projectId: ObjectID;
+    userId: ObjectID;
+    requiredSsoProviderId?: ObjectID | undefined;
+  }): Promise<boolean> {
+    return await UserMiddleware.withSsoSignInsDecodedOnce(
+      data.req,
+      async (): Promise<boolean> => {
+        return await UserMiddleware.answerIsSsoSatisfiedForProject(data);
+      },
+    );
+  }
+
+  // isSsoSatisfiedForProject's answer.
+  private static async answerIsSsoSatisfiedForProject(data: {
     req: ExpressRequest;
     projectId: ObjectID;
     userId: ObjectID;
@@ -1032,11 +1203,20 @@ export default class UserMiddleware {
         return next();
       }
 
-      // if the token is invalid or expired, return 401 so clients can refresh the token.
-      logger.error(
-        requestSession.error,
-        getLogAttributesFromRequest(oneuptimeRequest),
-      );
+      /*
+       * A token that does not verify or has expired, or whose session has
+       * ended: a 401, so the client renews it. The answer is counted by
+       * route (ClientRefusalLog), and a token's refusal is not logged
+       * again here (#12175): JSONWebToken said why, once, at debug. A
+       * session that has ended is said here, at debug too.
+       */
+      if (requestSession.error instanceof NotAuthenticatedException) {
+        logger.debug(
+          requestSession.error,
+          getLogAttributesFromRequest(oneuptimeRequest),
+        );
+      }
+
       return Response.sendErrorResponse(
         req,
         res,
@@ -1637,47 +1817,17 @@ export default class UserMiddleware {
      */
     await ProjectService.loadAccessRules(projectIds);
 
+    // The request's SSO sign-ins are decoded once for all of them.
     const answers: Array<MultiTenantProjectAnswer> =
-      await ArrayUtil.mapWithConcurrency(
-        projectIds,
-        MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE,
-        async (projectId: ObjectID): Promise<MultiTenantProjectAnswer> => {
-          // Blocked: left out, as a project the person may not open is.
-          if (
-            await UserMiddleware.isProjectBlockedFor({
-              projectId,
-              isMasterAdmin,
-            })
-          ) {
-            return { kind: "leftOut" };
-          }
-
-          /*
-           * A project that no longer exists is left out, as one the person
-           * may not open is: the list of their projects can be a minute
-           * behind its deletion. Any other failure to read its rules throws,
-           * and the whole request is refused with it, as it is when whether
-           * a project is blocked cannot be read.
-           */
-          const ssoSignIn: ProjectSsoSignIn =
-            await UserMiddleware.getProjectSsoSignIn({
-              req,
-              projectId,
-              userId,
-              globalRequireSsoForLogin,
-            });
-
-          if (ssoSignIn === "unknownProject") {
-            return { kind: "leftOut" };
-          }
-
-          if (ssoSignIn === "awaited") {
-            return { kind: "notSignedInWithSso" };
-          }
-
-          return { kind: "member" };
-        },
-      );
+      await UserMiddleware.withSsoSignInsDecodedOnce(req, () => {
+        return UserMiddleware.answerEachProjectOfMultiTenantRequest({
+          req,
+          userId,
+          projectIds,
+          isMasterAdmin,
+          globalRequireSsoForLogin,
+        });
+      });
 
     const memberProjectIds: Array<ObjectID> = projectIds.filter(
       (_projectId: ObjectID, index: number): boolean => {
@@ -1726,6 +1876,62 @@ export default class UserMiddleware {
     }
 
     return result;
+  }
+
+  /*
+   * What a request across projects does with each project
+   * (getUserTenantAccessPermissionForMultiTenant), asked
+   * MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE projects at a time.
+   */
+  private static async answerEachProjectOfMultiTenantRequest(data: {
+    req: ExpressRequest;
+    userId: ObjectID;
+    projectIds: Array<ObjectID>;
+    isMasterAdmin: boolean;
+    globalRequireSsoForLogin: boolean;
+  }): Promise<Array<MultiTenantProjectAnswer>> {
+    const { req, userId, isMasterAdmin, globalRequireSsoForLogin } = data;
+
+    return await ArrayUtil.mapWithConcurrency(
+      data.projectIds,
+      MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE,
+      async (projectId: ObjectID): Promise<MultiTenantProjectAnswer> => {
+        // Blocked: left out, as a project the person may not open is.
+        if (
+          await UserMiddleware.isProjectBlockedFor({
+            projectId,
+            isMasterAdmin,
+          })
+        ) {
+          return { kind: "leftOut" };
+        }
+
+        /*
+         * A project that no longer exists is left out, as one the person
+         * may not open is: the list of their projects can be a minute
+         * behind its deletion. Any other failure to read its rules throws,
+         * and the whole request is refused with it, as it is when whether
+         * a project is blocked cannot be read.
+         */
+        const ssoSignIn: ProjectSsoSignIn =
+          await UserMiddleware.getProjectSsoSignIn({
+            req,
+            projectId,
+            userId,
+            globalRequireSsoForLogin,
+          });
+
+        if (ssoSignIn === "unknownProject") {
+          return { kind: "leftOut" };
+        }
+
+        if (ssoSignIn === "awaited") {
+          return { kind: "notSignedInWithSso" };
+        }
+
+        return { kind: "member" };
+      },
+    );
   }
 
   /*
@@ -1810,18 +2016,22 @@ export default class UserMiddleware {
 
     await ProjectService.loadAccessRules(data.projectIds);
 
-    const signIns: Array<ProjectSsoSignIn> = await ArrayUtil.mapWithConcurrency(
-      data.projectIds,
-      MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE,
-      async (projectId: ObjectID): Promise<ProjectSsoSignIn> => {
-        return await UserMiddleware.getProjectSsoSignIn({
-          req: data.req,
-          projectId,
-          userId: data.userId,
-          globalRequireSsoForLogin,
-        });
-      },
-    );
+    // The request's SSO sign-ins are decoded once for all of them.
+    const signIns: Array<ProjectSsoSignIn> =
+      await UserMiddleware.withSsoSignInsDecodedOnce(data.req, () => {
+        return ArrayUtil.mapWithConcurrency(
+          data.projectIds,
+          MULTI_TENANT_PROJECT_LOOKUPS_AT_ONCE,
+          async (projectId: ObjectID): Promise<ProjectSsoSignIn> => {
+            return await UserMiddleware.getProjectSsoSignIn({
+              req: data.req,
+              projectId,
+              userId: data.userId,
+              globalRequireSsoForLogin,
+            });
+          },
+        );
+      });
 
     const awaited: Set<string> = new Set<string>();
 

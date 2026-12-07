@@ -1,10 +1,33 @@
 import AlertLabelRule from "../../../../Models/DatabaseModels/AlertLabelRule";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import WhatsAppLog from "../../../../Models/DatabaseModels/WhatsAppLog";
-import DatabaseService from "../../../../Server/Services/DatabaseService";
+import WorkflowLog from "../../../../Models/DatabaseModels/WorkflowLog";
+import DatabaseService, {
+  ServerLogRetentionOfTable,
+} from "../../../../Server/Services/DatabaseService";
 import Services from "../../../../Server/Services/Index";
+import OnCallDutyPolicyExecutionLogService, {
+  ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
+} from "../../../../Server/Services/OnCallDutyPolicyExecutionLogService";
+import SecurityEventConnectionRunService from "../../../../Server/Services/SecurityEventConnectionRunService";
 import UserSessionService from "../../../../Server/Services/UserSessionService";
+import WorkflowLogService, {
+  WORKFLOW_RUN_IN_FLIGHT_STATUSES,
+} from "../../../../Server/Services/WorkflowLogService";
 import DeleteBy from "../../../../Server/Types/Database/DeleteBy";
+import Query from "../../../../Server/Types/Database/Query";
+import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
+import OnCallDutyPolicyStatus from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import {
+  LOG_RETENTION_POLICIES,
+  LogRetentionKind,
+} from "../../../../Types/Retention/LogRetention";
+import { MONITOR_STATUS_HISTORY_RETENTION } from "../../../../Types/Retention/MonitorStatusHistoryRetention";
+import MonitorFeed from "../../../../Models/DatabaseModels/MonitorFeed";
+import MonitorStatusTimeline from "../../../../Models/DatabaseModels/MonitorStatusTimeline";
+import MonitorFeedService from "../../../../Server/Services/MonitorFeedService";
+import MonitorStatusTimelineService from "../../../../Server/Services/MonitorStatusTimelineService";
+import WorkflowStatus from "../../../../Types/Workflow/WorkflowStatus";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
 import logger from "../../../../Server/Utils/Logger";
 import OlderRowsPurge, {
@@ -122,6 +145,30 @@ function windowed(
   options: Omit<Parameters<typeof fakeService>[0], "column" | "days"> = {},
 ): FakeService {
   return fakeService({ column: "createdAt", days: 3, ...options });
+}
+
+/*
+ * A log table's service: it says which kind of log the table holds by
+ * overriding DatabaseService.serverLogRetention, as each log service does
+ * (#12202).
+ */
+function holdingLogs(
+  service: FakeService,
+  kind: LogRetentionKind,
+  columnName: string = "createdAt",
+): FakeService {
+  const declared: ServerLogRetentionOfTable = {
+    kind: kind,
+    columnName: columnName,
+  };
+
+  Object.defineProperty(service, "serverLogRetention", {
+    get: (): ServerLogRetentionOfTable => {
+      return declared;
+    },
+  });
+
+  return service;
 }
 
 function requestOf(
@@ -672,5 +719,626 @@ describe("a run", () => {
     expect((errorLog.mock.calls[1]![0] as Error).message).toBe(
       "connection reset",
     );
+  });
+});
+
+/*
+ * A SELF-HOSTED SERVER'S OWN LENGTHS FOR ITS LOGS (issue #12202): a log table
+ * that says which kind it holds (its service's serverLogRetention) and has no
+ * window of its own is purged by the length the job hands the run
+ * for its kind; a window of its own - OneUptime Cloud's - wins; no length, or
+ * 0, keeps every log; a table of no kind is never purged by a length.
+ */
+describe("a self-hosted server's lengths for its logs", () => {
+  // A log table of `kind` with no window of its own, as on a self-hosted server.
+  const logTable: (
+    kind: LogRetentionKind,
+    options?: Parameters<typeof fakeService>[0],
+  ) => FakeService = (
+    kind: LogRetentionKind,
+    options: Parameters<typeof fakeService>[0] = {},
+  ): FakeService => {
+    return holdingLogs(
+      fakeService({
+        model: WhatsAppLog as unknown as { new (): BaseModel },
+        ...options,
+      }),
+      kind,
+    );
+  };
+
+  test("a log table with no window keeps its rows until the run has a length for its kind", () => {
+    const service: FakeService = logTable(LogRetentionKind.NotificationLogs);
+
+    expect(service.serverLogRetention).toEqual({
+      kind: LogRetentionKind.NotificationLogs,
+      columnName: "createdAt",
+    });
+    expect(OlderRowsPurge.isPurged(service)).toBe(false);
+    expect(OlderRowsPurge.isPurged(service, {})).toBe(false);
+    expect(
+      OlderRowsPurge.getWindow(service, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 30 });
+  });
+
+  test.each([0, -7, Number.NaN, Number.POSITIVE_INFINITY, undefined])(
+    "a length of %p keeps every log of its kind",
+    (days: number | undefined) => {
+      const service: FakeService = logTable(LogRetentionKind.RunLogs);
+
+      expect(
+        OlderRowsPurge.isPurged(service, {
+          [LogRetentionKind.RunLogs]: days as number,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  test("a length is for its own kind only", () => {
+    const runLogs: FakeService = logTable(LogRetentionKind.RunLogs);
+
+    expect(
+      OlderRowsPurge.isPurged(runLogs, {
+        [LogRetentionKind.NotificationLogs]: 7,
+      }),
+    ).toBe(false);
+    expect(
+      OlderRowsPurge.getWindow(runLogs, {
+        [LogRetentionKind.NotificationLogs]: 7,
+        [LogRetentionKind.RunLogs]: 90,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 90 });
+  });
+
+  test("a window of the service's own - OneUptime Cloud's - wins over the server's length", () => {
+    const cloud: FakeService = logTable(LogRetentionKind.NotificationLogs, {
+      column: "createdAt",
+      days: 3,
+    });
+
+    expect(
+      OlderRowsPurge.getWindow(cloud, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 3 });
+    expect(OlderRowsPurge.getWindow(cloud)).toEqual({
+      columnName: "createdAt",
+      days: 3,
+    });
+  });
+
+  test("a table of no kind is never purged by a length", () => {
+    const rules: FakeService = fakeService({});
+
+    expect(
+      OlderRowsPurge.isPurged(rules, {
+        [LogRetentionKind.NotificationLogs]: 7,
+        [LogRetentionKind.RunLogs]: 90,
+      }),
+    ).toBe(false);
+  });
+
+  test("a batch asks for the logs older than the server's length, as OneUptime, 1000 at most", async () => {
+    const service: FakeService = logTable(LogRetentionKind.NotificationLogs, {
+      answers: [12],
+    });
+
+    expect(
+      await OlderRowsPurge.purgeBatch(service, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toBe(12);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(Object.keys(request.query)).toEqual(["createdAt"]);
+    expect(cutoffOf(request, "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+    expect(request.props.isRoot).toBe(true);
+    expect(request.limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
+    expect(request.skip).toBe(0);
+    expect(request.unordered).toBe(true);
+    expect(
+      OlderRowsPurge.getCutoff(service, {
+        [LogRetentionKind.NotificationLogs]: 30,
+      }),
+    ).toEqual(new Date(START.getTime() - 30 * DAY_MS));
+  });
+
+  /*
+   * Regression: a batch of a table with no window used to be cut off at
+   * now - 0 days, every row of the table. None is sent now.
+   */
+  test("a batch of a table that keeps its rows deletes nothing, and asks for nothing", async () => {
+    const service: FakeService = logTable(LogRetentionKind.RunLogs, {
+      answers: [1000],
+    });
+
+    expect(await OlderRowsPurge.purgeBatch(service)).toBe(0);
+    expect(
+      await OlderRowsPurge.purgeBatch(service, {
+        [LogRetentionKind.RunLogs]: 0,
+      }),
+    ).toBe(0);
+    expect(service.hardDeleteBy).not.toHaveBeenCalled();
+  });
+
+  test("a run purges the log tables the server keeps for a length, each by its kind, and no other", async () => {
+    const notifications: FakeService = logTable(
+      LogRetentionKind.NotificationLogs,
+      { answers: [4, 0] },
+    );
+    const runs: FakeService = logTable(LogRetentionKind.RunLogs, {
+      model: AlertLabelRule as unknown as { new (): BaseModel },
+      answers: [2, 0],
+    });
+    const rules: FakeService = fakeService({ answers: [9] });
+
+    const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
+      services: [rules, notifications, runs],
+      logRetention: {
+        [LogRetentionKind.NotificationLogs]: 30,
+        [LogRetentionKind.RunLogs]: 90,
+      },
+    });
+
+    expect(rules.hardDeleteBy).not.toHaveBeenCalled();
+    expect(cutoffOf(requestOf(notifications), "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+    expect(cutoffOf(requestOf(runs), "createdAt")).toEqual(
+      new Date(START.getTime() - 90 * DAY_MS),
+    );
+    expect(summary).toEqual({
+      tables: 2,
+      purged: 6,
+      purgedTables: [
+        { table: "WhatsAppLog", purged: 4 },
+        { table: "AlertLabelRule", purged: 2 },
+      ],
+      failedTables: 0,
+      isCutShort: false,
+    });
+  });
+
+  test("a run with no lengths - OneUptime Cloud, or a read that failed - purges only the services' own windows", async () => {
+    const notifications: FakeService = logTable(
+      LogRetentionKind.NotificationLogs,
+      { answers: [4] },
+    );
+
+    const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
+      services: [notifications],
+    });
+
+    expect(notifications.hardDeleteBy).not.toHaveBeenCalled();
+    expect(summary.tables).toBe(0);
+  });
+
+  test("a failed table is logged with the length it was purged by", async () => {
+    const failing: FakeService = logTable(LogRetentionKind.RunLogs, {
+      throwsOnCall: 1,
+    });
+
+    await OlderRowsPurge.run({
+      services: [failing],
+      logRetention: { [LogRetentionKind.RunLogs]: 180 },
+    });
+
+    expect(errorLog.mock.calls[0]![0]).toBe(
+      "Retention: deleting the WhatsAppLog rows older than 180 days failed. They are tried again next run.",
+    );
+  });
+
+  test("every log service the job walks says its kind, as Types/Retention/LogRetention lists it", () => {
+    const declared: Map<string, LogRetentionKind> = new Map();
+    const columns: Map<string, string> = new Map();
+
+    for (const service of Services) {
+      if (!(service instanceof DatabaseService)) {
+        continue;
+      }
+
+      const typed: DatabaseService<BaseModel> =
+        service as DatabaseService<BaseModel>;
+
+      if (!typed.serverLogRetention) {
+        continue;
+      }
+
+      declared.set(typed.getModel().tableName!, typed.serverLogRetention.kind);
+      columns.set(
+        typed.getModel().tableName!,
+        typed.serverLogRetention.columnName,
+      );
+    }
+
+    const listed: Map<string, LogRetentionKind> = new Map();
+
+    for (const policy of [
+      ...LOG_RETENTION_POLICIES,
+      MONITOR_STATUS_HISTORY_RETENTION,
+    ]) {
+      for (const table of policy.tables) {
+        listed.set(table, policy.kind);
+      }
+    }
+
+    expect(Object.fromEntries(declared)).toEqual(Object.fromEntries(listed));
+
+    // By when each row was written; a status change, by when it ended (#12211).
+    for (const [table, column] of columns) {
+      expect({ table, column }).toEqual({
+        table,
+        column: table === "MonitorStatusTimeline" ? "endsAt" : "createdAt",
+      });
+    }
+  });
+});
+
+/*
+ * HOW LONG A SERVER KEEPS ITS MONITORS' STATUS HISTORY (issue #12211): each
+ * monitor's status changes, by when each ended, and its feed, by when each
+ * item was written. No installation has a window for the status changes;
+ * OneUptime Cloud keeps the feed three years. The server's length applies
+ * on every installation, and where it is the shorter it shortens the
+ * feed's own window - the one kind of length that ever does.
+ */
+describe("a server's length for its monitors' status history", () => {
+  const statusChanges: (
+    options?: Parameters<typeof fakeService>[0],
+  ) => FakeService = (
+    options: Parameters<typeof fakeService>[0] = {},
+  ): FakeService => {
+    return holdingLogs(
+      fakeService({
+        model: MonitorStatusTimeline as unknown as { new (): BaseModel },
+        ...options,
+      }),
+      LogRetentionKind.MonitorStatusHistory,
+      "endsAt",
+    );
+  };
+
+  const feed: (options?: Parameters<typeof fakeService>[0]) => FakeService = (
+    options: Parameters<typeof fakeService>[0] = {},
+  ): FakeService => {
+    return holdingLogs(
+      fakeService({
+        model: MonitorFeed as unknown as { new (): BaseModel },
+        ...options,
+      }),
+      LogRetentionKind.MonitorStatusHistory,
+    );
+  };
+
+  test("the status changes and the feed say so, by when a change ended and when an item was written", () => {
+    expect(MonitorStatusTimelineService.serverLogRetention).toEqual({
+      kind: LogRetentionKind.MonitorStatusHistory,
+      columnName: "endsAt",
+    });
+    expect(MonitorFeedService.serverLogRetention).toEqual({
+      kind: LogRetentionKind.MonitorStatusHistory,
+      columnName: "createdAt",
+    });
+    expect(MONITOR_STATUS_HISTORY_RETENTION.tables).toEqual([
+      "MonitorStatusTimeline",
+      "MonitorFeed",
+    ]);
+  });
+
+  test("with no length, every status change and feed item stays", () => {
+    expect(OlderRowsPurge.isPurged(statusChanges())).toBe(false);
+    expect(
+      OlderRowsPurge.isPurged(statusChanges(), {
+        [LogRetentionKind.MonitorStatusHistory]: 0,
+      }),
+    ).toBe(false);
+    expect(OlderRowsPurge.isPurged(feed())).toBe(false);
+  });
+
+  test("with one, a status change is purged by when it ended, and a feed item by when it was written", () => {
+    expect(
+      OlderRowsPurge.getWindow(statusChanges(), {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toEqual({ columnName: "endsAt", days: 400 });
+    expect(
+      OlderRowsPurge.getWindow(feed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 730,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 730 });
+  });
+
+  test("a batch asks for the status changes that ended before the cutoff, as OneUptime, 1000 at most", async () => {
+    const service: FakeService = statusChanges({ answers: [7] });
+
+    expect(
+      await OlderRowsPurge.purgeBatch(service, {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toBe(7);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(Object.keys(request.query)).toEqual(["endsAt"]);
+    expect(cutoffOf(request, "endsAt")).toEqual(
+      new Date(START.getTime() - 400 * DAY_MS),
+    );
+    expect(request.props.isRoot).toBe(true);
+    expect(request.limit).toBe(OLDER_ROWS_PURGE_BATCH_SIZE);
+  });
+
+  test("on OneUptime Cloud, a length shorter than the feed's own three years shortens it; a longer one leaves it", () => {
+    const cloudFeed: () => FakeService = (): FakeService => {
+      return feed({ column: "createdAt", days: 3 * 365 });
+    };
+
+    expect(
+      OlderRowsPurge.getWindow(cloudFeed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 400 });
+    expect(
+      OlderRowsPurge.getWindow(cloudFeed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 1825,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 1095 });
+    expect(
+      OlderRowsPurge.getWindow(cloudFeed(), {
+        [LogRetentionKind.MonitorStatusHistory]: 0,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 1095 });
+    expect(OlderRowsPurge.getWindow(cloudFeed())).toEqual({
+      columnName: "createdAt",
+      days: 1095,
+    });
+  });
+
+  test("a log length never shortens a window of the table's own, even a shorter one handed in", () => {
+    const cloudAiHistory: FakeService = holdingLogs(
+      fakeService({ column: "createdAt", days: 90 }),
+      LogRetentionKind.AIHistory,
+    );
+
+    expect(
+      OlderRowsPurge.getWindow(cloudAiHistory, {
+        [LogRetentionKind.AIHistory]: 30,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 90 });
+  });
+
+  test("a length by another column never stands in for the table's own window", () => {
+    const odd: FakeService = holdingLogs(
+      fakeService({ column: "createdAt", days: 1095 }),
+      LogRetentionKind.MonitorStatusHistory,
+      "endsAt",
+    );
+
+    expect(
+      OlderRowsPurge.getWindow(odd, {
+        [LogRetentionKind.MonitorStatusHistory]: 400,
+      }),
+    ).toEqual({ columnName: "createdAt", days: 1095 });
+  });
+
+  test("a run purges the status changes and the feed by the length, and the other tables as before", async () => {
+    const changes: FakeService = statusChanges({ answers: [3, 0] });
+    const items: FakeService = feed({ answers: [5, 0] });
+    const rules: FakeService = fakeService({ answers: [9] });
+
+    const summary: OlderRowsPurgeSummary = await OlderRowsPurge.run({
+      services: [rules, changes, items],
+      logRetention: { [LogRetentionKind.MonitorStatusHistory]: 730 },
+    });
+
+    expect(rules.hardDeleteBy).not.toHaveBeenCalled();
+    expect(cutoffOf(requestOf(changes), "endsAt")).toEqual(
+      new Date(START.getTime() - 730 * DAY_MS),
+    );
+    expect(cutoffOf(requestOf(items), "createdAt")).toEqual(
+      new Date(START.getTime() - 730 * DAY_MS),
+    );
+    expect(summary).toEqual({
+      tables: 2,
+      purged: 8,
+      purgedTables: [
+        { table: "MonitorStatusTimeline", purged: 3 },
+        { table: "MonitorFeed", purged: 5 },
+      ],
+      failedTables: 0,
+      isCutShort: false,
+    });
+  });
+});
+
+/*
+ * ROWS STILL IN FLIGHT STAY, HOWEVER OLD (issue #12202): a table that says
+ * which rows the purge by age may take (getRowsPurgedByAge) has every
+ * batch narrowed to them, on every installation - a workflow run waiting on
+ * a Sleep, an on-call run still paging, an AI run still going (#12205).
+ * The table is told the batch's cutoff, so a row that goes with others - a
+ * Code task's turns, a chat's runs - stays while one of them is not due.
+ */
+describe("rows still in flight", () => {
+  const inFlight: (
+    getQuery: (cutoff?: Date) => Record<string, unknown>,
+  ) => FakeService = (
+    getQuery: (cutoff?: Date) => Record<string, unknown>,
+  ): FakeService => {
+    // As WorkflowLogService says it: by overriding getRowsPurgedByAge.
+    class RunsInFlight extends DatabaseService<BaseModel> {
+      public constructor() {
+        super(WorkflowLog as unknown as { new (): BaseModel });
+        this.hardDeleteItemsOlderThanInDays("createdAt", 30);
+      }
+
+      public override getRowsPurgedByAge(cutoff?: Date): Query<BaseModel> {
+        return getQuery(cutoff) as Query<BaseModel>;
+      }
+    }
+
+    const service: FakeService = new RunsInFlight() as FakeService;
+    service.hardDeleteBy = jest.fn<HardDeleteBy>(async (): Promise<number> => {
+      return 3;
+    });
+    return service;
+  };
+
+  const workflowRunsInFlight: () => Record<string, unknown> = (): Record<
+    string,
+    unknown
+  > => {
+    return {
+      workflowStatus: QueryHelper.notInOrNull([
+        ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,
+      ]),
+    };
+  };
+
+  test("a batch takes only the rows the table lets the purge take, older than its window", async () => {
+    const service: FakeService = inFlight(workflowRunsInFlight);
+
+    expect(await OlderRowsPurge.purgeBatch(service)).toBe(3);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(Object.keys(request.query)).toEqual(["createdAt", "workflowStatus"]);
+    expect(cutoffOf(request, "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+
+    const status: FindOperator<unknown> = operatorOf(request, "workflowStatus");
+
+    expect(status.getSql!("status")).toMatch(
+      /^\(status NOT IN \(:\.\.\.\w+\) or status IS NULL\)$/,
+    );
+    expect(Object.values(status.objectLiteralParameters!)[0]).toEqual([
+      "Scheduled",
+      "Running",
+      "Waiting",
+    ]);
+  });
+
+  test("each batch gets operators of its own", async () => {
+    let calls: number = 0;
+    const service: FakeService = inFlight(() => {
+      calls += 1;
+      return workflowRunsInFlight();
+    });
+
+    await OlderRowsPurge.purgeBatch(service);
+    await OlderRowsPurge.purgeBatch(service);
+
+    expect(calls).toBe(2);
+    expect(operatorOf(requestOf(service, 0), "workflowStatus")).not.toBe(
+      operatorOf(requestOf(service, 1), "workflowStatus"),
+    );
+  });
+
+  test("the table is told the batch's cutoff: the same instant the batch deletes before", async () => {
+    const told: Array<Date | undefined> = [];
+    const service: FakeService = inFlight((cutoff?: Date) => {
+      told.push(cutoff);
+      return workflowRunsInFlight();
+    });
+
+    await OlderRowsPurge.purgeBatch(service);
+
+    expect(told).toEqual([new Date(START.getTime() - 30 * DAY_MS)]);
+    expect(cutoffOf(requestOf(service), "createdAt")).toEqual(told[0]);
+  });
+
+  test("never narrows the age away: a condition on the window's own column is left out", async () => {
+    const service: FakeService = inFlight(() => {
+      return {
+        createdAt: QueryHelper.greaterThan(new Date(0)),
+        workflowStatus: QueryHelper.notInOrNull(["Waiting"]),
+      };
+    });
+
+    await OlderRowsPurge.purgeBatch(service);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(operatorOf(request, "createdAt").getSql!("created")).toMatch(
+      /^\(created < :\w+\)$/,
+    );
+    expect(cutoffOf(request, "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+  });
+
+  test("a workflow run scheduled, running or waiting, and an on-call run waiting or paging, are in flight", () => {
+    expect([...WORKFLOW_RUN_IN_FLIGHT_STATUSES]).toEqual([
+      WorkflowStatus.Scheduled,
+      WorkflowStatus.Running,
+      WorkflowStatus.Waiting,
+    ]);
+    expect([...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES]).toEqual([
+      OnCallDutyPolicyStatus.Waiting,
+      OnCallDutyPolicyStatus.Scheduled,
+      OnCallDutyPolicyStatus.Started,
+      OnCallDutyPolicyStatus.Executing,
+    ]);
+  });
+
+  test("the workflow runs, on-call runs, security event connection runs and OneUptime AI's runs and chats the job walks say so; every other table lets it take every row due", () => {
+    const workflowRuns: Record<
+      string,
+      FindOperator<unknown>
+    > = (WorkflowLogService.getRowsPurgedByAge() || {}) as Record<
+      string,
+      FindOperator<unknown>
+    >;
+    const onCallRuns: Record<
+      string,
+      FindOperator<unknown>
+    > = (OnCallDutyPolicyExecutionLogService.getRowsPurgedByAge() ||
+      {}) as Record<string, FindOperator<unknown>>;
+    const connectionRuns: Record<
+      string,
+      FindOperator<unknown>
+    > = (SecurityEventConnectionRunService.getRowsPurgedByAge() ||
+      {}) as Record<string, FindOperator<unknown>>;
+
+    expect(Object.keys(workflowRuns)).toEqual(["workflowStatus"]);
+    expect(
+      Object.values(
+        workflowRuns["workflowStatus"]!.objectLiteralParameters!,
+      )[0],
+    ).toEqual(["Scheduled", "Running", "Waiting"]);
+    expect(Object.keys(onCallRuns)).toEqual(["status"]);
+    expect(
+      Object.values(onCallRuns["status"]!.objectLiteralParameters!)[0],
+    ).toEqual(["Waiting", "Scheduled", "Started", "Executing"]);
+    expect(Object.keys(connectionRuns)).toEqual(["status"]);
+    expect(
+      Object.values(connectionRuns["status"]!.objectLiteralParameters!)[0],
+    ).toEqual(["queued", "running"]);
+
+    const narrowed: Array<string> = [];
+
+    for (const service of Services) {
+      if (
+        service instanceof DatabaseService &&
+        (service as DatabaseService<BaseModel>).getRowsPurgedByAge() !== null
+      ) {
+        narrowed.push(
+          (service as DatabaseService<BaseModel>).getModel().tableName!,
+        );
+      }
+    }
+
+    expect(narrowed.sort()).toEqual([
+      "AIConversation",
+      "AIRun",
+      "OnCallDutyPolicyExecutionLog",
+      "SecurityEventConnectionRun",
+      "WorkflowLog",
+    ]);
   });
 });

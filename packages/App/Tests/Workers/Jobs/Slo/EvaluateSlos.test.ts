@@ -316,26 +316,9 @@ jest.mock("Common/Server/Services/AlertStateService", () => {
 });
 
 /*
- * Burn rate record owners are de-duplicated before they are added: against
- * owner rows already on the record (OwnerRuleAssignment reads these four) and
- * against the members of the owner teams being added.
+ * Burn rate record owners are de-duplicated before they are handed over with
+ * the create: against the members of the owner teams being handed over.
  */
-jest.mock("Common/Server/Services/AlertOwnerUserService", () => {
-  return { __esModule: true, default: { findBy: jest.fn() } };
-});
-
-jest.mock("Common/Server/Services/AlertOwnerTeamService", () => {
-  return { __esModule: true, default: { findBy: jest.fn() } };
-});
-
-jest.mock("Common/Server/Services/IncidentOwnerUserService", () => {
-  return { __esModule: true, default: { findBy: jest.fn() } };
-});
-
-jest.mock("Common/Server/Services/IncidentOwnerTeamService", () => {
-  return { __esModule: true, default: { findBy: jest.fn() } };
-});
-
 jest.mock("Common/Server/Services/TeamMemberService", () => {
   return { __esModule: true, default: { getUsersInTeams: jest.fn() } };
 });
@@ -423,13 +406,7 @@ import AlertService from "Common/Server/Services/AlertService";
 import AlertSeverityService from "Common/Server/Services/AlertSeverityService";
 import IncidentService from "Common/Server/Services/IncidentService";
 import IncidentSeverityService from "Common/Server/Services/IncidentSeverityService";
-import AlertOwnerTeamService from "Common/Server/Services/AlertOwnerTeamService";
-import AlertOwnerUserService from "Common/Server/Services/AlertOwnerUserService";
-import IncidentOwnerTeamService from "Common/Server/Services/IncidentOwnerTeamService";
-import IncidentOwnerUserService from "Common/Server/Services/IncidentOwnerUserService";
 import TeamMemberService from "Common/Server/Services/TeamMemberService";
-import AlertOwnerUser from "Common/Models/DatabaseModels/AlertOwnerUser";
-import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
 import MonitorService from "Common/Server/Services/MonitorService";
 import DataMigrationService from "Common/Server/Services/DataMigrationService";
 import DataMigration from "Common/Models/DatabaseModels/DataMigration";
@@ -445,6 +422,9 @@ import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseMo
 import ServiceLevelObjectiveService from "Common/Server/Services/ServiceLevelObjectiveService";
 import SloHistoryService from "Common/Server/Services/SloHistoryService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
+import PassesSeen, {
+  idsAsSeen,
+} from "Common/Tests/Server/TestingUtils/PassesSeen";
 import logger from "Common/Server/Utils/Logger";
 import CreatedNotificationHold, {
   OwnersAddedBy,
@@ -1163,20 +1143,7 @@ describe("Slo:EvaluateSlos worker", () => {
       "https://oneuptime.com/dashboard/project-1/incidents/incident-1",
     );
     incidentSeverityService.findOneBy.mockResolvedValue(null);
-    /*
-     * A record the worker just created has no owners yet, and no team has
-     * members, unless a test says otherwise.
-     */
-    for (const ownerService of [
-      AlertOwnerUserService,
-      AlertOwnerTeamService,
-      IncidentOwnerUserService,
-      IncidentOwnerTeamService,
-    ]) {
-      (
-        ownerService as unknown as { findBy: jest.Mock }
-      ).findBy.mockResolvedValue([]);
-    }
+    // No team has members, unless a test says otherwise.
     (
       TeamMemberService as unknown as { getUsersInTeams: jest.Mock }
     ).getUsersInTeams.mockResolvedValue([]);
@@ -2435,6 +2402,34 @@ describe("Slo:EvaluateSlos worker", () => {
           "statusChangeNotificationSentAt",
         ),
       ).toHaveLength(1);
+    });
+
+    test("its owners are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      stubAtRisk();
+      sloService.findOwners.mockResolvedValue([
+        new User(OWNER_ID),
+        new User(SECOND_OWNER_ID),
+      ]);
+      const seen: PassesSeen = new PassesSeen();
+      notificationService.ensureSettingExistsForUser.mockImplementation(
+        async (data: { userId: ObjectID }): Promise<void> => {
+          await seen.see("seed", data.userId);
+        },
+      );
+      notificationService.sendUserNotification.mockImplementation(
+        async (data: { userId: ObjectID }): Promise<void> => {
+          await seen.see("send", data.userId);
+        },
+      );
+
+      await runWorkerTick();
+
+      const owners: Array<string> = idsAsSeen([OWNER_ID, SECOND_OWNER_ID]);
+      expect(seen.people("seed")).toEqual(owners);
+      expect(seen.people("send")).toEqual(owners);
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(owners);
     });
 
     test("a repeated transition into AtRisk within 60 minutes is rate limited", async () => {
@@ -4361,7 +4356,32 @@ describe("Slo:EvaluateSlos worker", () => {
       incidentService.create.mockResolvedValue(createdIncidentWithId());
     });
 
-    test("adds each output's own owner teams and users after the create, and notifies them", async () => {
+    // The owners a create hands over: what the record's own first steps add.
+    function handedOver(create: jest.Mock): {
+      userIds: Array<string>;
+      teamIds: Array<string>;
+      notifyOwners: unknown;
+      isRoot: unknown;
+    } {
+      const createBy: {
+        miscDataProps?: Record<string, unknown>;
+        props: { isRoot?: boolean };
+      } = create.mock.calls[0]![0] as {
+        miscDataProps?: Record<string, unknown>;
+        props: { isRoot?: boolean };
+      };
+      const miscDataProps: Record<string, unknown> =
+        createBy.miscDataProps || {};
+
+      return {
+        userIds: idStrings(miscDataProps["ownerUsers"] || []),
+        teamIds: idStrings(miscDataProps["ownerTeams"] || []),
+        notifyOwners: miscDataProps["notifyOwners"],
+        isRoot: createBy.props.isRoot,
+      };
+    }
+
+    test("hands each output's own owner teams and users over with its create, to be told", async () => {
       const rule: ServiceLevelObjectiveBurnRateRule = makeRule({
         shouldCreateIncident: true,
       });
@@ -4376,37 +4396,33 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
-      expect(alertRecords.addOwners).toHaveBeenCalledTimes(1);
-
-      const alertCall: Array<unknown> = alertRecords.addOwners.mock.calls[0]!;
-
-      expect(String(alertCall[0])).toBe(PROJECT_ID.toString());
-      expect(String(alertCall[1])).toBe(CREATED_ALERT_ID.toString());
-      expect(idStrings(alertCall[2])).toEqual([OWNER_ID.toString()]);
-      expect(idStrings(alertCall[3])).toEqual([TEAM_A_ID.toString()]);
-      expect(alertCall[4]).toBe(true);
-      expect(alertCall[5]).toEqual({ isRoot: true });
-
-      expect(incidentRecords.addOwners).toHaveBeenCalledTimes(1);
-
-      const incidentCall: Array<unknown> =
-        incidentRecords.addOwners.mock.calls[0]!;
-
-      expect(String(incidentCall[1])).toBe(CREATED_INCIDENT_ID.toString());
-      expect(idStrings(incidentCall[2])).toEqual([SECOND_OWNER_ID.toString()]);
-      expect(idStrings(incidentCall[3])).toEqual([TEAM_B_ID.toString()]);
+      expect(handedOver(alertService.create)).toEqual({
+        userIds: [OWNER_ID.toString()],
+        teamIds: [TEAM_A_ID.toString()],
+        notifyOwners: true,
+        isRoot: true,
+      });
+      expect(handedOver(incidentService.create)).toEqual({
+        userIds: [SECOND_OWNER_ID.toString()],
+        teamIds: [TEAM_B_ID.toString()],
+        notifyOwners: true,
+        isRoot: true,
+      });
 
       // The rule did not ask for the SLO's owners.
       expect(sloService.findOwners).not.toHaveBeenCalled();
     });
 
     /*
-     * The owners' Created email waits for the owners added after the create
-     * (#7210): the worker says it adds owners before the create starts, and
-     * that they are in once it has added them - about the very create it
-     * hands the service, whose hooks hold the email till then.
+     * #12642: the worker added each output's owners itself once the create
+     * had returned, and told the Created notification's hold to wait for
+     * it. A server that stopped in between lost them for good - the
+     * record's follow-up job knew nothing of them - and the notification
+     * went out once the hold ran out, to the project's owners. Now they go
+     * with the create: the record's own first steps add them, or its
+     * follow-up job when it takes over.
      */
-    test("each output's Created email waits for the owners added after its create", async () => {
+    test("REGRESSION: each output's owners go with its create, and nothing is left to add or wait for once it returns", async () => {
       const willAddOwners: jest.SpyInstance = jest.spyOn(
         CreatedNotificationHold,
         "willAddOwners",
@@ -4427,46 +4443,51 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
-      for (const output of [
-        { create: alertService.create, addOwners: alertRecords.addOwners },
-        {
-          create: incidentService.create,
-          addOwners: incidentRecords.addOwners,
-        },
-      ]) {
-        expect(output.create).toHaveBeenCalledTimes(1);
-        expect(output.addOwners).toHaveBeenCalledTimes(1);
+      expect(alertService.create).toHaveBeenCalledTimes(1);
+      expect(incidentService.create).toHaveBeenCalledTimes(1);
+      expect(handedOver(alertService.create)).toEqual({
+        userIds: [OWNER_ID.toString()],
+        teamIds: [],
+        notifyOwners: true,
+        isRoot: true,
+      });
+      expect(handedOver(incidentService.create)).toEqual({
+        userIds: [],
+        teamIds: [TEAM_B_ID.toString()],
+        notifyOwners: true,
+        isRoot: true,
+      });
 
-        const createBy: unknown = output.create.mock.calls[0]![0];
-        const said: number = willAddOwners.mock.calls.findIndex(
-          (call: Array<unknown>): boolean => {
-            return call[0] === createBy;
-          },
-        );
-        const saidIn: number = ownersAreIn.mock.calls.findIndex(
-          (call: Array<unknown>): boolean => {
-            return call[0] === createBy;
-          },
-        );
-
-        expect(willAddOwners.mock.calls[said]![1]).toBe(OwnersAddedBy.Caller);
-        expect(ownersAreIn.mock.calls[saidIn]![1]).toBe(OwnersAddedBy.Caller);
-
-        // Said before the create starts; in once the owners are added.
-        expect(willAddOwners.mock.invocationCallOrder[said]!).toBeLessThan(
-          output.create.mock.invocationCallOrder[0]!,
-        );
-        expect(output.addOwners.mock.invocationCallOrder[0]!).toBeLessThan(
-          ownersAreIn.mock.invocationCallOrder[saidIn]!,
-        );
-      }
+      expect(alertRecords.addOwners).not.toHaveBeenCalled();
+      expect(incidentRecords.addOwners).not.toHaveBeenCalled();
+      expect(willAddOwners).not.toHaveBeenCalledWith(
+        expect.anything(),
+        OwnersAddedBy.Caller,
+      );
+      expect(ownersAreIn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        OwnersAddedBy.Caller,
+      );
     });
 
-    test("a create that fails still says its owners are in: nothing waits on a record that is not there", async () => {
-      const ownersAreIn: jest.SpyInstance = jest.spyOn(
-        CreatedNotificationHold,
-        "ownersAreIn",
+    test("the SLO's owners are read before the create they go with", async () => {
+      const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
+      rule.addSloOwnersAsOwners = true;
+      rule.alertOwnerUsers = [new User(OWNER_ID)];
+
+      sloService.getDueSlos.mockResolvedValue([exhaustedSlo()]);
+      sloService.findOwners.mockResolvedValue([new User(SECOND_OWNER_ID)]);
+      burnRuleService.findBy.mockResolvedValue([rule]);
+      stubFiringBurn();
+
+      await runWorkerTick();
+
+      expect(sloService.findOwners.mock.invocationCallOrder[0]!).toBeLessThan(
+        alertService.create.mock.invocationCallOrder[0]!,
       );
+    });
+
+    test("a create that fails hands its owners over to nothing else, and adds none after", async () => {
       jest.spyOn(logger, "error").mockImplementation((() => {
         // the failed create is logged
       }) as never);
@@ -4481,17 +4502,14 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
-      const createBy: unknown = alertService.create.mock.calls[0]![0];
-
+      expect(handedOver(alertService.create).userIds).toEqual([
+        OWNER_ID.toString(),
+      ]);
       expect(alertRecords.addOwners).not.toHaveBeenCalled();
-      expect(
-        ownersAreIn.mock.calls.filter((call: Array<unknown>): boolean => {
-          return call[0] === createBy && call[1] === OwnersAddedBy.Caller;
-        }),
-      ).toHaveLength(1);
+      expect(ruleUpdatePayloads()).toEqual([]);
     });
 
-    test("a rule with no owners adds none", async () => {
+    test("a rule with no owners hands over none", async () => {
       sloService.getDueSlos.mockResolvedValue([exhaustedSlo()]);
       burnRuleService.findBy.mockResolvedValue([
         makeRule({ shouldCreateIncident: true }),
@@ -4500,6 +4518,12 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
+      for (const create of [alertService.create, incidentService.create]) {
+        expect(
+          (create.mock.calls[0]![0] as { miscDataProps?: unknown })
+            .miscDataProps,
+        ).toEqual({});
+      }
       expect(alertRecords.addOwners).not.toHaveBeenCalled();
       expect(incidentRecords.addOwners).not.toHaveBeenCalled();
     });
@@ -4528,13 +4552,11 @@ describe("Slo:EvaluateSlos worker", () => {
       );
 
       expect(
-        idStrings(alertRecords.addOwners.mock.calls[0]![2]).map(
-          (id: string) => {
-            return id.toLowerCase();
-          },
-        ),
+        handedOver(alertService.create).userIds.map((id: string) => {
+          return id.toLowerCase();
+        }),
       ).toEqual([OWNER_ID.toString(), SECOND_OWNER_ID.toString()]);
-      expect(idStrings(incidentRecords.addOwners.mock.calls[0]![2])).toEqual([
+      expect(handedOver(incidentService.create).userIds).toEqual([
         OWNER_ID.toString(),
         SECOND_OWNER_ID.toString(),
       ]);
@@ -4542,10 +4564,6 @@ describe("Slo:EvaluateSlos worker", () => {
 
     const teamMembers: { getUsersInTeams: jest.Mock } =
       TeamMemberService as unknown as { getUsersInTeams: jest.Mock };
-    const alertOwnerUsers: { findBy: jest.Mock } =
-      AlertOwnerUserService as unknown as { findBy: jest.Mock };
-    const incidentOwnerTeams: { findBy: jest.Mock } =
-      IncidentOwnerTeamService as unknown as { findBy: jest.Mock };
 
     /*
      * With "add SLO owners" on, the SLO's owner teams arrive expanded into
@@ -4553,7 +4571,7 @@ describe("Slo:EvaluateSlos worker", () => {
      * added as a team AND each of its members as a user - and the owner-added
      * job notified every member twice.
      */
-    test("a user who is a member of an owner team being added is not added again as a user", async () => {
+    test("a user who is a member of an owner team being handed over is not handed over again as a user", async () => {
       const rule: ServiceLevelObjectiveBurnRateRule = makeRule({
         shouldCreateIncident: true,
       });
@@ -4577,13 +4595,13 @@ describe("Slo:EvaluateSlos worker", () => {
         TEAM_A_ID.toString(),
       ]);
 
-      for (const records of [alertRecords, incidentRecords]) {
-        expect(records.addOwners).toHaveBeenCalledTimes(1);
-
-        const call: Array<unknown> = records.addOwners.mock.calls[0]!;
-
-        expect(idStrings(call[2])).toEqual([SECOND_OWNER_ID.toString()]);
-        expect(idStrings(call[3])).toEqual([TEAM_A_ID.toString()]);
+      for (const create of [alertService.create, incidentService.create]) {
+        expect(handedOver(create)).toEqual({
+          userIds: [SECOND_OWNER_ID.toString()],
+          teamIds: [TEAM_A_ID.toString()],
+          notifyOwners: true,
+          isRoot: true,
+        });
       }
     });
 
@@ -4599,80 +4617,13 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
-      expect(idStrings(alertRecords.addOwners.mock.calls[0]![2])).toEqual([]);
-      expect(idStrings(alertRecords.addOwners.mock.calls[0]![3])).toEqual([
+      expect(handedOver(alertService.create).userIds).toEqual([]);
+      expect(handedOver(alertService.create).teamIds).toEqual([
         TEAM_A_ID.toString(),
       ]);
     });
 
-    test("owners already on the record - the project's own owner rules can get there first - are not added twice", async () => {
-      const rule: ServiceLevelObjectiveBurnRateRule = makeRule({
-        shouldCreateIncident: true,
-      });
-      rule.alertOwnerUsers = [new User(OWNER_ID), new User(SECOND_OWNER_ID)];
-      rule.incidentOwnerTeams = teamStubs(TEAM_A_ID, TEAM_B_ID);
-
-      const existingAlertOwner: AlertOwnerUser = new AlertOwnerUser();
-      existingAlertOwner.userId = OWNER_ID;
-      alertOwnerUsers.findBy.mockResolvedValue([existingAlertOwner]);
-
-      const existingIncidentTeam: IncidentOwnerTeam = new IncidentOwnerTeam();
-      existingIncidentTeam.teamId = TEAM_B_ID;
-      incidentOwnerTeams.findBy.mockResolvedValue([existingIncidentTeam]);
-
-      sloService.getDueSlos.mockResolvedValue([exhaustedSlo()]);
-      burnRuleService.findBy.mockResolvedValue([rule]);
-      stubFiringBurn();
-
-      await runWorkerTick();
-
-      // Each read is about the record just created, and nothing else.
-      expect(
-        String(
-          (
-            alertOwnerUsers.findBy.mock.calls[0]![0] as {
-              query: Record<string, unknown>;
-            }
-          ).query["alertId"],
-        ),
-      ).toBe(CREATED_ALERT_ID.toString());
-      expect(
-        String(
-          (
-            incidentOwnerTeams.findBy.mock.calls[0]![0] as {
-              query: Record<string, unknown>;
-            }
-          ).query["incidentId"],
-        ),
-      ).toBe(CREATED_INCIDENT_ID.toString());
-
-      expect(idStrings(alertRecords.addOwners.mock.calls[0]![2])).toEqual([
-        SECOND_OWNER_ID.toString(),
-      ]);
-      expect(idStrings(incidentRecords.addOwners.mock.calls[0]![3])).toEqual([
-        TEAM_A_ID.toString(),
-      ]);
-    });
-
-    test("when every requested owner is already covered, addOwners is not called at all", async () => {
-      const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
-      rule.alertOwnerUsers = [new User(OWNER_ID)];
-
-      const existingAlertOwner: AlertOwnerUser = new AlertOwnerUser();
-      existingAlertOwner.userId = OWNER_ID;
-      alertOwnerUsers.findBy.mockResolvedValue([existingAlertOwner]);
-
-      sloService.getDueSlos.mockResolvedValue([exhaustedSlo()]);
-      burnRuleService.findBy.mockResolvedValue([rule]);
-      stubFiringBurn();
-
-      await runWorkerTick();
-
-      expect(alertRecords.addOwners).not.toHaveBeenCalled();
-      expect(ruleUpdatePayloads()).toEqual([{ lastAlertCreatedAt: NOW }]);
-    });
-
-    test("a failed de-duplication read still adds the owners as requested, and is logged", async () => {
+    test("a failed de-duplication read still hands the owners over as requested, and is logged", async () => {
       const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
       rule.alertOwnerUsers = [new User(OWNER_ID)];
       rule.alertOwnerTeams = teamStubs(TEAM_A_ID);
@@ -4686,10 +4637,10 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
-      expect(idStrings(alertRecords.addOwners.mock.calls[0]![2])).toEqual([
+      expect(handedOver(alertService.create).userIds).toEqual([
         OWNER_ID.toString(),
       ]);
-      expect(idStrings(alertRecords.addOwners.mock.calls[0]![3])).toEqual([
+      expect(handedOver(alertService.create).teamIds).toEqual([
         TEAM_A_ID.toString(),
       ]);
       expect(mockedLogger.error).toHaveBeenCalledWith(
@@ -4701,42 +4652,7 @@ describe("Slo:EvaluateSlos worker", () => {
       expect(ruleUpdatePayloads()).toEqual([{ lastAlertCreatedAt: NOW }]);
     });
 
-    test("an addOwners failure is logged and still lets both outputs be created and stamped", async () => {
-      const rule: ServiceLevelObjectiveBurnRateRule = makeRule({
-        shouldCreateIncident: true,
-      });
-      rule.alertOwnerUsers = [new User(OWNER_ID)];
-      rule.incidentOwnerUsers = [new User(OWNER_ID)];
-
-      alertRecords.addOwners.mockRejectedValue(new Error("user was removed"));
-
-      sloService.getDueSlos.mockResolvedValue([exhaustedSlo()]);
-      burnRuleService.findBy.mockResolvedValue([rule]);
-      stubFiringBurn();
-
-      await runWorkerTick();
-
-      /*
-       * The alert exists; failing its stamp over an owner row would leave it
-       * unresolvable. And the incident is its own lifecycle.
-       */
-      expect(incidentService.create).toHaveBeenCalledTimes(1);
-      expect(incidentRecords.addOwners).toHaveBeenCalledTimes(1);
-      expect(ruleUpdatePayloads()).toEqual([
-        { lastAlertCreatedAt: NOW, lastIncidentCreatedAt: NOW },
-      ]);
-      expect(mockedLogger.error).toHaveBeenCalledWith(
-        expect.stringContaining("Error adding owners to the alert"),
-        expect.anything(),
-      );
-      // Nothing reached the per-rule handler: the rule did not fail.
-      expect(mockedLogger.error).not.toHaveBeenCalledWith(
-        expect.stringContaining("Error evaluating burn rate rule"),
-        expect.anything(),
-      );
-    });
-
-    test("a failed SLO owner read still adds the rule's own owners", async () => {
+    test("a failed SLO owner read still hands over the rule's own owners", async () => {
       const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
       rule.addSloOwnersAsOwners = true;
       rule.alertOwnerTeams = teamStubs(TEAM_A_ID);
@@ -4748,15 +4664,16 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
-      expect(alertRecords.addOwners).toHaveBeenCalledTimes(1);
-      expect(idStrings(alertRecords.addOwners.mock.calls[0]![2])).toEqual([]);
-      expect(idStrings(alertRecords.addOwners.mock.calls[0]![3])).toEqual([
-        TEAM_A_ID.toString(),
-      ]);
+      expect(handedOver(alertService.create)).toEqual({
+        userIds: [],
+        teamIds: [TEAM_A_ID.toString()],
+        notifyOwners: true,
+        isRoot: true,
+      });
       expect(ruleUpdatePayloads()).toEqual([{ lastAlertCreatedAt: NOW }]);
     });
 
-    test("an adopted record gets no owners added a second time", async () => {
+    test("an adopted record is not created, so no owners are read or handed over", async () => {
       const rule: ServiceLevelObjectiveBurnRateRule = makeRule();
       rule.alertOwnerUsers = [new User(OWNER_ID)];
       rule.addSloOwnersAsOwners = true;
@@ -4770,6 +4687,7 @@ describe("Slo:EvaluateSlos worker", () => {
 
       await runWorkerTick();
 
+      expect(alertService.create).not.toHaveBeenCalled();
       expect(alertRecords.addOwners).not.toHaveBeenCalled();
       expect(sloService.findOwners).not.toHaveBeenCalled();
     });

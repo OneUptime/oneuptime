@@ -30,7 +30,7 @@ import {
   toLatinDigits,
 } from "./DocsTranslationChecks";
 import { pathWithArrows } from "./DocsPageShape";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { describe, expect, it } from "@jest/globals";
 
 /*

@@ -236,7 +236,16 @@ describe("an alert episode's workspace rules match", () => {
   }
 
   test("REGRESSION: matching no longer throws 'NotificationFor is not supported'", async () => {
-    await expect(matching([])).resolves.toEqual([]);
+    // A rule it does not match: with none, the episode is not read (#12322).
+    await expect(
+      matching([
+        rule(
+          NotificationRuleConditionCheckOn.AlertEpisodeTitle,
+          ConditionType.Contains,
+          "Database",
+        ),
+      ]),
+    ).resolves.toEqual([]);
   });
 
   test("on the episode's title, description, severity, state and labels", async () => {
@@ -296,6 +305,14 @@ describe("an alert episode's workspace rules match", () => {
   test("an episode that no longer exists is refused, as for every other record", async () => {
     jest.spyOn(AlertEpisodeService, "findOneById").mockResolvedValue(null);
 
-    await expect(matching([])).rejects.toThrow("Alert Episode ID not found");
+    await expect(
+      matching([
+        rule(
+          NotificationRuleConditionCheckOn.AlertEpisodeTitle,
+          ConditionType.Contains,
+          "Checkout",
+        ),
+      ]),
+    ).rejects.toThrow("Alert Episode ID not found");
   });
 });

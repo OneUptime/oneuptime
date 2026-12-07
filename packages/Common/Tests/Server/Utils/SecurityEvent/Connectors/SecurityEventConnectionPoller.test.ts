@@ -38,11 +38,14 @@ import {
   attachConnectorChecks,
   attachConnectorFetchSummary,
 } from "../../../../../Server/Utils/SecurityEvent/Connectors/Types";
-import SecurityEventDedupe from "../../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
+import SecurityEventDedupe, {
+  SecurityEventDedupeTimeoutError,
+} from "../../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
 import { SECURITY_EVENT_PRODUCT_LOCK_NAMESPACE } from "../../../../../Server/Utils/SecurityEvent/SecurityEventStoreOnce";
 import ThreatIntelEnricher from "../../../../../Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
 import OneUptimeDate from "../../../../../Types/Date";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
+import QueryTimeoutException from "../../../../../Types/Exception/QueryTimeoutException";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import { SecurityConnectorCheck } from "../../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
@@ -111,7 +114,7 @@ const DEFINITION: SecurityEventConnectorDefinition =
 const SECRET_VALUE: string = "ssws-token-9f8e7d6c5b4a";
 const MINUTE_MS: number = 60 * 1000;
 /*
- * Okta's catalog overlap (15 minutes) is deliberately not the default, so
+ * Okta's catalog overlap (5 minutes) is deliberately not the default, so
  * the window tests below prove the poller uses the provider's own value.
  */
 const OVERLAP_MINUTES: number = DEFINITION.cursorOverlapInMinutes;
@@ -1471,9 +1474,12 @@ describe("SecurityEventConnectionPoller.executeConnection - poll", () => {
     expect(atFloor.startTime.toISOString()).toBe(floor.toISOString());
     expect(atFloor.overlapFloor?.toISOString()).toBe(floor.toISOString());
 
-    // Part of the overlap past the floor is still re-read.
+    // A minute short of the overlap past the floor: part is still re-read.
     const inside: ReturnType<typeof SecurityEventConnectionPoller.getWindow> =
-      windowFor(new Date(floor.getTime() + 5 * MINUTE_MS), floor.toISOString());
+      windowFor(
+        new Date(floor.getTime() + (OVERLAP_MINUTES - 1) * MINUTE_MS),
+        floor.toISOString(),
+      );
     expect(inside.startTime.toISOString()).toBe(floor.toISOString());
     expect(inside.overlapFloor?.toISOString()).toBe(floor.toISOString());
 
@@ -1687,6 +1693,106 @@ describe("SecurityEventConnectionPoller.executeConnection - poll", () => {
         return warning.includes("did not answer in time");
       }),
     ).toBe(false);
+  });
+
+  /*
+   * The check for records imported before reads the window's span of
+   * stored events (#12238). One that ran out of time held the window and
+   * its chunk, so the same window failed the same way on every poll and
+   * the source stopped importing for good. It narrows the window instead,
+   * as a source that did not answer in time does.
+   */
+  test("a duplicate check that timed out narrows the next window instead of failing the same one forever", async () => {
+    const cursor: Date = new Date(Date.now() - 3 * 24 * 60 * MINUTE_MS);
+    getJestSpyOn(
+      SecurityEventDedupe,
+      "findExistingEventUids",
+    ).mockRejectedValue(
+      new SecurityEventDedupeTimeoutError(
+        "Checking which of these records are already stored timed out.",
+      ) as never,
+    );
+    const fake: FakeConnector = makeFakeConnector({
+      fetch: makeFetchResult([makeEvent("evt-1", cursor)]),
+    });
+
+    const result: SecurityEventConnectionRunResult =
+      await SecurityEventConnectionPoller.executeConnection(
+        makeConnection({
+          cursor: cursor.toISOString(),
+          lastPollResult: { nextChunkMinutes: 1440 },
+        }),
+        { type: "poll" },
+        overridesFor(fake),
+      );
+
+    expect(result.status).toBe("failed");
+    expect(result.nextChunkMinutes).toBe(720);
+    expect(result.warnings).toContain(
+      "Checking which records were imported before did not finish in time for this window; the next poll reads a 720 minute window from the same starting point.",
+    );
+    expect(insertedRows).toHaveLength(0);
+    // Nothing was imported, so the window starts at the same place.
+    expect(updateCall().data["cursor"]).toBeUndefined();
+  });
+
+  /*
+   * The same through the real check: ClickHouse stopping a read at its time
+   * limit said "This query took longer than 30 seconds...", which the
+   * poller did not know as a timeout - the window and its chunk were held.
+   */
+  test("a duplicate check ClickHouse stopped at its time limit narrows the next window too", async () => {
+    const cursor: Date = new Date(Date.now() - 3 * 24 * 60 * MINUTE_MS);
+    getJestSpyOn(SecurityEventDedupe, "findExistingEventUids").mockRestore();
+    getJestSpyOn(SecurityEventService, "executeQuery").mockRejectedValue(
+      new QueryTimeoutException(
+        "This query took longer than 30 seconds and was stopped before it finished. Try a shorter time range or more specific filters.",
+      ) as never,
+    );
+    const fake: FakeConnector = makeFakeConnector({
+      fetch: makeFetchResult([makeEvent("evt-1", cursor)]),
+    });
+
+    const result: SecurityEventConnectionRunResult =
+      await SecurityEventConnectionPoller.executeConnection(
+        makeConnection({
+          cursor: cursor.toISOString(),
+          lastPollResult: { nextChunkMinutes: 1440 },
+        }),
+        { type: "poll" },
+        overridesFor(fake),
+      );
+
+    expect(SecurityEventService.executeQuery).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("failed");
+    expect(result.error).toMatch(/timed out/);
+    expect(result.nextChunkMinutes).toBe(720);
+    expect(insertedRows).toHaveLength(0);
+    expect(updateCall().data["cursor"]).toBeUndefined();
+  });
+
+  test("a duplicate check that failed some other way keeps the window: only a timeout narrows it", async () => {
+    const cursor: Date = new Date(Date.now() - 3 * 24 * 60 * MINUTE_MS);
+    getJestSpyOn(
+      SecurityEventDedupe,
+      "findExistingEventUids",
+    ).mockRejectedValue(new Error("Replica unavailable") as never);
+    const fake: FakeConnector = makeFakeConnector({
+      fetch: makeFetchResult([makeEvent("evt-1", cursor)]),
+    });
+
+    const result: SecurityEventConnectionRunResult =
+      await SecurityEventConnectionPoller.executeConnection(
+        makeConnection({
+          cursor: cursor.toISOString(),
+          lastPollResult: { nextChunkMinutes: 1440 },
+        }),
+        { type: "poll" },
+        overridesFor(fake),
+      );
+
+    expect(result.status).toBe("failed");
+    expect(result.nextChunkMinutes).toBe(1440);
   });
 
   test("a failed fetch records a redacted error, a failure check named after the phase, and holds a usable cursor and its chunk", async () => {
@@ -2054,6 +2160,8 @@ describe("SecurityEventConnectionPoller.executeConnection - ingest", () => {
       productName: DEFINITION.productName,
       // The in-batch duplicate is removed before the lookup.
       ids: ["evt-stored", "evt-new", "evt-other"],
+      // Each looked for around its own time (#12238).
+      storedBetween: expect.any(Map),
     });
     expect(result.duplicateCount).toBe(2);
     expect(result.ingestedCount).toBe(2);
@@ -2977,13 +3085,18 @@ describe("SecurityEventConnectionPoller - scheduled polls against a source large
     ["ascending", 0],
     ["newestFirst", 50],
   ])(
-    "a one-minute burst larger than one run (%s source, 30 minute overlap) forces exactly one advance, then newer records import",
+    "a one-minute burst larger than one run (%s source, 10 minute overlap) forces exactly one advance, then newer records import",
     async (order: "ascending" | "newestFirst", spacingInMs: number) => {
+      /*
+       * A long overlap and no late sweep, whose windows would reach back
+       * over the burst minute by design (#12570).
+       */
       const provider: SecurityEventConnectorProvider =
-        SecurityEventConnectorProvider.AwsSecurityHub;
-      expect(
-        getSecurityEventConnectorDefinition(provider)!.cursorOverlapInMinutes,
-      ).toBe(30);
+        SecurityEventConnectorProvider.Cloudflare;
+      const definition: SecurityEventConnectorDefinition =
+        getSecurityEventConnectorDefinition(provider)!;
+      expect(definition.cursorOverlapInMinutes).toBe(10);
+      expect(definition.lateSweep).toBeUndefined();
       const cursor: Date = new Date("2026-09-11T12:00:00.000Z");
       const burstMinute: Date = minutesAfter(cursor, 60);
       const state: SimulationState = startSimulation(NOW, cursor.toISOString());
@@ -3002,7 +3115,7 @@ describe("SecurityEventConnectionPoller - scheduled polls against a source large
 
       /*
        * Records created right after the burst minute sit inside the next
-       * polls' 30 minute overlap: without the overlap floor every one of
+       * polls' 10 minute overlap: without the overlap floor every one of
        * those polls would overflow on the burst again and skip them.
        */
       const after: Array<SourceRecord> = [];

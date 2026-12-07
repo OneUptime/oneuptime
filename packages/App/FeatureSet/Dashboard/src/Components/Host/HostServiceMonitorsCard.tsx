@@ -36,9 +36,9 @@ import {
   HOST_SERVICE_MONITORS_TITLE,
   HostServiceMonitorMatch,
   HostServiceMonitorsCopy,
-  loadMonitorsWatchingHostService,
 } from "../../Utils/HostServiceMonitors";
 import MonitorElement from "../Monitor/Monitor";
+import HostServiceMonitorsApi from "./HostServiceMonitorsApi";
 
 /*
  * "Will I hear about it when this service stops?" on a Windows service's or
@@ -47,6 +47,9 @@ import MonitorElement from "../Monitor/Monitor";
  * monitor of this service on this host (HostServiceMonitorPrefill). With a
  * monitor listed, the action says "Create Another Monitor": a second one is
  * still a click away, and nobody makes it by accident.
+ *
+ * Which monitors watch it is asked of the server (HostServiceMonitorsApi,
+ * #12433), which answers them by name without their steps.
  *
  * Drawn for a reader who may read monitors or create them. Create Monitor is
  * locked, saying why, for one who may not create them - not a wizard that
@@ -97,7 +100,7 @@ const HostServiceMonitorsCard: FunctionComponent<ComponentProps> = (
 
     setError("");
 
-    loadMonitorsWatchingHostService({
+    HostServiceMonitorsApi.findMonitors({
       kind: props.kind,
       serviceName: props.serviceName,
       hostId: props.hostId.toString(),

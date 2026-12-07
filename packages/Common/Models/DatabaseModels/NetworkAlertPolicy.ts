@@ -450,6 +450,7 @@ export default class NetworkAlertPolicy extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     canReadOnRelationQuery: true,
@@ -481,6 +482,7 @@ export default class NetworkAlertPolicy extends BaseModel {
    * monitor limit reached — and the log line is not where they are.
    */
   @TableColumn({
+    volatile: true,
     type: TableColumnType.LongText,
     required: false,
     title: "Last Sync Error",
@@ -513,6 +515,7 @@ export default class NetworkAlertPolicy extends BaseModel {
    * the device table per row to do it.
    */
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     isDefaultValueColumn: true,
@@ -590,8 +593,7 @@ export default class NetworkAlertPolicy extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

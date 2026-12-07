@@ -316,11 +316,22 @@ describe("CrowdStrikeFalconNormalizer", () => {
       expect(
         CrowdStrikeFalconNormalizer.normalize(noCreated).time.toISOString(),
       ).toBe("2023-11-03T18:00:22.328Z");
+      // The activity's time does not move: a copy stored before has it too.
+      expect(
+        CrowdStrikeFalconNormalizer.normalize(noCreated),
+      ).not.toHaveProperty("storedTimeRange");
 
       delete noCreated["timestamp"];
       expect(
         CrowdStrikeFalconNormalizer.normalize(noCreated).time.toISOString(),
       ).toBe("2023-11-03T19:00:23.985Z");
+      /*
+       * updated_timestamp moves each time the alert changes: a copy stored
+       * before can have any time (#12238).
+       */
+      expect(
+        CrowdStrikeFalconNormalizer.normalize(noCreated).storedTimeRange,
+      ).toBeNull();
     });
 
     test("falls back to now when no timestamp parses", () => {
@@ -336,6 +347,8 @@ describe("CrowdStrikeFalconNormalizer", () => {
 
       expect(event.time.getTime()).toBeGreaterThanOrEqual(before);
       expect(event.time.getTime()).toBeLessThanOrEqual(Date.now());
+      // Stamped when read: a copy an earlier read stored has that read's time.
+      expect(event.storedTimeRange).toBeNull();
     });
   });
 

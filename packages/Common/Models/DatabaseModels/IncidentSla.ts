@@ -71,6 +71,15 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Clock,
   tableDescription: "Track SLA status and deadlines for incidents",
 })
+/*
+ * The open SLAs, in _id order. Every minute the SLA jobs page through them
+ * for the ones with something due: a breach check, or an internal or public
+ * note reminder (IncidentSlaDue, #12331). Without it the reminder reads
+ * scanned every SLA ever written: OneUptime Cloud keeps them three years, a
+ * self-hosted server for good. An SLA leaves the index when its incident is
+ * resolved, so the index holds the open ones only.
+ */
+@Index(["_id"], { where: `"resolvedAt" IS NULL AND "deletedAt" IS NULL` })
 export default class IncidentSla extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -511,6 +520,7 @@ export default class IncidentSla extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Internal Note Reminder Sent At",
@@ -546,6 +556,7 @@ export default class IncidentSla extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Public Note Reminder Sent At",
@@ -664,8 +675,7 @@ export default class IncidentSla extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

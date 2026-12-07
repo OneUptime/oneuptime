@@ -452,7 +452,11 @@
       "schemaShowFewer": "一部のプロパティのみ表示",
       "aggregateFieldsHeading": "aggregateBy フィールド",
       "responseStatusLabel": "レスポンスステータス",
-      "codeLanguageSelectAria": "コード言語を選択"
+      "codeLanguageSelectAria": "コード言語を選択",
+      "countByGroupHeading": "グループごとのカウント",
+      "countByGroupIntro": "このエンドポイントは、1 回のリクエストで、{{title}}を 1 ～ 3 個のフィールドの値ごとにカウントします。クエリに一致するもののうち、各値を持つものの数です。大きいグループから順に最大 1,000 個が返り、それより多かった場合は hasMore が true になります。読む権限のないフィールドは、それを選択する一覧と同じく拒否されます。",
+      "groupByDescription": "1 ～ 3 個のフィールドを、それぞれ 1 回ずつ指定します。グループ化できるフィールド: {{fields}}。",
+      "countByGroupRequestTitle": "グループごとのカウントリクエスト"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "レイヤーの読み取り",

@@ -22,6 +22,7 @@ import IncidentEpisodeOnCallRule from "../../../Models/DatabaseModels/IncidentEp
 import IncidentOnCallRule from "../../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
+import DockerHost from "../../../Models/DatabaseModels/DockerHost";
 import Host from "../../../Models/DatabaseModels/Host";
 import KubernetesCluster from "../../../Models/DatabaseModels/KubernetesCluster";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
@@ -74,7 +75,13 @@ import User from "../../../Models/DatabaseModels/User";
 import WorkspaceNotificationRule from "../../../Models/DatabaseModels/WorkspaceNotificationRule";
 import WorkspaceProjectAuthToken from "../../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import { IsBillingEnabled } from "../../../Server/EnvironmentConfig";
+import AlertEpisodeLabelRuleService from "../../../Server/Services/AlertEpisodeLabelRuleService";
 import AlertEpisodeOnCallRuleService from "../../../Server/Services/AlertEpisodeOnCallRuleService";
+import AlertGroupingRuleService from "../../../Server/Services/AlertGroupingRuleService";
+import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
+import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
+import IncidentEpisodeLabelRuleService from "../../../Server/Services/IncidentEpisodeLabelRuleService";
+import IncidentGroupingRuleService from "../../../Server/Services/IncidentGroupingRuleService";
 import AlertOnCallRuleEngineService from "../../../Server/Services/AlertOnCallRuleEngineService";
 import AlertOnCallRuleService from "../../../Server/Services/AlertOnCallRuleService";
 import AlertOwnerRuleService from "../../../Server/Services/AlertOwnerRuleService";
@@ -109,6 +116,7 @@ import ProjectService from "../../../Server/Services/ProjectService";
 import RecommendationDismissalService from "../../../Server/Services/RecommendationDismissalService";
 import SetupHealthService, {
   SETUP_HEALTH_MONITOR_PAGE_SIZE,
+  getMonitorWatches,
   getScheduleReason,
   toResponderFact,
 } from "../../../Server/Services/SetupHealthService";
@@ -151,6 +159,7 @@ import {
   SetupHealthCertificateReason,
   SetupHealthCheck,
   SetupHealthFinding,
+  SetupHealthFix,
   SetupHealthLevel,
   SetupHealthRecordAnswer,
   SetupHealthRecordKind,
@@ -322,6 +331,13 @@ interface World {
   deviceOwnerUserIds: Record<string, Array<string>>;
   callerTeams: "all" | "none";
   callerOwnerRules: "all" | "none";
+  /*
+   * GROUPING RULES (#12124): the episodes they open page through the rule's
+   * own policies and the episode on-call rules that match them.
+   */
+  alertGroupingRules: Array<AlertGroupingRule>;
+  incidentGroupingRules: Array<IncidentGroupingRule>;
+  alertEpisodeRules: Array<AlertEpisodeOnCallRule>;
 }
 
 let world: World;
@@ -352,6 +368,9 @@ function defaultWorld(): World {
     deviceOwnerUserIds: {},
     callerTeams: "all",
     callerOwnerRules: "all",
+    alertGroupingRules: [],
+    incidentGroupingRules: [],
+    alertEpisodeRules: [],
   };
 }
 
@@ -1011,6 +1030,39 @@ function stubWorld(): void {
     AlertEpisodeOnCallRuleService,
     "findBy",
     async (): Promise<Array<AlertEpisodeOnCallRule>> => {
+      return world.alertEpisodeRules;
+    },
+  );
+  // The grouping rules, whose episodes page too (#12124), and the episodes' label rules.
+  spy(
+    "IncidentGroupingRuleService.findBy",
+    IncidentGroupingRuleService,
+    "findBy",
+    async (): Promise<Array<IncidentGroupingRule>> => {
+      return world.incidentGroupingRules;
+    },
+  );
+  spy(
+    "AlertGroupingRuleService.findBy",
+    AlertGroupingRuleService,
+    "findBy",
+    async (): Promise<Array<AlertGroupingRule>> => {
+      return world.alertGroupingRules;
+    },
+  );
+  spy(
+    "IncidentEpisodeLabelRuleService.findBy",
+    IncidentEpisodeLabelRuleService,
+    "findBy",
+    async (): Promise<Array<never>> => {
+      return [];
+    },
+  );
+  spy(
+    "AlertEpisodeLabelRuleService.findBy",
+    AlertEpisodeLabelRuleService,
+    "findBy",
+    async (): Promise<Array<never>> => {
       return [];
     },
   );
@@ -1421,6 +1473,14 @@ describe("SetupHealthService", () => {
     expect(thousand["IncidentOwnerRuleEngineService.getEnabledRules"]).toBe(1);
     expect(thousand["AlertOwnerRuleEngineService.getEnabledRules"]).toBe(1);
     expect(thousand["TeamMemberService.getProjectMemberUserIds"]).toBe(0);
+    /*
+     * The grouping rules of each kind, twice: for the policies they run, and
+     * for the episodes they open for the chains (#12124). With none, the
+     * rules of their episodes are never read.
+     */
+    expect(thousand["IncidentGroupingRuleService.findBy"]).toBe(2);
+    expect(thousand["AlertGroupingRuleService.findBy"]).toBe(2);
+    expect(thousand["AlertEpisodeLabelRuleService.findBy"]).toBe(0);
 
     const total: number = Object.values(thousand).reduce(
       (sum: number, value: number): number => {
@@ -1429,8 +1489,11 @@ describe("SetupHealthService", () => {
       0,
     );
 
-    // The owner rules of incidents and alerts are two of them (#9407).
-    expect(total).toBeLessThan(44);
+    /*
+     * The owner rules of incidents and alerts are two of them (#9407), and
+     * the grouping rules four (#12124).
+     */
+    expect(total).toBeLessThan(48);
   });
 
   test("a person sees only findings about records they may read", async () => {
@@ -2947,6 +3010,193 @@ describe("SetupHealthService", () => {
     });
   });
 
+  /*
+   * WHAT THE EPISODES GROUPING RULES OPEN PAGE (#12124): an alert that no
+   * on-call rule of its own pages is paged through the episode a grouping
+   * rule opens for it, when an episode on-call rule matches it - so its
+   * monitor pages somebody - and a policy only a grouping rule runs is run.
+   */
+  describe("the episodes grouping rules open page too (#12124)", () => {
+    const ALERT_SEVERITY: string = "68120000-1111-4000-8000-0000000000c9";
+    const GROUPING_RULE: string = "68120000-1111-4000-8000-0000000000b8";
+    const EPISODE_RULE: string = "68120000-1111-4000-8000-0000000000b9";
+    const ALERTING_MONITOR: string = "68120000-4444-4000-8000-000000000001";
+
+    // A monitor whose criteria opens an alert, and names no on-call policy.
+    function alertingMonitor(): Monitor {
+      const item: Monitor = monitor({
+        id: ALERTING_MONITOR,
+        name: "Search API",
+      });
+
+      item.monitorSteps = {
+        data: {
+          monitorStepsInstanceArray: [
+            {
+              data: {
+                monitorCriteria: {
+                  data: {
+                    monitorCriteriaInstanceArray: [
+                      {
+                        data: {
+                          id: "offline",
+                          name: "Offline",
+                          filterCondition: "All",
+                          filters: [],
+                          description: "",
+                          changeMonitorStatus: false,
+                          createIncidents: false,
+                          createAlerts: true,
+                          incidents: [],
+                          alerts: [
+                            {
+                              id: "alert-template",
+                              title: "Search API is down",
+                              description: "",
+                              alertSeverityId: new ObjectID(ALERT_SEVERITY),
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          ],
+        },
+      } as unknown as MonitorSteps;
+
+      return item;
+    }
+
+    // A grouping rule for every alert, running these policies itself.
+    function alertGroupingRule(policyIds: Array<string>): AlertGroupingRule {
+      const rule: AlertGroupingRule = withId(
+        new AlertGroupingRule(),
+        GROUPING_RULE,
+      );
+      rule.name = "Search outages";
+      rule.projectId = PROJECT_ID;
+      rule.isEnabled = true;
+      rule.priority = 1;
+      rule.onCallDutyPolicies = policyIds.map((id: string) => {
+        return withId(new OnCallDutyPolicy(), id);
+      });
+      rule.episodeLabels = [];
+      return rule;
+    }
+
+    function incidentGroupingRule(
+      policyIds: Array<string>,
+    ): IncidentGroupingRule {
+      const rule: IncidentGroupingRule = withId(
+        new IncidentGroupingRule(),
+        GROUPING_RULE,
+      );
+      rule.name = "Checkout outages";
+      rule.projectId = PROJECT_ID;
+      rule.isEnabled = true;
+      rule.priority = 1;
+      rule.onCallDutyPolicies = policyIds.map((id: string) => {
+        return withId(new OnCallDutyPolicy(), id);
+      });
+      rule.episodeLabels = [];
+      return rule;
+    }
+
+    // An alert episode on-call rule for every episode: it pages Primary.
+    function episodeRule(): AlertEpisodeOnCallRule {
+      const rule: AlertEpisodeOnCallRule = withId(
+        new AlertEpisodeOnCallRule(),
+        EPISODE_RULE,
+      );
+      rule.name = "Page for search episodes";
+      rule.projectId = PROJECT_ID;
+      rule.isEnabled = true;
+      rule.onCallDutyPolicies = [withId(new OnCallDutyPolicy(), PRIMARY)];
+      return rule;
+    }
+
+    async function findings(): Promise<Array<SetupHealthFinding>> {
+      return (
+        await SetupHealthService.getProjectFindings({
+          projectId: PROJECT_ID,
+          refresh: true,
+        })
+      ).findings;
+    }
+
+    // The monitors said to page nobody, by name.
+    function pagingNobody(list: Array<SetupHealthFinding>): Array<string> {
+      return list
+        .filter((finding: SetupHealthFinding): boolean => {
+          return (
+            finding.check === SetupHealthCheck.MonitorPagesNobody ||
+            finding.check === SetupHealthCheck.MonitorAlertsPageNobody
+          );
+        })
+        .map((finding: SetupHealthFinding): string => {
+          return finding.record.name;
+        });
+    }
+
+    describe("a monitor that opens alerts no on-call rule pages", () => {
+      beforeEach(() => {
+        world.extraMonitors = [alertingMonitor()];
+      });
+
+      test("is said to page nobody while only incidents have rules", async () => {
+        expect(pagingNobody(await findings())).toEqual(["Search API"]);
+      });
+
+      test("pages somebody through the episode its grouping rule opens, when an episode on-call rule pages it", async () => {
+        world.alertGroupingRules = [alertGroupingRule([])];
+        world.alertEpisodeRules = [episodeRule()];
+
+        expect(pagingNobody(await findings())).toEqual([]);
+      });
+
+      test("pages somebody through the grouping rule's own on-call policy", async () => {
+        world.alertGroupingRules = [alertGroupingRule([PRIMARY])];
+
+        expect(pagingNobody(await findings())).toEqual([]);
+      });
+
+      test("still pages nobody when nothing pages the episode either", async () => {
+        world.alertGroupingRules = [alertGroupingRule([])];
+
+        expect(pagingNobody(await findings())).toEqual(["Search API"]);
+      });
+    });
+
+    test("a policy only an alert grouping rule runs is run, not 'run by nothing'", async () => {
+      // Secondary: no rule runs it.
+      expect(checksOf(await findings())).toContain(
+        SetupHealthCheck.PolicyNotRun,
+      );
+
+      world.alertGroupingRules = [alertGroupingRule([SECONDARY])];
+
+      expect(
+        (await SetupHealthService.readFacts(PROJECT_ID)).policyIdsRunByRules
+          .slice()
+          .sort(),
+      ).toEqual([PRIMARY, SECONDARY].sort());
+      expect(checksOf(await findings())).not.toContain(
+        SetupHealthCheck.PolicyNotRun,
+      );
+    });
+
+    test("so is a policy only an incident grouping rule runs", async () => {
+      world.incidentGroupingRules = [incidentGroupingRule([SECONDARY])];
+
+      expect(checksOf(await findings())).not.toContain(
+        SetupHealthCheck.PolicyNotRun,
+      );
+    });
+  });
+
   test("reads only: nothing is created, updated or deleted", async () => {
     const writes: Array<unknown> = [
       jest.spyOn(MonitorService, "updateOneById"),
@@ -3279,5 +3529,309 @@ describe("fleet health in SetupHealthService (#11670)", () => {
     expect(checks).toContain(SetupHealthCheck.CloudConnectionFailed);
     // Redacted because caller was refused Runner read access.
     expect(checks).not.toContain(SetupHealthCheck.RunnerDisconnected);
+  });
+});
+
+/*
+ * WHAT NO MONITOR ALERTS ON, AS THE SERVICE READS IT (#12553): each host's,
+ * cluster's and Docker host's value read with it, each monitor's steps read
+ * for what they watch, and the hosts no monitor that is on watches said,
+ * each once.
+ */
+describe("what no monitor alerts on, in SetupHealthService (#12553)", () => {
+  const WEB: string = "12553000-1111-4000-8000-000000000001";
+  const API_HOST: string = "12553000-1111-4000-8000-000000000002";
+  const CLUSTER: string = "12553000-1111-4000-8000-000000000003";
+  const DOCKER: string = "12553000-1111-4000-8000-000000000004";
+  const WEB_MONITOR: string = "12553000-1111-4000-8000-0000000000a1";
+  const CLUSTERS_MONITOR: string = "12553000-1111-4000-8000-0000000000a2";
+  const DOCKER_MONITOR: string = "12553000-1111-4000-8000-0000000000a3";
+
+  // Steps whose configs are these, under the step key a monitor type reads.
+  function stepsOf(
+    stepKey: string,
+    configs: Array<Record<string, unknown> | undefined>,
+  ): MonitorSteps {
+    return {
+      data: {
+        monitorStepsInstanceArray: configs.map(
+          (config: Record<string, unknown> | undefined) => {
+            return { data: config ? { [stepKey]: config } : {} };
+          },
+        ),
+      },
+    } as unknown as MonitorSteps;
+  }
+
+  // A monitor of the project that pages, as the others do, watching what its step names.
+  function infrastructureMonitor(data: {
+    id: string;
+    name: string;
+    monitorType: MonitorType;
+    stepKey: string;
+    config: Record<string, unknown>;
+    disableActiveMonitoring?: boolean;
+  }): Monitor {
+    const item: Monitor = monitor({
+      id: data.id,
+      name: data.name,
+      monitorType: data.monitorType,
+      disableActiveMonitoring: Boolean(data.disableActiveMonitoring),
+    });
+    const steps: MonitorSteps = offlineSteps();
+    const step: Record<string, unknown> = (
+      steps.data as unknown as {
+        monitorStepsInstanceArray: Array<{ data: Record<string, unknown> }>;
+      }
+    ).monitorStepsInstanceArray[0]!.data;
+
+    step[data.stepKey] = data.config;
+    item.monitorSteps = steps;
+
+    return item;
+  }
+
+  beforeEach(() => {
+    world = defaultWorld();
+    SetupHealthService.clearCache();
+    stubWorld();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    SetupHealthService.clearCache();
+  });
+
+  test("what a Host, Kubernetes or Docker monitor watches, a step at a time; any other monitor watches nothing", () => {
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Host,
+        monitorSteps: stepsOf("hostMonitor", [
+          { hostIdentifier: "web-01", resourceId: WEB },
+          { hostIdentifier: "" },
+          undefined,
+        ]),
+      }),
+    ).toEqual([
+      {
+        kind: SetupHealthRecordKind.Host,
+        resourceId: WEB,
+        identifier: "web-01",
+      },
+      // The fleet: a step that names no host.
+      { kind: SetupHealthRecordKind.Host, resourceId: "", identifier: "" },
+    ]);
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Kubernetes,
+        monitorSteps: stepsOf("kubernetesMonitor", [
+          { clusterIdentifier: "prod-eks", resourceId: ` ${CLUSTER} ` },
+        ]),
+      }),
+    ).toEqual([
+      {
+        kind: SetupHealthRecordKind.KubernetesCluster,
+        resourceId: CLUSTER,
+        identifier: "prod-eks",
+      },
+    ]);
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Docker,
+        monitorSteps: stepsOf("dockerMonitor", [
+          { hostIdentifier: "docker-01" },
+        ]),
+      }),
+    ).toEqual([
+      {
+        kind: SetupHealthRecordKind.DockerHost,
+        resourceId: "",
+        identifier: "docker-01",
+      },
+    ]);
+
+    // A website monitor, a Podman one, one with no type or steps: nothing.
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.API,
+        monitorSteps: stepsOf("hostMonitor", [{ hostIdentifier: "web-01" }]),
+      }),
+    ).toEqual([]);
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Podman,
+        monitorSteps: stepsOf("podmanMonitor", [{ hostIdentifier: "p-01" }]),
+      }),
+    ).toEqual([]);
+    // A monitor read without its type or its steps.
+    expect(getMonitorWatches(new Monitor())).toEqual([]);
+
+    const unread: Monitor = new Monitor();
+    unread.monitorType = MonitorType.Host;
+
+    expect(getMonitorWatches(unread)).toEqual([]);
+    // A host monitor's step with another kind's config watches no host.
+    expect(
+      getMonitorWatches({
+        monitorType: MonitorType.Host,
+        monitorSteps: stepsOf("dockerMonitor", [{ hostIdentifier: "web-01" }]),
+      }),
+    ).toEqual([]);
+  });
+
+  test("reads each resource's value with it, and says the hosts no monitor that is on watches, each once", async () => {
+    jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({
+      [ProductKey.Hosts]: true,
+      [ProductKey.Kubernetes]: true,
+      [ProductKey.Docker]: true,
+    });
+
+    const web: Host = withId(new Host(), WEB);
+    web.name = "web-01";
+    web.hostIdentifier = "web-01";
+    web.otelCollectorStatus = "connected";
+
+    const api: Host = withId(new Host(), API_HOST);
+    api.name = "API server";
+    api.hostIdentifier = "api-01";
+    api.otelCollectorStatus = "connected";
+
+    const cluster: KubernetesCluster = withId(new KubernetesCluster(), CLUSTER);
+    cluster.name = "Production";
+    cluster.clusterIdentifier = "prod-eks";
+    cluster.otelCollectorStatus = "connected";
+
+    const dockerHost: DockerHost = withId(new DockerHost(), DOCKER);
+    dockerHost.name = "docker-01";
+    dockerHost.hostIdentifier = "docker-01";
+    dockerHost.otelCollectorStatus = "connected";
+
+    const hostSelects: Array<unknown> = [];
+    const clusterSelects: Array<unknown> = [];
+    const dockerSelects: Array<unknown> = [];
+
+    jest.spyOn(HostService, "findBy").mockImplementation((async (params: {
+      select: unknown;
+    }) => {
+      hostSelects.push(params.select);
+      return [web, api];
+    }) as never);
+    jest
+      .spyOn(KubernetesClusterService, "findBy")
+      .mockImplementation((async (params: { select: unknown }) => {
+        clusterSelects.push(params.select);
+        return [cluster];
+      }) as never);
+    jest.spyOn(DockerHostService, "findBy").mockImplementation((async (params: {
+      select: unknown;
+    }) => {
+      dockerSelects.push(params.select);
+      return [dockerHost];
+    }) as never);
+
+    world.extraMonitors = [
+      // web-01, by the id its step is bound to.
+      infrastructureMonitor({
+        id: WEB_MONITOR,
+        name: "web-01 CPU",
+        monitorType: MonitorType.Host,
+        stepKey: "hostMonitor",
+        config: { hostIdentifier: "web-01", resourceId: WEB },
+      }),
+      // Every cluster: a fleet monitor (#11672).
+      infrastructureMonitor({
+        id: CLUSTERS_MONITOR,
+        name: "Every cluster's nodes",
+        monitorType: MonitorType.Kubernetes,
+        stepKey: "kubernetesMonitor",
+        config: { clusterIdentifier: "" },
+      }),
+      // docker-01, by its value, but turned off.
+      infrastructureMonitor({
+        id: DOCKER_MONITOR,
+        name: "docker-01 containers",
+        monitorType: MonitorType.Docker,
+        stepKey: "dockerMonitor",
+        config: { hostIdentifier: "DOCKER-01" },
+        disableActiveMonitoring: true,
+      }),
+    ];
+
+    const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+      projectId: PROJECT_ID,
+      props: CALLER,
+    });
+
+    const notWatched: Array<SetupHealthFinding> = answer.findings.filter(
+      (finding: SetupHealthFinding): boolean => {
+        return (
+          finding.check === SetupHealthCheck.HostNotWatched ||
+          finding.check === SetupHealthCheck.KubernetesClusterNotWatched ||
+          finding.check === SetupHealthCheck.DockerHostNotWatched
+        );
+      },
+    );
+
+    expect(
+      notWatched.map((finding: SetupHealthFinding) => {
+        return {
+          check: finding.check,
+          level: finding.level,
+          id: finding.record.id,
+          fix: finding.fix,
+          sentence: finding.sentence,
+        };
+      }),
+    ).toEqual([
+      {
+        check: SetupHealthCheck.HostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        id: API_HOST,
+        fix: SetupHealthFix.HostRecommendations,
+        sentence:
+          "Host API server reports to OneUptime, but no monitor alerts on it.",
+      },
+      {
+        check: SetupHealthCheck.DockerHostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        id: DOCKER,
+        fix: SetupHealthFix.DockerHostRecommendations,
+        sentence:
+          "Docker host docker-01 reports to OneUptime, but no monitor alerts on it.",
+      },
+    ]);
+
+    // The value each is named by is read with it, in the one read of each kind.
+    expect(hostSelects[0]).toEqual(
+      expect.objectContaining({ hostIdentifier: true }),
+    );
+    expect(clusterSelects[0]).toEqual(
+      expect.objectContaining({ clusterIdentifier: true }),
+    );
+    expect(dockerSelects[0]).toEqual(
+      expect.objectContaining({ hostIdentifier: true }),
+    );
+  });
+
+  test("a project whose products have no hosts, clusters or Docker hosts in use reads none, and says none", async () => {
+    jest.spyOn(ProjectProductsService, "getProjectUsage").mockResolvedValue({
+      [ProductKey.Monitors]: true,
+    });
+    const hostSpy: SpyInstance<typeof HostService.findBy> = jest.spyOn(
+      HostService,
+      "findBy",
+    );
+
+    const answer: SetupHealthAnswer = await SetupHealthService.getForCaller({
+      projectId: PROJECT_ID,
+      props: CALLER,
+    });
+
+    expect(hostSpy).not.toHaveBeenCalled();
+    expect(
+      answer.findings.some((finding: SetupHealthFinding): boolean => {
+        return finding.check === SetupHealthCheck.HostNotWatched;
+      }),
+    ).toBe(false);
   });
 });

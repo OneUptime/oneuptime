@@ -332,6 +332,26 @@ export default class StatusAPI {
     return router;
   }
 
+  /*
+   * Logs what a failed check threw when the probe's answer does not. A probe
+   * answers with an Exception as it is, and Response.sendErrorResponse logs
+   * it: at error, or as a client's refusal. The ready and live checks logged
+   * it here as well, so every failed probe wrote its error twice.
+   *
+   * Anything that isn't an Exception is answered with a ServerException of
+   * the route's own, so this line is the only record of the cause.
+   */
+  private static logWhatTheAnswerDoesNot(
+    e: unknown,
+    req: ExpressRequest,
+  ): void {
+    if (e instanceof Exception) {
+      return;
+    }
+
+    logger.error(e, getLogAttributesFromRequest(req as any));
+  }
+
   private static async handleReadyCheck(
     options: StatusAPIOptions,
     statusReadySuccess: TelemetryCounter,
@@ -385,7 +405,7 @@ export default class StatusAPI {
         "Ready check: failed",
         getLogAttributesFromRequest(req as any),
       );
-      logger.error(e, getLogAttributesFromRequest(req as any));
+      StatusAPI.logWhatTheAnswerDoesNot(e, req);
 
       statusReadyFailed.add(1);
       Response.sendErrorResponse(
@@ -417,7 +437,7 @@ export default class StatusAPI {
         "Live check: failed",
         getLogAttributesFromRequest(req as any),
       );
-      logger.error(e, getLogAttributesFromRequest(req as any));
+      StatusAPI.logWhatTheAnswerDoesNot(e, req);
       statusLiveFailed.add(1);
       Response.sendErrorResponse(
         req,
@@ -461,6 +481,7 @@ export default class StatusAPI {
         dependency: "global_cache",
         outcome: "failure",
       });
+      StatusAPI.logWhatTheAnswerDoesNot(e, req);
       Response.sendErrorResponse(
         req,
         res,
@@ -510,6 +531,7 @@ export default class StatusAPI {
         dependency: "analytics_database",
         outcome: "failure",
       });
+      StatusAPI.logWhatTheAnswerDoesNot(e, req);
       Response.sendErrorResponse(
         req,
         res,
@@ -553,6 +575,7 @@ export default class StatusAPI {
         dependency: "database",
         outcome: "failure",
       });
+      StatusAPI.logWhatTheAnswerDoesNot(e, req);
       Response.sendErrorResponse(
         req,
         res,

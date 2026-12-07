@@ -85,6 +85,16 @@ export interface RequestOptions {
    */
   retryOnlyOnRetryableErrors?: boolean | undefined;
   /*
+   * The caller's own rule for which failures may be retried, for a request
+   * it must not send twice: a failure is retried only when this answers
+   * true for it - and, with retryOnlyOnRetryableErrors too, only when
+   * isRetryableError does as well. It can only narrow the retries, never add
+   * one. It is handed what the attempt threw: an AxiosError for a request
+   * that got no answer or an error answer. A rule that throws answers no.
+   * (A request to the Notification service: NotificationServiceRetry.)
+   */
+  retryOnlyWhen?: ((error: unknown) => boolean) | undefined;
+  /*
    * Wall-clock budget for the whole call, every attempt and backoff
    * included. No attempt is started that the budget cannot pay for, so N
    * retries of a request that times out can no longer take N x timeout and
@@ -866,6 +876,17 @@ export default class API {
             throw e;
           }
 
+          /*
+           * A request its caller must not send twice is sent again only for
+           * a failure the caller's rule says is safe: nothing else is.
+           */
+          if (
+            options?.retryOnlyWhen &&
+            !API.isRetriedByRule(options.retryOnlyWhen, e)
+          ) {
+            throw e;
+          }
+
           const delayInMs: number = API.getRetryDelayInMs({
             attempt: attempt,
             error: e,
@@ -1206,6 +1227,22 @@ export default class API {
     }
 
     return API.RETRYABLE_CLIENT_ERROR_STATUS_CODES.has(statusCode);
+  }
+
+  /*
+   * Whether a caller's retryOnlyWhen rule lets this failure be retried. Only
+   * a plain yes does: a rule that throws, or answers anything but true, is a
+   * no, so a broken rule can never send a request twice.
+   */
+  private static isRetriedByRule(
+    rule: (error: unknown) => boolean,
+    error: unknown,
+  ): boolean {
+    try {
+      return rule(error) === true;
+    } catch {
+      return false;
+    }
   }
 
   /**

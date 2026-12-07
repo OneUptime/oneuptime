@@ -15,7 +15,11 @@
  *     ran one every 30 days), and its log says workflows do not run on it,
  *     and which plan runs them - never "it already ran 0";
  *   - with billing off, as on every self-hosted install, there is no plan
- *     and no limit, and nothing is counted.
+ *     and no limit, and nothing is counted;
+ *   - what is counted is runs: not a run refused for the plan, nor a
+ *     schedule that could not be set, which queued nothing (#12482). Both
+ *     used to count, so a project at its limit whose webhooks kept firing
+ *     stayed at it for as long as they did.
  */
 
 import QueueWorkflow from "../../../FeatureSet/Workflow/Services/QueueWorkflow";
@@ -35,7 +39,9 @@ import WorkflowPlan, {
   doesPlanRunWorkflows,
   getWorkflowPlanRefusalMessage,
 } from "Common/Types/Workflow/WorkflowPlan";
-import WorkflowStatus from "Common/Types/Workflow/WorkflowStatus";
+import WorkflowStatus, {
+  WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS,
+} from "Common/Types/Workflow/WorkflowStatus";
 import {
   afterEach,
   beforeEach,
@@ -57,6 +63,15 @@ const STAMPED_LINE: RegExp = /^.+?: (.*)$/;
 
 interface RecordedSpy {
   mock: { calls: Array<Array<unknown>> };
+}
+
+/*
+ * A condition QueryHelper writes for TypeORM (a Raw FindOperator): its SQL
+ * for a column, and the values it binds.
+ */
+interface RawCondition {
+  getSql?: ((alias: string) => string) | undefined;
+  objectLiteralParameters?: Record<string, unknown> | undefined;
 }
 
 interface Spies {
@@ -248,6 +263,74 @@ describe("no plan: billing off, as on every self-hosted install", () => {
     await run();
 
     expect(spies.addJob.mock.calls).toHaveLength(1);
+    expect(spies.countRuns.mock.calls).toHaveLength(0);
+  });
+});
+
+describe("what is counted: runs, not the rows that are not runs (#12482)", () => {
+  test("the count leaves out a run refused for the plan and a schedule that could not be set", async () => {
+    const spies: Spies = prepare(PlanType.Growth, 3);
+
+    await run();
+
+    const query: Record<string, unknown> = (
+      spies.countRuns.mock.calls[0]![0] as { query: Record<string, unknown> }
+    ).query;
+    const status: RawCondition = query["workflowStatus"] as RawCondition;
+
+    expect(status).toBeDefined();
+    expect(status.getSql!('"WorkflowLog"."workflowStatus"')).toMatch(
+      /^\("WorkflowLog"\."workflowStatus" NOT IN \(:\.\.\.\w+\)\)$/,
+    );
+    expect(Object.values(status.objectLiteralParameters || {})).toEqual([
+      [WorkflowStatus.WorkflowCountExceeded, WorkflowStatus.NotScheduled],
+    ]);
+  });
+
+  test("every other status is a run's, however it ended, and counts", () => {
+    expect(
+      Object.values(WorkflowStatus).filter((status: WorkflowStatus) => {
+        return !WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS.includes(status);
+      }),
+    ).toEqual([
+      WorkflowStatus.Scheduled,
+      WorkflowStatus.Running,
+      WorkflowStatus.Waiting,
+      WorkflowStatus.Success,
+      WorkflowStatus.Error,
+      WorkflowStatus.Timeout,
+    ]);
+  });
+
+  test("a refusal is written with a status that is not a run's", async () => {
+    const spies: Spies = prepare(PlanType.Growth, WorkflowPlan.Growth);
+
+    await run();
+
+    expect(spies.addJob.mock.calls).toHaveLength(0);
+    expect(WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS).toContain(
+      firstLog(spies).workflowStatus,
+    );
+  });
+
+  test("a schedule whose cron does not resolve is Not Scheduled - not an Error, which a run can be - and queues nothing", async () => {
+    const spies: Spies = prepare(PlanType.Growth, 3);
+
+    await QueueWorkflow.addWorkflowToQueue(
+      { workflowId: WORKFLOW_ID, returnValues: {} },
+      "every day at noon",
+    );
+
+    const log: WorkflowLog = firstLog(spies);
+
+    expect(spies.createLog.mock.calls).toHaveLength(1);
+    expect(log.workflowStatus).toBe(WorkflowStatus.NotScheduled);
+    expect(WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS).toContain(log.workflowStatus);
+    expect(logLines(log)[0]).toMatch(
+      /^Workflow could not be scheduled\. The schedule "every day at noon" is not a valid cron expression\./,
+    );
+    expect(spies.addJob.mock.calls).toHaveLength(0);
+    // Its cron is read before the plan is: nothing was counted for it.
     expect(spies.countRuns.mock.calls).toHaveLength(0);
   });
 });

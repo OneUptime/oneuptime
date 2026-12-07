@@ -84,6 +84,26 @@ import LlmType from "../../Types/LLM/LlmType";
 @Index(["projectId", "completedAt"], {
   where: '"ruleWaitMinutes" IS NOT NULL AND "deletedAt" IS NULL',
 })
+/*
+ * The GitHub runs still owed their answer, by when they finished:
+ * AIAgent:ReportGitHubRunOutcomes reads them every minute, the longest
+ * waiting first (#12369, GitHubRunReply.findRunsAwaitingReport, whose
+ * conditions hold this one word for word). Partial: a run leaves it when its
+ * thread is answered, so it holds the runs in flight and the few not yet
+ * answered. A new GitHub task type needs the index built again, by a new
+ * migration: AddGitHubRunsAwaitingReportIndexMigration.test.ts fails until
+ * then.
+ */
+@Index(["completedAt"], {
+  where: `"codeFixTaskType" IN ('GitHubIssueFix', 'GitHubPullRequestRevision', 'GitHubPullRequestReview') AND ("taskContext" -> 'github') IS NOT NULL AND ("taskContext" #>> '{github,reportedToGitHubAt}') IS NULL AND "deletedAt" IS NULL`,
+})
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
 export default class AIRun extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -878,6 +898,7 @@ export default class AIRun extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Heartbeat At",
@@ -957,6 +978,7 @@ export default class AIRun extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Attempt At",
@@ -1383,6 +1405,38 @@ export default class AIRun extends BaseModel {
   public carriedAlertIds?: Array<string> = undefined;
 
   /*
+   * The alerts an alert's investigation covers: alerts of the same
+   * signal as its own - the same monitor, criteria and series (#12350) -
+   * of another series of its criteria, or of its alert episode (#12573),
+   * created while it was queued or running, which joined it instead of
+   * starting an investigation each (Server/Utils/AI/SRE/
+   * InvestigationCoverage). Its report is posted on each of their
+   * timelines, and each is handed to auto remediation when it settles.
+   * Ids, added one at a time by a conditional UPDATE that holds only while
+   * the run is Queued or Running (AIRunService.coverAlert): the run's
+   * terminal transitions are conditional UPDATEs of the same row, so
+   * whoever settles the run reads every alert that joined it. Written and
+   * read by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Covered Alert IDs",
+    description:
+      "Internal: the alerts that joined this alert investigation while it was queued or running, instead of starting one each.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public coveredAlertIds?: Array<string> = undefined;
+
+  /*
    * A request's title: the first line of what the person asked (CodeTask
    * Title). Server-only like taskContext (empty read ACL): it is their words,
    * and who may read a repository's tasks is decided by the repository -
@@ -1688,8 +1742,7 @@ export default class AIRun extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

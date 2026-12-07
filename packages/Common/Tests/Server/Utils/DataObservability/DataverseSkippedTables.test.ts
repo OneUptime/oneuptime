@@ -404,7 +404,7 @@ describe("one collection's memory", () => {
 });
 
 describe("issue #9541: a table Dataverse cannot count is found once, then skipped", () => {
-  test("the first collection halves the count to find it; the second makes no halving request", async () => {
+  test("the first collection asks the count again without it; the second asks no count again", async () => {
     const fake: FakeDataverse = new FakeDataverse(fiftyTables()).answer(
       refuseToCount(BAD),
     );
@@ -414,8 +414,8 @@ describe("issue #9541: a table Dataverse cannot count is found once, then skippe
     const first: TableHealthSnapshot = await collect();
     const firstCounts: number = fake.requests.filter(isCount).length;
 
-    // The group, then two halves at each of six levels.
-    expect(firstCounts).toBe(13);
+    // The group, then the group without the table Dataverse's answer named (#12552).
+    expect(firstCounts).toBe(2);
     expect(tableOf(first, BAD).estimatedRows).toBe(null);
     expect(first.skippedTables!.tables).toEqual([
       {

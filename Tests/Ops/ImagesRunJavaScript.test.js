@@ -64,8 +64,14 @@ const PRECOMPILE =
   "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
 // The Enterprise Edition's compile, which takes ee/ too.
 const PRECOMPILE_EE = `${PRECOMPILE} --root /usr/src/ee`;
-// Steps that bundle TypeScript (the frontends, the Runner's sandbox worker).
-const BUNDLES = /\bbuild-frontends|frontend-run\.sh|\besbuild\b/;
+/*
+ * Steps that bundle TypeScript (the frontends, the Runner's sandbox worker).
+ * Not Common/UI/esbuild-precompress.js, which shares esbuild's name but runs
+ * no esbuild: it writes each built file's brotli and gzip beside it (#12519),
+ * so Home compresses the stylesheet its blog decides after the compile.
+ */
+const BUNDLES =
+  /\bbuild-frontends|frontend-run\.sh|\besbuild\b(?!-precompress\.js)/;
 const PRUNE_ENTRY = `--entry /usr/src/${PRECOMPILED_SOURCE_MAPS}`;
 // The check every pruning image runs after its prune.
 const TOOLING_GONE =
@@ -90,7 +96,12 @@ const SERVERS = [
     prunes: true,
     typeCheckCommand: "RUN npm run compile-server",
   },
-  { name: "Home", scripts: { start: "Index" }, finalStages: [null] },
+  {
+    name: "Home",
+    scripts: { start: "Index" },
+    finalStages: [null],
+    prunes: true,
+  },
   {
     name: "Nginx",
     scripts: { start: "Index" },
@@ -218,7 +229,8 @@ describe.each(SERVERS)("packages/$name", (server) => {
         stage: stage.name,
         compiles: [stage.name === "enterprise" ? PRECOMPILE_EE : PRECOMPILE],
       });
-      const expectedTypeCheck = server.typeCheckCommand || "RUN npm run compile";
+      const expectedTypeCheck =
+        server.typeCheckCommand || "RUN npm run compile";
       const typeCheck = lines.indexOf(expectedTypeCheck);
       expect(typeCheck).toBeGreaterThanOrEqual(0);
       expect(lines.findIndex(isPrecompile)).toBeGreaterThan(typeCheck);
@@ -368,6 +380,28 @@ describe("what the images share", () => {
 
     expect(source).toContain('require("@cspotcode/source-map-support")');
     expect(common.dependencies).toHaveProperty("@cspotcode/source-map-support");
+  });
+
+  test("compressing a build's files is not a bundle, and esbuild or a frontend's build still is", () => {
+    expect(
+      BUNDLES.test(
+        "RUN node /usr/src/Common/UI/esbuild-precompress.js --write Static build/tailwind",
+      ),
+    ).toBe(false);
+    expect(
+      [
+        "RUN npm run build-frontends:prod",
+        "RUN ONEUPTIME_EDITION=enterprise bash scripts/frontend-run.sh FeatureSet/Dashboard build",
+        "RUN cd /usr/src/app && /usr/src/Common/node_modules/.bin/esbuild /usr/src/app/Utils/JavaScriptSandbox/SandboxWorker.ts --bundle",
+        "RUN node /usr/src/Common/UI/esbuild-config.js",
+      ].filter((line) => {
+        return !BUNDLES.test(line);
+      }),
+    ).toEqual([]);
+    // The exception holds while the script loads no esbuild: it bundles nothing.
+    expect(read("packages/Common/UI/esbuild-precompress.js")).not.toMatch(
+      /require\(\s*["']esbuild["']\s*\)|from\s+["']esbuild["']|import\(\s*["']esbuild["']\s*\)/,
+    );
   });
 
   test("the Enterprise image compiles ee/ with the App's tsconfig, after the Enterprise bundles", () => {

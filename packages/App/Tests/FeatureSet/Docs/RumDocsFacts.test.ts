@@ -1391,8 +1391,23 @@ describe("Mobile Setup", () => {
           "utf8",
         ),
       ).toContain(`DSYM_UPLOAD_PATH: string = "${DSYM_UPLOAD_PATH}"`);
+      /*
+       * curl sends it again when it is told to: a pod reading other uploads
+       * answers 429 with a Retry-After (#12289), which --retry waits for.
+       */
       expect(ios).toContain(
-        `curl --fail -X POST "https://oneuptime.com${DSYM_UPLOAD_PATH}"`,
+        `curl --fail --retry 5 -X POST "https://oneuptime.com${DSYM_UPLOAD_PATH}"`,
+      );
+      expect(
+        fs.readFileSync(
+          path.join(
+            REPO_DIR,
+            "packages/App/FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread.ts",
+          ),
+          "utf8",
+        ),
+      ).toContain(
+        "export class DsymUploadBusyError extends TooManyRequestsException",
       );
       expect(
         fs.readFileSync(

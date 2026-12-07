@@ -388,10 +388,11 @@ export class SecurityUserVaultService extends AnalyticsDatabaseService<SecurityU
 
   /*
    * The delete of a project's tokens' rows: a mutation on the local table,
-   * ON CLUSTER, as every delete of an analytics table is
-   * (AnalyticsDatabaseService.toDeleteStatement) - a lightweight DELETE
-   * cannot target a Distributed table or run ON CLUSTER. Deleting rows that
-   * are gone already deletes nothing, so it is safe to run again.
+   * ON CLUSTER. It rewrites the parts that hold the rows, so the tokens
+   * leave the disk. A lightweight DELETE would only mark them and leave
+   * them on disk until a merge, so an erasure keeps the mutation (see
+   * RowDeletion, #12235). Deleting rows that are gone already deletes
+   * nothing, so it is safe to run again.
    */
   public toEraseTokensStatement(data: {
     projectId: ObjectID;
@@ -495,6 +496,12 @@ export class SecurityUserVaultService extends AnalyticsDatabaseService<SecurityU
   public override async countPerWindow(
     _data: Parameters<VaultService["countPerWindow"]>[0],
   ): ReturnType<VaultService["countPerWindow"]> {
+    return this.refuse();
+  }
+
+  public override async countPerWindowAndValue(
+    _data: Parameters<VaultService["countPerWindowAndValue"]>[0],
+  ): ReturnType<VaultService["countPerWindowAndValue"]> {
     return this.refuse();
   }
 

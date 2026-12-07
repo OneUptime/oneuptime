@@ -154,8 +154,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "پیکربندی از پیش نشانی‌های IP، نشانی‌های MAC، معماری، شناسه ماشین، توضیح و نسخه سیستم‌عامل ماشین را در مورد آن در **موجودی** پر می‌کند؛ همان چیزی که یک خروجی CMDB می‌خواند. شماره سریال، سازنده، مدل و نسخه سفت‌افزار (BIOS / UEFI) فرق دارند: **هیچ آشکارساز منبعی نمی‌تواند آن‌ها را تولید کند.** این‌ها از راه WMI از سفت‌افزار ماشین می‌آیند.",
   "Run this from an elevated PowerShell prompt on the machine — it queries WMI and prints the exact YAML for *this* machine:":
     "این را از یک خط فرمان PowerShell با دسترسی مدیر روی ماشین اجرا کنید — WMI را پرس‌وجو می‌کند و YAML دقیق *همین* ماشین را چاپ می‌کند:",
-  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `resourcedetection:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
-    "یک ورودی پردازشگر را، از پیش تورفته، چاپ می‌کند. آن را درون بلوک `processors:` که `config.yaml` شما از قبل دارد بیفزایید — کنار `resourcedetection:`، `resource:` و `batch:`، نه به‌عنوان کلید دوم `processors:` — سپس در خط لوله معیارها نامش را بیاورید:",
+  "It prints one processor entry, already indented. Add it inside the `processors:` block your `config.yaml` already has — alongside `memory_limiter:`, `resourcedetection:`, `resourcedetection/cloud:`, `resource:` and `batch:`, not as a second `processors:` key — then name it in the metrics pipeline:":
+    "یک ورودی پردازشگر را، از پیش تورفته، چاپ می‌کند. آن را درون بلوک `processors:` که `config.yaml` شما از قبل دارد بیفزایید — کنار `memory_limiter:`، `resourcedetection:`، `resourcedetection/cloud:`، `resource:` و `batch:`، نه به‌عنوان کلید دوم `processors:` — سپس در خط لوله معیارها نامش را بیاورید:",
   "Use `Get-CimInstance`, not the deprecated `Get-WmiObject` — it is absent from PowerShell 7 and later. Values are emitted in single quotes with any embedded quote doubled, so a serial or model containing punctuation stays valid YAML. A field the firmware leaves empty prints as `''`; drop that attribute rather than shipping a blank one.":
     "از `Get-CimInstance` استفاده کنید، نه `Get-WmiObject` منسوخ — در PowerShell 7 و نسخه‌های بعد وجود ندارد. مقدارها درون نقل‌قول تکی و با دوبرابر شدن هر نقل‌قول درونی چاپ می‌شوند، پس شماره سریال یا مدلی که نشانه‌گذاری دارد YAML معتبر می‌ماند. فیلدی که سفت‌افزار خالی می‌گذارد به شکل `''` چاپ می‌شود؛ به‌جای فرستادن ویژگی خالی، آن را حذف کنید.",
   "Within a few minutes the machine's **Inventory** item shows `host.serial_number`, `device.manufacturer`, `device.model.name` and `device.firmware.version` under **Details**, alongside the IP and MAC addresses and machine id the detector already supplies. Run this again after a motherboard swap or a BIOS update — the values are stamped, not detected, so they do not update themselves.":
@@ -182,13 +182,13 @@ const TRANSLATION: SetupGuideTranslation = {
     "خوشه اشتباه است؟ با `kubectl config use-context <context-name>` عوضش کنید.",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "`my-cluster` را با نامی برای این خوشه جایگزین کنید، مثلاً `prod-us-east-1`. خوشه با همین نام در OneUptime نشان داده می‌شود، پس آن را ثابت نگه دارید: نام تازه یک خوشه تازه ثبت می‌کند.",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` همان‌طور که chart به‌طور پیش‌فرض انجام می‌دهد، **بررسی‌های هوش مصنوعی** را روشن می‌کند: هوش مصنوعی OneUptime از طریق عامل هوش مصنوعی Kubernetes و با kubectl فقط‌خواندنی، رخدادها و هشدارهای این خوشه را بررسی می‌کند.",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` **بررسی‌های هوش مصنوعی** را روشن می‌کند: هوش مصنوعی OneUptime از طریق عامل هوش مصنوعی Kubernetes و با kubectl فقط‌خواندنی، رخدادها و هشدارهای این خوشه را بررسی می‌کند؛ chart بدون این تنظیم این عامل را خاموش نگه می‌دارد.",
   "You should see:": "باید این را ببینید:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "کالکتور و عامل هوش مصنوعی Kubernetes، به‌علاوه یک پاد `-logs` و یک پاد `-ebpf` روی هر گره. وقتی همه `Running` شوند، خوشه خودکار در بخش **Kubernetes** نمایان می‌شود، معمولاً ظرف یکی دو دقیقه.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**عامل هوش مصنوعی Kubernetes (به‌طور پیش‌فرض روشن، فقط‌خواندنی).** پاد `kubernetes-agent-ai-agent` به هوش مصنوعی OneUptime اجازه می‌دهد با همان کلید دریافت داده و با kubectl فقط‌خواندنی (`get`، `describe`، `logs`، `events`، `top`) رخدادها و هشدارهای این خوشه را بررسی کند، و تا وقتی بعداً به آن دسترسی نوشتن ندهید هیچ چیزی را نمی‌تواند تغییر دهد. برای دیدن آن، خوشه را باز کنید و به **هوش مصنوعی ← عامل** بروید. آن را نمی‌خواهید؟ به‌جای `--set aiAgent.enabled=true` با `--set aiAgent.enabled=false` نصب کنید.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "کالکتور و عامل هوش مصنوعی Kubernetes، به‌علاوه یک پاد `-logs` روی هر گره. وقتی همه `Running` شوند، خوشه خودکار در بخش **Kubernetes** نمایان می‌شود، معمولاً ظرف یکی دو دقیقه.",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**عامل هوش مصنوعی Kubernetes (فقط‌خواندنی).** پاد `kubernetes-agent-ai-agent` به هوش مصنوعی OneUptime اجازه می‌دهد با همان کلید دریافت داده و با kubectl فقط‌خواندنی (`get`، `describe`، `logs`، `events`، `top`) رخدادها و هشدارهای این خوشه را بررسی کند، و تا وقتی بعداً به آن دسترسی نوشتن ندهید هیچ چیزی را نمی‌تواند تغییر دهد. برای دیدن آن، خوشه را باز کنید و به **هوش مصنوعی ← عامل** بروید. آن را نمی‌خواهید؟ به‌جای `--set aiAgent.enabled=true` با `--set aiAgent.enabled=false` نصب کنید.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "قاعده‌های فضای نام تعیین می‌کنند عامل از هر فضای نام چه چیزی را جمع‌آوری کند. برای جمع‌آوری لاگ‌های پاد و داده‌های eBPF فقط از `default`، `production` و `staging`:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**فقط خط‌های مهم را بفرستید.** خط‌های لاگ پاد زیر یک سطح شدت را پیش از خروج از خوشه دور بریزید:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '`TRACE`، `DEBUG`، `INFO`، `WARN`، `ERROR` و `FATAL` را می‌پذیرد: `WARN` هشدارها، خطاها و خط‌های مهلک را نگه می‌دارد. شدت از خود خط لاگ خوانده می‌شود (`[ERROR]`، `level=warn`، `"level":"info"`). رویدادهای Kubernetes هرگز با این تنظیم دور ریخته نمی‌شوند.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**لاگ‌های پاد را خاموش کنید.** متریک‌ها تحت تأثیر قرار نمی‌گیرند: کالکتور گره برای متریک‌های kubelet و cAdvisor همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**لاگ‌های پاد را خاموش کنید.** متریک‌ها تحت تأثیر قرار نمی‌گیرند: کالکتور گره برای متریک‌های kubelet همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**روش خواندن لاگ‌ها را تغییر دهید.** پیش‌تنظیم این را برایتان انتخاب می‌کند؛ یک `logs.mode` صریح همیشه بر آن برتری دارد:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -225,24 +225,22 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** همان‌طور که بالا آمد، متریک‌هایش را با HTTP ساده روی `--listen-metrics-urls` در kubeadm ارائه می‌دهد (درگاه 2381 که تا افزودن نشانی گره به `127.0.0.1` متصل است). یا درگاه کلاینت HTTPS آن، 2379، را با گواهی کلاینتی که درخواست می‌کند بخوانید: `ca.crt`، `tls.crt` و `tls.key` را در یک Secret در `oneuptime-agent` بگذارید و نامش را در `controlPlane.etcd.clientCertSecret` بیاورید.",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "فقط برای خوشه‌های خودمدیریت: سرویس‌های مدیریت‌شده (EKS، GKE، AKS) متریک‌های صفحه کنترل خود را در دسترس نمی‌گذارند.",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "پایش هزینه به‌طور پیش‌فرض روشن است: عامل موتور متن‌باز OpenCost (به‌علاوه Prometheus کوچکی که لازم دارد) را همراه خود دارد، گره‌ها و حجم‌های شما را بر اساس فهرست قیمت عمومی ارائه‌دهنده ابری‌تان قیمت‌گذاری می‌کند، بدون نیاز به اعتبارنامه، و می‌فرستد که هر فضای نام و بار کاری چقدر هزینه دارد. نخستین داده‌ها پس از نخستین ساعت کامل در نمای کلی خوشه و صفحه «هزینه‌ها» نمایان می‌شوند.",
-  "On an agent installed before it was on by default, upgrade it:":
-    "عاملی را که پیش از پیش‌فرض شدن این قابلیت نصب شده است، به‌روز کنید:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **خاموش کردن:** `--set cost.enabled=false` را به همان به‌روزرسانی اضافه کنید.",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "پایش هزینه به‌طور پیش‌فرض خاموش است. آن را با یک ارتقا روشن کنید:",
+  "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
+    "همین به‌تنهایی یک نصب کامل است: chart موتور متن‌باز OpenCost (به‌علاوه Prometheus کوچکی که لازم دارد) را همراه خود دارد و گره‌ها و حجم‌های شما را بر اساس فهرست قیمت عمومی ارائه‌دهنده ابری‌تان قیمت‌گذاری می‌کند، بدون نیاز به اعتبارنامه. سه پاد کوچک اضافه می‌کند؛ نخستین داده‌ها پس از نخستین ساعت کامل نمایان می‌شوند.",
   "- **Already running Kubecost or OpenCost?** The agent finds it and reads it instead of the bundled engine, and the cluster's overview says so: add `--set cost.engine.url=auto` to stop bundling a second one.":
     "- **از قبل Kubecost یا OpenCost دارید؟** عامل آن را پیدا می‌کند و آن را به‌جای موتور همراه می‌خواند، و نمای کلی خوشه هم همین را می‌گوید: برای اینکه موتور دومی همراه نصب نشود، `--set cost.engine.url=auto` را اضافه کنید.",
   "- **On-prem or bare metal?** Set a rate card with `--set cost.opencost.customPricing.enabled=true` (USD per resource-hour — see the chart's `values.yaml`).":
     "- **محلی یا bare metal؟** با `--set cost.opencost.customPricing.enabled=true` یک جدول نرخ تعیین کنید (USD به ازای هر ساعت منبع؛ `values.yaml` در chart را ببینید).",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "راهنمای کامل: [مشاهده‌پذیری هزینه Kubernetes](/docs/telemetry/kubernetes-cost).",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "عامل روی هر گره [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) را اجرا می‌کند. این ابزار ترافیک HTTP/HTTPS، gRPC و SQL/Redis سرویس‌های Go، .NET، Java، Node.js، Python، Ruby و Rust را بدون SDK و بدون sidecar می‌گیرد و ترِیس‌ها، متریک‌های درخواست (RED) و داده‌های گراف سرویس را از طریق کالکتور می‌فرستد.",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "با eBPF روشن، عامل روی هر گره [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) را اجرا می‌کند. این ابزار ترافیک HTTP/HTTPS، gRPC و SQL/Redis سرویس‌های Go، .NET، Java، Node.js، Python، Ruby و Rust را بدون SDK و بدون sidecar می‌گیرد و ترِیس‌ها، متریک‌های درخواست (RED) و داده‌های گراف سرویس را از طریق کالکتور می‌فرستد.",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**الزامات:** هسته Linux **5.8+** با BTF (پیش‌فرض در Debian 11+، Ubuntu 20.10+، Fedora 34+، RHEL 9+). پادهای eBPF به‌صورت **ممتاز** اجرا می‌شوند که برای بارگذاری برنامه‌های eBPF لازم است.",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "اگر گره‌هایتان هسته قدیمی‌تری دارند، اگر پادهای ممتاز مجاز نیستند، یا اگر سرویس‌هایتان از قبل با SDKهای OpenTelemetry ترِیس می‌فرستند و تکراری نمی‌خواهید، **آن را خاموش کنید**:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "**آن را روشن کنید**، مگر اینکه گره‌هایتان هسته قدیمی‌تری داشته باشند، پادهای ممتاز مجاز نباشند، یا سرویس‌هایتان از قبل با SDKهای OpenTelemetry ترِیس بفرستند و تکراری نخواهید:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**سیگنال‌ها را انتخاب کنید.** هر خانواده با `--set ebpf.features.<name>=false` (یا `=true`) روشن یا خاموش می‌شود:",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -282,14 +280,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **رویدادهای Kubernetes** | هشدارها، خطاها و رویدادهای زمان‌بندی |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **لاگ‌های پاد** | stdout/stderr هر کانتینر، خوانده‌شده از هر گره |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **ترِیس‌های برنامه** *(eBPF)* | spanهای HTTP، gRPC و SQL/Redis از هر پاد، بدون SDK یا تغییر کد |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **متریک‌های درخواست و گراف سرویس** *(eBPF)* | نرخ درخواست، خطاها و تأخیر برای هر سرویس، و یال‌های فراخواننده ← فراخوانده برای نقشه سرویس |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **جریان‌های شبکه** *(eBPF)* | شمارنده‌های بایت و بسته TCP/UDP بین پادها |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **هزینه بارهای کاری** *(به‌طور پیش‌فرض روشن)* | هزینه به تفکیک فضای نام، بار کاری و پاد، همراه با ظرفیت بلااستفاده و بهره‌وری، و همچنین به‌صورت متریک‌هایی برای هشدار |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **ترِیس‌های برنامه** *(اختیاری، `ebpf.enabled=true`)* | spanهای HTTP، gRPC و SQL/Redis از هر پاد، بدون SDK یا تغییر کد |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **متریک‌های درخواست و گراف سرویس** *(اختیاری، `ebpf.enabled=true`)* | نرخ درخواست، خطاها و تأخیر برای هر سرویس، و یال‌های فراخواننده ← فراخوانده برای نقشه سرویس |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **جریان‌های شبکه** *(اختیاری، `ebpf.enabled=true`)* | شمارنده‌های بایت و بسته TCP/UDP بین پادها |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **هزینه بارهای کاری** *(اختیاری، `cost.enabled=true`)* | هزینه به تفکیک فضای نام، بار کاری و پاد، همراه با ظرفیت بلااستفاده و بهره‌وری، و همچنین به‌صورت متریک‌هایی برای هشدار |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "خوشه شما حجم‌های `hostPath` یا پادهای ممتاز را مسدود می‌کند. این روی **GKE Autopilot** و **EKS Fargate** عادی است: آن سکو را در بالای این راهنما انتخاب کنید و مراحلش را دنبال کنید. اما روی **OpenShift** نصب موفق می‌شود، ولی پادهای گره عامل هرگز شروع نمی‌شوند: **Red Hat OpenShift** را انتخاب کنید.",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":

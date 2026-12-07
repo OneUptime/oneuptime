@@ -46,9 +46,10 @@ import { DataSource } from "typeorm";
  * would - the same call, the same rules in the same order, copies every
  * time - and every write that can change what a read returns starts a new
  * generation: of the rule's project for a rule, of every project for a
- * record a rule names (deleted, soft deleted, or a column read from it
- * written) and for a hook-free write of a rule. Redis is a map here, and the
- * schema the hooks read is the entities' own metadata.
+ * record a rule names (deleted with nothing read before - whose rules a
+ * delete changes is RuleSetCacheDeletes.test.ts's - soft deleted, or a
+ * column read from it written) and for a hook-free write of a rule. Redis is
+ * a map here, and the schema the hooks read is the entities' own metadata.
  */
 
 let redis: Map<string, string>;
@@ -699,7 +700,7 @@ describe("RuleSetCache: what starts a new generation", () => {
     ["IncidentOwnerRuleOwnerTeam"],
     ["Project"],
   ])(
-    "a %s deleted starts a new generation of every project: the database takes it out of the rules",
+    "a %s deleted, with nothing read before (beforeDelete), starts a new generation of every project: the database takes it out of the rules",
     async (tableName: string) => {
       const { read, reads } = reader();
 

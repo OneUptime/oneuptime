@@ -1,11 +1,15 @@
 import ProbeAuthorization from "../../Middleware/ProbeAuthorization";
+import { readProbeBatchBody } from "../../Middleware/ProbeBatchBody";
 import { ProbeExpressRequest } from "../../Types/Request";
 import ProbeRequest from "../../Utils/ProbeRequest";
 import Email from "Common/Types/Email";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ServiceUnavailableException from "Common/Types/Exception/ServiceUnavailableException";
-import { ProbeConnectionRefusals } from "Common/Types/Probe/ProbeConnectionRefusals";
+import {
+  ProbeConnectionRefusals,
+  getUnreadableProbeReport,
+} from "Common/Types/Probe/ProbeConnectionRefusals";
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
@@ -38,17 +42,17 @@ import ProbeReportIdentity, {
 import ProbeInterfaceAddressesUtil, {
   PROBE_INTERFACE_ADDRESSES_FIELD,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
-import {
-  PROBE_PENDING_WORK_FIELD,
-  ProbePendingWorkFlags,
-} from "Common/Types/Probe/ProbePendingWork";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import ProbePendingWorkState, {
+  ProbePendingWork,
+} from "Common/Server/Utils/Probe/ProbePendingWorkState";
 import {
   PROBE_REPLICA_DIAGNOSTICS_FIELD,
   ProbeReplicaDiagnostics,
   parseProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import ProbeReplicaDiagnosticsStore from "Common/Server/Utils/Probe/ProbeReplicaDiagnosticsStore";
+import { PROBE_PENDING_WORK_REFRESH_ROUTE } from "Common/Types/Probe/ProbePendingWork";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -94,6 +98,41 @@ function readProbeMonitorResponse(req: ExpressRequest): JSONObject | null {
   }
 
   return probeMonitorResponse as JSONObject;
+}
+
+/*
+ * The most traps one batch may carry. A probe sends fifty at most
+ * (SNMP_TRAP_BATCH_MAX_TRAPS); past this a batch is refused whole, so one
+ * request's pushes stay few.
+ */
+export const MAX_PROBE_SNMP_TRAP_BATCH_SIZE: number = 100;
+
+type SnmpTrapBatch = { snmpTraps: Array<JSONObject> } | { problem: string };
+
+/*
+ * The traps of a batch a probe sent, each a JSON object, or what is wrong
+ * with the batch. Not read further here: the trap ingest reads each trap.
+ */
+function readSnmpTrapBatch(req: ExpressRequest): SnmpTrapBatch {
+  const snmpTraps: unknown = req.body?.["snmpTraps"];
+
+  if (!Array.isArray(snmpTraps) || snmpTraps.length === 0) {
+    return { problem: "snmpTraps is missing or empty" };
+  }
+
+  if (snmpTraps.length > MAX_PROBE_SNMP_TRAP_BATCH_SIZE) {
+    return {
+      problem: `snmpTraps holds ${snmpTraps.length} traps, and a batch holds at most ${MAX_PROBE_SNMP_TRAP_BATCH_SIZE}`,
+    };
+  }
+
+  for (const snmpTrap of snmpTraps) {
+    if (!snmpTrap || typeof snmpTrap !== "object" || Array.isArray(snmpTrap)) {
+      return { problem: "a trap in snmpTraps is not an object" };
+    }
+  }
+
+  return { snmpTraps: snmpTraps as Array<JSONObject> };
 }
 
 /*
@@ -219,21 +258,68 @@ router.post(
 
       /*
        * Optionally include lightweight Redis-cached pendingWork hints so idle
-       * probes can skip redundant 10s auxiliary feature polls (#11745). Zero
-       * Postgres queries: returns null when Redis has no hints or is
-       * unreachable, preserving an empty `{}` response for older probes.
+       * probes can skip redundant 10s auxiliary feature polls (#11745), and
+       * when each feature's next work comes due (#12300). Zero Postgres
+       * queries: returns null when Redis has no hints or is unreachable,
+       * preserving an empty `{}` response for older probes.
        */
       const probeId: ObjectID | null = ProbeRequest.getProbeId(
         req as ProbeExpressRequest,
       );
-      const pendingWork: ProbePendingWorkFlags | null = probeId
-        ? await ProbePendingWorkHints.getHintsForProbe(probeId)
+      const pendingWork: ProbePendingWork | null = probeId
+        ? await ProbePendingWorkHints.getPendingWorkForProbe(probeId)
         : null;
 
       if (pendingWork) {
-        return Response.sendJsonObjectResponse(req, res, {
-          [PROBE_PENDING_WORK_FIELD]: pendingWork as unknown as JSONObject,
-        });
+        return Response.sendJsonObjectResponse(
+          req,
+          res,
+          ProbePendingWorkState.toResponse(pendingWork, Date.now()),
+        );
+      }
+
+      return Response.sendEmptySuccessResponse(req, res);
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The pending-work hints alone, between heartbeats (#12300): what /alive
+ * answers of them, for a probe /alive told how often to ask
+ * (PROBE_PENDING_WORK_REFRESH_FIELD) - one request for every feature, so
+ * work created from the dashboard reaches an idle probe in seconds. Read
+ * from Redis, not this pod's few-second copy, so work marked moments ago on
+ * any pod is seen; no Postgres work, and not held to the probe scheduling
+ * limit, which is for the claims this spares. Nothing recorded, or Redis
+ * unreachable: an empty answer, and the probe polls every feature, as
+ * after such an /alive.
+ */
+router.post(
+  PROBE_PENDING_WORK_REFRESH_ROUTE,
+  ProbeAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const probeId: ObjectID | null = ProbeRequest.getProbeId(
+        req as ProbeExpressRequest,
+      );
+      const pendingWork: ProbePendingWork | null = probeId
+        ? await ProbePendingWorkHints.getPendingWorkForProbe(probeId, {
+            fresh: true,
+          })
+        : null;
+
+      if (pendingWork) {
+        return Response.sendJsonObjectResponse(
+          req,
+          res,
+          ProbePendingWorkState.toResponse(pendingWork, Date.now()),
+        );
       }
 
       return Response.sendEmptySuccessResponse(req, res);
@@ -553,6 +639,7 @@ router.post(
  */
 router.post(
   "/probe/response/ingest-batch",
+  readProbeBatchBody,
   ProbeAuthorization.isAuthorizedServiceMiddleware,
   async (
     req: ProbeExpressRequest,
@@ -704,6 +791,82 @@ router.post(
 
       return Response.sendJsonObjectResponse(req, res, {
         result: "processing",
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * The traps a probe received in the last second or so, together (#12315):
+ * a probe gathers them for up to a second, or until it has fifty
+ * (Probe/Utils/Snmp/SnmpTrapForwarder), and sends them here, gzip-compressed
+ * from 8 KB. Each is queued as /probe/snmp-trap queues one, a sender's in the
+ * order the probe took them (TelemetryQueueService.addSnmpTrapIngestJobs),
+ * and the probe is answered once all are queued: 503 when they could not
+ * be, and it sends them again. Not answered unread with telemetry ingestion
+ * off, as /probe/snmp-trap is not (#12637): the monitors watching for a
+ * trap still evaluate it.
+ */
+router.post(
+  "/probe/snmp-trap/batch",
+  readProbeBatchBody,
+  ProbeAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ProbeExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      // When OneUptime received these traps: pages are timed from it.
+      const receivedAt: Date = OneUptimeDate.getCurrentDate();
+
+      const probeId: ObjectID | null = ProbeRequest.getProbeId(req);
+
+      if (!probeId) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(ProbeConnectionRefusals.unknownProbe),
+        );
+      }
+
+      const batch: SnmpTrapBatch = readSnmpTrapBatch(req);
+
+      if ("problem" in batch) {
+        return Response.sendErrorResponse(
+          req,
+          res,
+          new BadDataException(
+            getUnreadableProbeReport({
+              report: "a batch of SNMP traps",
+              problem: batch.problem,
+            }),
+          ),
+        );
+      }
+
+      const snmpTraps: Array<JSONObject> = batch.snmpTraps;
+
+      try {
+        await TelemetryQueueService.addSnmpTrapIngestJobs({
+          probeId: probeId,
+          snmpTraps: snmpTraps,
+          receivedAt: receivedAt,
+        });
+      } catch (enqueueErr) {
+        logger.error(
+          `Failed to enqueue a batch of ${snmpTraps.length} SNMP trap(s) from probe ${probeId.toString()}; returning 503 for retry.`,
+          getLogAttributesFromRequest(req as any),
+        );
+        logger.error(enqueueErr, getLogAttributesFromRequest(req as any));
+        return sendQueueUnavailableResponse(req, res);
+      }
+
+      return Response.sendJsonObjectResponse(req, res, {
+        result: "processing",
+        accepted: snmpTraps.length,
       });
     } catch (err) {
       return next(err);

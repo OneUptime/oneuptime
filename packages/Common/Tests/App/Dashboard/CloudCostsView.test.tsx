@@ -43,7 +43,9 @@ import CloudCostsView, {
   BREAKDOWN_SHOWN,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostsView";
 import { CloudAccountRow } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/UseCloudAccounts";
+import { COSTS_CONVERTED_NOTE } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
 import {
+  ANOTHER_CURRENCY_CONVERTED_NOTE,
   COST_GAPS_DESCRIPTION,
   COST_GAPS_NONE_READ_DESCRIPTION,
   COST_GAPS_NONE_READ_TITLE,
@@ -389,7 +391,11 @@ describe("every account's costs", () => {
         return aggregateBy.aggregationInterval === AggregationInterval.Day;
       })!;
     expect(trend.query).not.toHaveProperty("cloudAccountId");
-    expect(trend.query).toMatchObject({ projectId: PROJECT, currency: "USD" });
+    expect(trend.query).toMatchObject({ projectId: PROJECT });
+    // In US dollars: every cost's dollars, none left out by its currency (#12585).
+    expect(trend.query).not.toHaveProperty("currency");
+    // On the basis Costs opens on, amortized.
+    expect(trend.aggregateColumnName).toBe("amortizedCostInUsd");
   });
 
   test("where the money goes: by service this month, the costliest first, a cost of no service named so", async () => {
@@ -692,6 +698,79 @@ describe("the accounts left out", () => {
     await openView();
 
     expect(screen.queryByTestId("cloud-costs-gaps")).toBeNull();
+    // Nor a word of converted costs: there are none.
+    expect(screen.queryByTestId("cloud-cost-basis-note-converted")).toBeNull();
+  });
+
+  /*
+   * #12585: an Azure subscription billed in euros whose cloud gave its
+   * costs in US dollars too is counted in the figures in dollars - never
+   * left out - and the page says once, beside the basis, that its costs
+   * are its cloud's conversion. One whose cloud gave no dollars is left
+   * out, the card saying when an account is counted.
+   */
+  test("an account billed in euros its cloud converted: counted in US dollars and said so; one with no dollars left out, and why", async () => {
+    await openView({
+      accounts: [
+        WEB,
+        DATA,
+        row({
+          id: EUROPE_ROW,
+          name: "eu-shop",
+          provider: "azure",
+          costSummary: summary({
+            currency: "EUR",
+            monthToDate: 700,
+            projectedMonth: 1365,
+            lastMonth: 1400,
+            inUsd: {
+              monthToDate: 760,
+              lastMonth: 1520,
+              monthFullDays: 760,
+              lastMonthToDate: 608,
+              projectedMonth: 1482,
+              last30Days: 1444,
+              topServices: [{ service: "Virtual Machines", amount: 760 }],
+            },
+          }),
+        }),
+        row({
+          id: NEW_ROW,
+          name: "analytics-eu",
+          provider: "gcp",
+          costSummary: summary({ currency: "EUR", monthToDate: 300 }),
+        }),
+      ],
+    });
+
+    const values: Array<string> = within(
+      screen.getByTestId("cloud-costs-strip"),
+    )
+      .getAllByTestId("cloud-stat-tile-value")
+      .map((element: HTMLElement): string => {
+        return element.textContent || "";
+      });
+
+    // web-prod, data-lake and eu-shop's dollars; analytics-eu's euros are not added.
+    expect(values).toEqual(["$3,760", "$9,282", "$9,520", QUIET_DASH_TEXT]);
+    expect(
+      screen.getByTestId("cloud-cost-basis-note-converted"),
+    ).toHaveTextContent(COSTS_CONVERTED_NOTE);
+
+    const gaps: Array<HTMLElement> = within(
+      screen.getByTestId("cloud-costs-gaps"),
+    ).getAllByTestId("cloud-cost-gap");
+
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toHaveAttribute("data-reason", "currency");
+    expect(gaps[0]).toHaveTextContent("analytics-eu");
+    expect(gaps[0]).toHaveTextContent("Billed in EUR");
+    expect(screen.getByTestId("cloud-costs-gaps")).not.toHaveTextContent(
+      "eu-shop",
+    );
+    expect(
+      screen.getByTestId("cloud-cost-gaps-currency-note"),
+    ).toHaveTextContent(ANOTHER_CURRENCY_CONVERTED_NOTE);
   });
 
   /*

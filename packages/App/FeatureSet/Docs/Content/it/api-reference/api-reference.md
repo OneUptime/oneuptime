@@ -93,7 +93,9 @@ Un campo di un record che la risorsa nomina si filtra sotto la sua relazione: `"
 
 Una risorsa con proprietari - un monitor, un incidente, una policy di reperibilità e ogni altra con proprietari utente e team - si filtra anche in base a chi la possiede, sotto `owners`: `"owners": { "_type": "OwnedBy", "userIds": ["..."], "teamIds": ["..."] }` trova i record di cui sono proprietari una o più di quelle persone e di quei team. `match` è `AnyOf` se non lo imposti: `NoneOf` trova i record di cui nessuno di loro è proprietario, compresi i record senza proprietari, e `AnyOwner` e `NoOwner` trovano i record con almeno un proprietario o senza nessuno, senza nominare nessuno. I membri di un team non sono proprietari di ciò che il team possiede. Un filtro nomina al massimo 1.000 persone e team in tutto, una risorsa senza proprietari lo rifiuta con un `400`, e filtrare per proprietari senza il permesso di leggerli viene rifiutato con un `422`.
 
-`select` nomina i campi da restituire, e `_id` torna sempre. `sort` li ordina, `ASC` o `DESC`; senza ordinamento, i più recenti vengono per primi. Un elenco restituisce 10 record se non imposti `limit`, fino a 10.000, e `skip` ne salta prima altrettanti: continua ad aumentare `skip` di `limit` finché non ne hai `count`. Su un elenco lungo, contare ogni corrispondenza richiede tempo: aggiungi `countUpTo`, per esempio `10000`, e il conteggio si ferma lì, o alla fine della pagina se è più avanti. Quando corrispondono più record, `count` è dove si è fermato e la risposta riporta anche `"isCountCapped": true`: con `"countUpTo": 1`, questo dice se dopo la pagina seguono altri record. Aggiungi `?output-type=csv` a una richiesta di elenco per avere CSV invece di JSON.
+Un filtro può anche nominare la persona che lo invia, e i suoi team, invece degli ID: `"me": true` sta per te, e `"myTeams": true` per i team di cui sei membro nel progetto, quindi `"owners": { "_type": "OwnedBy", "me": true, "myTeams": true }` trova i record di cui sei proprietario tu o uno dei tuoi team. Vengono letti a ogni richiesta, quindi una query salvata e rinviata da qualcun altro trova i suoi record, e `myTeams` ti segue quando entri in un team e quando ne esci. Si usano con `userIds`, `teamIds` e `NoneOf` come gli ID. Una chiave API non è una persona e non ha team: un filtro con uno dei due, inviato con una chiave API, viene rifiutato con un `400`.
+
+`select` nomina i campi da restituire, e `_id` torna sempre. `sort` li ordina, `ASC` o `DESC`; senza ordinamento, i più recenti vengono per primi. Un elenco restituisce 10 record se non imposti `limit`, fino a 10.000, e `skip` ne salta prima altrettanti: continua ad aumentare `skip` di `limit` finché non ne hai `count`. Su un elenco lungo, contare ogni corrispondenza richiede tempo: aggiungi `countUpTo`, per esempio `10000`, e il conteggio si ferma lì, o alla fine della pagina se è più avanti. Quando corrispondono più record, `count` è dove si è fermato e la risposta riporta anche `"isCountCapped": true`: con `"countUpTo": 1`, questo dice se dopo la pagina seguono altri record. Aggiungi `?output-type=csv` a una richiesta di elenco per avere CSV invece di JSON. Un `select` che nomina un campo che i tuoi permessi non ti lasciano leggere viene rifiutato con un `422` che nomina il campo; aggiungi `"readableColumnsOnly": true` a una richiesta di elenco o `get-item`, e quei campi vengono invece lasciati fuori dalla risposta.
 
 L'ordine di un campo può anche dire dove vanno i record senza un valore in esso: `{ "declaredAt": { "direction": "DESC", "nulls": "LAST" } }` mette prima i più recenti e in fondo quelli che non ne hanno, e `FIRST` li mette prima. Una relazione con un record ordina per un campo del record che nomina: `{ "incidentSeverity": { "order": "ASC" } }` elenca gli incidenti nell'ordine delle loro gravità. Una relazione che riceve solo una direzione, come in `{ "incidentSeverity": "DESC" }`, viene rifiutata con un `400` che nomina invece un campo per cui ordinare, e così una relazione con molti record, come le `labels` di un incidente: ogni incidente ne ha un elenco, e un elenco non ha un unico valore per cui mettere in ordine gli incidenti. Ordinare per un campo richiede anche il permesso di leggerlo, attraverso una relazione come sulla risorsa stessa: un ordinamento per un campo che non puoi leggere viene rifiutato con un `422`.
 
@@ -121,6 +123,21 @@ Ogni ID per cui una richiesta filtra o che scrive - `_id`, un campo come `monito
 ```text
 Invalid ID for "currentIncidentStateId" in the query: "resolved". An ID is a UUID, such as "550e8400-e29b-41d4-a716-446655440000".
 ```
+
+### Contare per gruppo
+
+`POST /api/<resource>/count-by-group` dice, in una sola richiesta, quanti dei record trovati da una `query` hanno ciascun valore dei campi indicati, da uno a tre: i monitor di ciascuno stato, per esempio, e quanti di essi sono in pausa. Nomina i campi in `groupBy`, ciascuno una volta:
+
+```bash
+curl -X POST 'https://oneuptime.com/api/monitor/count-by-group' \
+  -H "ApiKey: $ONEUPTIME_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{ "query": {}, "groupBy": ["currentMonitorStatusId", "disableActiveMonitoring"] }'
+```
+
+La risposta è `{ "groups": [{ "values": { ... }, "count": 12 }], "hasMore": false }`: il valore di ciascun gruppo in ciascun campo, e quanti record lo hanno. Un valore è JSON: un ID come testo, una data come testo ISO, `null` per nessuno. I gruppi più grandi vengono prima, al massimo 1.000, e `hasMore` è `true` quando ce n'erano altri.
+
+Si può raggruppare per un campo con pochi valori: l'ID di un altro record, un interruttore, un testo breve come uno stato o un tipo, o un numero. L'`_id` del record stesso, un campo unico per ciascun record, un segreto e una data no, e un `groupBy` che ne nomina uno viene rifiutato con un `400`, come uno che non nomina alcun campo, più di tre o uno due volte. Un campo che non puoi leggere viene rifiutato con un `422`, come lo sarebbe un elenco che lo seleziona. Come `/count`, conta solo i record che puoi leggere: un incidente privato solo per chi può vederlo. Alcune risorse rifiutano un conteggio per gruppo con un `400`, tra cui gli avvisi: le loro letture nascondono record ad alcuni lettori in modi che un conteggio per gruppo non può seguire. Contali con `/count`, un valore alla volta. Il [riferimento API completo](/reference) elenca i campi per cui ciascuna risorsa può essere raggruppata.
 
 ### Codici di stato
 

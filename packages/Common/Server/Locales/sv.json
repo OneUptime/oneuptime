@@ -245,6 +245,7 @@
   "If you did not expect this, contact the team that runs {{statusPage}}.": "Om du inte väntade dig detta, kontakta teamet som driver {{statusPage}}.",
   "If you did not expect this, contact your organization's admin.": "Om du inte väntade dig detta, kontakta din organisations administratör.",
   "If you did not expect this, contact your server's admin.": "Om du inte väntade dig detta, kontakta din serveradministratör.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "I amerikanska dollar, omräknade av molnet: {{accounts}}.",
   "Incident": "Incident",
   "Incident - {{title}}": "Incident - {{title}}",
   "Incident Episode": "Incidentepisod",

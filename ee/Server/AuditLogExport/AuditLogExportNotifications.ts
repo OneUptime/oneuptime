@@ -44,7 +44,7 @@ import ObjectID from "Common/Types/ObjectID";
  *
  * When that moment has already passed by the try the email goes on - the
  * export waits to send entries older than the retention they were recorded
- * with, which the audit log keeps until a whole part of it has expired -
+ * with, which the audit log keeps until the first midnight after it -
  * the "losing entries" email says they are being lost now, and asks to fix
  * the destination now rather than "before then" (#7185).
  *
@@ -243,8 +243,8 @@ const BADGE_TEXTS: Record<AuditLogExportEmailStage, string> = {
  * the audit log keeps an entry recorded from now on.
  *
  * That date can already have passed by the try the email goes on (`now`):
- * the audit log drops a whole part of its entries only once every entry in
- * it has passed its stamp, so the export can be waiting to send entries
+ * the audit log deletes an entry at the first midnight after its stamp, in
+ * a background merge (#12222), so the export can be waiting to send entries
  * older than their retention. Then the email says entries are being lost,
  * since about that date, and to fix the destination now so the export sends
  * the ones still kept - never "will start losing entries" or "fix it before

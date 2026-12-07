@@ -204,7 +204,6 @@ export default class Project extends TenantModel {
   })
   public name?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [Permission.User],
     read: [
@@ -260,6 +259,13 @@ export default class Project extends TenantModel {
   })
   public paymentProviderPlanId?: string = undefined;
 
+  /*
+   * Indexed: Stripe's webhook names a subscription, and the project that
+   * holds it is looked up by it (SubscriptionStatusSync, the marketing
+   * events), as is each page of the daily reconciliation of subscription
+   * statuses (#12352).
+   */
+  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -285,6 +291,8 @@ export default class Project extends TenantModel {
   })
   public paymentProviderSubscriptionId?: string = undefined;
 
+  // Indexed for the same lookups as paymentProviderSubscriptionId.
+  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -358,6 +366,12 @@ export default class Project extends TenantModel {
   })
   public trialEndsAt?: Date = undefined;
 
+  /*
+   * Indexed: an invoice's webhook names the customer, and the project is
+   * looked up by it - to email the invoice, report a first payment, and
+   * bring the subscription statuses up to date (#12352).
+   */
+  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -549,6 +563,84 @@ export default class Project extends TenantModel {
   public paymentProviderMeteredSubscriptionStatus?: SubscriptionStatus =
     undefined;
 
+  /*
+   * When the project's first authorized telemetry billing pass ran: its
+   * usage is billed from the next UTC day on. Written once on the payment
+   * provider's customer (BillingService.getMeteredBillingStartDate), and kept
+   * here once read, so the daily usage report reads it from this row and not
+   * from the provider (PayAsYouGoBillingService.getTelemetryBillingStartDate,
+   * #12351). Internal, like the owner notice flags: no one reads or writes it
+   * through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Metered Billing Starts At",
+    description:
+      "Internal: when the project's first authorized telemetry billing pass ran, as its payment provider's customer records it. Its telemetry is billed from the next UTC day on.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public meteredBillingStartsAt?: Date = undefined;
+
+  /*
+   * Whether the project's payment provider customer has a payment method on
+   * file, as the provider last answered, and when that read started
+   * (paymentProviderPaymentMethodReadAt). The telemetry admission check
+   * answers a Free project from it, rather than every server asking the
+   * provider again every minute (PayAsYouGoBillingService, #12353). Kept by
+   * every read of the provider's: the billing page's, the live checks before
+   * usage is charged, and Stripe's payment method webhooks - a read that
+   * started earlier never overwrites one that started later. Null until the
+   * first read. Internal: no one reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Boolean,
+    title: "Payment Provider Has Payment Method",
+    description:
+      "Internal: whether the project's payment provider customer had a payment method on file when it was last read.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    unique: false,
+  })
+  public paymentProviderHasPaymentMethod?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Payment Provider Payment Method Read At",
+    description:
+      "Internal: when the read of the payment provider that paymentProviderHasPaymentMethod holds started.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public paymentProviderPaymentMethodReadAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [Permission.User],
     read: [
@@ -609,8 +701,7 @@ export default class Project extends TenantModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -931,6 +1022,34 @@ export default class Project extends TenantModel {
     unique: false,
   })
   public currentActiveMonitorsCount?: number = undefined;
+
+  /*
+   * The active monitor count last written to the project's payment provider
+   * (ActiveMonitoringMeteredPlan), kept when it changed. The daily usage
+   * report visits a project the provider may still bill monitors for: one
+   * whose last monitor went is visited to write 0, if the write made as it
+   * went failed (ee MeteredReportVisits, #12340). Null until the first write.
+   * Internal: no one reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Number,
+    title: "Payment Provider Active Monitors Count",
+    description:
+      "Internal: the active monitor count last written to the project's payment provider.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    unique: false,
+  })
+  public paymentProviderActiveMonitorsCount?: number = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -1985,6 +2104,47 @@ export default class Project extends TenantModel {
   public callVoice?: string = undefined;
 
   /*
+   * THE PROJECT'S OWN CALL MESSAGE (#12547, Utils/Call/OnCallPageCallMessage):
+   * what every on-call page's call says about its incident, alert or
+   * episode where it said the title - after the keys, and again with them -
+   * filled in from the record: {{title}}, {{severity}},
+   * {{resourcesAffected}}, {{state}}, {{number}} and {{description}}. Who
+   * calls, the headline, the keys and every answer stay OneUptime's, so a
+   * message never moves the keys. Empty, as every project starts, a call
+   * says the title. ProjectService refuses a variable no call can say and a
+   * message longer than CALL_MESSAGE_TEMPLATE_MAX_LENGTH, and stores a
+   * blank one as none.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Call Message",
+    description:
+      "What on-call calls say about the incident or alert after the keys, in place of its title, with its title, severity, resources affected, state, number and description filled in. Leave it empty to say the title.",
+    example: "{{severity}} on {{resourcesAffected}}. {{title}}.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+    unique: false,
+  })
+  public callMessageTemplate?: string = undefined;
+
+  /*
    * Throttle flag for the owner notification sent when the fallback above is used or
    * when a responder turns out to be unreachable. An incident storm must not turn into a
    * mail storm, so the owners are told once and the flag is cleared on the usual
@@ -2546,7 +2706,14 @@ export default class Project extends TenantModel {
    * catch-up reads them to find the projects whose skipped incidents and
    * alerts may be waiting for the reset. Internal, like the owner notice
    * flags below: no one reads or writes them through the API.
+   *
+   * Each is indexed where it is set (#12214): every five minutes the
+   * catch-up reads the projects one stopped lately, across every project,
+   * and with no index that was a read of the whole table. A project no
+   * limit ever stopped costs no entry, and a column written once a day at
+   * most costs its index next to nothing.
    */
+  @Index({ where: '"aiDailyTokenLimitReachedAt" IS NOT NULL' })
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -2566,6 +2733,7 @@ export default class Project extends TenantModel {
   })
   public aiDailyTokenLimitReachedAt?: Date = undefined;
 
+  @Index({ where: '"aiDailySpendLimitReachedAt" IS NOT NULL' })
   @ColumnAccessControl({
     create: [],
     read: [],

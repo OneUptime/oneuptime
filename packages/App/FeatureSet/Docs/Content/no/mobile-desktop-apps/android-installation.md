@@ -4,7 +4,7 @@ Installer **OneUptime On-Call** på en Android-telefon eller et Android-nettbret
 
 :::cards
 - [Installer appen](#installer-appen): Fra Google Play, eller APK-en på en telefon uten Google Play.
-- [Logg inn](#logg-inn): Adressen til ditt OneUptime, deretter kontoen din.
+- [Logg inn](#logg-inn): OneUptime Cloud eller ditt eget OneUptime, deretter kontoen din.
 - [Sjekk at varsler når telefonen](#sjekk-at-varsler-når-telefonen): Finn telefonen i dashbordet, og test den.
 - [Ring gjennom lydløs](#ring-gjennom-lydløs): Kritiske varsler og alarmlyden.
 - [Feilsøking](#feilsøking): Problemer med innlogging, varslinger og installasjon.
@@ -38,24 +38,25 @@ En APK oppdaterer seg ikke selv: installer den nyeste over den innimellom. Innlo
 
 ```mermaid title="Hva appen gjør når du logger inn"
 flowchart TB
-    Address["Du skriver inn adressen<br/>til ditt OneUptime"]
-    Check["Appen sjekker at ditt<br/>OneUptime svarer"]
-    SignIn["Du logger inn: passord,<br/>passnøkkel eller SSO"]
+    Cloud["Appen åpnes på<br/>innloggingsskjermen<br/>til OneUptime Cloud"]
+    Server["Selvdriftet: du bytter<br/>server, og appen<br/>sjekker at ditt<br/>OneUptime svarer"]
+    SignIn["Du logger inn: passord,<br/>Google, Microsoft,<br/>passnøkkel eller SSO"]
     Allow["Du tillater varslinger"]
     Register["Appen registrerer<br/>telefonen i hvert av<br/>prosjektene dine"]
     Rules["Hvert prosjekt viser<br/>telefonen, med<br/>standard vaktregler"]
-    Address --> Check --> SignIn --> Allow --> Register --> Rules
+    Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
 :::steps
-### Skriv inn adressen til ditt OneUptime
-Åpne appen. Behold `https://oneuptime.com` på **Connect your workspace** for OneUptime Cloud, eller skriv inn adressen til ditt eget OneUptime, og trykk på **Connect**. Appen går videre så snart `https://<your-oneuptime>/api/status` svarer.
+### Koble til ditt OneUptime
+Åpne appen. Den åpnes på **Welcome back**, innloggingsskjermen til OneUptime Cloud, `https://oneuptime.com`: på OneUptime Cloud er det ingenting å endre. På et selvdriftet OneUptime trykker du på **Using self-hosted? Change server** nederst, skriver inn adressen til ditt OneUptime på **Connect your workspace** og trykker på **Connect**. Appen går videre så snart `https://<your-oneuptime>/api/status` svarer. Innloggingsskjermen viser deretter ditt OneUptime under **Connected server**.
 
 ### Logg inn på kontoen din
 Bruk måten kontoen din logger inn på:
 
 - E-postadressen og passordet ditt, deretter **Sign In**. **Forgot password?** sender deg en lenke på e-post for å velge et nytt.
 - **Sign in with SSO**, hvis organisasjonen din bruker single sign-on. Velg leverandøren din, eller skriv inn jobb-e-posten din og trykk på **Continue**. En sikker nettleser åpnes, og du er tilbake i appen så snart du har logget inn.
+- **Continue with Google** eller **Sign in with Microsoft**, når ditt OneUptime tilbyr dem, slik OneUptime Cloud gjør. En sikker nettleser åpnes, og du er tilbake i appen så snart du har logget inn.
 - **Sign in with a passkey**, når du har lagt til en i dashbordet: se [Legg til en passnøkkel](/docs/introduction/your-account#legg-til-en-passnøkkel). Nettleseren åpnes for å bekrefte den og sender deg deretter tilbake.
 
 Med tofaktorautentisering slått på skriver du inn den sekssifrede koden fra autentiseringsappen din, eller en av reservekodene dine. En sikkerhetsnøkkel kan ikke brukes i appen. Krever administratoren din tofaktorautentisering, og du ikke har satt den opp ennå, setter appen først opp en autentiseringsapp sammen med deg.

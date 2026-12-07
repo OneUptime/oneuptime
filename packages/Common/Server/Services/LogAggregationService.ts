@@ -1,5 +1,11 @@
-import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import {
+  bareIdentifier,
+  SQL,
+  Statement,
+} from "../Utils/AnalyticsDatabase/Statement";
+import { rowsWithAttribute } from "../Utils/AnalyticsDatabase/AttributeKeyPrefilter";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import { getAnalyticsDimensionAlias } from "../Utils/Telemetry/AnalyticsDimensionAlias";
 import Timezone from "../../Types/Timezone";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
 import HashedAddressSearch, {
@@ -29,9 +35,17 @@ import {
 } from "../Utils/Telemetry/ResourceEntityFilter";
 import {
   buildLogErrorPatternExpression,
+  buildLogErrorPatternPrefilter,
   clampLogErrorPattern,
 } from "../Utils/Telemetry/LogErrorPatternSql";
 import LogNumericAttributeSql from "../Utils/Telemetry/LogNumericAttributeSql";
+import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsService,
+} from "../Utils/Telemetry/PrimaryEntityTypeCondition";
+import ResourceFacetsRead, {
+  ResourceFacetsReadPlan,
+} from "../Utils/Telemetry/ResourceFacetsRead";
 import { buildTelemetryFilterCondition } from "../Utils/Telemetry/TelemetryFilterQuerySql";
 import {
   readTelemetryFilterQuery,
@@ -181,6 +195,12 @@ export interface FacetRequest {
    * (HashedAddressSearch, #10418). Set by the server, never sent.
    */
   hashedAddresses?: HashedAddressTokens | undefined;
+}
+
+// Resource facets counted by one read (getResourceFacetValues).
+export interface ResourceFacetsRequest extends Omit<FacetRequest, "facetKey"> {
+  // The Services facet (primaryEntityId, or serviceId), and catalog keys.
+  facetKeys: Array<string>;
 }
 
 export type AnalyticsChartType = "timeseries" | "toplist" | "table";
@@ -398,6 +418,33 @@ export interface ErrorPatternSample {
   spanId: string;
 }
 
+// The panel an entry of the occurrences read counts in.
+enum ErrorPatternEntryKind {
+  Bucket = "bucket",
+  Resource = "resource",
+  Trace = "trace",
+  Attribute = "attribute",
+}
+
+// What one pattern's occurrences say, read in one pass (#12267).
+export interface ErrorPatternOccurrences {
+  timeline: Array<ErrorPatternTimelinePoint>;
+  attributes: Array<ErrorPatternAttribute>;
+  resources: Array<ErrorPatternResource>;
+  traces: Array<ErrorPatternTrace>;
+}
+
+// The sections of one pattern's detail, as the Logs Insights page draws them.
+export interface ErrorPatternDetail extends ErrorPatternOccurrences {
+  coOccurringPatterns: Array<ErrorPatternCoOccurrence>;
+  samples: Array<ErrorPatternSample>;
+  /*
+   * The reads that failed, their sections answered empty: a detail with
+   * one is not kept to answer the next reader.
+   */
+  failedReads: Array<string>;
+}
+
 /*
  * THE READS OF THE LOGS PRODUCT'S AI SECTION (Utils/Logs/LogInsight), made
  * once an hour for each project with "Find and fix error, missing and noisy
@@ -574,15 +621,64 @@ export class LogAggregationService {
       });
   }
 
+  /*
+   * Resource facets - Services and every resource type asked for - counted
+   * by ONE read of the window (#12698), facet key -> its values. Each facet
+   * answers what its own read answers (getFacetValues): the ids of its
+   * rows, at most `limit` of them, the busiest first. The table is sorted
+   * by time, so a type that logs all day lies in nearly every granule, and
+   * each type's own read read the window again. How it groups, and what it
+   * saves: ResourceFacetsRead.
+   */
+  @CaptureSpan()
+  public static async getResourceFacetValues(
+    request: ResourceFacetsRequest,
+  ): Promise<Record<string, Array<FacetValue>>> {
+    const plan: ResourceFacetsReadPlan = ResourceFacetsRead.plan({
+      facetKeys: request.facetKeys,
+      explorer: "Logs",
+    });
+
+    if (plan.codes.size === 0) {
+      return {};
+    }
+
+    const statement: Statement = ResourceFacetsRead.buildStatement({
+      plan,
+      table: LogAggregationService.TABLE_NAME,
+      projectId: request.projectId,
+      startTime: request.startTime,
+      endTime: request.endTime,
+      limit: request.limit ?? LogAggregationService.DEFAULT_FACET_LIMIT,
+      appendFilters: (filtered: Statement): void => {
+        filtered.append(LogAggregationService.RETENTION_FILTER);
+        LogAggregationService.appendCommonFilters(filtered, request);
+      },
+      // As each facet's own read (buildFacetStatement).
+      settings: getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        boundScanMemory: true,
+      }),
+    });
+
+    const dbResult: Results = await LogDatabaseService.executeQuery(statement);
+    const response: DbJSONResponse = await dbResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return ResourceFacetsRead.toFacetValues(plan, response.data || []);
+  }
+
   private static buildHistogramStatement(request: HistogramRequest): Statement {
     /*
      * Two-stage aggregation mirroring TraceAggregationService.getHistogram.
      * The inner query groups by toStartOfInterval(time, INTERVAL 1 MINUTE) —
-     * the exact key expression of the proj_severity_histogram projection
-     * (projectId, severityText, minute) — and filters the window on that same
-     * expression rather than raw `time`. A raw `time` predicate references a
-     * column the aggregate projection does not store, so ClickHouse rejects
-     * the projection and full-scans (verified: 2.1M rows / ~46ms vs 978 rows /
+     * the exact key expression of the proj_severity_histogram_v2 projection
+     * (projectId, minute, primaryEntityId, severityText) — and filters the
+     * window on that same expression rather than raw `time`. A raw `time`
+     * predicate references a column the aggregate projection does not store,
+     * so ClickHouse rejects the projection and full-scans (verified, on the
+     * projection before it kept the service: 2.1M rows / ~46ms vs 978 rows /
      * ~7ms with this form). The outer query re-buckets the tiny minute-level
      * result to the requested size - a day bar from the reader's midnight
      * when the request names their zone, exact because every zone's offset is
@@ -755,34 +851,21 @@ export class LogAggregationService {
     );
 
     if (isResourceFacet) {
-      statement.append(
-        SQL` AND primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: resourceServiceType as string,
-        }}`,
-      );
+      // Written so idx_service_type skips the granules of other types (#12641).
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIs(resourceServiceType!));
     } else if (request.facetKey === "primaryEntityId") {
       /*
        * Constrain the canonical Services facet to rows that actually
        * belong to a Service. NULL / empty primaryEntityType covers legacy
        * rows ingested before the discriminator existed.
        */
-      statement.append(
-        SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: ServiceType.OpenTelemetry as string,
-        }})`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(request.facetKey));
     }
 
     statement.append(LogAggregationService.RETENTION_FILTER);
@@ -834,8 +917,8 @@ export class LogAggregationService {
     return rows.map((row: JSONObject): AnalyticsTimeseriesRow => {
       const groupValues: Record<string, string> = {};
 
-      for (const key of groupByKeys) {
-        const alias: string = LogAggregationService.groupByAlias(key);
+      for (const [index, key] of groupByKeys.entries()) {
+        const alias: string = LogAggregationService.groupByAlias(key, index);
         groupValues[key] = String(row[alias] || "");
       }
 
@@ -903,8 +986,8 @@ export class LogAggregationService {
     return rows.map((row: JSONObject): AnalyticsTableRow => {
       const groupValues: Record<string, string> = {};
 
-      for (const key of groupByKeys) {
-        const alias: string = LogAggregationService.groupByAlias(key);
+      for (const [index, key] of groupByKeys.entries()) {
+        const alias: string = LogAggregationService.groupByAlias(key, index);
         groupValues[key] = String(row[alias] || "");
       }
 
@@ -915,32 +998,43 @@ export class LogAggregationService {
     });
   }
 
-  private static groupByAlias(key: string): string {
-    if (LogAggregationService.isTopLevelColumn(key)) {
-      return key;
-    }
-
-    // For attribute keys, use a sanitized alias
-    return `attr_${key.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+  /*
+   * The alias a dimension is selected and grouped under, a column's as an
+   * attribute's: never the name of a log's column, which a filter beside it
+   * (traceIds reads traceId) would read in its place, and never one alias
+   * for two keys that read alike (http.route, http_route) -
+   * getAnalyticsDimensionAlias (#12543).
+   */
+  private static groupByAlias(key: string, index: number): string {
+    return bareIdentifier(getAnalyticsDimensionAlias(key, index));
   }
 
   private static appendGroupBySelect(
     statement: Statement,
     groupByKeys: Array<string>,
   ): void {
-    for (const key of groupByKeys) {
+    for (const [index, key] of groupByKeys.entries()) {
       LogAggregationService.validateFacetKey(key);
 
+      const alias: string = LogAggregationService.groupByAlias(key, index);
+
       if (LogAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, toString(${key}) AS ${key}`);
+        statement.append(`, toString(${key}) AS ${alias}`);
       } else {
-        const alias: string = LogAggregationService.groupByAlias(key);
+        /*
+         * The key is bound; the alias, letters, digits and _ alone
+         * (getAnalyticsDimensionAlias, checked by bareIdentifier), is
+         * written as it is, as the other dimensions' are. Bound as an
+         * Identifier parameter it was a syntax error on ClickHouse 24.8
+         * (#12724).
+         */
         statement.append(
           SQL`, attributes[${{
             type: TableColumnType.Text,
             value: key,
-          }}] AS ${alias}`,
+          }}]`,
         );
+        statement.append(` AS ${alias}`);
       }
     }
   }
@@ -949,13 +1043,8 @@ export class LogAggregationService {
     statement: Statement,
     groupByKeys: Array<string>,
   ): void {
-    for (const key of groupByKeys) {
-      if (LogAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, ${key}`);
-      } else {
-        const alias: string = LogAggregationService.groupByAlias(key);
-        statement.append(`, ${alias}`);
-      }
+    for (const [index, key] of groupByKeys.entries()) {
+      statement.append(`, ${LogAggregationService.groupByAlias(key, index)}`);
     }
   }
 
@@ -1208,15 +1297,9 @@ export class LogAggregationService {
     );
 
     if (!isTopLevel) {
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: groupByKey,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: groupByKey,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(groupByKey));
     }
 
     statement.append(LogAggregationService.RETENTION_FILTER);
@@ -1286,13 +1369,11 @@ export class LogAggregationService {
     LogAggregationService.appendAggregationFilter(statement, request);
 
     // Build GROUP BY from aliases
-    const aliases: Array<string> = groupByKeys.map((key: string) => {
-      if (LogAggregationService.isTopLevelColumn(key)) {
-        return key;
-      }
-
-      return LogAggregationService.groupByAlias(key);
-    });
+    const aliases: Array<string> = groupByKeys.map(
+      (key: string, index: number): string => {
+        return LogAggregationService.groupByAlias(key, index);
+      },
+    );
 
     statement.append(` GROUP BY ${aliases.join(", ")}`);
 
@@ -1504,12 +1585,16 @@ export class LogAggregationService {
      * fails with a QueryTimeoutException: a file missing rows it says
      * nothing about is worse than no file (see INTERACTIVE_READ_TIME_LIMIT).
      * Deliberately NOT boundScanMemory: ORDER BY time DESC LIMIT n aligns
-     * with the sorting key prefix so ClickHouse exits early.
+     * with the sorting key prefix so ClickHouse exits early. For the same
+     * reason, no row cap: ClickHouse checks one against every row of the
+     * window, and refused the export of a window holding more than the
+     * tier's 1 billion rows however few it reads (#12263, stopsAtLimit).
      */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "export",
+        stopsAtLimit: true,
       }),
     );
 
@@ -1638,11 +1723,18 @@ export class LogAggregationService {
       }}`,
     );
 
+    /*
+     * No row cap (#12263, stopsAtLimit): ClickHouse checks one against
+     * every row of the band the read opens, the whole project's logs in it
+     * (primaryEntityId is the third key column), and refused the 24-hour
+     * band of a busy project however few lines it reads.
+     */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        stopsAtLimit: true,
         additionalSettings: {
           optimize_read_in_order: 1,
         },
@@ -1926,25 +2018,161 @@ export class LogAggregationService {
   }
 
   /**
-   * When one pattern happened, bucketed over the window — the "is this a
-   * steady drip or a spike at 14:05" question.
+   * What one pattern's occurrences say, from ONE pass over the window
+   * (#12267): when it happened, bucketed over the window - the "is this a
+   * steady drip or a spike at 14:05" question; the attribute key/value pairs
+   * its occurrences carry, most common first - how the page answers "which
+   * host is this?" without the user having to open a log line; which
+   * services / hosts / clusters it is happening on; and the traces that
+   * carry it - the jump from "this error happened" to the request it
+   * happened inside.
+   *
+   * These were four reads of the same window, each normalizing every error
+   * body in it. Now the window is read once, only the bodies holding the
+   * pattern's words are normalized (buildLogErrorPatternPrefilter), and each
+   * occurrence counts once in each panel it belongs to.
    */
   @CaptureSpan()
-  public static async getErrorPatternTimeline(
+  public static async getErrorPatternOccurrences(
     request: ErrorPatternTimelineRequest,
-  ): Promise<Array<ErrorPatternTimelinePoint>> {
+  ): Promise<ErrorPatternOccurrences> {
     const statement: Statement =
-      LogAggregationService.buildErrorPatternTimelineStatement(request);
+      LogAggregationService.buildErrorPatternOccurrencesStatement(request);
 
     const rows: Array<JSONObject> =
       await LogAggregationService.runQuery(statement);
 
-    return rows.map((row: JSONObject): ErrorPatternTimelinePoint => {
-      return {
-        time: String(row["bucket"] || ""),
-        count: Number(row["cnt"] || 0),
-      };
-    });
+    return LogAggregationService.toErrorPatternOccurrences(rows);
+  }
+
+  /*
+   * Everything the Logs Insights page shows of ONE error pattern: its
+   * occurrences (getErrorPatternOccurrences), the patterns that fired
+   * alongside it and its newest lines - three reads, run at once. Each read
+   * answers its sections empty on its own failure: a section is
+   * supplementary information, and one slow or unlucky read should cost the
+   * user that section, not the whole page. The reads that failed are named
+   * in failedReads.
+   */
+  @CaptureSpan()
+  public static async getErrorPatternDetail(
+    request: ErrorPatternTimelineRequest,
+  ): Promise<ErrorPatternDetail> {
+    const failedReads: Array<string> = [];
+
+    const orEmpty: <T>(
+      name: string,
+      read: Promise<T>,
+      empty: T,
+    ) => Promise<T> = async <T>(
+      name: string,
+      read: Promise<T>,
+      empty: T,
+    ): Promise<T> => {
+      try {
+        return await read;
+      } catch {
+        failedReads.push(name);
+        return empty;
+      }
+    };
+
+    const [occurrences, coOccurringPatterns, samples] = await Promise.all([
+      orEmpty<ErrorPatternOccurrences>(
+        "occurrences",
+        LogAggregationService.getErrorPatternOccurrences(request),
+        { timeline: [], attributes: [], resources: [], traces: [] },
+      ),
+      orEmpty<Array<ErrorPatternCoOccurrence>>(
+        "coOccurringPatterns",
+        LogAggregationService.getErrorPatternCoOccurrences(request),
+        [],
+      ),
+      orEmpty<Array<ErrorPatternSample>>(
+        "samples",
+        LogAggregationService.getErrorPatternSamples(request),
+        [],
+      ),
+    ]);
+
+    return {
+      ...occurrences,
+      coOccurringPatterns,
+      samples,
+      failedReads,
+    };
+  }
+
+  /*
+   * The rows of the occurrences read, by the panel each belongs to: every
+   * bucket in time order, and in the others the most occurrences first.
+   */
+  public static toErrorPatternOccurrences(
+    rows: Array<JSONObject>,
+  ): ErrorPatternOccurrences {
+    const occurrences: ErrorPatternOccurrences = {
+      timeline: [],
+      attributes: [],
+      resources: [],
+      traces: [],
+    };
+
+    const byRank: Array<JSONObject> = [...rows].sort(
+      (a: JSONObject, b: JSONObject): number => {
+        return Number(a["entryRank"] || 0) - Number(b["entryRank"] || 0);
+      },
+    );
+
+    for (const row of byRank) {
+      const key: string = String(row["entryKey"] ?? "");
+      const count: number = Number(row["cnt"] || 0);
+
+      switch (row["entryKind"]) {
+        case ErrorPatternEntryKind.Bucket:
+          occurrences.timeline.push({ time: key, count });
+          break;
+        case ErrorPatternEntryKind.Attribute:
+          if (key.length > 0) {
+            occurrences.attributes.push({
+              key,
+              value: String(row["entryValue"] ?? ""),
+              count,
+            });
+          }
+          break;
+        case ErrorPatternEntryKind.Resource:
+          if (key.length > 0) {
+            occurrences.resources.push({
+              resourceId: key,
+              resourceType: String(row["entryAux"] ?? ""),
+              count,
+              lastSeenAt: String(row["lastSeen"] || ""),
+            });
+          }
+          break;
+        case ErrorPatternEntryKind.Trace:
+          if (key.length > 0) {
+            occurrences.traces.push({
+              traceId: key,
+              count,
+              lastSeenAt: String(row["lastSeen"] || ""),
+              resourceId: String(row["entryAux"] ?? ""),
+            });
+          }
+          break;
+        default:
+          break;
+      }
+    }
+
+    // ClickHouse's bucket strings sort as the times they name.
+    occurrences.timeline.sort(
+      (a: ErrorPatternTimelinePoint, b: ErrorPatternTimelinePoint): number => {
+        return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
+      },
+    );
+
+    return occurrences;
   }
 
   /**
@@ -1980,87 +2208,6 @@ export class LogAggregationService {
       });
   }
 
-  /**
-   * The attribute key/value pairs carried by this pattern's occurrences,
-   * most common first — how the page answers "which host is this?" without
-   * the user having to open a log line and read its attributes.
-   */
-  @CaptureSpan()
-  public static async getErrorPatternAttributes(
-    request: ErrorPatternDetailRequest,
-  ): Promise<Array<ErrorPatternAttribute>> {
-    const statement: Statement =
-      LogAggregationService.buildErrorPatternAttributesStatement(request);
-
-    const rows: Array<JSONObject> =
-      await LogAggregationService.runQuery(statement);
-
-    return rows
-      .map((row: JSONObject): ErrorPatternAttribute => {
-        return {
-          key: String(row["attrKey"] || ""),
-          value: String(row["attrValue"] || ""),
-          count: Number(row["cnt"] || 0),
-        };
-      })
-      .filter((item: ErrorPatternAttribute): boolean => {
-        return item.key.length > 0;
-      });
-  }
-
-  /** Which services / hosts / clusters this pattern is happening on. */
-  @CaptureSpan()
-  public static async getErrorPatternResources(
-    request: ErrorPatternDetailRequest,
-  ): Promise<Array<ErrorPatternResource>> {
-    const statement: Statement =
-      LogAggregationService.buildErrorPatternResourcesStatement(request);
-
-    const rows: Array<JSONObject> =
-      await LogAggregationService.runQuery(statement);
-
-    return rows
-      .map((row: JSONObject): ErrorPatternResource => {
-        return {
-          resourceId: String(row["resourceId"] || ""),
-          resourceType: String(row["resourceType"] || ""),
-          count: Number(row["cnt"] || 0),
-          lastSeenAt: String(row["lastSeen"] || ""),
-        };
-      })
-      .filter((item: ErrorPatternResource): boolean => {
-        return item.resourceId.length > 0;
-      });
-  }
-
-  /**
-   * Traces that carry at least one occurrence — the jump from "this error
-   * happened" to the request it happened inside.
-   */
-  @CaptureSpan()
-  public static async getErrorPatternTraces(
-    request: ErrorPatternDetailRequest,
-  ): Promise<Array<ErrorPatternTrace>> {
-    const statement: Statement =
-      LogAggregationService.buildErrorPatternTracesStatement(request);
-
-    const rows: Array<JSONObject> =
-      await LogAggregationService.runQuery(statement);
-
-    return rows
-      .map((row: JSONObject): ErrorPatternTrace => {
-        return {
-          traceId: String(row["traceId"] || ""),
-          count: Number(row["cnt"] || 0),
-          lastSeenAt: String(row["lastSeen"] || ""),
-          resourceId: String(row["resourceId"] || ""),
-        };
-      })
-      .filter((item: ErrorPatternTrace): boolean => {
-        return item.traceId.length > 0;
-      });
-  }
-
   /** The most recent raw log lines behind the pattern. */
   @CaptureSpan()
   public static async getErrorPatternSamples(
@@ -2076,11 +2223,11 @@ export class LogAggregationService {
       return {
         logId: String(row["_id"] || ""),
         time: String(row["time"] || ""),
-        body: String(row["body"] || ""),
-        severityText: String(row["severityText"] || ""),
+        body: String(row["sampleBody"] || ""),
+        severityText: String(row["sampleSeverity"] || ""),
         resourceId: String(row["resourceId"] || ""),
-        traceId: String(row["traceId"] || ""),
-        spanId: String(row["spanId"] || ""),
+        traceId: String(row["sampleTraceId"] || ""),
+        spanId: String(row["sampleSpanId"] || ""),
       };
     });
   }
@@ -2620,12 +2767,25 @@ export class LogAggregationService {
     statement: Statement,
     pattern: string,
   ): void {
+    const clamped: string = clampLogErrorPattern(pattern);
+
+    /*
+     * First the pattern's own words, as written in every body it groups,
+     * so only the bodies holding them are normalized (#12267).
+     */
+    const prefilter: Statement | null = buildLogErrorPatternPrefilter(clamped);
+
+    if (prefilter) {
+      statement.append(" AND ");
+      statement.append(prefilter);
+    }
+
     statement.append(" AND ");
     statement.append(buildLogErrorPatternExpression());
     statement.append(
       SQL` = ${{
         type: TableColumnType.Text,
-        value: clampLogErrorPattern(pattern),
+        value: clamped,
       }}`,
     );
   }
@@ -2705,18 +2865,50 @@ export class LogAggregationService {
     return statement;
   }
 
-  private static buildErrorPatternTimelineStatement(
+  /*
+   * The read of getErrorPatternOccurrences. Its inner read takes the
+   * window's occurrences of the pattern (the scope, the prefilter, the
+   * equality), each with the entries it adds to the panels: its bucket, its
+   * resource with the resource's type, its trace if it has one with its
+   * resource, and each of its attributes. ARRAY JOIN gives each entry a row
+   * of its own, so an occurrence is counted once in each panel, as the
+   * panels' own reads counted it, and GROUP BY counts each entry's
+   * occurrences and their latest time.
+   *
+   * row_number ranks each panel's entries, the most occurrences first, of
+   * those the latest seen first, then by key, so a tie keeps the same ones
+   * on every read; every bucket is kept, and the first `limit` of each
+   * other panel.
+   *
+   * The ARRAY JOIN is over the occurrences of the pattern alone, never the
+   * raw table: written flat, it would explode every row of the window into
+   * one row per attribute before the pattern narrows them. Every alias is a
+   * name no column has, so the scope's filters read the columns themselves
+   * (#12543).
+   */
+  private static buildErrorPatternOccurrencesStatement(
     request: ErrorPatternTimelineRequest,
   ): Statement {
     const intervalSeconds: number =
       LogAggregationService.resolveBucketSeconds(request);
+    const limit: number = LogAggregationService.clampErrorPatternLimit(
+      request.limit,
+    );
 
-    const statement: Statement = SQL`SELECT toStartOfInterval(time, INTERVAL ${{
-      type: TableColumnType.Number,
-      value: intervalSeconds,
-    }} SECOND) AS bucket, count() AS cnt`;
+    const statement: Statement = new Statement();
 
-    statement.append(` FROM ${LogAggregationService.TABLE_NAME}`);
+    statement.append(
+      `SELECT entryKind, entryKey, entryValue, entryAux, cnt, lastSeen, entryRank FROM (SELECT entry.1 AS entryKind, entry.2 AS entryKey, entry.3 AS entryValue, any(entry.4) AS entryAux, count() AS cnt, max(occurredAt) AS lastSeen, row_number() OVER (PARTITION BY entryKind ORDER BY cnt DESC, lastSeen DESC, entryKey ASC, entryValue ASC) AS entryRank FROM (SELECT time AS occurredAt, arrayConcat([('${ErrorPatternEntryKind.Bucket}', toString(toStartOfInterval(time, INTERVAL `,
+    );
+    statement.append(
+      SQL`${{
+        type: TableColumnType.Number,
+        value: intervalSeconds,
+      }}`,
+    );
+    statement.append(
+      ` SECOND)), '', ''), ('${ErrorPatternEntryKind.Resource}', toString(primaryEntityId), '', toString(ifNull(primaryEntityType, '')))], if(ifNull(traceId, '') != '', [('${ErrorPatternEntryKind.Trace}', ifNull(traceId, ''), '', toString(primaryEntityId))], []), arrayMap((attributeKey, attributeValue) -> ('${ErrorPatternEntryKind.Attribute}', attributeKey, attributeValue, ''), mapKeys(attributes), mapValues(attributes))) AS entries FROM ${LogAggregationService.TABLE_NAME}`,
+    );
 
     LogAggregationService.appendErrorPatternScope(statement, request);
     LogAggregationService.appendErrorPatternEquality(
@@ -2724,7 +2916,19 @@ export class LogAggregationService {
       request.pattern,
     );
 
-    statement.append(" GROUP BY bucket ORDER BY bucket ASC");
+    statement.append(
+      ") ARRAY JOIN entries AS entry GROUP BY entryKind, entryKey, entryValue)",
+    );
+    statement.append(
+      ` WHERE entryKind = '${ErrorPatternEntryKind.Bucket}' OR entryRank <= `,
+    );
+    statement.append(
+      SQL`${{
+        type: TableColumnType.Number,
+        value: limit,
+      }}`,
+    );
+
     statement.append(LogAggregationService.errorPatternQuerySettings());
 
     return statement;
@@ -2818,111 +3022,6 @@ export class LogAggregationService {
     return statement;
   }
 
-  private static buildErrorPatternAttributesStatement(
-    request: ErrorPatternDetailRequest,
-  ): Statement {
-    const limit: number = LogAggregationService.clampErrorPatternLimit(
-      request.limit,
-    );
-
-    /*
-     * The ARRAY JOIN runs over a pre-filtered subquery on purpose. Written
-     * flat, the join explodes every row in the window into one row per
-     * attribute BEFORE the WHERE narrows to a single pattern — on a service
-     * carrying twenty resource attributes that is a twentyfold scan for a
-     * result the size of a tooltip.
-     */
-    const statement: Statement = new Statement();
-
-    statement.append(
-      `SELECT attrKey, attrValue, count() AS cnt FROM (SELECT attributes FROM ${LogAggregationService.TABLE_NAME}`,
-    );
-
-    LogAggregationService.appendErrorPatternScope(statement, request);
-    LogAggregationService.appendErrorPatternEquality(
-      statement,
-      request.pattern,
-    );
-
-    statement.append(
-      ") ARRAY JOIN mapKeys(attributes) AS attrKey, mapValues(attributes) AS attrValue",
-    );
-    statement.append(
-      SQL` GROUP BY attrKey, attrValue ORDER BY cnt DESC LIMIT ${{
-        type: TableColumnType.Number,
-        value: limit,
-      }}`,
-    );
-
-    statement.append(LogAggregationService.errorPatternQuerySettings());
-
-    return statement;
-  }
-
-  private static buildErrorPatternResourcesStatement(
-    request: ErrorPatternDetailRequest,
-  ): Statement {
-    const limit: number = LogAggregationService.clampErrorPatternLimit(
-      request.limit,
-    );
-
-    const statement: Statement = new Statement();
-
-    statement.append(
-      `SELECT toString(primaryEntityId) AS resourceId, any(ifNull(primaryEntityType, '')) AS resourceType, count() AS cnt, max(time) AS lastSeen FROM ${LogAggregationService.TABLE_NAME}`,
-    );
-
-    LogAggregationService.appendErrorPatternScope(statement, request);
-    LogAggregationService.appendErrorPatternEquality(
-      statement,
-      request.pattern,
-    );
-
-    statement.append(
-      SQL` GROUP BY resourceId ORDER BY cnt DESC LIMIT ${{
-        type: TableColumnType.Number,
-        value: limit,
-      }}`,
-    );
-
-    statement.append(LogAggregationService.errorPatternQuerySettings());
-
-    return statement;
-  }
-
-  private static buildErrorPatternTracesStatement(
-    request: ErrorPatternDetailRequest,
-  ): Statement {
-    const limit: number = LogAggregationService.clampErrorPatternLimit(
-      request.limit,
-    );
-
-    const statement: Statement = new Statement();
-
-    statement.append(
-      `SELECT ifNull(traceId, '') AS traceId, count() AS cnt, max(time) AS lastSeen, any(toString(primaryEntityId)) AS resourceId FROM ${LogAggregationService.TABLE_NAME}`,
-    );
-
-    LogAggregationService.appendErrorPatternScope(statement, request);
-    LogAggregationService.appendErrorPatternEquality(
-      statement,
-      request.pattern,
-    );
-
-    statement.append(" AND ifNull(traceId, '') != ''");
-
-    statement.append(
-      SQL` GROUP BY traceId ORDER BY cnt DESC LIMIT ${{
-        type: TableColumnType.Number,
-        value: limit,
-      }}`,
-    );
-
-    statement.append(LogAggregationService.errorPatternQuerySettings());
-
-    return statement;
-  }
-
   private static buildErrorPatternSamplesStatement(
     request: ErrorPatternDetailRequest,
   ): Statement {
@@ -2932,8 +3031,15 @@ export class LogAggregationService {
 
     const statement: Statement = new Statement();
 
+    /*
+     * Each column is selected under a name of its own (sampleBody, ...),
+     * never its own: the scope's filters (traceId IN ..., the severities,
+     * the pattern, which reads body) would read the alias in place of the
+     * column, so the trace and span ids' bloom filters would skip nothing
+     * (#12543).
+     */
     statement.append(
-      `SELECT _id, time, ifNull(body, '') AS body, toString(severityText) AS severityText, toString(primaryEntityId) AS resourceId, ifNull(traceId, '') AS traceId, ifNull(spanId, '') AS spanId FROM ${LogAggregationService.TABLE_NAME}`,
+      `SELECT _id, time, ifNull(body, '') AS sampleBody, toString(severityText) AS sampleSeverity, toString(primaryEntityId) AS resourceId, ifNull(traceId, '') AS sampleTraceId, ifNull(spanId, '') AS sampleSpanId FROM ${LogAggregationService.TABLE_NAME}`,
     );
 
     LogAggregationService.appendErrorPatternScope(statement, request);

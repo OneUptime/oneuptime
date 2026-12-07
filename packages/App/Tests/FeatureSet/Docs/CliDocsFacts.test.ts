@@ -81,6 +81,7 @@ import {
   sortLabelNames,
 } from "Common/Utils/LabelOrder";
 import { getListOrderReadSort } from "Common/Utils/ListOrder";
+import { COUNT_BY_GROUP_ROUTE } from "Common/Types/Database/CountByGroup";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -263,6 +264,7 @@ describe("the command reference", () => {
         "<resource> update",
         "<resource> delete",
         "<resource> count",
+        "<resource> count-by-group",
         "<resource> fields",
         "<resource> acknowledge",
         "<resource> resolve",
@@ -530,9 +532,9 @@ describe("the command reference", () => {
     );
   });
 
-  it("says a resource has the operations the API takes for it, most of them all six, and which are only read", () => {
+  it("says a resource has the operations the API takes for it, most of them all seven, and which are only read", () => {
     const all: Array<CliResource> = getCliResources();
-    const allSix: number = all.filter((resource: CliResource): boolean => {
+    const allSeven: number = all.filter((resource: CliResource): boolean => {
       return resource.operations.length === CLI_OPERATIONS.length;
     }).length;
 
@@ -540,7 +542,9 @@ describe("the command reference", () => {
     expect(readRepoFile("Common/Utils/DeveloperDocs/CliCommands.ts")).toContain(
       "if (!(model.tableName && model.enableDocumentation && model.crudApiPath)) {",
     );
-    expect(allSix).toBeGreaterThan(all.length / 2);
+    // Seven: the six, and the grouped count of a resource that groups (#12709).
+    expect(CLI_OPERATIONS).toHaveLength(7);
+    expect(allSeven).toBeGreaterThan(all.length / 2);
     expect(resourceNamed("email-log").operations).toEqual([
       CliOperation.List,
       CliOperation.Get,
@@ -551,12 +555,12 @@ describe("the command reference", () => {
         englishSection(RESOURCE_OPERATIONS, "## Find the command for a record"),
       ),
     ).toContain(
-      "A resource takes the operations the API takes for it. Most take all six; one that OneUptime writes itself, such as an email log, is read only.",
+      "A resource takes the operations the API takes for it. Most take all seven; one that OneUptime writes itself, such as an email log, is read only.",
     );
     expect(
       flat(englishSection(COMMAND_REFERENCE, "## Resource commands")),
     ).toContain(
-      "A resource has the operations the API takes for it, most of them all six, and `oneuptime <resource> --help` lists its own.",
+      "A resource has the operations the API takes for it, most of them all seven, and `oneuptime <resource> --help` lists its own.",
     );
 
     // Both types, records and telemetry, as `oneuptime resources --type` takes them.
@@ -683,6 +687,11 @@ describe("the command reference", () => {
         "`POST /api/<path>/count`",
         "fullPath = `/api${apiPath}/count`;",
       ],
+      [
+        "count-by-group",
+        "`POST /api/<path>/count-by-group`",
+        "fullPath = `/api${apiPath}${COUNT_BY_GROUP_ROUTE}`;",
+      ],
     ];
 
     for (const [operation, request, route] of expected) {
@@ -690,9 +699,9 @@ describe("the command reference", () => {
       expect(client).toContain(route);
     }
 
-    // POST for list, get, create and count; PUT to update; DELETE to delete.
+    // POST for list, get, create, count and count-by-group; PUT to update; DELETE to delete.
     expect(flat(client)).toContain(
-      'case "create": case "count": case "list": case "read": response = await API.post(',
+      'case "create": case "count": case "list": case "read": case "count-by-group": response = await API.post(',
     );
     expect(flat(client)).toContain('case "update": response = await API.put(');
     expect(flat(client)).toContain(
@@ -709,6 +718,15 @@ describe("the command reference", () => {
     );
     expect(rowStartingWith(requests, "`list`")[2]).toBe(
       "`query`, `select`, `skip`, `limit` and `sort`",
+    );
+
+    // What a grouped count's body holds: the filter, and the fields (#12709).
+    expect(COUNT_BY_GROUP_ROUTE).toBe("/count-by-group");
+    expect(flat(client)).toContain(
+      'case "count-by-group": return { query: options.query || {}, groupBy: options.groupBy || [], } as JSONObject;',
+    );
+    expect(rowStartingWith(requests, "`count-by-group`")[2]).toBe(
+      "`query` and `groupBy`",
     );
   });
 

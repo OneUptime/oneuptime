@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident、monitor<br/>など各リソース"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## リソースのコマンド
 
-`<resource>` は、[リソース](#リソース)の表にあるレコードの種類のコマンド(`incident` や `monitor` など)です。リソースには API が受け付ける操作があり、ほとんどは 6 つすべてです。そのリソースの操作は `oneuptime <resource> --help` で一覧表示できます。例は[リソース操作](/docs/cli/resource-operations)を参照してください。
+`<resource>` は、[リソース](#リソース)の表にあるレコードの種類のコマンド(`incident` や `monitor` など)です。リソースには API が受け付ける操作があり、ほとんどは 7 つすべてです。そのリソースの操作は `oneuptime <resource> --help` で一覧表示できます。例は[リソース操作](/docs/cli/resource-operations)を参照してください。
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | オプション | 必須 | 内容 |
 | --- | --- | --- |
+| `--query <json>` | いいえ | JSON で書いたフィルター。指定しなければ、キーが読み取れるすべてのレコード |
+
+### `oneuptime <resource> count-by-group`
+
+1 つから 3 つのフィールドの値ごとにレコードの件数を数え、値ごとの件数を多い順に 1 行ずつ、最大 1,000 行表示します。
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| オプション | 必須 | 内容 |
+| --- | --- | --- |
+| `--group-by <fields>` | はい | カンマ区切りで一つから三つのフィールド(`currentIncidentStateId` など)。リソースでグループ化できるフィールドは `oneuptime <resource> count-by-group --help` で一覧表示できます |
 | `--query <json>` | いいえ | JSON で書いたフィルター。指定しなければ、キーが読み取れるすべてのレコード |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ CLI は OneUptime と一緒にリリースされるため、`oneuptime resources
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | なし、または `--workflows-run-as` を付けたときは `miscDataProps` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query`、`groupBy` |
 
 アクションは、プロジェクトの状態とレコードを読み取ってから、ダッシュボードのボタンと同じようにレコードの状態タイムラインに行を作成します。インシデントに対する `acknowledge` は `incident-state-timeline` を作成します。`add-note` は `incident-internal-note` を作成し、`--public` を付けると `incident-public-note` を作成します。メールのフラグは、まずそのアドレスを持つプロジェクトのチームメンバーを一覧表示します。キーが読み取れないフィールドを OneUptime が拒否した場合、一覧や読み取りはそのフィールドを除いて要求し直します。
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-ビルドの後に、CI や Xcode のビルドフェーズから iOS アプリの dSYM を送ります。これにより、**例外** に表示されるクラッシュとハングのフレームが関数名で示され、リリースが変わっても関数ごとにグループ化されます。各 dSYM はお使いのマシン上で読み取ります。読み取れるのは、`.dSYM` バンドル、アーカイブの `dSYMs` フォルダーのようにそれらを含むフォルダー、App Store Connect が提供する形のそれらの zip、または dSYM の DWARF ファイルです。送信するのは各バイナリの UUID、アーキテクチャ、関数名だけで、書き込みには API キーではなくテレメトリ取り込みキーを使います。関数が取り除かれたバイナリは、警告を出して除外されます。[dSYM をアップロードする](/docs/rum/mobile-setup#dsym-をアップロードする)を参照してください。
+ビルドの後に、CI や Xcode のビルドフェーズから iOS アプリの dSYM を送ります。これにより、**例外** に表示されるクラッシュとハングのフレームが関数名で示され、リリースが変わっても関数ごとにグループ化されます。各 dSYM はお使いのマシン上で読み取ります。読み取れるのは、`.dSYM` バンドル、アーカイブの `dSYMs` フォルダーのようにそれらを含むフォルダー、App Store Connect が提供する形のそれらの zip、または dSYM の DWARF ファイルです。送信するのは各バイナリの UUID、アーキテクチャ、関数名だけで、書き込みには API キーではなくテレメトリ取り込みキーを使います。関数が取り除かれたバイナリは、警告を出して除外されます。OneUptime が混み合っていて待つよう求めた場合は、求められた時間（最長 1 分）待ってから送り直し、5 回目の試行でも受け付けられなければ失敗します。[dSYM をアップロードする](/docs/rum/mobile-setup#dsym-をアップロードする)を参照してください。
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | いいえ | このテキストに一致するログ本文を絞り込みます | |
 | `--limit <n>` | いいえ | クエリごとに取得する最大ログ件数 | `50` |
 | `-f, --follow` | いいえ | 中断されるまで新しいログを継続的に取得します | |
-| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒） | `2` |
+| `--interval <seconds>` | いいえ | `--follow` 有効時のポーリング間隔（秒）。新しいログのないポーリングのたびに待ち時間は倍になり（最大 30 秒）、新しいログが届くとこの間隔に戻ります | `2` |
 
 ### `oneuptime completion`
 

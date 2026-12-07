@@ -29,7 +29,7 @@ flowchart TB
 | Carico di lavoro | Tipo | Cosa fa | In esecuzione |
 | --- | --- | --- | --- |
 | Collector del cluster | Deployment | Metriche del cluster, eventi Kubernetes e specifiche di pod, nodi e carichi di lavoro, dall'API di Kubernetes. | Sempre |
-| Collector di nodo | DaemonSet | Log dei pod da `/var/log/pods`, metriche di kubelet e cAdvisor e metriche del sistema operativo del nodo. | Ovunque tranne EKS Fargate |
+| Collector di nodo | DaemonSet | Log dei pod da `/var/log/pods`, metriche di kubelet e, se attivate, metriche di cAdvisor e del sistema operativo del nodo. | Ovunque tranne EKS Fargate |
 | Strumentazione eBPF (OBI) | DaemonSet | Tracce e metriche delle richieste HTTP, gRPC, SQL e Redis di ogni pod, e la mappa dei servizi. | Per impostazione predefinita, tranne su GKE Autopilot ed EKS Fargate |
 | Agente IA Kubernetes | Deployment | `kubectl` in sola lettura per OneUptime AI mentre indaga su un incidente o un avviso. | Per impostazione predefinita |
 | Lettore di log | Deployment | Log dei pod tramite l'API di Kubernetes, dove il collector di nodo non può leggerli. | Con i preset `gke-autopilot`, `eks-fargate` e `openshift-restricted` |
@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**Le indagini IA sono attive per impostazione predefinita.** `aiAgent.enabled=true` esegue l'[agente IA Kubernetes](#agente-ia-kubernetes) accanto al collector: quando su questo cluster si verifica un incidente o un avviso, OneUptime AI indaga con `kubectl` in sola lettura (`get`, `describe`, `logs`, `events`, `top`) e non modifica nulla. Le correzioni restano disattivate finché non le consenti. Per installare senza di esso, usa invece `--set aiAgent.enabled=false`.
+**Ogni comando attiva le indagini IA.** `aiAgent.enabled=true` esegue l'[agente IA Kubernetes](#agente-ia-kubernetes) accanto al collector: quando su questo cluster si verifica un incidente o un avviso, OneUptime AI indaga con `kubectl` in sola lettura (`get`, `describe`, `logs`, `events`, `top`) e non modifica nulla. Le correzioni restano disattivate finché non le consenti. Il chart lascia l'agente IA disattivato se `aiAgent.enabled` non è impostato: per installare senza di esso, usa invece `--set aiAgent.enabled=false`.
 
 ### Verifica che i pod siano in esecuzione
 
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-Il collector di nodo viene comunque eseguito e legge le metriche di kubelet e cAdvisor senza `hostPath`, e un Deployment lettore di log legge i log dei pod tramite l'API di Kubernetes:
+Il collector di nodo viene comunque eseguito e legge le metriche di kubelet senza `hostPath`, e un Deployment lettore di log legge i log dei pod tramite l'API di Kubernetes:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ Un aggiornamento sostituisce l'intera configurazione: un valore che ometti torna
 
 | `preset` | Da usare per | Log dei pod | Metriche dei nodi |
 | --- | --- | --- | --- |
-| `standard` (predefinito) | Cluster autogestiti, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Il collector di nodo legge `/var/log/pods` tramite `hostPath` (overhead minimo) | Kubelet, cAdvisor e le metriche del sistema operativo del nodo |
-| `gke-autopilot` | **GKE Autopilot** | Il lettore di log li legge tramite l'API di Kubernetes (niente `hostPath`, nessun accesso all'host) | Kubelet e cAdvisor, senza `hostPath` |
+| `standard` (predefinito) | Cluster autogestiti, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Il collector di nodo legge `/var/log/pods` tramite `hostPath` (overhead minimo) | Metriche di kubelet, e cAdvisor e le metriche del sistema operativo del nodo se attivati |
+| `gke-autopilot` | **GKE Autopilot** | Il lettore di log li legge tramite l'API di Kubernetes (niente `hostPath`, nessun accesso all'host) | Metriche di kubelet, e cAdvisor se attivato, senza `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Il lettore di log li legge tramite l'API di Kubernetes (niente `hostPath`, nessun accesso all'host) | Nessuna: Fargate non esegue DaemonSet |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Il collector di nodo legge `/var/log/pods` tramite `hostPath`, sotto una security context constraint che il chart crea per lui | Kubelet, cAdvisor e le metriche del sistema operativo del nodo |
-| `openshift-restricted` | **OpenShift**, se un amministratore non vuole aggiungere una SCC | Il lettore di log li legge tramite l'API di Kubernetes (niente `hostPath`, nessun accesso all'host) | Kubelet e cAdvisor, senza `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Il collector di nodo legge `/var/log/pods` tramite `hostPath`, sotto una security context constraint che il chart crea per lui | Metriche di kubelet, e cAdvisor e le metriche del sistema operativo del nodo se attivati |
+| `openshift-restricted` | **OpenShift**, se un amministratore non vuole aggiungere una SCC | Il lettore di log li legge tramite l'API di Kubernetes (niente `hostPath`, nessun accesso all'host) | Metriche di kubelet, e cAdvisor se attivato, senza `hostPath` |
 
 Se non sei sicuro, inizia con `standard`. Se l'installazione fallisce con un errore Pod Security che cita `hostPath`, reinstalla con `preset=gke-autopilot` (o `eks-fargate` su Fargate). GKE Autopilot ed EKS Fargate rifiutano anche i pod privilegiati, di cui hanno bisogno eBPF e il profiler, quindi questi due preset li omettono entrambi. Su OpenShift, usa `openshift`, oppure `openshift-restricted` se un amministratore non vuole aggiungere una SCC: vedi [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ Creare le SCC richiede i permessi di cluster-admin. Senza il preset la release s
 **Se un amministratore non vuole aggiungere una SCC,** installa invece con `--set preset=openshift-restricted`. Il chart allora non crea alcuna SCC e ogni pod gira sotto `restricted-v2`, come con `gke-autopilot`. Il cluster continua a comparire come OpenShift. In cambio rinunci a:
 
 - I log dei pod dai nodi: il lettore di log li legge tramite l'API di Kubernetes, con una connessione di lunga durata per container.
-- Le metriche del sistema operativo del nodo. Le metriche di nodo, pod e container restano: il collector di nodo legge il kubelet e cAdvisor via rete.
+- Le metriche del sistema operativo del nodo. Le metriche di nodo, pod e container restano: il collector di nodo legge il kubelet via rete.
 - Le tracce eBPF e il profiler, qualunque cosa dicano `ebpf.enabled` e `profiling.enabled`. Per tracciare i tuoi servizi, invia le loro tracce con un SDK OpenTelemetry.
 - I log di audit, che vengono letti dal nodo.
 
@@ -269,13 +269,13 @@ Per riaverli, passa a `openshift` con `--set preset=openshift` durante un aggior
 | Eventi Kubernetes | Ogni evento, Warning e Normal, di ogni namespace e tipo di oggetto: vedi [Eventi Kubernetes](#eventi-kubernetes) |
 | Log dei pod | stdout e stderr di ogni container (tramite `hostPath` sui cluster standard, tramite l'API di Kubernetes su Autopilot e Fargate) |
 | Oggetti OpenShift (i preset OpenShift) | ClusterOperators, la ClusterVersion, Routes, DeploymentConfigs e Services: vedi [OpenShift](#openshift) |
-| RBAC, account di servizio e NetworkPolicies | Roles, ClusterRoles e le loro associazioni, ServiceAccounts e NetworkPolicies, in sola lettura, ogni `resourceSpecs.interval`, per valutare l'hardening del cluster: vedi [Hardening del cluster](#hardening-del-cluster). Nessun Secret viene mai letto |
-| Tracce applicative (eBPF, attive per impostazione predefinita) | Span HTTP, gRPC, SQL e Redis di ogni pod, senza SDK né modifiche al codice |
+| RBAC, account di servizio e NetworkPolicies | Roles, ClusterRoles e le loro associazioni, ServiceAccounts e NetworkPolicies, in sola lettura, ogni modifica appena avviene e tutti di nuovo ogni `resourceSpecs.watchResyncInterval`, per valutare l'hardening del cluster: vedi [Hardening del cluster](#hardening-del-cluster). Nessun Secret viene mai letto |
+| Tracce applicative (eBPF, disattivate per impostazione predefinita) | Span HTTP, gRPC, SQL e Redis di ogni pod, senza SDK né modifiche al codice |
 | Metriche RED HTTP (eBPF) | `http.server.request.duration` e le dimensioni del corpo di richiesta e risposta, per servizio |
 | Grafo dei servizi (eBPF) | Archi di frequenza delle richieste, latenza ed errori tra chiamante e chiamato, che disegnano la mappa dei servizi |
 | Metriche dei flussi di rete (eBPF) | Contatori di byte e pacchetti TCP e UDP da pod a pod, con i metadati Kubernetes |
 | Statistiche TCP (eBPF) | Contatori di tempo di andata e ritorno, connessioni fallite e ritrasmissioni per nodo |
-| Costi dei carichi di lavoro (attivi per impostazione predefinita, tranne su GKE Autopilot ed EKS Fargate) | Spesa per namespace, carico di lavoro e pod, con capacità inutilizzata ed efficienza, anche come metriche su cui generare avvisi, e costi orari di nodi e volumi: vedi [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost) |
+| Costi dei carichi di lavoro (disattivati per impostazione predefinita) | Spesa per namespace, carico di lavoro e pod, con capacità inutilizzata ed efficienza, anche come metriche su cui generare avvisi, e costi orari di nodi e volumi: vedi [Osservabilità dei costi di Kubernetes](/docs/telemetry/kubernetes-cost) |
 
 ## Eventi Kubernetes
 
@@ -379,7 +379,7 @@ Disattiva ciò che non riguarda un cluster. Ogni interruttore è proprio del clu
 
 ### Cosa legge l'agent per la valutazione
 
-`resourceSpecs.compliance` (attivo per impostazione predefinita) legge Roles, ClusterRoles e le loro associazioni, ServiceAccounts e NetworkPolicies ogni `resourceSpecs.interval`, con `get`, `list` e `watch` su di essi e nient'altro. Nessun Secret viene mai letto: un ServiceAccount nomina soltanto i propri Secret di token, e OneUptime scarta perfino i nomi. Se è disattivato (`--set resourceSpecs.compliance=false`), i controlli del benchmark su RBAC, account di servizio e NetworkPolicies risultano *non valutati*, e i Pod Security Standards vengono comunque valutati a partire dai pod.
+`resourceSpecs.compliance` (attivo per impostazione predefinita) legge Roles, ClusterRoles e le loro associazioni, ServiceAccounts e NetworkPolicies, con `get`, `list` e `watch` su di essi e nient'altro. L'agent li osserva, così ogni modifica raggiunge OneUptime appena avviene, e li rilegge tutti ogni `resourceSpecs.watchResyncInterval`; con `resourceSpecs.watch=false` li legge invece ogni `resourceSpecs.interval`. Nessun Secret viene mai letto: un ServiceAccount nomina soltanto i propri Secret di token, e OneUptime scarta perfino i nomi. Se è disattivato (`--set resourceSpecs.compliance=false`), i controlli del benchmark su RBAC, account di servizio e NetworkPolicies risultano *non valutati*, e i Pod Security Standards vengono comunque valutati a partire dai pod.
 
 ### I permessi dell'agent stesso
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-Le tue metriche non sono interessate: il collector di nodo continua a girare per le metriche di kubelet, cAdvisor e dell'host, e smette solo di leggere i log dei pod. Si fermano gli avvisi basati sui log, nient'altro.
+Le tue metriche non sono interessate: il collector di nodo continua a girare per raccoglierle, e smette solo di leggere i log dei pod. Si fermano gli avvisi basati sui log, nient'altro.
 
 ### Forzare una modalità di raccolta dei log
 
@@ -643,7 +643,7 @@ Le tue metriche non sono interessate: il collector di nodo continua a girare per
 - `logs.mode=api`: il Deployment del lettore di log dell'API di Kubernetes (funziona su qualsiasi cluster).
 - `logs.mode=disabled`: nessun log dei pod.
 
-La modalità decide solo da dove provengono i log dei pod: le metriche dei nodi vengono raccolte in ogni caso, quindi `api` e `disabled` mantengono le metriche di kubelet, cAdvisor e dell'host. L'eccezione è la piattaforma: EKS Fargate non può pianificare alcun DaemonSet, quindi non ha un collector di nodo né metriche di nodi, pod o container. GKE Autopilot esegue il collector di nodo ma blocca `hostPath`, quindi raccoglie le metriche di kubelet e cAdvisor senza quelle di `hostmetrics` (I/O del disco, inode, errori delle schede di rete), che leggono `/proc` e `/sys` dell'host.
+La modalità decide solo da dove provengono i log dei pod: le metriche dei nodi vengono raccolte in ogni caso, quindi `api` e `disabled` mantengono le metriche di kubelet, cAdvisor e dell'host. L'eccezione è la piattaforma: EKS Fargate non può pianificare alcun DaemonSet, quindi non ha un collector di nodo né metriche di nodi, pod o container. GKE Autopilot esegue il collector di nodo ma blocca `hostPath`, quindi raccoglie le metriche di kubelet senza quelle di `hostmetrics` (I/O del disco, inode, errori delle schede di rete), che leggono `/proc` e `/sys` dell'host.
 
 Sui cluster con pool di nodi Windows, la modalità `daemonset` copre solo i nodi Linux, perché ogni immagine dell'agent è solo per Linux. Aggiungi `--set logs.windowsPods.enabled=true` per eseguire accanto il lettore di log dell'API solo per i pod sui nodi Windows: i pod Linux mantengono la lettura dei file locale al nodo, e i due non inviano mai due volte la stessa riga. Serve un'immagine `kubernetes-log-tailer` almeno recente quanto il chart: un'immagine più vecchia ignora la restrizione e invia due volte i log Linux.
 
@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-Per Istio legge le statistiche Envoy di ogni sidecar `istio-proxy` (porta `15090`); per Linkerd, la porta di amministrazione di ogni `linkerd-proxy`. Il piano di controllo di nessuno dei due mesh viene raccolto: istiod (la scheda **Pilot**) e i componenti identity, destination e proxy-injector di Linkerd (la scheda **Piano di controllo**) servono le loro metriche su porte di amministrazione proprie, quindi quelle schede lo segnalano al posto dei grafici.
+Per Istio legge le statistiche Envoy di ogni sidecar `istio-proxy` (porta `15090`); per Linkerd, la porta di amministrazione di ogni `linkerd-proxy`. Il piano di controllo di nessuno dei due mesh viene raccolto: istiod (la scheda **Pilot**) e i componenti identity, destination e proxy-injector di Linkerd (la scheda **Piano di controllo**) servono le loro metriche su porte di amministrazione proprie, quindi quelle schede lo segnalano al posto dei grafici. Di ogni sidecar conserva solo le metriche che quella pagina mostra nei grafici, e i bucket della latenza delle richieste per i percentili, ogni 30 secondi: un sidecar espone centinaia di serie, e ogni pod della mesh ne ha uno. Per conservarne di più, aggiungi i loro nomi a `serviceMesh.istio.metricsAllowlist` o `serviceMesh.linkerd.metricsAllowlist`, oppure imposta la lista a `[]` per conservarle tutte.
 
 ### Metriche che l'agent non raccoglie
 
@@ -740,7 +740,7 @@ Alcuni grafici mostrano metriche per cui l'agent non ha una raccolta: **kube-pro
 
 ### Attivare l'osservabilità dei costi
 
-L'osservabilità dei costi è attiva per impostazione predefinita: la panoramica del cluster e la sua pagina **Costi** mostrano quanto costa ogni namespace, carico di lavoro e pod, con la capacità inutilizzata e la quota di ogni richiesta effettivamente usata, e le metriche dei costi si possono rappresentare in grafici e usare per gli avvisi. È disattivata per impostazione predefinita con i preset `gke-autopilot` ed `eks-fargate`, le cui piattaforme fatturano ogni pod in base a ciò che richiede, e su un agent installato prima che fosse attiva per impostazione predefinita. In questi casi attivala così:
+L'osservabilità dei costi è disattivata per impostazione predefinita. Quando è attiva, la panoramica del cluster e la sua pagina **Costi** mostrano quanto costa ogni namespace, carico di lavoro e pod, con la capacità inutilizzata e la quota di ogni richiesta effettivamente usata, e le metriche dei costi si possono rappresentare in grafici e usare per gli avvisi. Anche `cost.enabled=auto` e `profile=full` la attivano, tranne con i preset `gke-autopilot` ed `eks-fargate`, le cui piattaforme fatturano ogni pod in base a ciò che richiede. Attivala con un solo aggiornamento:
 
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
@@ -782,9 +782,9 @@ clusterName: prod
 
 Le etichette vengono confrontate senza distinzione tra maiuscole e minuscole, quindi un'etichetta `Production` esistente creata a mano viene riutilizzata invece di essere duplicata, e l'agent non rimuove mai le etichette aggiunte in OneUptime.
 
-## Tracce applicative e metriche HTTP tramite eBPF (attive per impostazione predefinita)
+## Tracce applicative e metriche HTTP tramite eBPF (disattivate per impostazione predefinita)
 
-Il chart esegue su ogni nodo un DaemonSet con [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/). Carica programmi eBPF nel kernel e cattura il traffico HTTP e HTTPS, gRPC, SQL e Redis di ogni runtime supportato (Go, .NET, Java, Node.js, Python, Ruby, Rust), senza SDK e senza sidecar. Le tracce e le metriche delle richieste arrivano poi a OneUptime tramite il collector nel cluster.
+Con `ebpf.enabled=true` (o `profile=full`), il chart esegue su ogni nodo un DaemonSet con [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/). Carica programmi eBPF nel kernel e cattura il traffico HTTP e HTTPS, gRPC, SQL e Redis di ogni runtime supportato (Go, .NET, Java, Node.js, Python, Ruby, Rust), senza SDK e senza sidecar. Le tracce e le metriche delle richieste arrivano poi a OneUptime tramite il collector nel cluster.
 
 Richiede il kernel Linux 5.8 o successivo con BTF (il predefinito su Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL e Stream 9+), e il suo DaemonSet viene eseguito con privilegi, perché caricare programmi eBPF lo richiede.
 
@@ -813,22 +813,19 @@ I nomi derivano dal traffico. Gli span HTTP usano il template di route dell'appl
 
 Se un'applicazione esporta già tracce con un SDK OpenTelemetry, OBI se ne accorge e smette di inviare tracce eBPF per essa, così non viene tracciata due volte (`ebpf.excludeOtelInstrumentedServices=true`, il valore predefinito di OBI). Impostalo su `false` se quell'SDK riporta a un altro progetto e vuoi tracce eBPF dell'applicazione anche in questo.
 
-### Disattivare l'autostrumentazione eBPF
+### Attivare l'autostrumentazione eBPF
 
-Disattiva eBPF quando:
+eBPF è disattivato per impostazione predefinita. Attivalo con l'aggiornamento qui sotto, tranne quando:
 
 - Installi su **GKE Autopilot** o **EKS Fargate**: queste piattaforme rifiutano i pod privilegiati, quindi `preset=gke-autopilot` e `preset=eks-fargate` omettono già eBPF per te, e il profiler insieme a esso. `preset=openshift-restricted` fa lo stesso su OpenShift.
 - I nodi eseguono un kernel precedente alla 5.8 senza backport di BTF.
 - Invii già tracce dagli SDK OpenTelemetry in ogni applicazione e non vuoi nemmeno le metriche eBPF. (Solo per le tracce non serve: OBI smette di inviare tracce eBPF per un'applicazione che vede esportare le proprie, come descritto sopra.)
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### Attivare o disattivare singole famiglie di segnali
@@ -852,7 +849,7 @@ Inserire l'header significa riscrivere traffico già in transito: le richieste H
 
 Quando su questo cluster si verifica un incidente o un avviso, OneUptime AI indaga. L'**Agente IA Kubernetes** del chart le fornisce un terminale: esegue `kubectl` in sola lettura come farebbe un ingegnere reperibile (descrive il pod in errore, legge i suoi eventi, segue i log del container che va in crash, controlla la capacità dei nodi) e cita ogni comando nella pagina dell'incidente.
 
-L'agent è **attivo per impostazione predefinita** e **in sola lettura**: un piccolo Deployment (`kubernetes-agent-ai-agent`, etichetta del pod `component=ai-agent`, immagine `oneuptime/kubernetes-ai-agent`) il cui ServiceAccount può solo leggere. Si registra con gli stessi `oneuptime.ingestionKey` (o il precedente `oneuptime.apiKey`) e `clusterName` usati dal collector, quindi non c'è nulla da configurare nel dashboard: la pagina **Agente IA** del cluster (Kubernetes → cluster → IA → Agente) lo mostra come connesso entro un minuto, e **Testa la connessione**, nel menu **⋯** accanto a quello stato, esegue `kubectl version` e `kubectl auth can-i --list` tramite l'agent. Tutto ciò che l'IA ha fatto con esso è nella pagina **Log IA** del cluster (IA → Log), e ciò che vale la pena sapere sul cluster — i problemi che continuano a ripresentarsi e perché, il nodo o il carico di lavoro dietro la maggior parte di essi, ciò che l'IA ha corretto — nella pagina **Insight IA** (IA → Insights). L'agent include un kubectl fissato (v1.36.7). Non è un Runner e non compare mai in Runbooks → Runners: OneUptime non gli consegna mai credenziali, non esegue mai runbook su di esso, e non viene mai accettato come Runner dei comandi di una regola IA.
+L'agent è **disattivato per impostazione predefinita** e **in sola lettura**: ogni comando di installazione qui sopra lo attiva (`--set aiAgent.enabled=true`), e così anche `profile=full`. È un piccolo Deployment (`kubernetes-agent-ai-agent`, etichetta del pod `component=ai-agent`, immagine `oneuptime/kubernetes-ai-agent`) il cui ServiceAccount può solo leggere. Si registra con gli stessi `oneuptime.ingestionKey` (o il precedente `oneuptime.apiKey`) e `clusterName` usati dal collector, quindi non c'è nulla da configurare nel dashboard: la pagina **Agente IA** del cluster (Kubernetes → cluster → IA → Agente) lo mostra come connesso entro un minuto, e **Testa la connessione**, nel menu **⋯** accanto a quello stato, esegue `kubectl version` e `kubectl auth can-i --list` tramite l'agent. Tutto ciò che l'IA ha fatto con esso è nella pagina **Log IA** del cluster (IA → Log), e ciò che vale la pena sapere sul cluster — i problemi che continuano a ripresentarsi e perché, il nodo o il carico di lavoro dietro la maggior parte di essi, ciò che l'IA ha corretto — nella pagina **Insight IA** (IA → Insights). L'agent include un kubectl fissato (v1.36.7). Non è un Runner e non compare mai in Runbooks → Runners: OneUptime non gli consegna mai credenziali, non esegue mai runbook su di esso, e non viene mai accettato come Runner dei comandi di una regola IA.
 
 Su un agent installato prima che esistesse l'agente IA, aggiorna prima l'indice dei chart, poi esegui l'aggiornamento (su un OneUptime self-hosted, aggiorna prima OneUptime — vedi [Aggiornare l'agent](#aggiornare-lagent)):
 
@@ -970,13 +967,15 @@ Non usare `--reuse-values`: mantiene anche i valori predefiniti del chart da cui
 
 Se l'aggiornamento fallisce con `namespaces "<name>" not found`, `aiAgent.remediation.namespaces` (o il vecchio `aiAccess.remediation.namespaces`) elenca un namespace che non esiste (o non esiste più): il chart mette un RoleBinding in ogni namespace elencato e non ne crea mai uno. Crea il namespace, oppure aggiorna con la lista senza quel namespace (`--set "aiAgent.remediation.namespaces={web}"`), oppure con `--set-json 'aiAgent.remediation.namespaces=[]'` per tornare all'associazione su tutto il cluster. `--set aiAgent.remediation.namespaces=null` non reimposta una lista salvata con `--reuse-values`, quindi fallisce con lo stesso errore.
 
+> **L'agente IA Kubernetes, l'autostrumentazione eBPF e il monitoraggio dei costi ora vengono eseguiti solo se li attivi.** I chart precedenti eseguivano tutti e tre per impostazione predefinita (`aiAgent.enabled` ed `ebpf.enabled` erano `true`, e `cost.enabled` era `auto`), e l'aggiornamento qui sopra prende i valori predefiniti del nuovo chart per ogni valore che non hai impostato, quindi disattiva ciascuno di quelli che il tuo agent lasciava al vecchio valore predefinito. Un cluster che contava sul vecchio valore predefinito per l'agente IA deve impostare `aiAgent.enabled: true`, altrimenti OneUptime AI perde il suo `kubectl` sul cluster; fai lo stesso con `ebpf.enabled: true` per le tracce eBPF e `cost.enabled: auto` per il monitoraggio dei costi. Aggiungili all'aggiornamento (`--set aiAgent.enabled=true`), oppure imposta `profile=full`, che li attiva tutti e tre.
+
 > **I controlli RBAC del CIS Benchmark richiedono un agent aggiornato.** Un agent precedente a `resourceSpecs.compliance` non invia RBAC, account di servizio né NetworkPolicies, quindi la pagina **Conformità** del cluster indica che i controlli del benchmark su RBAC, account di servizio e NetworkPolicies risultano *non valutati*, e come rimediare. Aggiorna l'agent con `resourceSpecs.compliance` attivo, come lo è per impostazione predefinita: richiede il collector 0.125.0 o successivo. L'aggiornamento smette anche di concedere `nodes/proxy` dove nessun nodo ne ha bisogno: vedi [I permessi dell'agent stesso](#i-permessi-dellagent-stesso).
 
 > **Le metriche degli span eBPF hanno nuovi nomi.** `ebpf.features.spanMetrics` ora invia `traces.span.metrics.calls` e `traces.span.metrics.duration` (in secondi) invece di `traces_spanmetrics_calls_total` e `traces_spanmetrics_latency`: le stesse serie, con i nomi che OBI mantiene (ha deprecato quelli vecchi). Un dashboard, un grafico o un monitor delle metriche su un vecchio nome non riceve nuovi dati dopo l'aggiornamento, senza alcun errore — spostalo sul nuovo nome e aggiorna ogni voce `filters.metrics` che ne nomina uno vecchio.
 
 ### Passare all'agente IA Kubernetes
 
-Il chart ora esegue per impostazione predefinita l'[agente IA Kubernetes](#agente-ia-kubernetes). Sostituisce il Runner nel cluster (`component=ai-runner`) installato da `aiAccess.enabled=true` nelle versioni precedenti. Prima di aggiornare:
+Il chart esegue l'[agente IA Kubernetes](#agente-ia-kubernetes) quando `aiAgent.enabled` è true, o con `profile=full`: aggiungi `--set aiAgent.enabled=true` all'aggiornamento. Sostituisce il Runner nel cluster (`component=ai-runner`) installato da `aiAccess.enabled=true` nelle versioni precedenti. Prima di aggiornare:
 
 - **OneUptime self-hosted: aggiorna prima il server OneUptime.** L'agente IA richiede un'API che i server più vecchi non hanno. Con uno di questi registra "This OneUptime server does not have the Kubernetes AI agent API" e riprova ogni 5 minuti — e l'aggiornamento ha già rimosso il vecchio Runner nel cluster, quindi OneUptime AI non ha accesso a kubectl finché il server non viene aggiornato. Se non puoi ancora aggiornare il server, installa la versione del chart che gli corrisponde (`--version <your OneUptime version>`).
 - **L'aggiornamento aggiunge un pod che scarica `docker.io/oneuptime/kubernetes-ai-agent`.** Se i tuoi nodi scaricano tramite un mirror o una allowlist di immagini, e aggiorni con `--wait` o `--atomic`, con Terraform o con Flux (che attendono entrambi per impostazione predefinita), replica prima l'immagine e imposta `aiAgent.image.repository` (e `aiAgent.imagePullSecrets` per un registry privato) — oppure passa `--set aiAgent.enabled=false`. Altrimenti il pod non diventa mai pronto, l'aggiornamento va in timeout e `--atomic` annulla l'intera release, collector compreso.
@@ -1098,15 +1097,16 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (predefinito `30s`) governa le metriche di nodi, pod e container (`kubeletstats`) e le metriche di stato del cluster (`k8s_cluster`): la maggior parte del volume delle metriche.
-- `hostMetrics.collectionInterval` e `cadvisor.scrapeInterval` coprono le metriche del sistema operativo dei nodi e i contatori di throttling e OOM.
-- `resourceSpecs.interval` (predefinito `300s`) imposta ogni quanto vengono lette le specifiche complete delle risorse (etichette, annotazioni, stato): alzalo se le modifiche alle specifiche non devono comparire rapidamente.
+- `hostMetrics.collectionInterval` e `cadvisor.scrapeInterval` coprono le metriche del sistema operativo dei nodi e i contatori di throttling e OOM, disattivi per impostazione predefinita.
+- `resourceSpecs.interval` (predefinito `300s`) imposta ogni quanto vengono lette le specifiche complete delle risorse (etichette, annotazioni, stato): alzalo se le modifiche alle specifiche non devono comparire rapidamente. Un oggetto che non è cambiato dall'ultima lettura viene salvato come record di log al massimo una volta all'ora, quindi un intervallo più lungo fa risparmiare più lavoro all'agent e traffico in uscita che spazio per i log. I ClusterOperators e la ClusterVersion di OpenShift vengono salvati a ogni lettura, per i loro avvisi.
+- `resourceSpecs.watch` (predefinito `true`) fa invece osservare all'agent Roles, ClusterRoles e le loro associazioni, ServiceAccounts, NetworkPolicies e PersistentVolumes: ogni modifica viene inviata appena avviene, un oggetto eliminato sparisce dalle pagine del cluster appena arriva la sua eliminazione, e tutti vengono riletti ogni `resourceSpecs.watchResyncInterval` (predefinito `1h`). Gli altri tipi restano su `resourceSpecs.interval`, perché il loro stato si giudica da quanto dura una condizione, come un pod in attesa da cinque minuti. Su un OneUptime self-hosted, aggiorna il server prima dell'agent, oppure imposta `resourceSpecs.watch=false`: un server più vecchio toglie gli oggetti osservati dalle pagine del cluster tra due di queste letture.
 - Le raccolte opzionali hanno i propri: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Mantieni limitata la cardinalità delle metriche
 
 La cardinalità, cioè il numero di serie distinte, conta quanto la frequenza, perché ogni serie viene memorizzata e fatturata per conto proprio.
 
-- cAdvisor usa di proposito una allowlist. Il receiver cAdvisor (attivo per impostazione predefinita) può emettere centinaia di metriche; il chart inoltra solo i contatori di throttling della CPU e di OOM kill di `cadvisor.metricsAllowlist`, per i tuoi grafici e monitor di metriche: nessun modello integrato li legge. Tieni la lista corta: ogni voce viene mantenuta per container, quindi una metrica in più si moltiplica per il numero di container del cluster. kube-state-metrics è disattivato per impostazione predefinita; se lo attivi (`kubeStateMetrics.enabled=true`), la sua `kubeStateMetrics.metricsAllowlist` funziona allo stesso modo, e ogni voce deve corrispondere al nome intero di una metrica.
+- cAdvisor usa di proposito una allowlist. Il receiver cAdvisor (disattivo per impostazione predefinita) può emettere centinaia di metriche; il chart inoltra solo i contatori di throttling della CPU e di OOM kill di `cadvisor.metricsAllowlist`, per i tuoi grafici e monitor di metriche: nessun modello integrato li legge. Tieni la lista corta: ogni voce viene mantenuta per container, quindi una metrica in più si moltiplica per il numero di container del cluster. kube-state-metrics è disattivato per impostazione predefinita; se lo attivi (`kubeStateMetrics.enabled=true`), la sua `kubeStateMetrics.metricsAllowlist` funziona allo stesso modo, e ogni voce deve corrispondere al nome intero di una metrica.
 - Le metriche dei volumi (`kubeletstats.volumeMetrics.enabled`, attive per impostazione predefinita) emettono cinque serie per ogni volume con dati di ogni pod (una richiesta, un emptyDir, un hostPath), e alimentano l'uso, lo spazio libero e la capacità nelle pagine delle richieste di volume persistente, una richiesta quasi piena in Richiede attenzione del cluster e il modello PVC Almost Full. I volumi configMap, secret, downwardAPI e token del service account di un pod, che erano la maggior parte di queste serie, vengono scartati sul nodo. È ancora molto sui carichi di lavoro con stato (Kafka, database) con migliaia di PVC: lì disattivale, se non controlli lo spazio su disco dei PVC, con `--set kubeletstats.volumeMetrics.enabled=false`.
 - Le metriche di saturazione (`kubeletstats.utilizationMetrics.enabled`, attive per impostazione predefinita) aggiungono 8 famiglie derivate "% della request o del limit". Non costano raccolte aggiuntive, ma se non usi i monitor di CPU e memoria rispetto al limit, scartale con `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Scarta le metriche per nome con `filters.metrics.exclude`, che vale per tutti i receiver, per tutto ciò che le allowlist dei receiver non sanno esprimere (vedi [Includere o escludere metriche per nome](#includere-o-escludere-metriche-per-nome)):

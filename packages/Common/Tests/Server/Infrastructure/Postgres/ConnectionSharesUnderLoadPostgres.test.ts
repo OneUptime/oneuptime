@@ -5,6 +5,10 @@ import {
   ConnectionShares,
   computeConnectionShares,
 } from "../../../../Server/Utils/Database/ConnectionShares";
+import InProcessNotificationApi, {
+  NotificationApiAnswer,
+} from "../../../../Server/Utils/Notification/InProcessNotificationApi";
+import HTTPErrorResponse from "../../../../Types/API/HTTPErrorResponse";
 import ProbeSchedulingLane from "../../../../Server/Utils/Probe/ProbeSchedulingLane";
 import {
   ProbeSchedulingBusyError,
@@ -43,6 +47,12 @@ import {
  * transaction holds one slot for exactly as long as it holds its
  * connection: committed, rolled back by the job or failed on the database,
  * it gives the slot back.
+ *
+ * And a notification a job hands to its route in process (#12335) reads
+ * and writes as the request it used to be did, outside the jobs' share: it
+ * never waits behind the job that sent it, even one that holds the share's
+ * last connection - where, counted as the job's, the route's statement
+ * would wait for that very connection until the acquire timeout, and fail.
  *
  * Needs only a bare Postgres - CI's Common test job sets the flag for the
  * one test-setup.sh starts. It creates nothing. Locally:
@@ -431,6 +441,86 @@ describePostgres(
       await secondTransaction;
       expect(jobConnections.runningCount()).toBe(0);
       expect(jobConnections.waitingCount()).toBe(0);
+    });
+
+    test("a notification a job hands to its route in process never waits behind that job, even one holding the jobs' last connection", async () => {
+      dataSource = await openPool();
+      const source: DataSource = dataSource;
+      const jobConnections: ReturnType<typeof QueueJobConnections.install> =
+        QueueJobConnections.install(source, {
+          maxConnections: 1,
+          maxWaitMs: ACQUIRE_TIMEOUT_MS,
+        });
+      const route: string = "/api/notification/email/send";
+
+      // The route's own statement, as its email log row is.
+      InProcessNotificationApi.serve(route, async (): Promise<void> => {
+        await source.query("SELECT 1");
+      });
+
+      try {
+        const sent: {
+          answer: NotificationApiAnswer | null;
+          elapsedMs: number;
+        } = await QueueJobConnections.runAsQueueJob(
+          "worker",
+          async (): Promise<{
+            answer: NotificationApiAnswer | null;
+            elapsedMs: number;
+          }> => {
+            // The job holds the one connection jobs may while it sends.
+            return await source.transaction(
+              async (
+                manager: EntityManager,
+              ): Promise<{
+                answer: NotificationApiAnswer | null;
+                elapsedMs: number;
+              }> => {
+                await manager.query("SELECT 1");
+                expect(jobConnections.runningCount("worker")).toBe(1);
+
+                const startedAt: number = Date.now();
+                const answer: NotificationApiAnswer | null =
+                  await InProcessNotificationApi.post({
+                    route: route,
+                    body: {},
+                    timeoutInMs: 10_000,
+                  });
+
+                return { answer: answer, elapsedMs: Date.now() - startedAt };
+              },
+            );
+          },
+        );
+
+        expect(sent.answer).not.toBeNull();
+        expect(sent.answer).not.toBeInstanceOf(HTTPErrorResponse);
+        expect(sent.answer!.statusCode).toBe(200);
+        expect(sent.elapsedMs).toBeLessThan(SIGN_IN_BOUND_MS);
+        expect(jobConnections.runningCount()).toBe(0);
+
+        /*
+         * Counted as the job's, the same statement waits for the connection
+         * its own job holds, up to the acquire timeout, and fails: the send
+         * it was part of would have been refused.
+         */
+        await expect(
+          QueueJobConnections.runAsQueueJob(
+            "worker",
+            async (): Promise<void> => {
+              await source.transaction(
+                async (manager: EntityManager): Promise<void> => {
+                  await manager.query("SELECT 1");
+                  await source.query("SELECT 1");
+                },
+              );
+            },
+          ),
+        ).rejects.toThrow("timeout exceeded when trying to connect");
+        expect(jobConnections.runningCount()).toBe(0);
+      } finally {
+        InProcessNotificationApi.serve(route, null);
+      }
     });
 
     test("without them, the same sign-in waits behind the background work, up to the acquire timeout", async () => {

@@ -335,6 +335,7 @@ export default class VideoCallConnection extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Call Started At",
     required: false,
     type: TableColumnType.Date,
@@ -352,6 +353,7 @@ export default class VideoCallConnection extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Error",
     required: false,
     type: TableColumnType.VeryLongText,
@@ -370,6 +372,7 @@ export default class VideoCallConnection extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Error At",
     required: false,
     type: TableColumnType.Date,
@@ -400,8 +403,7 @@ export default class VideoCallConnection extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -99,7 +99,6 @@ export default class DataAssetUsage extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -139,7 +138,6 @@ export default class DataAssetUsage extends BaseModel {
   public dataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -350,6 +348,7 @@ export default class DataAssetUsage extends BaseModel {
 
   @ColumnAccessControl(columnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: true,
     title: "Last Seen At",
@@ -379,8 +378,7 @@ export default class DataAssetUsage extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

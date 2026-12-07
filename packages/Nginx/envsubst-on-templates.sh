@@ -161,13 +161,16 @@ auto_envsubst() {
       sed -i '/^[[:space:]]*server_names_hash_max_size[[:space:]]/d' "$tmpfile"
     fi
 
-    # Upstream keepalive is off (docker-compose default): strip the upstream{}
-    # pool blocks so nginx uses the resolver + per-request $backend_app path.
+    # Upstream keepalive is off (Docker Compose and the Helm chart turn it on
+    # unless told otherwise): strip the upstream{} pool blocks so nginx uses
+    # the resolver + per-request $backend_app path.
     if [ "${NGINX_UPSTREAM_KEEPALIVE}" != "true" ]; then
       sed -i '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' "$tmpfile"
     fi
 
-    # Opt-in edge proxy_cache micro-cache for public status-page GET routes.
+    # Edge proxy_cache micro-cache for public status-page GET routes. Kept only
+    # for "true", which Docker Compose and the Helm chart pass unless told
+    # otherwise (#12394).
     if [ "${NGINX_STATUS_PAGE_PROXY_CACHE}" != "true" ]; then
       sed -i '/# BEGIN status-page-proxy-cache/,/# END status-page-proxy-cache/d' "$tmpfile"
     fi
@@ -240,26 +243,42 @@ esac
 export SERVER_INGEST_HOSTNAME="${SERVER_INGEST_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
 export INGEST_PORT="${INGEST_PORT:-${APP_PORT}}"
 
-# Upstream connection pooling (keepalive). When enabled, proxy_pass targets the
+# The app's pods, each by its own address (#12595): the Helm chart's
+# <release>-app-headless Service, by which the backend_app_realtime pool keeps
+# a page's long-polling requests on one pod. Unset, the app's own address:
+# Docker Compose runs one app.
+export SERVER_APP_REALTIME_HOSTNAME="${SERVER_APP_REALTIME_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
+
+# Upstream connection pooling (keepalive), on in Docker Compose and the Helm
+# chart unless told otherwise (#12139). When enabled, proxy_pass targets the
 # named upstream{} pools (kept in the template above) with nginx 1.27.3+ native
 # `zone` + `resolve` so DNS changes re-resolve automatically without pinning a
-# stale container/pod IP. Set NGINX_UPSTREAM_RESOLVE=false to omit `resolve` if
-# a deployment runs behind a static IP without DNS. When keepalive is disabled,
-# we fall back to the resolver + per-request $backend_app / $backend_ingest
-# variables already baked into the template.
+# stale container/pod IP: nginx starts while the name does not resolve yet, and
+# looks it up again every 30 seconds. Set NGINX_UPSTREAM_RESOLVE=false to omit
+# `resolve` if a deployment runs behind a static IP without DNS. When keepalive
+# is disabled, we fall back to the resolver + per-request $backend_app /
+# $backend_ingest variables already baked into the template.
 if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
   export BACKEND_APP_TARGET="http://backend_app"
+  # backend_app or backend_app_realtime, by the request (#12595).
+  export BACKEND_APP_REALTIME_TARGET="http://\$realtime_backend"
   export BACKEND_APP_GRPC_TARGET="grpc://backend_app_grpc"
   export BACKEND_INGEST_TARGET="http://backend_ingest"
   export BACKEND_INGEST_GRPC_TARGET="grpc://backend_ingest_grpc"
   export NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS="${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-64}"
   if [ "${NGINX_UPSTREAM_RESOLVE}" = "false" ] || [ "${NGINX_UPSTREAM_RESOLVE}" = "off" ]; then
     export NGINX_UPSTREAM_SERVER_PARAMS=""
+    # Without `resolve`, nginx looks each name up once, as it starts, and does
+    # not start while one does not resolve: it could not follow the app's pods
+    # as they come and go, so long-polling goes to the app's own address, as
+    # every other request does.
+    export SERVER_APP_REALTIME_HOSTNAME="${SERVER_APP_HOSTNAME}"
   else
     export NGINX_UPSTREAM_SERVER_PARAMS="resolve"
   fi
 else
   export BACKEND_APP_TARGET="\$backend_app"
+  export BACKEND_APP_REALTIME_TARGET="\$backend_app"
   export BACKEND_APP_GRPC_TARGET="\$backend_app_grpc"
   export BACKEND_INGEST_TARGET="\$backend_ingest"
   export BACKEND_INGEST_GRPC_TARGET="\$backend_ingest_grpc"
@@ -302,6 +321,44 @@ if [ "${NGINX_HTTP2}" = "off" ]; then
     echo "$ME: NGINX_HTTP2 is off, which changes nothing here: the ingress serves no HTTPS for HOST, and so speaks only HTTP/1.1 to it."
   fi
 fi
+
+# The edge rate limit's rate and burst (NGINX_EDGE_RATE_LIMIT=true): how many
+# requests a second each visitor address may send to the public status page
+# and dashboard APIs, and how many more at once, before nginx answers 429.
+#
+# Whole numbers, up to 999999: at least 1 request a second, a burst of 0 or
+# more. Unset or empty, they are 60 and 120. Anything else keeps those too,
+# and says so here: nginx refuses a rate it cannot read, and the ingress has
+# to start whatever its rate limit says.
+edge_rate_limit_number() {
+  setting_name="$1"
+  setting_value=$(printf '%s' "$2" | tr -d '[:space:]')
+  setting_default="$3"
+  setting_minimum="$4"
+
+  if [ -z "${setting_value}" ]; then
+    printf '%s' "${setting_default}"
+    return 0
+  fi
+
+  case "${setting_value}" in
+    *[!0-9]*) ;;
+    *)
+      # Without leading zeros, as nginx reads a number.
+      setting_value=$(printf '%s' "${setting_value}" | sed 's/^0*\([0-9]\)/\1/')
+      if [ "${#setting_value}" -le 6 ] && [ "${setting_value}" -ge "${setting_minimum}" ]; then
+        printf '%s' "${setting_value}"
+        return 0
+      fi
+      ;;
+  esac
+
+  echo "$ME: WARNING: ${setting_name} is \"$2\", which is not a whole number from ${setting_minimum} to 999999, so it stays ${setting_default}." >&2
+  printf '%s' "${setting_default}"
+}
+
+export NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND "${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}" 60 1)"
+export NGINX_EDGE_RATE_LIMIT_BURST="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_BURST "${NGINX_EDGE_RATE_LIMIT_BURST}" 120 0)"
 
 auto_envsubst
 

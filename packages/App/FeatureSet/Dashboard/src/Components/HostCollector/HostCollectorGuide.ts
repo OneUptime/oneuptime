@@ -110,7 +110,10 @@ export function getHostAddOptions(
   );
 }
 
-function getOsType(option: HostAddOption): HostCollectorOsType {
+// The system an option is for: which command the guide gives, and which reads its log.
+export function getHostAddOptionOsType(
+  option: HostAddOption,
+): HostCollectorOsType {
   if (option === "windows") {
     return HostCollectorOsType.Windows;
   }
@@ -147,7 +150,7 @@ export interface HostAddGuideOptions {
 // The one command for this guide's system, filled in.
 export function getHostAddCommand(options: HostAddGuideOptions): string {
   return getHostCollectorInstallCommand({
-    osType: getOsType(options.option),
+    osType: getHostAddOptionOsType(options.option),
     oneuptimeUrl: options.oneuptimeUrl,
     ingestionKey: options.apiKey,
     labels: options.labels,
@@ -228,7 +231,7 @@ function getAdvancedTopics(
 ): Array<SetupGuideTopic> {
   const option: HostAddOption = options.option;
   const isWindows: boolean = option === "windows";
-  const osType: HostCollectorOsType = getOsType(option);
+  const osType: HostCollectorOsType = getHostAddOptionOsType(option);
 
   const whatItInstalls: string = isWindows
     ? `It downloads the OpenTelemetry Collector (\`otelcol-contrib\`) and the OpAMP supervisor (\`opampsupervisor\`) ${HOST_COLLECTOR_PINNED_VERSION} from the OpenTelemetry Collector releases, checks each against its published SHA-256, and runs them as the Windows service \`oneuptime-collector\`, as LocalSystem, so it can read every event log and Windows service. Its files are in \`C:\\Program Files\\OneUptime Collector\` and \`C:\\ProgramData\\OneUptime Collector\`, which only SYSTEM and Administrators can read.`
@@ -264,7 +267,7 @@ ${codeBlock(isWindows ? "powershell" : "bash", getLabelFlag(option))}
       summary: "The OpenTelemetry Collector and the OpAMP supervisor.",
       markdown: `${whatItInstalls}
 
-The supervisor asks OneUptime for the host's config every 30 seconds, with the ingestion key, and runs the collector with it. Nothing else on the host changes. Run the command again to change labels or move to a newer release.`,
+The supervisor asks OneUptime for the host's config every 2 minutes, with the ingestion key, and runs the collector with it. Nothing else on the host changes. Run the command again to change labels or move to a newer release.`,
     },
     {
       title: "No direct internet access",
@@ -308,7 +311,7 @@ The host stays in OneUptime with its history; archive or delete it there.`,
 function getTroubleshootingTopics(
   options: HostAddGuideOptions,
 ): Array<SetupGuideTopic> {
-  const osType: HostCollectorOsType = getOsType(options.option);
+  const osType: HostCollectorOsType = getHostAddOptionOsType(options.option);
   const logs: string = codeBlock(
     getHostCollectorInstallCommandLanguage(osType),
     getHostCollectorServiceCommands(osType).logs,
@@ -364,7 +367,9 @@ export function getHostAddGuide(
         title: "Run this command on the host",
         description: getRunStepDescription(options),
         markdown: codeBlock(
-          getHostCollectorInstallCommandLanguage(getOsType(options.option)),
+          getHostCollectorInstallCommandLanguage(
+            getHostAddOptionOsType(options.option),
+          ),
           command,
         ),
         note:

@@ -1,0 +1,1020 @@
+import { describe, expect, test } from "@jest/globals";
+import InstanceCapacityUtil, {
+  INSTANCE_CAPACITY_CHECKS,
+  INSTANCE_CAPACITY_LIMITS,
+  INSTANCE_CAPACITY_MEASURES,
+  INSTANCE_CAPACITY_QUEUES,
+  INSTANCE_CAPACITY_SETTINGS,
+  INSTANCE_CAPACITY_STATES,
+  INSTANCE_CAPACITY_TELEMETRY_QUEUE,
+  INSTANCE_CAPACITY_TITLES,
+  InstanceCapacityAnswer,
+  InstanceCapacityCheck,
+  InstanceCapacityFacts,
+  InstanceCapacityProbeReading,
+  InstanceCapacityResult,
+  InstanceCapacitySetting,
+  InstanceCapacityState,
+  InstanceCapacityValkey,
+  InstanceCapacityWords,
+  POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT,
+  POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+  PROBE_BACKLOG_HEALTHY_BELOW_PERCENT,
+  PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS,
+  PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
+  QUEUE_BACKLOG_HEALTHY_BELOW_MS,
+  QUEUE_BACKLOG_NEAR_LIMIT_MS,
+  VALKEY_MEMORY_HEALTHY_BELOW_PERCENT,
+  VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+} from "../../../Types/InstanceCapacity/InstanceCapacity";
+import {
+  createTranslator,
+  getTemplatePlaceholders,
+  Translator,
+} from "../../../Types/Translator";
+import { readAdminDashboardLocale } from "../../Helpers/AdminDashboardLocales";
+
+/*
+ * WHAT THIS SERVER IS ABOUT TO RUN OUT OF (Types/InstanceCapacity).
+ *
+ * Each check is near its limit from one line and healthy again only below a
+ * lower one (hysteresis), names the setting that gives it more room, and
+ * says Unknown - never a false alarm, never all-clear - when it could not
+ * read its datastore. The words are the page's and the email's: here in
+ * English, and in German and Persian as the Admin Dashboard draws them.
+ */
+
+const MINUTE: number = 60 * 1000;
+const GB: number = 1000 * 1000 * 1000;
+
+// The Admin Dashboard's own words, as a page's translator reads them.
+const adminTranslator: (language: string) => Translator = (
+  language: string,
+): Translator => {
+  const words: Record<string, unknown> = readAdminDashboardLocale(
+    language,
+  ) as Record<string, unknown>;
+
+  return createTranslator(
+    (text: string): string | undefined => {
+      const value: unknown = words[text];
+
+      return typeof value === "string" ? value : undefined;
+    },
+    language,
+    { drawsOnPage: true },
+  );
+};
+
+const ENGLISH: Translator = createTranslator(undefined, "en");
+
+const facts: (
+  overrides?: Partial<InstanceCapacityFacts>,
+) => InstanceCapacityFacts = (
+  overrides: Partial<InstanceCapacityFacts> = {},
+): InstanceCapacityFacts => {
+  return {
+    valkey: [
+      {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: GB,
+        maxBytes: 4 * GB,
+      },
+    ],
+    queues: INSTANCE_CAPACITY_QUEUES.map((queue: string) => {
+      return { queue, oldestWaitingMs: 0 };
+    }),
+    postgres: { inUse: 20, max: 100 },
+    probes: [
+      { probeId: "probe-1", probeName: "Probe EU", monitors: 100, late: 0 },
+    ],
+    hasGlobalProbes: true,
+    isTelemetryWriterShedding: false,
+    valkeyRefusePercent: 85,
+    ...overrides,
+  };
+};
+
+const valkeyAt: (
+  percent: number,
+  wasNearLimit: boolean,
+) => InstanceCapacityResult = (
+  percent: number,
+  wasNearLimit: boolean,
+): InstanceCapacityResult => {
+  return InstanceCapacityUtil.evaluateValkey({
+    readings: [
+      {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: percent * 10,
+        maxBytes: 1000,
+      },
+    ],
+    refusePercent: 85,
+    wasNearLimit,
+  });
+};
+
+const queueWaiting: (
+  ms: number | null,
+  wasNearLimit: boolean,
+  extra?: Array<{ queue: string; oldestWaitingMs: number | null }>,
+) => InstanceCapacityResult = (
+  ms: number | null,
+  wasNearLimit: boolean,
+  extra: Array<{ queue: string; oldestWaitingMs: number | null }> = [],
+): InstanceCapacityResult => {
+  return InstanceCapacityUtil.evaluateQueues({
+    readings: [{ queue: "Worker", oldestWaitingMs: ms }, ...extra],
+    isTelemetryWriterShedding: false,
+    wasNearLimit,
+  });
+};
+
+const postgresAt: (
+  inUse: number,
+  wasNearLimit: boolean,
+) => InstanceCapacityResult = (
+  inUse: number,
+  wasNearLimit: boolean,
+): InstanceCapacityResult => {
+  return InstanceCapacityUtil.evaluatePostgres({
+    reading: { inUse, max: 100 },
+    wasNearLimit,
+  });
+};
+
+const probes: (
+  readings: Array<InstanceCapacityProbeReading> | null,
+  wasNearLimit: boolean,
+  hasGlobalProbes?: boolean | null,
+) => InstanceCapacityResult = (
+  readings: Array<InstanceCapacityProbeReading> | null,
+  wasNearLimit: boolean,
+  hasGlobalProbes: boolean | null = true,
+): InstanceCapacityResult => {
+  return InstanceCapacityUtil.evaluateProbes({
+    readings,
+    hasGlobalProbes,
+    wasNearLimit,
+  });
+};
+
+const probe: (
+  late: number,
+  monitors: number,
+  name?: string,
+) => InstanceCapacityProbeReading = (
+  late: number,
+  monitors: number,
+  name: string = "Probe EU",
+): InstanceCapacityProbeReading => {
+  return { probeId: `id-${name}`, probeName: name, monitors, late };
+};
+
+describe("the checks", () => {
+  test("are the four limits, in the page's order, each with its own setting", () => {
+    const results: Array<InstanceCapacityResult> =
+      InstanceCapacityUtil.evaluate({ facts: facts() });
+
+    expect(
+      results.map((result: InstanceCapacityResult) => {
+        return [result.check, result.state, result.setting];
+      }),
+    ).toEqual([
+      [
+        InstanceCapacityCheck.ValkeyMemory,
+        InstanceCapacityState.Healthy,
+        InstanceCapacitySetting.ValkeyMemory,
+      ],
+      [
+        InstanceCapacityCheck.QueueBacklog,
+        InstanceCapacityState.Healthy,
+        InstanceCapacitySetting.Workers,
+      ],
+      [
+        InstanceCapacityCheck.PostgresConnections,
+        InstanceCapacityState.Healthy,
+        InstanceCapacitySetting.PgBouncer,
+      ],
+      [
+        InstanceCapacityCheck.ProbeBacklog,
+        InstanceCapacityState.Healthy,
+        InstanceCapacitySetting.ProbeCapacity,
+      ],
+    ]);
+    expect(
+      results.map((result: InstanceCapacityResult) => {
+        return result.check;
+      }),
+    ).toEqual([...INSTANCE_CAPACITY_CHECKS]);
+  });
+
+  test("each reads its own history: one near its limit before keeps the others' lines", () => {
+    const results: Array<InstanceCapacityResult> =
+      InstanceCapacityUtil.evaluate({
+        facts: facts({
+          valkey: [
+            {
+              instance: InstanceCapacityValkey.Valkey,
+              usedBytes: 65,
+              maxBytes: 100,
+            },
+          ],
+          postgres: { inUse: 75, max: 100 },
+        }),
+        nearLimitBefore: { [InstanceCapacityCheck.ValkeyMemory]: true },
+      });
+
+    // Valkey at 65% stays near (it was); PostgreSQL at 75% never got there.
+    expect(results[0]!.state).toBe(InstanceCapacityState.NearLimit);
+    expect(results[2]!.state).toBe(InstanceCapacityState.Healthy);
+  });
+
+  test("the thresholds are the ones the server promises", () => {
+    expect([
+      VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+      VALKEY_MEMORY_HEALTHY_BELOW_PERCENT,
+      QUEUE_BACKLOG_NEAR_LIMIT_MS,
+      QUEUE_BACKLOG_HEALTHY_BELOW_MS,
+      POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+      POSTGRES_CONNECTIONS_HEALTHY_BELOW_PERCENT,
+      PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
+      PROBE_BACKLOG_NEAR_LIMIT_MIN_LATE_MONITORS,
+      PROBE_BACKLOG_HEALTHY_BELOW_PERCENT,
+    ]).toEqual([70, 60, 10 * MINUTE, 2 * MINUTE, 80, 70, 10, 10, 2]);
+  });
+});
+
+describe("Valkey memory", () => {
+  test.each([
+    [0, false, InstanceCapacityState.Healthy],
+    [69.9, false, InstanceCapacityState.Healthy],
+    [70, false, InstanceCapacityState.NearLimit],
+    [95, false, InstanceCapacityState.NearLimit],
+    // Hysteresis: once near, it stays near until below 60%.
+    [65, true, InstanceCapacityState.NearLimit],
+    [60, true, InstanceCapacityState.NearLimit],
+    [59.9, true, InstanceCapacityState.Healthy],
+    // And a value between the lines is healthy while it was not near.
+    [65, false, InstanceCapacityState.Healthy],
+  ])(
+    "%s%% (near before: %s) is %s",
+    (percent: number, wasNearLimit: boolean, state: InstanceCapacityState) => {
+      expect(valkeyAt(percent, wasNearLimit).state).toBe(state);
+    },
+  );
+
+  test("a Valkey with no maxmemory is near its limit: it grows until its server runs out", () => {
+    const result: InstanceCapacityResult = InstanceCapacityUtil.evaluateValkey({
+      readings: [
+        {
+          instance: InstanceCapacityValkey.Valkey,
+          usedBytes: 2 * GB,
+          maxBytes: 0,
+        },
+      ],
+      refusePercent: 85,
+      wasNearLimit: false,
+    });
+
+    expect(result.state).toBe(InstanceCapacityState.NearLimit);
+    expect(result.valkey).toEqual({
+      instance: InstanceCapacityValkey.Valkey,
+      usedBytes: 2 * GB,
+      maxBytes: 0,
+      percent: null,
+    });
+  });
+
+  test("a Valkey that could not be read is Unknown, never healthy", () => {
+    for (const readings of [
+      [],
+      [
+        {
+          instance: InstanceCapacityValkey.Valkey,
+          usedBytes: null,
+          maxBytes: null,
+        },
+      ],
+    ]) {
+      const result: InstanceCapacityResult =
+        InstanceCapacityUtil.evaluateValkey({
+          readings,
+          refusePercent: 85,
+          wasNearLimit: true,
+        });
+
+      expect(result.state).toBe(InstanceCapacityState.Unknown);
+      expect(result.valkey).toBeUndefined();
+    }
+  });
+
+  test("with the queues' Valkey apart, the one nearest its limit is named", () => {
+    const result: InstanceCapacityResult = InstanceCapacityUtil.evaluateValkey({
+      readings: [
+        {
+          instance: InstanceCapacityValkey.Valkey,
+          usedBytes: 50,
+          maxBytes: 100,
+        },
+        {
+          instance: InstanceCapacityValkey.QueueValkey,
+          usedBytes: 80,
+          maxBytes: 100,
+        },
+      ],
+      refusePercent: 85,
+      wasNearLimit: false,
+    });
+
+    expect(result.state).toBe(InstanceCapacityState.NearLimit);
+    expect(result.valkey?.instance).toBe(InstanceCapacityValkey.QueueValkey);
+    expect(result.valkey?.percent).toBe(80);
+  });
+
+  test("one Valkey unread and the other fine is Unknown; one unread and the other near is near", () => {
+    const unread: {
+      instance: InstanceCapacityValkey;
+      usedBytes: null;
+      maxBytes: null;
+    } = {
+      instance: InstanceCapacityValkey.QueueValkey,
+      usedBytes: null,
+      maxBytes: null,
+    };
+
+    expect(
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [
+          {
+            instance: InstanceCapacityValkey.Valkey,
+            usedBytes: 10,
+            maxBytes: 100,
+          },
+          unread,
+        ],
+        refusePercent: 85,
+        wasNearLimit: false,
+      }).state,
+    ).toBe(InstanceCapacityState.Unknown);
+
+    expect(
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [
+          {
+            instance: InstanceCapacityValkey.Valkey,
+            usedBytes: 90,
+            maxBytes: 100,
+          },
+          unread,
+        ],
+        refusePercent: 85,
+        wasNearLimit: false,
+      }).state,
+    ).toBe(InstanceCapacityState.NearLimit);
+  });
+
+  test("is critical only once ingest already refuses bulk telemetry", () => {
+    expect(InstanceCapacityUtil.isCritical(valkeyAt(84.9, false))).toBe(false);
+    expect(InstanceCapacityUtil.isCritical(valkeyAt(85, false))).toBe(true);
+    // Never critical while shedding is off, or while healthy.
+    expect(
+      InstanceCapacityUtil.isCritical({
+        ...valkeyAt(95, false),
+        refusePercent: 0,
+      }),
+    ).toBe(false);
+    expect(InstanceCapacityUtil.isCritical(valkeyAt(10, false))).toBe(false);
+  });
+
+  test("ingest refuses telemetry only on the queues' Valkey, and only with a maxmemory", () => {
+    const cacheAt: (percent: number) => {
+      instance: InstanceCapacityValkey;
+      usedBytes: number;
+      maxBytes: number;
+    } = (
+      percent: number,
+    ): {
+      instance: InstanceCapacityValkey;
+      usedBytes: number;
+      maxBytes: number;
+    } => {
+      return {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: percent,
+        maxBytes: 100,
+      };
+    };
+
+    // With the queues apart, the cache Valkey full is near, never refusing.
+    const cacheNear: InstanceCapacityResult =
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [
+          cacheAt(95),
+          {
+            instance: InstanceCapacityValkey.QueueValkey,
+            usedBytes: 10,
+            maxBytes: 100,
+          },
+        ],
+        refusePercent: 85,
+        wasNearLimit: false,
+      });
+
+    expect(cacheNear.state).toBe(InstanceCapacityState.NearLimit);
+    expect(cacheNear.valkey?.instance).toBe(InstanceCapacityValkey.Valkey);
+    expect(cacheNear.refusePercent).toBe(0);
+    expect(InstanceCapacityUtil.isCritical(cacheNear)).toBe(false);
+
+    // The queue Valkey already refusing is named before a fuller cache.
+    const queueRefusing: InstanceCapacityResult =
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [
+          cacheAt(99),
+          {
+            instance: InstanceCapacityValkey.QueueValkey,
+            usedBytes: 86,
+            maxBytes: 100,
+          },
+        ],
+        refusePercent: 85,
+        wasNearLimit: false,
+      });
+
+    expect(queueRefusing.valkey?.instance).toBe(
+      InstanceCapacityValkey.QueueValkey,
+    );
+    expect(queueRefusing.refusePercent).toBe(85);
+    expect(InstanceCapacityUtil.isCritical(queueRefusing)).toBe(true);
+
+    // One Valkey for everything: it is the one ingest measures.
+    expect(valkeyAt(72, false).refusePercent).toBe(85);
+
+    // A Valkey with no maxmemory has no share to refuse at.
+    expect(
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [
+          {
+            instance: InstanceCapacityValkey.Valkey,
+            usedBytes: 2 * GB,
+            maxBytes: 0,
+          },
+        ],
+        refusePercent: 85,
+        wasNearLimit: false,
+      }).refusePercent,
+    ).toBe(0);
+
+    // Unread, the check still says where ingest refuses.
+    expect(
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [],
+        refusePercent: 85,
+        wasNearLimit: false,
+      }).refusePercent,
+    ).toBe(85);
+  });
+});
+
+describe("background jobs", () => {
+  test.each([
+    [0, false, InstanceCapacityState.Healthy],
+    [10 * MINUTE - 1, false, InstanceCapacityState.Healthy],
+    [10 * MINUTE, false, InstanceCapacityState.NearLimit],
+    [3 * MINUTE, true, InstanceCapacityState.NearLimit],
+    [2 * MINUTE, true, InstanceCapacityState.NearLimit],
+    [2 * MINUTE - 1, true, InstanceCapacityState.Healthy],
+  ])(
+    "an oldest job that waited %s ms (near before: %s) is %s",
+    (ms: number, wasNearLimit: boolean, state: InstanceCapacityState) => {
+      expect(queueWaiting(ms, wasNearLimit).state).toBe(state);
+    },
+  );
+
+  test("names the queue whose oldest job waited longest", () => {
+    const result: InstanceCapacityResult = queueWaiting(MINUTE, false, [
+      { queue: "Telemetry", oldestWaitingMs: 12 * MINUTE },
+      { queue: "MonitorIngest", oldestWaitingMs: 5 * MINUTE },
+    ]);
+
+    expect(result.state).toBe(InstanceCapacityState.NearLimit);
+    expect(result.queue).toEqual({
+      queue: "Telemetry",
+      oldestWaitingMs: 12 * MINUTE,
+    });
+  });
+
+  test("a queue that could not be read makes it Unknown unless another is behind", () => {
+    expect(queueWaiting(null, true).state).toBe(InstanceCapacityState.Unknown);
+    expect(
+      queueWaiting(MINUTE, true, [
+        { queue: "Telemetry", oldestWaitingMs: null },
+      ]).state,
+    ).toBe(InstanceCapacityState.Unknown);
+    expect(
+      queueWaiting(15 * MINUTE, false, [
+        { queue: "Telemetry", oldestWaitingMs: null },
+      ]).state,
+    ).toBe(InstanceCapacityState.NearLimit);
+    expect(
+      InstanceCapacityUtil.evaluateQueues({
+        readings: [],
+        isTelemetryWriterShedding: false,
+        wasNearLimit: false,
+      }).state,
+    ).toBe(InstanceCapacityState.Unknown);
+  });
+
+  test("a Telemetry queue behind while the telemetry writers shed is theirs to fix", () => {
+    const shedding: (queue: string) => InstanceCapacitySetting = (
+      queue: string,
+    ): InstanceCapacitySetting => {
+      return InstanceCapacityUtil.evaluateQueues({
+        readings: [{ queue, oldestWaitingMs: 20 * MINUTE }],
+        isTelemetryWriterShedding: true,
+        wasNearLimit: false,
+      }).setting;
+    };
+
+    expect(shedding(INSTANCE_CAPACITY_TELEMETRY_QUEUE)).toBe(
+      InstanceCapacitySetting.TelemetryWriters,
+    );
+    expect(shedding("Worker")).toBe(InstanceCapacitySetting.Workers);
+    expect(
+      InstanceCapacityUtil.evaluateQueues({
+        readings: [{ queue: "Telemetry", oldestWaitingMs: 20 * MINUTE }],
+        isTelemetryWriterShedding: false,
+        wasNearLimit: false,
+      }).setting,
+    ).toBe(InstanceCapacitySetting.Workers);
+  });
+
+  test("reads the telemetry, monitor ingest and worker queues", () => {
+    expect([...INSTANCE_CAPACITY_QUEUES]).toEqual([
+      "Telemetry",
+      "MonitorIngest",
+      "Worker",
+      "WorkerCritical",
+      "WorkerNotifications",
+    ]);
+  });
+});
+
+describe("PostgreSQL connections", () => {
+  test.each([
+    [79, false, InstanceCapacityState.Healthy],
+    [80, false, InstanceCapacityState.NearLimit],
+    [75, true, InstanceCapacityState.NearLimit],
+    [70, true, InstanceCapacityState.NearLimit],
+    [69, true, InstanceCapacityState.Healthy],
+  ])(
+    "%s of 100 in use (near before: %s) is %s",
+    (inUse: number, wasNearLimit: boolean, state: InstanceCapacityState) => {
+      expect(postgresAt(inUse, wasNearLimit).state).toBe(state);
+    },
+  );
+
+  test("connections that could not be read are Unknown", () => {
+    for (const reading of [
+      null,
+      { inUse: 10, max: 0 },
+      { inUse: Number.NaN, max: 100 },
+    ]) {
+      expect(
+        InstanceCapacityUtil.evaluatePostgres({ reading, wasNearLimit: true })
+          .state,
+      ).toBe(InstanceCapacityState.Unknown);
+    }
+  });
+
+  test("is critical from 90%", () => {
+    expect(InstanceCapacityUtil.isCritical(postgresAt(89, false))).toBe(false);
+    expect(InstanceCapacityUtil.isCritical(postgresAt(90, false))).toBe(true);
+  });
+});
+
+describe("global probes", () => {
+  test.each([
+    // 10% late, and ten monitors: near.
+    [10, 100, false, InstanceCapacityState.NearLimit],
+    [9, 100, false, InstanceCapacityState.Healthy],
+    // 18% late, but fewer than ten monitors: a small probe is not behind.
+    [9, 50, false, InstanceCapacityState.Healthy],
+    [10, 50, false, InstanceCapacityState.NearLimit],
+    // Once near, until fewer than 2% are late.
+    [3, 100, true, InstanceCapacityState.NearLimit],
+    [2, 100, true, InstanceCapacityState.NearLimit],
+    [1, 100, true, InstanceCapacityState.Healthy],
+  ])(
+    "%s of %s monitors late (near before: %s) is %s",
+    (
+      late: number,
+      monitors: number,
+      wasNearLimit: boolean,
+      state: InstanceCapacityState,
+    ) => {
+      expect(probes([probe(late, monitors)], wasNearLimit).state).toBe(state);
+    },
+  );
+
+  test("names the probe furthest behind", () => {
+    const result: InstanceCapacityResult = probes(
+      [
+        probe(10, 100, "Probe EU"),
+        probe(40, 100, "Probe US"),
+        probe(0, 10, "Probe Asia"),
+      ],
+      false,
+    );
+
+    expect(result.state).toBe(InstanceCapacityState.NearLimit);
+    expect(result.probe).toEqual({
+      probeId: "id-Probe US",
+      probeName: "Probe US",
+      monitors: 100,
+      late: 40,
+      percent: 40,
+    });
+    expect(result.connectedProbes).toBe(3);
+  });
+
+  test("names the probe near its limit, not a small one further behind", () => {
+    const result: InstanceCapacityResult = probes(
+      [probe(5, 10, "Small"), probe(20, 100, "Big")],
+      false,
+    );
+
+    expect(result.state).toBe(InstanceCapacityState.NearLimit);
+    expect(result.probe?.probeName).toBe("Big");
+  });
+
+  test("probes that could not be read are Unknown, and held", () => {
+    const result: InstanceCapacityResult = probes(null, true, null);
+
+    expect(result.state).toBe(InstanceCapacityState.Unknown);
+    expect(result.isNotApplicable).toBeUndefined();
+  });
+
+  test("no connected global probe is Unknown; with no global probe at all, nothing is left to measure", () => {
+    const disconnected: InstanceCapacityResult = probes([], true, true);
+    const none: InstanceCapacityResult = probes([], true, false);
+
+    expect(disconnected.state).toBe(InstanceCapacityState.Unknown);
+    expect(disconnected.connectedProbes).toBe(0);
+    expect(disconnected.isNotApplicable).toBeUndefined();
+
+    expect(none.state).toBe(InstanceCapacityState.Unknown);
+    expect(none.isNotApplicable).toBe(true);
+  });
+
+  test("connected probes with no monitor to check are healthy", () => {
+    const result: InstanceCapacityResult = probes([probe(0, 0)], true);
+
+    expect(result.state).toBe(InstanceCapacityState.Healthy);
+    expect(result.probe).toBeUndefined();
+  });
+
+  test("a count past the monitors' is read as all of them", () => {
+    expect(probes([probe(500, 100)], false).probe?.percent).toBe(100);
+  });
+});
+
+describe("what a check says, in English", () => {
+  const words: (result: InstanceCapacityResult) => InstanceCapacityWords = (
+    result: InstanceCapacityResult,
+  ): InstanceCapacityWords => {
+    return InstanceCapacityUtil.getWords(result, ENGLISH);
+  };
+
+  test("Valkey: how full, against its limit and where ingest refuses telemetry", () => {
+    const said: InstanceCapacityWords = words(
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [
+          {
+            instance: InstanceCapacityValkey.QueueValkey,
+            usedBytes: 2.9 * GB,
+            maxBytes: 4 * GB,
+          },
+        ],
+        refusePercent: 85,
+        wasNearLimit: false,
+      }),
+    );
+
+    expect(said.title).toBe("Valkey memory");
+    expect(said.state).toBe("Near the limit");
+    expect(said.measure).toBe(
+      "Queue Valkey uses 72.5% of its 4\u00A0GB memory limit.",
+    );
+    expect(said.limits).toEqual([
+      "Near the limit from 70%, healthy again below 60%.",
+      "Bulk telemetry is refused from 85%.",
+    ]);
+    expect(said.setting.template).toBe(
+      INSTANCE_CAPACITY_SETTINGS[InstanceCapacitySetting.ValkeyMemory].template,
+    );
+    expect(said.setting.slots).toEqual({
+      memoryLimit: "valkey.master.resources.limits.memory",
+      maxmemory: "valkey.maxmemory",
+      compose: "VALKEY_MAX_MEMORY",
+      external: "maxmemory",
+    });
+    expect(said.setting.values).toEqual({
+      share: "75%",
+      persistenceShare: "60%",
+    });
+    expect(
+      ENGLISH.translateTemplate(said.setting.template, {
+        ...said.setting.values,
+        ...said.setting.slots,
+      }),
+    ).toBe(
+      "Give Valkey more memory: raise valkey.master.resources.limits.memory, of which Valkey uses 75% (60% with persistence), or set valkey.maxmemory. On Docker Compose, raise VALKEY_MAX_MEMORY. On an external Valkey, raise its maxmemory.",
+    );
+  });
+
+  test("Valkey with no limit, and with shedding off", () => {
+    const noLimit: InstanceCapacityWords = words(
+      InstanceCapacityUtil.evaluateValkey({
+        readings: [
+          {
+            instance: InstanceCapacityValkey.Valkey,
+            usedBytes: 2.5 * GB,
+            maxBytes: 0,
+          },
+        ],
+        refusePercent: 85,
+        wasNearLimit: false,
+      }),
+    );
+
+    expect(noLimit.measure).toBe(
+      "Valkey has no memory limit: it uses 2.5\u00A0GB, and can grow until the server it runs on runs out of memory.",
+    );
+    // Ingest has no share of a missing maxmemory to refuse telemetry at.
+    expect(noLimit.limits).toEqual([
+      "Near the limit from 70%, healthy again below 60%.",
+    ]);
+
+    expect(words({ ...valkeyAt(50, false), refusePercent: 0 }).limits).toEqual([
+      "Near the limit from 70%, healthy again below 60%.",
+    ]);
+  });
+
+  test("a share is never shown at a line it has not reached", () => {
+    expect(InstanceCapacityUtil.formatPercent(69.96, ENGLISH)).toBe("69.9%");
+    expect(InstanceCapacityUtil.formatPercent(70, ENGLISH)).toBe("70%");
+    expect(InstanceCapacityUtil.formatPercent(12.34, ENGLISH)).toBe("12.3%");
+  });
+
+  test("background jobs: the oldest job's wait in words, or none worth saying", () => {
+    expect(
+      words(
+        queueWaiting(14 * MINUTE + 30 * 1000, false, [
+          { queue: "Telemetry", oldestWaitingMs: 0 },
+        ]),
+      ).measure,
+    ).toBe("The oldest job in the Worker queue has waited 14 minutes.");
+    expect(words(queueWaiting(2 * 60 * MINUTE, false)).measure).toBe(
+      "The oldest job in the Worker queue has waited 2 hours.",
+    );
+    expect(words(queueWaiting(30 * 1000, false)).measure).toBe(
+      INSTANCE_CAPACITY_MEASURES.queueNoneWaiting,
+    );
+    expect(words(queueWaiting(0, false)).limits).toEqual([
+      "Near the limit from 10 minutes, healthy again below 2 minutes.",
+    ]);
+  });
+
+  test("the setting for the workers and for the telemetry writers", () => {
+    const sentence: (setting: InstanceCapacitySetting) => string = (
+      setting: InstanceCapacitySetting,
+    ): string => {
+      const said: InstanceCapacityWords = words({
+        ...queueWaiting(0, false),
+        setting,
+      });
+
+      return ENGLISH.translateTemplate(said.setting.template, {
+        ...said.setting.values,
+        ...said.setting.slots,
+      });
+    };
+
+    expect(sentence(InstanceCapacitySetting.Workers)).toBe(
+      "Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
+    );
+    expect(sentence(InstanceCapacitySetting.TelemetryWriters)).toBe(
+      "The telemetry writers are turning inserts away: raise telemetryWriter.replicaCount.",
+    );
+  });
+
+  test("PostgreSQL: the share in use, and its connections", () => {
+    const said: InstanceCapacityWords = words(
+      InstanceCapacityUtil.evaluatePostgres({
+        reading: { inUse: 1234, max: 1500 },
+        wasNearLimit: false,
+      }),
+    );
+
+    expect(said.measure).toBe(
+      "PostgreSQL has 82.2% of its connections in use: 1,234 of 1,500.",
+    );
+    expect(said.limits).toEqual([
+      "Near the limit from 80%, healthy again below 70%.",
+    ]);
+    expect(said.setting.slots).toEqual({
+      pgbouncer: "pgbouncer.enabled: true",
+      maxOpenConnections: "deployment.databaseMaxOpenConnections",
+      maxConnections: "max_connections",
+    });
+  });
+
+  test("global probes: the probe furthest behind, by its name", () => {
+    const said: InstanceCapacityWords = words(
+      probes([probe(12, 100, "Probe EU")], false),
+    );
+
+    expect(said.measure).toBe(
+      "Probe EU is more than 5 minutes late on 12% of its monitors: 12 of 100.",
+    );
+    expect(said.limits).toEqual([
+      "Near the limit once a probe is late on 10% of its monitors and on at least 10, healthy again below 2%.",
+    ]);
+    expect(said.setting.slots).toEqual({
+      replicaCount: "replicaCount",
+      monitoringWorkers: "monitoringWorkers",
+      monitorFetchLimit: "monitorFetchLimit",
+      // Docker Compose runs two global probes, each set by its own settings.
+      compose1: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+      name1: "GLOBAL_PROBE_1_NAME",
+      compose2: "GLOBAL_PROBE_2_MONITORING_WORKERS",
+      name2: "GLOBAL_PROBE_2_NAME",
+    });
+  });
+
+  test("global probes with nothing to measure, and a check that could not be read", () => {
+    expect(words(probes([], false)).measure).toBe(
+      "No global probe is connected.",
+    );
+    expect(words(probes([probe(0, 0)], false)).measure).toBe(
+      "No global probe has a monitor to check yet.",
+    );
+    expect(words(probes(null, false)).measure).toBe(
+      "This could not be measured just now.",
+    );
+    expect(words(postgresAt(Number.NaN, false)).measure).toBe(
+      "This could not be measured just now.",
+    );
+    expect(words(probes(null, false)).state).toBe("Unknown");
+  });
+
+  test("every setting's slots are the placeholders of its sentence", () => {
+    for (const setting of Object.values(InstanceCapacitySetting)) {
+      const said: InstanceCapacityWords = words({
+        ...queueWaiting(0, false),
+        setting,
+      });
+
+      expect(
+        [
+          ...Object.keys(said.setting.slots),
+          ...Object.keys(said.setting.values),
+        ].sort(),
+      ).toEqual(getTemplatePlaceholders(said.setting.template).sort());
+    }
+  });
+});
+
+describe("what a check says, in the reader's language", () => {
+  test("German: the words and figures of the Admin Dashboard's locale", () => {
+    const german: Translator = adminTranslator("de");
+    const said: InstanceCapacityWords = InstanceCapacityUtil.getWords(
+      InstanceCapacityUtil.evaluatePostgres({
+        reading: { inUse: 1234, max: 1500 },
+        wasNearLimit: false,
+      }),
+      german,
+    );
+
+    expect(said.measure).toBe(
+      "PostgreSQL nutzt 82,2\u00A0% seiner Verbindungen: 1.234 von 1.500.",
+    );
+    expect(said.limits[0]).toBe(
+      "Nahe am Grenzwert ab 80\u00A0%, wieder fehlerfrei unter 70\u00A0%.",
+    );
+  });
+
+  test("Persian: a wait in its plural and its digits", () => {
+    const persian: Translator = adminTranslator("fa");
+    const said: InstanceCapacityWords = InstanceCapacityUtil.getWords(
+      queueWaiting(14 * MINUTE, true),
+      persian,
+    );
+
+    expect(said.measure).toContain("۱۴");
+    expect(said.measure).not.toMatch(/[0-9]/);
+    expect(said.measure).toContain("Worker");
+  });
+
+  test("every word a check can say is in every admin locale, with its placeholders", () => {
+    const keys: Array<string> = [
+      ...Object.values(INSTANCE_CAPACITY_TITLES),
+      ...Object.values(INSTANCE_CAPACITY_STATES),
+      ...Object.values(INSTANCE_CAPACITY_MEASURES),
+      ...Object.values(INSTANCE_CAPACITY_LIMITS),
+      ...Object.values(INSTANCE_CAPACITY_SETTINGS).map(
+        (setting: { template: string }): string => {
+          return setting.template;
+        },
+      ),
+    ];
+
+    for (const language of ["de", "fa", "ja", "ar", "zh-CN"]) {
+      const locale: Record<string, unknown> = readAdminDashboardLocale(
+        language,
+      ) as Record<string, unknown>;
+
+      for (const key of keys) {
+        expect({ language, key, has: typeof locale[key] }).toEqual({
+          language,
+          key,
+          has: "string",
+        });
+        expect(getTemplatePlaceholders(String(locale[key])).sort()).toEqual(
+          getTemplatePlaceholders(key).sort(),
+        );
+      }
+    }
+  });
+});
+
+describe("the API's answer, read back", () => {
+  test("every result survives the round trip", () => {
+    const answer: InstanceCapacityAnswer = {
+      results: InstanceCapacityUtil.evaluate({
+        facts: facts({
+          valkey: [
+            {
+              instance: InstanceCapacityValkey.Valkey,
+              usedBytes: 90,
+              maxBytes: 100,
+            },
+          ],
+          queues: [{ queue: "Worker", oldestWaitingMs: 11 * MINUTE }],
+          probes: [],
+          hasGlobalProbes: false,
+        }),
+      }),
+      checkedAt: "2026-12-03T10:00:00.000Z",
+    };
+
+    expect(
+      InstanceCapacityUtil.parseAnswer(JSON.parse(JSON.stringify(answer))),
+    ).toEqual(answer);
+  });
+
+  test("what it cannot read is left out", () => {
+    expect(InstanceCapacityUtil.parseAnswer(null)).toBeNull();
+    expect(InstanceCapacityUtil.parseAnswer({ results: "no" })).toBeNull();
+    expect(
+      InstanceCapacityUtil.parseAnswer({
+        results: [
+          { check: "disk", state: "healthy", setting: "workers" },
+          { check: "valkey-memory", state: "on-fire", setting: "workers" },
+          {
+            check: "postgres-connections",
+            state: "healthy",
+            setting: "pgbouncer",
+            postgres: { inUse: "10", max: 100 },
+          },
+        ],
+        checkedAt: 42,
+      }),
+    ).toEqual({
+      results: [
+        {
+          check: InstanceCapacityCheck.PostgresConnections,
+          state: InstanceCapacityState.Healthy,
+          setting: InstanceCapacitySetting.PgBouncer,
+        },
+      ],
+      checkedAt: "",
+    });
+  });
+
+  test("the log row's share and line", () => {
+    expect(InstanceCapacityUtil.getObservedPercent(postgresAt(85, false))).toBe(
+      85,
+    );
+    expect(
+      InstanceCapacityUtil.getObservedPercent(queueWaiting(11 * MINUTE, false)),
+    ).toBeUndefined();
+    expect(
+      INSTANCE_CAPACITY_CHECKS.map((check: InstanceCapacityCheck) => {
+        return InstanceCapacityUtil.getNearLimitPercent(check);
+      }),
+    ).toEqual([70, undefined, 80, 10]);
+  });
+});

@@ -5,6 +5,9 @@ import protobuf from "protobufjs";
 import zlib from "zlib";
 import FluentAPI from "../../FeatureSet/Telemetry/API/Fluent";
 import PyroscopeAPI from "../../FeatureSet/Telemetry/API/Pyroscope";
+import CompatibleTranslator, {
+  CompatibleTranslationPool,
+} from "../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool";
 import SyslogAPI from "../../FeatureSet/Telemetry/API/Syslog";
 import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
 import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
@@ -171,6 +174,7 @@ interface HttpAnswer {
 }
 
 let server: http.Server;
+let previousPool: CompatibleTranslationPool;
 let port: number;
 let policy: TelemetryIngestionKeyPolicy;
 
@@ -248,6 +252,16 @@ beforeAll(async () => {
   app.use(["/telemetry", "/"], PyroscopeAPI);
   app.use(expressErrorHandler);
 
+  /*
+   * Pyroscope's profiles are translated on the request thread here, as a
+   * pool of no threads does (#12286): the translation a thread runs
+   * (PyroscopeTranslationThreads.test.ts holds the two to the same answers
+   * and jobs).
+   */
+  previousPool = CompatibleTranslator.usePool(
+    new CompatibleTranslationPool({ threads: 0 }),
+  );
+
   server = http.createServer(app);
   server.on(
     "request",
@@ -270,6 +284,7 @@ afterAll(async () => {
       resolve();
     });
   });
+  CompatibleTranslator.usePool(previousPool);
   jest.restoreAllMocks();
 });
 

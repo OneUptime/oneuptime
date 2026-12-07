@@ -94,6 +94,37 @@ export class FakeNativeViewTree implements NativeViewTreeAdapter {
   }
 }
 
+/*
+ * A native module that answers captureViewTreeIfChanged as Android's does
+ * (#12459): null when the window has not drawn since that method last
+ * walked the root, else a walk. captureViewTree walks without touching
+ * that. captures counts every walk, either method's.
+ */
+export class RedrawingNativeViewTree extends FakeNativeViewTree {
+  public unchangedAnswers: number = 0;
+  private drawn: boolean = true;
+
+  /* The window drew. */
+  public redraw(): void {
+    this.drawn = true;
+  }
+
+  /* Something on the screen changed, which the window draws to show. */
+  public change(tree: NativeViewTreeNode): void {
+    this.tree = tree;
+    this.redraw();
+  }
+
+  public async captureViewTreeIfChanged(): Promise<NativeViewTreeNode | null> {
+    if (!this.drawn) {
+      this.unchangedAnswers += 1;
+      return null;
+    }
+    this.drawn = false;
+    return await this.captureViewTree();
+  }
+}
+
 export class FakeAppState {
   public currentState: string = "active";
   private listeners: Set<(state: string) => void> = new Set();

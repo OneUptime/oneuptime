@@ -18,6 +18,7 @@ import AiContextReader from "../../../../Server/Utils/AI/AiContext/AiContextRead
 import AIRunLimitsReader from "../../../../Server/Utils/AI/AIRunLimitsReader";
 import AIRunEventService from "../../../../Server/Services/AIRunEventService";
 import AIRunRecordingService from "../../../../Server/Services/AIRunRecordingService";
+import InvestigationRecordingSample from "../../../../Server/Utils/AI/SRE/InvestigationRecordingSample";
 import AIRunService from "../../../../Server/Services/AIRunService";
 import logger from "../../../../Server/Utils/Logger";
 import AIRunEvent from "../../../../Models/DatabaseModels/AIRunEvent";
@@ -58,8 +59,10 @@ import type { SpyInstance } from "jest-mock";
  * AN INVESTIGATION KEEPS WHAT IT SAW, FOR A REPLAY (issue #6800).
  *
  * A run whose runner asks for it (recordForReplay - the incident and alert
- * investigations) records every tool call the loop ran and what the model
- * was handed back, and once its attempt has completed the run, keeps that
+ * investigations), and that the operator's sample takes
+ * (InvestigationRecordingSample, #12381: none unless
+ * AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT is set), records every tool call
+ * the loop ran and what the model was handed back, and once its attempt has completed the run, keeps that
  * with everything else the prompt was made of - the starting context, the
  * instructions, the AI context, the time the prompt named as now, the
  * limits, the excluded and extra tools, the model that answered - as an
@@ -67,8 +70,8 @@ import type { SpyInstance } from "jest-mock";
  * prompt or model change.
  *
  * Under test, with the engine's reads and writes replaced: what is kept and
- * when; nothing kept for a run that did not ask, for an attempt that lost
- * its run or failed; a recording that cannot be written never fails the
+ * when; nothing kept for a run that did not ask, nor one the sample does
+ * not take, nor for an attempt that lost its run or failed; a recording that cannot be written never fails the
  * investigation; and a kept recording replays to the very request the live
  * run made.
  */
@@ -146,6 +149,10 @@ describe("AIInvestigationEngine.executeRun: what an investigation keeps for a re
   let answer: () => Promise<ObservabilityAssistantResult>;
   let aiContext: AiContextActivity | null;
   let saveForRun: SpyInstance<typeof AIRunRecordingService.saveForRun>;
+  // The operator's sample: every run, but where a test says otherwise.
+  let isRunRecorded: SpyInstance<
+    typeof InvestigationRecordingSample.isRunRecorded
+  >;
   let failOrRequeue: SpyInstance<
     typeof AIInvestigationQueue.failOrRequeueWithDetails
   >;
@@ -266,6 +273,9 @@ describe("AIInvestigationEngine.executeRun: what an investigation keeps for a re
           return answer();
         },
       );
+    isRunRecorded = jest
+      .spyOn(InvestigationRecordingSample, "isRunRecorded")
+      .mockReturnValue(true);
     saveForRun = jest
       .spyOn(AIRunRecordingService, "saveForRun")
       .mockImplementation(async (): Promise<void> => {
@@ -488,6 +498,83 @@ describe("AIInvestigationEngine.executeRun: what an investigation keeps for a re
     expect(saveForRun).not.toHaveBeenCalled();
   });
 
+  test("a run whose model was told of alerts that joined it as it worked keeps nothing: a replay could not tell it the same (#12573)", async () => {
+    answer = async (): Promise<ObservabilityAssistantResult> => {
+      await expect(assistantRequests[0]!.getNewContext!()).resolves.toBe(
+        "Alert #9 joined.",
+      );
+      return result();
+    };
+
+    await run({
+      getNewContext: async (): Promise<string | null> => {
+        return "Alert #9 joined.";
+      },
+    });
+
+    expect(order).toContain("completed");
+    expect(order).toContain("posted");
+    expect(saveForRun).not.toHaveBeenCalled();
+  });
+
+  test("a run asked before each step, with nothing new, keeps its recording", async () => {
+    answer = async (): Promise<ObservabilityAssistantResult> => {
+      await expect(assistantRequests[0]!.getNewContext!()).resolves.toBeNull();
+      return result();
+    };
+
+    await run({
+      getNewContext: async (): Promise<string | null> => {
+        return null;
+      },
+    });
+
+    saved();
+  });
+
+  test("a run that does not ask before each step tells its loop nothing to ask", async () => {
+    await run();
+
+    expect(assistantRequests[0]!.getNewContext).toBeUndefined();
+  });
+
+  test("a run the operator's sample does not take keeps nothing, and its loop is told no outcome to record", async () => {
+    isRunRecorded.mockReturnValue(false);
+
+    await run();
+
+    // Asked once, about this run: every attempt of it decides alike.
+    expect(isRunRecorded).toHaveBeenCalledTimes(1);
+    expect(isRunRecorded).toHaveBeenCalledWith(aiRunId);
+    expect(assistantRequests[0]!.onToolOutcome).toBeUndefined();
+    expect(saveForRun).not.toHaveBeenCalled();
+    // The investigation itself is the same: its report is posted.
+    expect(order).toContain("posted");
+  });
+
+  test.each([
+    [0, false],
+    [100, true],
+  ])(
+    "with the operator's percent at %i, a run that asks keeps a recording: %p",
+    async (samplePercent: number, keeps: boolean) => {
+      isRunRecorded.mockRestore();
+      jest
+        .spyOn(InvestigationRecordingSample, "getSamplePercent")
+        .mockReturnValue(samplePercent);
+
+      await run();
+
+      expect(saveForRun).toHaveBeenCalledTimes(keeps ? 1 : 0);
+    },
+  );
+
+  test("a run that does not ask is never put to the sample", async () => {
+    await run({ recordForReplay: false });
+
+    expect(isRunRecorded).not.toHaveBeenCalled();
+  });
+
   test("an attempt that lost its run keeps nothing: the attempt that completes it keeps its own", async () => {
     isCompletionWon = false;
 
@@ -624,6 +711,10 @@ describe("a kept recording replays to the request the live run made", () => {
         activity: null,
       });
       jest.spyOn(AiContextReader, "read").mockResolvedValue(readContext);
+      // A run the operator's sample takes.
+      jest
+        .spyOn(InvestigationRecordingSample, "isRunRecorded")
+        .mockReturnValue(true);
       jest
         .spyOn(AIRunRecordingService, "saveForRun")
         .mockImplementation(

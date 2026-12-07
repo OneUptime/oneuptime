@@ -7,6 +7,7 @@ import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
 import ProbeCapabilityCheck from "../ProbeCapabilityCheck";
 import ProbeResponseBatcher from "./ProbeResponseBatcher";
+import MonitorCheckBudget from "./MonitorCheckBudget";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
 import CustomCodeMonitor from "./MonitorTypes/CustomCodeMonitor";
 import NetworkPathMonitor from "./MonitorTypes/NetworkPathMonitor";
@@ -57,6 +58,8 @@ import MonitorStep, {
   clampMonitorRequestTimeoutInMs,
   clampMonitorRetryCount,
   DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS,
+  DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
+  MonitorStepType,
 } from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
@@ -66,6 +69,10 @@ import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import ScreenSizeType from "Common/Types/ScreenSizeType";
 import API from "Common/Utils/API";
 import MonitorRequestBody from "Common/Utils/Monitor/MonitorRequestBody";
+import MonitorStepRetryHints, {
+  StepRetryHints,
+} from "Common/Utils/Monitor/MonitorStepRetryHints";
+import { StatusCodeRange } from "Common/Types/Monitor/StatusCodeRanges";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger from "Common/Server/Utils/Logger";
 import LogSecretValues from "Common/Server/Utils/LogSecretValues";
@@ -88,6 +95,18 @@ import ObjectID from "Common/Types/ObjectID";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 
 export const TRACEROUTE_SATURATED_WARNING_EVERY_MS: number = 60 * 1000;
+
+/*
+ * The monitor types whose failed check is followed by a traceroute of the
+ * path to its destination: their steps keep time for it in their check's
+ * budget (MonitorCheckBudget, #12298).
+ */
+export const PATH_TRACED_MONITOR_TYPES: ReadonlyArray<MonitorType> = [
+  MonitorType.Ping,
+  MonitorType.IP,
+  MonitorType.Port,
+  MonitorType.NTP,
+];
 
 /*
  * How a step's result is sent again when the post fails: a 503 from
@@ -304,6 +323,8 @@ export default class MonitorUtil {
           monitorId: monitorTest.id!,
           monitorStep: monitorStep,
           projectId: monitorTest.projectId!,
+          defaultMonitorStatusId:
+            monitorTest.monitorSteps.data?.defaultMonitorStatusId,
         });
       } catch (err) {
         result = this.getStepThrewResult({
@@ -499,11 +520,25 @@ export default class MonitorUtil {
       return;
     }
 
-    for (const monitorStep of monitor.monitorSteps.data
-      ?.monitorStepsInstanceArray || []) {
+    const monitorSteps: Array<MonitorStep> =
+      monitor.monitorSteps.data?.monitorStepsInstanceArray || [];
+
+    for (const monitorStep of monitorSteps) {
       if (!monitorStep) {
         continue;
       }
+
+      /*
+       * The step's time in its check's budget (#12298): what is left of it,
+       * and at least the step's share, some kept for the traceroute a
+       * failed network check is followed by.
+       */
+      MonitorCheckBudget.startStep({
+        stepCount: monitorSteps.length,
+        keepTimeForPathTrace: PATH_TRACED_MONITOR_TYPES.includes(
+          monitor.monitorType!,
+        ),
+      });
 
       /*
        * A throw from any monitor-type handler used to escape all the way to
@@ -524,6 +559,8 @@ export default class MonitorUtil {
           monitorId: monitor.id!,
           monitorStep: monitorStep,
           projectId: monitor.projectId!,
+          defaultMonitorStatusId:
+            monitor.monitorSteps.data?.defaultMonitorStatusId,
         });
       } catch (err) {
         result = this.getStepThrewResult({
@@ -693,7 +730,57 @@ export default class MonitorUtil {
     }
   }
 
-  public static isHeadRequest(monitorStep: MonitorStep): boolean {
+  /*
+   * What a Website or API check of this step tries again (#12305,
+   * MonitorRetry): the hints the server worked out from its criteria before
+   * it took them out - or, for a step that still carries them (a Test
+   * Monitor run), worked out here the same way (MonitorStepRetryHints). A
+   * step with neither - stripped by an older server - tries every error and
+   * slow answer again, as before: its empty criteria are not read as a step
+   * whose criteria no answer could meet.
+   */
+  public static getRetryHints(
+    monitorStep: MonitorStep,
+    defaultMonitorStatusId?: ObjectID | undefined,
+  ): {
+    healthyErrorStatusCodes?: Array<StatusCodeRange> | undefined;
+    retrySlowResponses?: boolean | undefined;
+  } {
+    const step: MonitorStepType | undefined = monitorStep.data;
+    const hasCriteria: boolean =
+      (step?.monitorCriteria?.data?.monitorCriteriaInstanceArray?.length || 0) >
+      0;
+    let fromCriteria: StepRetryHints | undefined = undefined;
+    const getFromCriteria: () => StepRetryHints = (): StepRetryHints => {
+      if (!fromCriteria) {
+        fromCriteria = MonitorStepRetryHints.of({
+          monitorStep: monitorStep,
+          defaultMonitorStatusId: defaultMonitorStatusId,
+        });
+      }
+
+      return fromCriteria;
+    };
+
+    return {
+      healthyErrorStatusCodes: Array.isArray(step?.healthyErrorStatusCodes)
+        ? step!.healthyErrorStatusCodes
+        : hasCriteria
+          ? getFromCriteria().healthyErrorStatusCodes
+          : undefined,
+      retrySlowResponses:
+        typeof step?.retrySlowResponses === "boolean"
+          ? step.retrySlowResponses
+          : hasCriteria
+            ? getFromCriteria().readsResponseTime
+            : undefined,
+    };
+  }
+
+  public static isHeadRequest(
+    monitorStep: MonitorStep,
+    defaultMonitorStatusId?: ObjectID | undefined,
+  ): boolean {
     /*
      * Prefer the precomputed flag set by /monitor/list when monitorCriteria
      * was stripped on the wire (#11745); fall back to inspecting
@@ -735,6 +822,17 @@ export default class MonitorUtil {
           }
         }
       }
+
+      /*
+       * Criteria that take only error answers as healthy are asked with
+       * GET, as the server decides it (ClaimedMonitor.computeUseHeadRequest).
+       */
+      return !MonitorStepRetryHints.expectsErrorStatus(
+        MonitorStepRetryHints.of({
+          monitorStep: monitorStep,
+          defaultMonitorStatusId: defaultMonitorStatusId,
+        }),
+      );
     }
 
     return true;
@@ -765,6 +863,12 @@ export default class MonitorUtil {
     monitorType: MonitorType;
     monitorId: ObjectID;
     projectId: ObjectID;
+    /*
+     * The monitor's default status (MonitorSteps.defaultMonitorStatusId):
+     * what a step that still carries its criteria - a Test Monitor run's -
+     * has its retry hints worked out with (getRetryHints, #12305).
+     */
+    defaultMonitorStatusId?: ObjectID | undefined;
   }): Promise<ProbeMonitorResponse | null> {
     const startNs: bigint = process.hrtime.bigint();
     const monitorTypeAttr: string = data.monitorType?.toString() || "unknown";
@@ -820,6 +924,7 @@ export default class MonitorUtil {
     monitorType: MonitorType;
     monitorId: ObjectID;
     projectId: ObjectID;
+    defaultMonitorStatusId?: ObjectID | undefined;
   }): Promise<ProbeMonitorResponse | null> {
     const monitorStep: MonitorStep = data.monitorStep;
     const monitorType: MonitorType = data.monitorType;
@@ -864,6 +969,17 @@ export default class MonitorUtil {
 
       result.monitorDestination = monitorStep.data.monitorDestination;
 
+      /*
+       * Ping and IP wait 5 seconds for a reply unless the step sets its own
+       * timeout (#12301), and the port-80 check that stands in for them
+       * when the probe cannot ping waits as long: it is the same field.
+       */
+      const pingRequestTimeoutInMs: number = MonitorUtil.resolveTimeoutInMs({
+        stepRequestTimeoutInMs: monitorStep.data.requestTimeoutInMs,
+        monitorConfigTimeoutInMs: undefined,
+        defaultTimeoutInMs: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
+      });
+
       if (ProbeCapabilityCheck.isIcmpFallbackActive()) {
         // ICMP is currently degraded or blocked; temporarily fall back to TCP port 80 monitoring until ProbeCapabilityCheck recovers.
 
@@ -873,7 +989,7 @@ export default class MonitorUtil {
           {
             retry: retryCount,
             monitorId: monitorId,
-            timeout: new PositiveNumber(requestTimeoutInMs),
+            timeout: new PositiveNumber(pingRequestTimeoutInMs),
           },
         );
 
@@ -895,7 +1011,7 @@ export default class MonitorUtil {
           {
             retry: retryCount,
             monitorId: monitorId,
-            timeout: new PositiveNumber(requestTimeoutInMs),
+            timeout: new PositiveNumber(pingRequestTimeoutInMs),
           },
         );
 
@@ -1021,20 +1137,42 @@ export default class MonitorUtil {
      * with a bad clock is reachable, so there is no path to blame.
      */
     if (
-      (monitorType === MonitorType.Ping ||
-        monitorType === MonitorType.IP ||
-        monitorType === MonitorType.Port ||
-        monitorType === MonitorType.NTP) &&
+      PATH_TRACED_MONITOR_TYPES.includes(monitorType) &&
       result.isOnline === false &&
       monitorStep.data?.monitorDestination
     ) {
+      /*
+       * Its usual 20 seconds, or what is left of the step's time in its
+       * check's budget (#12298): null when too little is left to start one.
+       */
+      const pathTraceTimeoutInMs: number | null =
+        MonitorCheckBudget.getPathTraceTimeoutInMs();
+
       /*
        * Bound concurrent traceroute child processes (#12027): during an
        * egress outage hundreds of checks fail simultaneously, and forking a
        * 20-second traceroute for each would exhaust PIDs/FDs/CPU. When the
        * semaphore is saturated, skip traceroute immediately with a clear note.
        */
-      if (
+      if (pathTraceTimeoutInMs === null) {
+        logger.debug(
+          `Skipped network path traceroute for monitor ${monitorId.toString()}: its check has used its time.`,
+        );
+
+        result.networkPathTrace = {
+          timestamp: new Date(),
+          traceRoute: {
+            hops: [],
+            destinationAddress: monitorStep.data.monitorDestination.toString(),
+            destinationHostName: undefined,
+            isComplete: false,
+            totalHops: 0,
+            failedHop: undefined,
+            failureMessage:
+              "Network path trace skipped: the check used the time it has within the monitor's interval. Lower the step's timeout or retries to leave time for it.",
+          },
+        };
+      } else if (
         MonitorUtil.activeTraceroutes >= MonitorUtil.maxConcurrentTraceroutes
       ) {
         MonitorUtil.skippedTraceroutes++;
@@ -1085,7 +1223,7 @@ export default class MonitorUtil {
           result.networkPathTrace = await NetworkPathMonitor.trace(
             monitorStep.data.monitorDestination,
             {
-              timeout: 20000,
+              timeout: pathTraceTimeoutInMs,
               maxHops: 20,
             },
           );
@@ -1204,12 +1342,20 @@ export default class MonitorUtil {
         monitorStep.data?.monitorDestination as URL,
       );
 
+      const retryHints: ReturnType<typeof MonitorUtil.getRetryHints> =
+        MonitorUtil.getRetryHints(monitorStep, data.defaultMonitorStatusId);
+
       const response: ProbeWebsiteResponse | null = await WebsiteMonitor.ping(
         websiteUrl,
         {
-          isHeadRequest: MonitorUtil.isHeadRequest(monitorStep),
+          isHeadRequest: MonitorUtil.isHeadRequest(
+            monitorStep,
+            data.defaultMonitorStatusId,
+          ),
           monitorId: monitorId,
           retry: retryCount,
+          healthyErrorStatusCodes: retryHints.healthyErrorStatusCodes,
+          retrySlowResponses: retryHints.retrySlowResponses,
           timeout: new PositiveNumber(requestTimeoutInMs),
           doNotFollowRedirects: monitorStep.data?.doNotFollowRedirects || false,
           allowSelfSignedCertificates:
@@ -1250,7 +1396,12 @@ export default class MonitorUtil {
         monitorStep.data?.monitorDestination as URL,
       );
 
+      const retryHints: ReturnType<typeof MonitorUtil.getRetryHints> =
+        MonitorUtil.getRetryHints(monitorStep, data.defaultMonitorStatusId);
+
       const response: APIResponse | null = await ApiMonitor.ping(apiUrl, {
+        healthyErrorStatusCodes: retryHints.healthyErrorStatusCodes,
+        retrySlowResponses: retryHints.retrySlowResponses,
         requestHeaders: monitorStep.data?.requestHeaders || {},
         /*
          * The body as written: any JSON value - an object, an array or a

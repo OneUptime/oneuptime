@@ -11,7 +11,7 @@ Un monitor ping controlla che un host risponda al ping (richieste di eco ICMP) e
 
 ## Come funziona
 
-A ogni controllo una sonda invia cinque richieste di eco all'host. Se torna almeno una risposta, l'host è online, e la sonda registra il tempo medio di andata e ritorno come tempo di risposta, insieme alla perdita di pacchetti, al jitter e alle risposte più veloce e più lenta. Se non torna alcuna risposta, la sonda riprova, fino al numero di nuovi tentativi che consentite. OneUptime passa poi il risultato attraverso i criteri del monitor.
+A ogni controllo una sonda invia cinque richieste di eco all'host, a un quinto di secondo l'una dall'altra. Se torna almeno una risposta, l'host è online, e la sonda registra il tempo medio di andata e ritorno come tempo di risposta, insieme alla perdita di pacchetti, al jitter e alle risposte più veloce e più lenta. Se non torna alcuna risposta, la sonda riprova, fino al numero di nuovi tentativi che consentite. OneUptime passa poi il risultato attraverso i criteri del monitor.
 
 ```mermaid title="Un controllo di un host"
 flowchart TB
@@ -68,7 +68,7 @@ Mantenete o cambiate le **Sonde** e l'**Intervallo di monitoraggio** (parte da *
 | Campo | Predefinito | Cosa inserire |
 | --- | --- | --- |
 | **Hostname o indirizzo IP** | Nessuno | L'host da pingare, come `example.com`, `192.168.1.1` o `2001:db8::1`. Un nome host viene risolto a ogni controllo, quindi il monitor segue i cambiamenti DNS. |
-| **Timeout della richiesta (secondi)** (sotto **Altri campi**) | `60` | Quanto attendere una risposta a ogni tentativo. Il massimo è 60 secondi. |
+| **Timeout della richiesta (secondi)** (sotto **Altri campi**) | `5` | Quanto attendere una risposta a ogni tentativo, dopo la sua ultima richiesta di eco. Il massimo è 60 secondi. |
 | **Tentativi in caso di errore** (sotto **Altri campi**) | Il predefinito della sonda, di solito `3` | Quante volte ritentare un tentativo fallito. Il massimo è 3. |
 
 **Tentativi in caso di errore** conta i nuovi tentativi _dopo_ il primo, quindi `0` esegue il controllo una volta e `2` fino a tre volte. Se lasciato vuoto, usa il predefinito della sonda: 3, a meno che `PROBE_MONITOR_RETRY_LIMIT` della sonda non dica altro. Ogni errore viene ritentato, timeout compresi, con una pausa di un secondo tra i tentativi. Anche un controllo riuscito le cui risposte hanno impiegato più di 10 secondi viene ricontrollato.

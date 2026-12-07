@@ -245,6 +245,7 @@
   "If you did not expect this, contact the team that runs {{statusPage}}.": "如果这不是您预期的操作，请联系运营 {{statusPage}} 的团队。",
   "If you did not expect this, contact your organization's admin.": "如果这不是您预期的操作，请联系您组织的管理员。",
   "If you did not expect this, contact your server's admin.": "如果这不是您预期的操作，请联系您的服务器管理员。",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "按云换算的美元计入：{{accounts}}。",
   "Incident": "事件",
   "Incident - {{title}}": "事件 - {{title}}",
   "Incident Episode": "事件片段",

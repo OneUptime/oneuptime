@@ -127,6 +127,7 @@ import Route from "../../../Types/API/Route";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
+import InviteSuggestionsApi from "../../../UI/Utils/InviteSuggestionsApi";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -137,6 +138,11 @@ import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 // The server's global config, answered here rather than over the network.
 beforeEach((): void => {
   standInForGlobalConfig();
+  /*
+   * And the people the email box suggests for what is typed (#9701,
+   * InviteeEmailField): nobody, as AdminAddToProjectMembersTeam answers.
+   */
+  jest.spyOn(InviteSuggestionsApi, "suggest").mockResolvedValue([]);
 });
 
 jest.setTimeout(30000);

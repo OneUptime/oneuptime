@@ -159,12 +159,12 @@ function answerQuery(statement: Statement): Promise<unknown> {
     );
   }
 
-  if (query.includes("toString(max(retentionDate)) AS retentionDate")) {
+  if (query.includes("toString(max(retentionDate)) AS ordinaryRetentionDate")) {
     return Promise.resolve(
       resultSetOf([
         {
           chunkCount: state.originalChunkCount,
-          retentionDate:
+          ordinaryRetentionDate:
             state.originalChunkCount > 0 ? state.originalRetentionDate : "",
         },
       ]),
@@ -203,7 +203,7 @@ function recordExecute(statement: Statement | string): Promise<unknown> {
 function isChunkCopy(statement: Statement): boolean {
   return (
     statement.query.includes("INSERT INTO") &&
-    statement.query.includes("true AS isPinnedCopy") &&
+    statement.query.includes("true AS pinnedCopy") &&
     statement.query.includes("LIMIT 1 BY tabId, chunkIndex")
   );
 }
@@ -211,7 +211,7 @@ function isChunkCopy(statement: Statement): boolean {
 function isHeaderCopy(statement: Statement): boolean {
   return (
     statement.query.includes("INSERT INTO") &&
-    statement.query.includes("true AS isPinnedCopy") &&
+    statement.query.includes("true AS pinnedCopy") &&
     !statement.query.includes("LIMIT 1 BY")
   );
 }
@@ -219,7 +219,7 @@ function isHeaderCopy(statement: Statement): boolean {
 function isHeaderRevert(statement: Statement): boolean {
   return (
     statement.query.includes("INSERT INTO") &&
-    statement.query.includes("false AS isPinnedCopy")
+    statement.query.includes("false AS pinnedCopy")
   );
 }
 
@@ -584,9 +584,36 @@ describe("Rum:MaterializePinnedSessions loop", () => {
      * or the hourly reconcile of a session that kept recording after its
      * pin, copies only what is new.
      */
-    expect(statement.query).toContain("(tabId, chunkIndex) NOT IN");
+    expect(statement.query).toContain("(tabId, chunkIndex) GLOBAL NOT IN");
     expect(statement.query).toContain("isPinnedCopy = true");
     expect(statement.query).toContain("isPinnedCopy = false");
+  });
+
+  /*
+   * #12559: with more than one shard, a plain IN whose subquery reads a
+   * Distributed table is refused (Code 288) when the copy runs on the
+   * node that received it, as it does by default before ClickHouse 25.7.
+   */
+  test("every IN over a subquery in the chunk copy is GLOBAL", () => {
+    const statement: Statement = buildChunkCopyStatement({
+      databaseName: databaseName,
+      projectId: projectId,
+      rumApplicationId: rumApplicationId,
+      sessionId: sessionId,
+      versionUnixMs: 1_800_000_000_000,
+      retentionDate: new Date("2028-07-30T00:00:00.000Z"),
+    });
+
+    const inSubqueries: Array<string> =
+      statement.query.match(
+        /\b(?:GLOBAL\s+)?(?:NOT\s+)?IN\s*\(\s*SELECT\b/gi,
+      ) || [];
+
+    expect(inSubqueries.length).toBeGreaterThan(0);
+
+    for (const inSubquery of inSubqueries) {
+      expect(inSubquery).toMatch(/^GLOBAL\s/i);
+    }
   });
 });
 
@@ -807,7 +834,7 @@ describe("Rum:ReconcilePinnedCopies", () => {
       retentionDateText: "2026-08-05",
     });
 
-    expect(statement.query).toContain("false AS isPinnedCopy");
+    expect(statement.query).toContain("false AS pinnedCopy");
     expect(statement.query).toContain("toDate(");
     expect(statement.query).toContain(":UInt64}");
     /* The winner is copied whatever its retention, so no now() filter. */

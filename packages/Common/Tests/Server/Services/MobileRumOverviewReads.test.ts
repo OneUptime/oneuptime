@@ -407,9 +407,17 @@ describe("LogAggregationService analytics: a sum of an attribute", () => {
   test("groups by the threshold the frames were counted against", () => {
     const statement: Statement = tableStatement(frames);
 
-    // The alias is bound as an identifier, and grouped on.
-    expect(params(statement)).toContain("attr_app_jank_threshold");
-    expect(normalized(statement)).toContain("GROUP BY attr_app_jank_threshold");
+    /*
+     * The alias is written as text, never bound - ClickHouse 24.8 refuses an
+     * alias bound as a parameter (#12724) - and grouped on; the key is bound.
+     */
+    expect(normalized(statement)).toContain(
+      "attributes[{p1:String}] AS dim_0_app_jank_threshold",
+    );
+    expect(params(statement)).not.toContain("dim_0_app_jank_threshold");
+    expect(normalized(statement)).toContain(
+      "GROUP BY dim_0_app_jank_threshold",
+    );
     expect(params(statement)).toContain("app.jank.threshold");
   });
 
@@ -462,7 +470,7 @@ describe("LogAggregationService analytics: a sum of an attribute", () => {
     jest.spyOn(LogService, "executeQuery").mockResolvedValue(
       oneRow({
         cnt: "38",
-        attr_app_jank_threshold: "0.7",
+        dim_0_app_jank_threshold: "0.7",
       }) as never,
     );
 

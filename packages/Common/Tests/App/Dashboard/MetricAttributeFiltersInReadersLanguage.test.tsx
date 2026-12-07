@@ -334,3 +334,164 @@ describe("a metric chart's details", () => {
     },
   );
 });
+
+/*
+ * TWO FILTERS ON ONE KEY, EACH SAID (#12631).
+ *
+ * A chart opened from a metrics list filtered by `@k8s.pod.name:web-*
+ * @k8s.pod.name:*-eu` holds both filters on the key, as an array. Its
+ * chip and its details say each one, as one sentence each, one after the
+ * other as the reader's language lists them; the collapsed query counts
+ * the key once, as one chip.
+ */
+describe("a metric query filtered twice on one key (#12631)", () => {
+  const POD: string = "k8s.pod.name";
+
+  function sameKeyAttributes(): Record<string, unknown> {
+    return {
+      [POD]: [new Wildcard(["web-*"]), new Wildcard(["*-eu"])],
+      "user.id": new IsNull(),
+    };
+  }
+
+  function renderSameKeyQuery(code: string): void {
+    if (code === "fa" || code === "ar") {
+      document.documentElement.setAttribute("dir", "rtl");
+    }
+
+    const query: MetricQueryConfigData = filteredQuery();
+    query.metricQueryData.filterData.attributes = sameKeyAttributes() as never;
+
+    render(
+      <I18nextProvider i18n={languages[code] as i18n}>
+        <MetricQueryConfig
+          data={query}
+          onChange={() => {
+            return undefined;
+          }}
+          metricTypes={[]}
+          telemetryAttributes={[]}
+          hideCard={true}
+        />
+      </I18nextProvider>,
+    );
+  }
+
+  // The key's two filters, as the language says and lists them.
+  function expectedPodFilters(code: string): string {
+    const words: Record<string, string> = readDashboardLocale(code);
+
+    return [
+      fill(words["{{field}} matches {{value}}"]!, {
+        field: POD,
+        value: "web-*",
+      }),
+      fill(words["{{field}} matches {{value}}"]!, {
+        field: POD,
+        value: "*-eu",
+      }),
+    ].join(getListSeparator(code));
+  }
+
+  test("in English its chip says each filter, one after the other", () => {
+    renderSameKeyQuery("en");
+
+    expect(texts("metric-query-attribute-chip")).toEqual([
+      "k8s.pod.name matches web-*, k8s.pod.name matches *-eu",
+      "user.id is empty",
+    ]);
+  });
+
+  test.each(["de", "fa", "ar"])(
+    "in %s each filter is the language's sentence, listed as the language lists",
+    (code: string) => {
+      const words: Record<string, string> = readDashboardLocale(code);
+
+      renderSameKeyQuery(code);
+
+      expect(texts("metric-query-attribute-chip")).toEqual([
+        expectedPodFilters(code),
+        fill(words["{{field}} is empty"]!, { field: "user.id" }),
+      ]);
+    },
+  );
+
+  test.each(["en", "de"])(
+    "in %s the chip's remove button names both filters",
+    (code: string) => {
+      const words: Record<string, string> = readDashboardLocale(code);
+
+      renderSameKeyQuery(code);
+
+      const label: string = withoutIsolateMarks(
+        document
+          .querySelector<HTMLElement>(
+            "[data-testid='metric-query-attribute-chip'] + button",
+          )!
+          .getAttribute("aria-label") || "",
+      );
+
+      expect(label).toBe(
+        fill(words["Remove filter {{filter}}"] || "Remove filter {{filter}}", {
+          filter: expectedPodFilters(code),
+        }),
+      );
+    },
+  );
+
+  test("the collapsed query counts the key once, as one of its two filters", () => {
+    renderSameKeyQuery("en");
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Collapse query" }));
+    });
+
+    expect(withoutIsolateMarks(document.body.textContent || "")).toContain(
+      "2 filters",
+    );
+  });
+
+  test.each(["en", "fa"])(
+    "in %s the chart's details say each filter",
+    (code: string) => {
+      const words: Record<string, string> = readDashboardLocale(code);
+
+      if (code === "fa") {
+        document.documentElement.setAttribute("dir", "rtl");
+      }
+
+      render(
+        <I18nextProvider i18n={languages[code] as i18n}>
+          <ChartGroup
+            charts={[
+              {
+                id: "cpu",
+                title: "k8s.pod.cpu.usage",
+                type: ChartType.LINE,
+                props: {} as unknown as LineChartProps,
+                metricInfo: {
+                  metricName: "k8s.pod.cpu.usage",
+                  aggregationType: "Avg",
+                  attributes: sameKeyAttributes(),
+                },
+              },
+            ]}
+          />
+        </I18nextProvider>,
+      );
+
+      act(() => {
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: words["View metric details"] || "View metric details",
+          }),
+        );
+      });
+
+      expect(texts("metric-info-attribute")).toEqual([
+        expectedPodFilters(code),
+        fill(words["{{field}} is empty"]!, { field: "user.id" }),
+      ]);
+    },
+  );
+});

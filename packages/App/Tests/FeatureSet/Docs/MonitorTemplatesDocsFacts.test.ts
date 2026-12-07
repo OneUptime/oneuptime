@@ -22,7 +22,7 @@ import MonitorType, {
   MonitorTypeCategory,
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
-import { PermissionHelper } from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { MORE_FIELDS_SECTION_TITLE } from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";

@@ -3,7 +3,7 @@
 为使用 [Helm Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) 在 Kubernetes 上自托管的 OneUptime 规划 CPU、内存和磁盘。分别为三个数据存储（**ClickHouse**、**PostgreSQL** 和 **Valkey**）以及应用确定规模，从下面的某个档位开始，拿到真实数据后再调整。
 
 > [!IMPORTANT]
-> Chart 的默认值不是生产规模。除 Valkey 外，它默认运行的服务 **没有设置任何 CPU 或内存的请求与限制**，PostgreSQL 和 ClickHouse 只有 **25 Gi** 的小卷，这样 Chart 才能安装到任何集群上。只要不是试用，就请按照本页的数字自行设置资源和存储。
+> Chart 的默认值不是生产规模。没有 `scale` 配置档时，它运行的服务只 **请求少量 CPU 和内存**，总共约 2 个 CPU 和 4 GiB，PostgreSQL 和 ClickHouse 没有内存限制，只有 **25 Gi** 的小卷，这样 Chart 才能安装到任何集群上。只要不是试用，就请按照本页的数字自行设置资源和存储。
 
 如果您改用单台服务器上的 Docker Compose 安装，确定规模会更简单：请参阅[要求](/docs/installation/docker-compose#要求)（推荐 16 GB 内存、8 核和 400 GB 磁盘）。
 
@@ -88,11 +88,11 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 ## Valkey：缓存、队列与会话
 
-缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。
+缓存层运行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 许可分支），用作缓存、工作队列和会话存储。任何支持 Redis 协议的服务器都可以替代它，下面的规模建议同样适用。它 **受内存限制**，持久化 **默认关闭**：它不是权威数据源，可以重建。请按队列深度和并发会话数确定规模；大多数部署有 2–8 GB 内存就够了。Chart 为它设置 4 Gi 的内存限制，并把它的数据上限定为其中的 75%，即 3 GiB（`valkey.maxmemory`），达到上限后它会拒绝写入。它的驱逐策略是 `noeviction`，因此在持续负载下队列积压时要留意它的内存。`scale` 配置档为 `medium` 或更大时，新安装还会运行第二个只用于队列的 Valkey（`valkey.queue`），它保存在卷上，因此重启后队列中的工作仍在。除非您为它单独设置资源，它使用与缓存相同的资源；是否运行由 `valkey.queue.enabled` 决定。
 
 ## 应用的计算资源
 
-除了数据存储，还要为无状态工作负载确定规模。在您设置之前，每个工作负载都 **没有资源请求或限制**，且只有一个副本，只有遥测写入器有两个。
+除了数据存储，还要为无状态工作负载确定规模。在您设置它们的 `resources` 之前，每个工作负载都以 **少量请求和一个内存限制** 运行：应用和每个探测器 4 Gi，Worker 和遥测写入器 3 Gi，入口网关 2 Gi，没有 CPU 限制。您在工作负载的 `resources` 中设置的内容会替换这一切，所以请同时设置它的请求和限制。每个工作负载只有一个副本，只有遥测写入器有两个。
 
 | 工作负载 | values 键 | 随什么增长 |
 | --- | --- | --- |
@@ -104,7 +104,9 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 它们都运行 Node.js，Node.js 按容器的内存上限（`resources.limits.memory`）确定堆的大小：上限的 75%，最少 256 MB，最多 8096 MB。没有上限时，堆最多可增长到 8096 MB。上限的其余部分留给 Node.js 在堆之外使用的内存。要自己选择堆的大小，请将 `NODE_OPTIONS` 设为 `--max-old-space-size=` 加上以 MB 为单位的大小，写在服务的 `extraEnv` 中（使用 Docker Compose 时，写在覆盖文件里服务的 `environment` 中）。它优先于由上限得出的大小。
 
-Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。在尚未安装 KEDA 的集群上，第一次安装需要额外执行一轮：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
+Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 配置档时，对于该配置档运行的 worker、遥测写入器和摄取层，只开启 `keda.enabled` 就够了：它们自己的 `keda.enabled` 默认不设置，设为 `false` 可让其中任何一个不使用 KEDA。在尚未安装 KEDA 的集群上，同一次安装会把 KEDA 一起装好：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
+
+您不需要为应用的副本设置粘性会话（sticky sessions）。页面通过一个 WebSocket 打开实时更新：只需一次请求，之后连接会一直留在应答它的应用 Pod 上。在屏蔽 WebSocket 的网络中，浏览器会改用 HTTP 长轮询，长轮询的所有请求都必须到达同一个应用 Pod，而入口网关会把它们留在同一个 Pod 上：网关对第一个请求的应答会设置 `oneuptime_realtime_route` Cookie，指明应答的应用 Pod，此后页面的请求只要该 Pod 仍在运行，就会发往该 Pod。网关通过它到应用的连接池做到这一点：设置 `nginx.upstreamKeepalive.enabled: false` 时，网关会把每个请求发往任意一个应用 Pod，长轮询只在应用只有一个副本时可用。如果由您自己的 Ingress 控制器代替网关把请求发往应用（`nginx.enabled: false`），请在那里为 `/realtime` 配置基于 Cookie 的亲和性。
 
 ## 运行大量监视器
 
@@ -186,7 +188,7 @@ Chart 内置的数据存储默认以 **单实例** 运行。要在生产环境�
 
 遥测保留期是 **以天计算的 ClickHouse TTL**。每个版本都有项目的默认值，位于 **项目设置 > 遥测与 APM > 数据保留**（**默认保留期（天）**）；未设置时为 15 天。[Enterprise Edition](/docs/self-hosted/enterprise) 增加了覆盖设置：按信号（日志、追踪、指标、性能剖析）、按日志严重性和追踪状态，以及按服务或资源。
 
-日志和指标在保留期结束后的第一个午夜（ClickHouse 服务器时间）按天删除，这样 ClickHouse 不必在数据过期期间每隔几小时重写每一天的数据。在午夜之前，磁盘上最多还会多保留一天的数据：请按 **保留天数 + 1** 为日志和指标确定规模。
+日志、指标、追踪、异常和性能剖析数据在保留期结束后的第一个午夜（ClickHouse 服务器时间）按天删除，这样 ClickHouse 不必在数据过期期间每隔几小时重写每一天的数据。每种保留期各自到期：保留 90 天的错误追踪不会让同一天的其余追踪继续留在磁盘上。在午夜之前，磁盘上最多还会多保留一天的数据：请按 **保留天数 + 1** 为日志、指标、追踪、异常和性能剖析数据确定规模。
 
 由于保留期会让 ClickHouse 的存储成倍增长，请在确定磁盘规模之前先决定保留期。OneUptime **不会** 归档旧的遥测数据，也不会把它们移到对象存储。如果出于合规需要保留多年，请延长保留窗口并相应地确定 ClickHouse 存储规模，或导出到您选择的外部归档。
 

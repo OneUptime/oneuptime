@@ -199,16 +199,11 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       incidentsListApiPath: PUBLIC_PAGE,
       scheduledMaintenanceEventsListApiPath: PUBLIC_PAGE,
       announcementsListApiPath: PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/incidents/:statusPageIdOrDomain/:incidentId`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/scheduled-maintenance-events/:statusPageIdOrDomain/:scheduledMaintenanceId`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/announcements/:statusPageIdOrDomain/:announcementId`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/episodes/:statusPageIdOrDomain`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/episodes/:statusPageIdOrDomain/:episodeId`":
-        PUBLIC_PAGE,
+      incidentApiPath: PUBLIC_PAGE,
+      scheduledMaintenanceEventApiPath: PUBLIC_PAGE,
+      announcementApiPath: PUBLIC_PAGE,
+      episodesListApiPath: PUBLIC_PAGE,
+      episodeApiPath: PUBLIC_PAGE,
     },
   },
   /*
@@ -221,6 +216,18 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     leftAlone: {
       // Which monitors cover a page's recommended ones (#11074).
       "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_RECOMMENDATION_COVERAGE_PATH}`":
+        READ,
+      // The monitor list's Last checked and Response time (#12427).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_LIST_TELEMETRY_PATH}`":
+        READ,
+      // The Logs monitors that alert on a cluster's warning events (#12433).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${KUBERNETES_WARNING_EVENTS_MONITORS_PATH}`":
+        READ,
+      // The monitors that watch a service on a host (#12433).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${HOST_SERVICE_MONITORS_PATH}`":
+        READ,
+      // The open incidents and alerts of a monitor's listed series (#12680).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_SERIES_OPEN_RECORDS_PATH}`":
         READ,
     },
   },
@@ -248,6 +255,10 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     products: [ProductKey.Incidents],
     leftAlone: {
       "`${new this.entityType() .getCrudApiPath() ?.toString()}/subscriber-audience`":
+        READ,
+      "`${new this.entityType().getCrudApiPath()?.toString()}/active/get-list`":
+        READ,
+      "`${new this.entityType().getCrudApiPath()?.toString()}/active/count`":
         READ,
     },
   },
@@ -286,6 +297,14 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
   "packages/Common/Server/API/OnCallDutyPolicyScheduleAPI.ts": {
     products: [ProductKey.OnCall],
     leftAlone: {},
+  },
+  "packages/Common/Server/API/OnCallDutyPolicyTimeLogAPI.ts": {
+    products: [ProductKey.OnCall],
+    leftAlone: {
+      // User On-Call Time's minutes on call, by person (#12444).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${ON_CALL_TIME_BY_USER_PATH}`":
+        READ,
+    },
   },
   "packages/Common/Server/API/OnCallDutyPolicyUserOverrideAPI.ts": {
     products: [ProductKey.OnCall],
@@ -358,6 +377,10 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
   },
   "packages/Common/Server/API/ScheduledMaintenanceExternalCalendarAPI.ts": {
     products: [ProductKey.ScheduledMaintenance],
+    leftAlone: {},
+  },
+  "packages/Common/Server/API/HolidayCalendarAPI.ts": {
+    products: [ProductKey.OnCall],
     leftAlone: {},
   },
   "packages/Common/Server/API/ServiceLevelObjectiveAPI.ts": {
@@ -471,6 +494,13 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     leftAlone: {
       "`${path}/forecast`": READ,
       "`${path}/:budgetId/spend`": READ,
+    },
+  },
+  // App Platforms' Overview reads its strip's counts in one request (#12437).
+  "packages/Common/Server/API/CloudResourceAPI.ts": {
+    products: [ProductKey.AppPlatforms],
+    leftAlone: {
+      "`${path}${APP_PLATFORMS_SUMMARY_ROUTE}`": READ,
     },
   },
   /*
@@ -1452,6 +1482,12 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       },
     ),
     ...decided(
+      "The server's own, with its cluster key alone (ClusterKeyAuthorization): the ingress reads the TLS certificates nginx serves - the primary host's, and every custom domain's whatever its product - as a POST naming the set, the request the ingress's certificate fetch makes instead of reading PostgreSQL (#12140). It only reads, and no person or product calls it: nginx keeps serving every domain while a product is off, as its database sidecar did.",
+      {
+        "packages/App/API/IngressCertificates.ts": 1,
+      },
+    ),
+    ...decided(
       "OneUptime AI's own setup - its LLM providers and MCP servers, a test of one - which every product's AI uses: Project Settings.",
       {
         "packages/Common/Server/API/LlmProviderAPI.ts": 2,
@@ -1534,7 +1570,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackChecks.ts": 2,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/PacketCapture.ts": 3,
-        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 7,
+        /*
+         * With its pending-work refresh: whether work waits for it now
+         * (#12300); and the SNMP traps it forwards in batches (#12315).
+         */
+        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 9,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Register.ts": 1,
         // Its SNMP trap receiver's report, for its devices' SNMPv3 users (#11005).
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver.ts": 1,
@@ -1586,9 +1626,9 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       },
     ),
     ...decided(
-      "Telemetry's queries, as POSTs for their bodies - attributes, histograms, facets, analytics, session counts, an export, a flame graph, a replay's manifest and chunks, and which addresses a log, trace or exception search matched by the token an IP Address rule hashed them to (#10418), which reads the project's scrub rules and no record: they only read. A replay's heartbeat is the audit of a person watching it, which a read keeps, as the server.",
+      "Telemetry's queries, as POSTs for their bodies - attributes, histograms, facets, analytics, session counts, an export, a flame graph, a replay's manifest and chunks, the exceptions an Exceptions monitor's form lists as matching (#12661), and which addresses a log, trace or exception search matched by the token an IP Address rule hashed them to (#10418), which reads the project's scrub rules and no record: they only read. A replay's heartbeat is the audit of a person watching it, which a read keeps, as the server.",
       {
-        "packages/Common/Server/API/TelemetryAPI.ts": 76,
+        "packages/Common/Server/API/TelemetryAPI.ts": 78,
       },
     ),
     ...decided(
@@ -1599,14 +1639,14 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       },
     ),
     ...decided(
-      "Every table's CRUD API, and the move of an ordered list's row (issues #9573, #9609): a write or a move refuses a record of a product that is off before any hook runs (assertProductIsOn, see below), and a write again where every write is (ProductWriteRefusal). Its other routes read, the pictures a record's Markdown shows among them, by GET or POST (#11256).",
+      "Every table's CRUD API, and the move of an ordered list's row (issues #9573, #9609): a write or a move refuses a record of a product that is off before any hook runs (assertProductIsOn, see below), and a write again where every write is (ProductWriteRefusal). Its other routes read, the pictures a record's Markdown shows among them, by GET or POST (#11256), and how many records hold each value of a few columns, a grouped count, by POST for its query (#12436).",
       {
-        "packages/Common/Server/API/BaseAPI.ts": 10,
+        "packages/Common/Server/API/BaseAPI.ts": 11,
         "packages/Common/Server/API/BaseAnalyticsAPI.ts": 7,
       },
     ),
     ...decided(
-      "It only reads, for any product's records: how many use a value, what an owner rule would add, where a record is used, who a monitor not saved yet would tell, the resources a record could affect, a custom field's options in use, what OneUptime AI may do, today's AI usage, whether a public note posted now is on a status page and notifies anyone, whether an announcement, a maintenance event or a maintenance template on the status pages picked shows and notifies anyone, which monitors, dashboards, saved views, recording rules and SLOs read what a scrub rule being written would hide, and what Security Events would lose (#10433), what a drop or sample filter being written would take of the last day's logs or traces, and what reads those records (#10436) - as a POST for the rule or filter it describes, which is never saved - and how many values each of the project's scrub rules changed in the last week, by service and version (#10366), and who owns the records a page shows, as a POST for their IDs, which changes nothing (#11436).",
+      "It only reads, for any product's records: how many use a value, what an owner rule would add, where a record is used, who a monitor not saved yet would tell, the resources a record could affect, a custom field's options in use, what OneUptime AI may do, today's AI usage, whether a public note posted now is on a status page and notifies anyone, whether an announcement, a maintenance event or a maintenance template on the status pages picked shows and notifies anyone, which monitors, dashboards, saved views, recording rules and SLOs read what a scrub rule being written would hide, and what Security Events would lose (#10433), what a drop or sample filter being written would take of the last day's logs or traces, and what reads those records (#10436) - as a POST for the rule or filter it describes, which is never saved - and how many values each of the project's scrub rules changed in the last week, by service and version (#10366), and who owns the records a page shows, as a POST for their IDs, which changes nothing (#11436), and Home's open work - its open incidents and alerts, monitors down, maintenance in progress, SLOs at risk and its two totals, and the open work of the products the project uses - as one POST naming what it wants (#12710, #12726).",
       {
         "packages/Common/Server/API/PickedStatusPagesReachRoute.ts": 1,
         "packages/Common/Server/API/ScrubRuleReadersAPI.ts": 1,
@@ -1623,6 +1663,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/AIReadinessAPI.ts": 1,
         "packages/Common/Server/API/AIDailyUsageAPI.ts": 1,
         "packages/Common/Server/API/DashboardHeaderCountsAPI.ts": 1,
+        "packages/Common/Server/API/DashboardHomeOverviewAPI.ts": 1,
         "packages/App/FeatureSet/BaseAPI/API/ReceivingGaps.ts": 1,
       },
     ),

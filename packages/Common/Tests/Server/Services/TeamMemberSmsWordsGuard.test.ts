@@ -62,6 +62,8 @@ const NOTIFICATION_SETTING_SERVICE: string =
   "packages/Common/Server/Services/UserNotificationSettingService.ts";
 
 const WHITESPACE_RUN: RegExp = /\s+/;
+// A comment in a select: no field it reads, and none it leaves out.
+const COMMENT: RegExp = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 const NUMBER_WITH_PREFIX_SELECTED: RegExp =
   /(incident|alert|episode)NumberWithPrefix:true,/;
 
@@ -242,35 +244,44 @@ describe("the pages", () => {
   /*
    * The records a page is about are read with what its text names: a
    * select that lost the severity or the project would leave them out of
-   * every page without a word.
+   * every page without a word. Each record is read once for the messages
+   * of a pass (readIncidentOfAPage and the others, #12333), with the select
+   * kept beside the service's class. Of the project, exactly two things:
+   * its name, which every page's text names, and its own call message
+   * (#12547, #12596), which its calls say in place of the default words -
+   * a select that lost it would put the default words back on every call
+   * without a word either. Comments in a select are not read as fields.
    */
   test.each([
-    ["incident = await IncidentService.findOneById({", "incidentSeverity"],
-    ["alert = await AlertService.findOneById({", "alertSeverity"],
-    ["alertEpisode = await AlertEpisodeService.findOneById({", "alertSeverity"],
+    ["INCIDENT_OF_A_PAGE_SELECT: Select<Incident>", "incidentSeverity"],
+    ["ALERT_OF_A_PAGE_SELECT: Select<Alert>", "alertSeverity"],
+    ["ALERT_EPISODE_OF_A_PAGE_SELECT: Select<AlertEpisode>", "alertSeverity"],
     [
-      "incidentEpisode = await IncidentEpisodeService.findOneById({",
+      "INCIDENT_EPISODE_OF_A_PAGE_SELECT: Select<IncidentEpisode>",
       "incidentSeverity",
     ],
   ])(
-    "%s reads the title, number, project and severity names",
-    (assignment: string, severity: string) => {
-      const start: number = source.indexOf(assignment);
+    "%s reads the title, number, severity name, and the project's name and call message",
+    (declaration: string, severity: string) => {
+      const start: number = source.indexOf(`const ${declaration} = {`);
 
       expect(start).toBeGreaterThan(-1);
 
       const select: string = source
-        .slice(
-          source.indexOf("select: {", start),
-          source.indexOf("\n      });", start),
-        )
+        .slice(start, source.indexOf("\n};", start))
+        .replace(COMMENT, "")
         .split(WHITESPACE_RUN)
         .join("");
 
       expect(select).toContain("title:true,");
-      expect(select).toContain("project:{name:true,},");
+      expect(select).toContain(
+        "project:{name:true,callMessageTemplate:true,},",
+      );
       expect(select).toContain(`${severity}:{name:true,`);
       expect(select).toMatch(NUMBER_WITH_PREFIX_SELECTED);
+
+      // And the record is read with it.
+      expect(source).toContain(`select: ${declaration.split(":")[0]},`);
     },
   );
 

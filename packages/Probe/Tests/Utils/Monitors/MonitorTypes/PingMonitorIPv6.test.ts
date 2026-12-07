@@ -19,6 +19,10 @@ import PositiveNumber from "Common/Types/PositiveNumber";
 import ping from "ping";
 import OnlineCheck from "../../../../Utils/OnlineCheck";
 import PingMonitor, {
+  PING_DEFAULT_PACKET_SPACING_IN_MS,
+  PING_PACKET_COUNT,
+  PING_PACKET_SPACING_IN_MS,
+  PingProbeConfig,
   PingResponse,
 } from "../../../../Utils/Monitors/MonitorTypes/PingMonitor";
 
@@ -554,16 +558,57 @@ describe("PingMonitor.getPingTarget", () => {
 });
 
 describe("PingMonitor.getPingConfig — the monitor path", () => {
+  interface ArgumentBuilder {
+    getCommandArguments: (
+      target: string,
+      config: PingProbeConfig,
+    ) => Array<string>;
+  }
+
+  interface BuilderFactory {
+    createBuilder: (platform: string) => ArgumentBuilder;
+  }
+
+  /*
+   * The library's real argument builder, as the reachability suite reaches
+   * it: the argv each platform's ping is started with. Nothing runs.
+   */
+  const builderFactory: BuilderFactory = jest.requireActual(
+    "ping/lib/builder/factory",
+  ) as BuilderFactory;
+
+  function monitorConfig(
+    platform: NodeJS.Platform,
+    isIPv6Target: boolean,
+  ): PingProbeConfig {
+    return PingMonitor.getPingConfig({
+      isIPv6Target: isIPv6Target,
+      packetCount: PING_PACKET_COUNT,
+      timeoutInSeconds: 5,
+      platform: platform,
+      useDeadline: false,
+      spacePackets: true,
+    });
+  }
+
+  function argvOf(
+    platform: NodeJS.Platform,
+    isIPv6Target: boolean,
+  ): Array<string> {
+    return builderFactory
+      .createBuilder(platform)
+      .getCommandArguments(isIPv6Target ? "2001:db8::5" : "192.0.2.5", {
+        ...monitorConfig(platform, isIPv6Target),
+      });
+  }
+
   test("linux IPv6 keeps the per-reply wait and asks for the v6 binary", () => {
-    expect(
-      PingMonitor.getPingConfig({
-        isIPv6Target: true,
-        packetCount: 5,
-        timeoutInSeconds: 5,
-        platform: "linux",
-        useDeadline: false,
-      }),
-    ).toEqual({ min_reply: 5, v6: true, timeout: 5 });
+    expect(monitorConfig("linux", true)).toEqual({
+      min_reply: 5,
+      v6: true,
+      timeout: 5,
+      extra: ["-i", "0.2"],
+    });
   });
 
   test("macOS IPv6 disables the wait, because ping6 there has no -W", () => {
@@ -571,47 +616,173 @@ describe("PingMonitor.getPingConfig — the monitor path", () => {
      * Without this, EVERY IPv6 Ping/IP monitor on a macOS or FreeBSD probe
      * failed instantly and permanently with "There is no timeout option on
      * ping6" — reported to the operator as a real outage of their peer.
+     * Its echo requests keep ping6's own spacing, as the special case
+     * always had them.
      */
-    expect(
-      PingMonitor.getPingConfig({
-        isIPv6Target: true,
-        packetCount: 5,
-        timeoutInSeconds: 5,
-        platform: "darwin",
-        useDeadline: false,
-      }),
-    ).toEqual({ min_reply: 5, v6: true, timeout: false });
+    expect(monitorConfig("darwin", true)).toEqual({
+      min_reply: 5,
+      v6: true,
+      timeout: false,
+    });
+    expect(monitorConfig("freebsd", true)).toEqual({
+      min_reply: 5,
+      v6: true,
+      timeout: false,
+    });
   });
 
   test("the monitor path sets no deadline, on any platform", () => {
+    /*
+     * The deadline's flag where the library has one: -w on Linux, -t on
+     * macOS and FreeBSD. Windows ping has none (its -w is the wait for
+     * each reply).
+     */
+    const deadlineFlags: Array<[NodeJS.Platform, string | null]> = [
+      ["linux", "-w"],
+      ["darwin", "-t"],
+      ["freebsd", "-t"],
+      ["win32", null],
+    ];
+
+    for (const [platform, deadlineFlag] of deadlineFlags) {
+      for (const isIPv6Target of [false, true]) {
+        expect(monitorConfig(platform, isIPv6Target)).not.toHaveProperty(
+          "deadline",
+        );
+
+        if (deadlineFlag) {
+          expect(argvOf(platform, isIPv6Target)).not.toContain(deadlineFlag);
+        }
+      }
+    }
+  });
+
+  test("on Linux, five echo requests a fifth of a second apart, then the wait for a reply (#12301)", () => {
+    expect(argvOf("linux", false)).toEqual([
+      "-n",
+      "-W",
+      "5",
+      "-c",
+      "5",
+      "-s",
+      "56",
+      "-i",
+      "0.2",
+      "192.0.2.5",
+    ]);
+    expect(argvOf("linux", true)).toEqual([
+      "-n",
+      "-W",
+      "5",
+      "-c",
+      "5",
+      "-s",
+      "56",
+      "-i",
+      "0.2",
+      "2001:db8::5",
+    ]);
+  });
+
+  test("on macOS, IPv4 the same, its wait in the milliseconds macOS ping takes", () => {
+    expect(argvOf("darwin", false)).toEqual([
+      "-n",
+      "-W",
+      "5000",
+      "-c",
+      "5",
+      "-s",
+      "56",
+      "-i",
+      "0.2",
+      "192.0.2.5",
+    ]);
+  });
+
+  test("ping's own second where ping refuses less or has no such flag: FreeBSD, Windows and macOS's ping6", () => {
+    // On Windows, -i is not the spacing at all: it sets the TTL.
+    for (const [platform, isIPv6Target] of [
+      ["freebsd", false],
+      ["freebsd", true],
+      ["win32", false],
+      ["win32", true],
+      ["darwin", true],
+    ] as Array<[NodeJS.Platform, boolean]>) {
+      expect({
+        platform,
+        isIPv6Target,
+        argv: argvOf(platform, isIPv6Target).includes("-i"),
+        spacingInMs: PingMonitor.getPacketSpacingInMs({
+          platform,
+          isIPv6Target,
+        }),
+      }).toEqual({
+        platform,
+        isIPv6Target,
+        argv: false,
+        spacingInMs: PING_DEFAULT_PACKET_SPACING_IN_MS,
+      });
+    }
+
+    expect(argvOf("freebsd", false)).toEqual([
+      "-n",
+      "-W",
+      "5000",
+      "-c",
+      "5",
+      "-s",
+      "56",
+      "192.0.2.5",
+    ]);
+  });
+
+  test("the spacing in the argv is the one a check's time budget keeps for the packets", () => {
+    for (const [platform, isIPv6Target] of [
+      ["linux", false],
+      ["linux", true],
+      ["darwin", false],
+    ] as Array<[NodeJS.Platform, boolean]>) {
+      const argv: Array<string> = argvOf(platform, isIPv6Target);
+
+      expect(Number(argv[argv.indexOf("-i") + 1]) * 1000).toBe(
+        PingMonitor.getPacketSpacingInMs({ platform, isIPv6Target }),
+      );
+    }
+
+    expect(PING_PACKET_SPACING_IN_MS).toBe(200);
+    expect(PING_PACKET_COUNT).toBe(5);
+  });
+
+  test("with a deadline, as the device poll pings, echo requests keep ping's own second", () => {
+    /*
+     * iputils with -c and -w sends until it has its replies or reaches the
+     * deadline: a fifth of a second apart, a silent device would get five
+     * echo requests a second until then.
+     */
+    expect(
+      PingMonitor.getPingConfig({
+        isIPv6Target: false,
+        packetCount: 2,
+        timeoutInSeconds: 5,
+        platform: "linux",
+        useDeadline: true,
+        spacePackets: true,
+      }),
+    ).not.toHaveProperty("extra");
+
     for (const platform of [
       "linux",
       "darwin",
       "win32",
     ] as Array<NodeJS.Platform>) {
-      for (const isIPv6Target of [false, true]) {
-        expect(
-          PingMonitor.getPingConfig({
-            isIPv6Target: isIPv6Target,
-            packetCount: 5,
-            timeoutInSeconds: 5,
-            platform: platform,
-            useDeadline: false,
-          }),
-        ).not.toHaveProperty("deadline");
-      }
+      expect(
+        PingMonitor.getReachabilityPingConfig({
+          isIPv6Target: false,
+          packetCount: 2,
+          timeoutInSeconds: 5,
+          platform: platform,
+        }),
+      ).not.toHaveProperty("extra");
     }
-  });
-
-  test("the IPv4 argv is exactly what it has always been", () => {
-    expect(
-      PingMonitor.getPingConfig({
-        isIPv6Target: false,
-        packetCount: 5,
-        timeoutInSeconds: 5,
-        platform: "linux",
-        useDeadline: false,
-      }),
-    ).toEqual({ min_reply: 5, v6: false, timeout: 5 });
   });
 });

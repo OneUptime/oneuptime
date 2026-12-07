@@ -15,6 +15,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
@@ -39,6 +40,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/llm-log"))
+@TimeOrderedIds()
 @Entity({
   name: "LlmLog",
 })
@@ -51,11 +53,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "Logs of all the LLM API calls for AI features in this project.",
 })
 /*
- * Today's AI Logs of one project. The project's daily AI limits sum them on
- * every AI call (LlmLogService.getProjectUsageSince), the incident and alert
- * daily token limits on every autonomous one (getTotalTokensUsedSince), and
- * the AI Logs page lists them newest first; with "projectId" alone each of
- * those read the project's whole AI Log history.
+ * Today's AI Logs of one project. The project's daily AI limits sum them
+ * (LlmLogService.getProjectUsageByModelSince), and the incident and alert
+ * daily token limits sum a lane of them (getTokensUsedByModelSince): to
+ * build and check their running counts in Valkey, at most once a minute
+ * (AiDailyUsageCounter), and on every AI call without Valkey. The AI
+ * Features page sums them too, and the AI Logs page lists them newest
+ * first. With "projectId" alone each of those read the project's whole AI
+ * Log history.
  *
  * Built online by migration 1798300000000-AddLlmLogProjectCreatedAtIndex,
  * which carries the bounds and the runbook a generated migration cannot, and
@@ -68,8 +73,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ["projectId", "createdAt"],
   UNSYNCHRONIZED_INDEX,
 )
-// BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
-@Index("IDX_LLMLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
+/*
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
+ */
+@Index(["createdAt"])
 export default class LlmLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -441,6 +451,37 @@ export default class LlmLog extends BaseModel {
     type: ColumnType.Number,
   })
   public costInUSDCents?: number = undefined;
+
+  /*
+   * The price a billed call was charged at, per million tokens (#12611):
+   * its provider's Cost Per Million Tokens, or its Fast Model Cost Per
+   * Million Tokens for a call on the fast model. Empty when the call was
+   * not billed.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadLlmLog,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    title: "Cost Per Million Tokens (USD Cents)",
+    description:
+      "The price per million tokens this call was billed at, in USD cents: its provider's, or its fast model's for a call on the fast model.",
+    canReadOnRelationQuery: false,
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Number,
+  })
+  public costPerMillionTokensInUSDCents?: number = undefined;
 
   @ColumnAccessControl({
     create: [],

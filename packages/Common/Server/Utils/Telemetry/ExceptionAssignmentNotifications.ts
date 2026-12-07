@@ -24,6 +24,7 @@ import TeamService from "../../Services/TeamService";
 import TelemetryExceptionActivityService from "../../Services/TelemetryExceptionActivityService";
 import TelemetryExceptionService from "../../Services/TelemetryExceptionService";
 import UserNotificationSettingService from "../../Services/UserNotificationSettingService";
+import SharedReads from "../SharedReads";
 import UserService from "../../Services/UserService";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import logger from "../Logger";
@@ -395,38 +396,55 @@ export default class ExceptionAssignmentNotifications {
     const notified: Array<ObjectID> = [];
     const eventType: NotificationSettingEventType =
       NotificationSettingEventType.SEND_EXCEPTION_ASSIGNED_NOTIFICATION;
+    const projectId: ObjectID = entry.projectId;
+    const telemetryExceptionId: ObjectID = entry.telemetryExceptionId;
 
-    for (const recipient of recipients) {
-      try {
-        /*
-         * Newer than most members: sendUserNotification sends nothing to a
-         * person without a setting, so the default one (email on) is seeded
-         * first. A person who switched it off keeps it off.
-         */
-        await UserNotificationSettingService.ensureSettingExistsForUser({
-          userId: recipient.userId,
-          projectId: entry.projectId,
-          eventType: eventType,
-        });
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: recipients.map(
+        (recipient: ExceptionAssignmentRecipient): ObjectID => {
+          return recipient.userId;
+        },
+      ),
+    }).run(async (): Promise<void> => {
+      for (const recipient of recipients) {
+        try {
+          /*
+           * Newer than most members: sendUserNotification sends nothing to a
+           * person without a setting, so the default one (email on) is seeded
+           * first. A person who switched it off keeps it off.
+           */
+          await UserNotificationSettingService.ensureSettingExistsForUser({
+            userId: recipient.userId,
+            projectId: projectId,
+            eventType: eventType,
+          });
 
-        await UserNotificationSettingService.sendUserNotification({
-          userId: recipient.userId,
-          projectId: entry.projectId,
-          eventType: eventType,
-          ...this.buildMessages(facts, recipient),
-          ...(entry.assigneeTeamId && !entry.assigneeUserId
-            ? { teamId: entry.assigneeTeamId }
-            : {}),
-        });
+          await UserNotificationSettingService.sendUserNotification({
+            userId: recipient.userId,
+            projectId: projectId,
+            eventType: eventType,
+            ...this.buildMessages(facts, recipient),
+            ...(entry.assigneeTeamId && !entry.assigneeUserId
+              ? { teamId: entry.assigneeTeamId }
+              : {}),
+          });
 
-        notified.push(recipient.userId);
-      } catch (error) {
-        logger.error(
-          `ExceptionAssignmentNotifications: could not tell ${recipient.userId.toString()} that exception ${entry.telemetryExceptionId.toString()} was assigned to them: ${error}`,
-          { projectId: entry.projectId.toString() },
-        );
+          notified.push(recipient.userId);
+        } catch (error) {
+          logger.error(
+            `ExceptionAssignmentNotifications: could not tell ${recipient.userId.toString()} that exception ${telemetryExceptionId.toString()} was assigned to them: ${error}`,
+            { projectId: projectId.toString() },
+          );
+        }
       }
-    }
+    });
 
     return notified;
   }

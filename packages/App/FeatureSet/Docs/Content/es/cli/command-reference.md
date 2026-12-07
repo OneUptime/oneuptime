@@ -17,7 +17,7 @@ flowchart LR
     O --> C["context"]
     C --> C1["list<br/>use<br/>current<br/>delete"]
     O --> R["incident, monitor<br/>y cada recurso"]
-    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>fields"]
+    R --> R1["list<br/>get<br/>create<br/>update<br/>delete<br/>count<br/>count-by-group<br/>fields"]
     R --> R2["acknowledge<br/>resolve<br/>start<br/>end<br/>add-note"]
     O --> D["dbt"]
     D --> D1["upload"]
@@ -104,7 +104,7 @@ oneuptime context delete <name>
 
 ## Comandos de recursos
 
-`<resource>` es el comando de un tipo de registro, de la tabla de [Recursos](#recursos), como `incident` o `monitor`. Un recurso tiene las operaciones que la API admite para él, la mayoría las seis, y `oneuptime <resource> --help` lista las suyas. Consulte [Operaciones de recursos](/docs/cli/resource-operations) para ver ejemplos.
+`<resource>` es el comando de un tipo de registro, de la tabla de [Recursos](#recursos), como `incident` o `monitor`. Un recurso tiene las operaciones que la API admite para él, la mayoría las siete, y `oneuptime <resource> --help` lista las suyas. Consulte [Operaciones de recursos](/docs/cli/resource-operations) para ver ejemplos.
 
 ### `oneuptime <resource> list`
 
@@ -193,6 +193,19 @@ oneuptime <resource> count [--query <json>]
 
 | Opción | Obligatorio | Qué es |
 | --- | --- | --- |
+| `--query <json>` | No | Un filtro, en JSON. Sin él, cada registro que la clave puede leer |
+
+### `oneuptime <resource> count-by-group`
+
+Cuenta registros por los valores de uno a tres campos e imprime una fila por cada valor con su número, los mayores primero, hasta 1.000 filas.
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+| Opción | Obligatorio | Qué es |
+| --- | --- | --- |
+| `--group-by <fields>` | Sí | De uno a tres campos, separados por comas, como `currentIncidentStateId`. `oneuptime <resource> count-by-group --help` lista los campos por los que agrupa un recurso |
 | `--query <json>` | No | Un filtro, en JSON. Sin él, cada registro que la clave puede leer |
 
 ### `oneuptime <resource> fields`
@@ -323,6 +336,7 @@ Cada operación es una solicitud a la API, con la clave en la cabecera `APIKey`.
 | `update` | `PUT /api/<path>/<id>/` | `{"data": ...}` |
 | `delete` | `DELETE /api/<path>/<id>/` | Ninguno, o `miscDataProps` con `--workflows-run-as` |
 | `count` | `POST /api/<path>/count` | `query` |
+| `count-by-group` | `POST /api/<path>/count-by-group` | `query` y `groupBy` |
 
 Una acción lee los estados de su proyecto y el registro, y luego crea una fila en la línea de tiempo de estados del registro, como hace el botón del panel: `acknowledge` en un incidente crea un `incident-state-timeline`. `add-note` crea un `incident-internal-note`, o con `--public` un `incident-public-note`. Una opción de correo lista primero los miembros de equipo del proyecto con esa dirección. Cuando OneUptime rechaza un campo que la clave no puede leer, una lista o una lectura vuelve a pedir sin él.
 
@@ -371,7 +385,7 @@ oneuptime dbt upload [--target-path <dir>] [--manifest <file>] [--run-results <f
 
 ### `oneuptime dsym upload`
 
-Envía los dSYM de una aplicación de iOS después de una compilación, desde la CI o una fase de compilación de Xcode, para que los marcos de sus fallos y bloqueos en **Excepciones** se nombren por sus funciones y se agrupen por ellas de una versión a la siguiente. Lee cada dSYM en su equipo: un paquete `.dSYM`, una carpeta de ellos, como la carpeta `dSYMs` de un archivo de Xcode, un zip de ellos tal como los entrega App Store Connect, o el archivo DWARF de un dSYM. Envía solo el UUID, la arquitectura y los nombres de funciones de cada binario, y escribe con una clave de ingesta de telemetría, no con una clave de API. Un binario al que se le han quitado sus funciones se omite con una advertencia. Consulte [Subir tus dSYM](/docs/rum/mobile-setup#subir-tus-dsym).
+Envía los dSYM de una aplicación de iOS después de una compilación, desde la CI o una fase de compilación de Xcode, para que los marcos de sus fallos y bloqueos en **Excepciones** se nombren por sus funciones y se agrupen por ellas de una versión a la siguiente. Lee cada dSYM en su equipo: un paquete `.dSYM`, una carpeta de ellos, como la carpeta `dSYMs` de un archivo de Xcode, un zip de ellos tal como los entrega App Store Connect, o el archivo DWARF de un dSYM. Envía solo el UUID, la arquitectura y los nombres de funciones de cada binario, y escribe con una clave de ingesta de telemetría, no con una clave de API. Un binario al que se le han quitado sus funciones se omite con una advertencia. Cuando OneUptime está ocupado y le pide que espere, espera el tiempo que se le pide, como mucho un minuto, y los vuelve a enviar; tras el quinto intento, falla. Consulte [Subir tus dSYM](/docs/rum/mobile-setup#subir-tus-dsym).
 
 ```bash
 oneuptime dsym upload <paths...> [--app <name>] [--ingestion-key <key>]
@@ -444,7 +458,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 | `--search <text>` | No | Filtrar cuerpos de registro que coincidan con este texto | |
 | `--limit <n>` | No | Número máximo de entradas de registro por consulta | `50` |
 | `-f, --follow` | No | Seguir consultando nuevos registros hasta interrumpir | |
-| `--interval <seconds>` | No | Intervalo de sondeo en segundos cuando `--follow` está activo | `2` |
+| `--interval <seconds>` | No | Intervalo de sondeo en segundos cuando `--follow` está activo. Tras cada sondeo sin registros nuevos, la espera se duplica, hasta 30 segundos, y vuelve a este intervalo cuando llegan registros nuevos | `2` |
 
 ### `oneuptime completion`
 

@@ -305,6 +305,7 @@ export default class SecurityEventDestination extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Attempt At",
@@ -316,6 +317,7 @@ export default class SecurityEventDestination extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Sent At",
@@ -327,6 +329,7 @@ export default class SecurityEventDestination extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Last Send Result",
@@ -342,6 +345,7 @@ export default class SecurityEventDestination extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Error",
     required: false,
     type: TableColumnType.VeryLongText,
@@ -374,8 +378,7 @@ export default class SecurityEventDestination extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -5,7 +5,7 @@ Importera fynd från [AWS Security Hub](https://aws.amazon.com/security-hub/) ti
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): En IAM-policy, en åtkomstnyckel och anslutningens formulär.
 - [Vad som importeras](#vad-som-importeras): Hur varje fynd blir en säkerhetshändelse.
-- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 30 minuter.
+- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 10 minuter.
 - [Felsökning](#felsökning): Vad varje fel betyder och vad du ska ändra.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **Skapandetiden är markören.** Fynd listas efter `CreatedAt`, aldrig efter `FirstObservedAt`. GuardDuty skapar ett fynd när den har sett tillräckligt med aktivitet, och en kontrollkontroll när Security Hub kontrollerar resursen första gången, timmar eller dagar efter att aktiviteten började. En markör på observationstiden skulle hoppa över dem.
 - **Den första avsökningen ser 24 timmar bakåt**, så att en ny anslutning direkt visar sina senaste fynd.
-- **Varje senare avsökning börjar 30 minuter före den sparade markören.** `CreatedAt` sätts av tjänsten som hittade problemet, och fyndet når Security Hub senare: GuardDuty skickar nya fynd inom fem minuter, och en misslyckad leverans via EventBridge försöks igen i upp till 24 timmar. Överlappningen läser sådana fynd vid nästa avsökning. Ett fynd som kommer mer än 30 minuter efter sitt `CreatedAt` kan hamna bakom markören: importera dess tidsintervall för att hämta det.
+- **Varje senare avsökning börjar 10 minuter före den sparade markören.** `CreatedAt` sätts av tjänsten som hittade problemet, och fyndet når Security Hub senare: GuardDuty skickar nya fynd inom fem minuter, och en misslyckad leverans via EventBridge försöks igen i upp till 24 timmar. Överlappningen läser sådana fynd vid nästa avsökning. En gång i timmen läser en avsökning även de 3 timmarna före markören igen, och dess kontroll **Read late records** visar vad den hittade, så ett fynd som når Security Hub upp till 2 timmar för sent läses inom ungefär en timme. Ett fynd som kommer mer än 2 timmar efter sitt `CreatedAt` kan hamna bakom markören: importera dess tidsintervall för att hämta det.
 - **En avsökning läser högst 24 timmar förbi markören.** En anslutning vars markör har hamnat efter kommer ikapp i en serie fönster på 24 timmar, och dess **Hälsa** visar **Kommer ikapp**.
 - **Dubbletter tas bort efter fyndets `Id`** inom projektet, så att överlappningen, ett upprepat fönster och en import aldrig sparar ett fynd två gånger.
 
@@ -125,9 +125,9 @@ En avsökning skickar högst 20 begäranden med 100 fynd: 2 000 fynd. När ett f
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-Fynd läses de äldsta först, så OneUptime flyttar markören till skapandetiden för det senast lästa fyndet, och nästa avsökning börjar där, utan överlappningen på 30 minuter, med samma fönsterlängd. Ett upptaget konto kommer ikapp ungefär 2 000 fynd per avsökning i stället för att läsa samma fynd igen. Överlappningen kommer tillbaka när markören har flyttats 30 minuter förbi den punkten.
+Fynd läses de äldsta först, så OneUptime flyttar markören till skapandetiden för det senast lästa fyndet, och nästa avsökning börjar där, utan överlappningen på 10 minuter, med samma fönsterlängd. Ett upptaget konto kommer ikapp ungefär 2 000 fynd per avsökning i stället för att läsa samma fynd igen. Överlappningen kommer tillbaka när markören har flyttats 10 minuter förbi den punkten.
 
-När en körning inte alls kommer förbi den sparade markören, till exempel för att de 30 minuterna av överlappning ensamma innehåller mer än 2 000 fynd, gör OneUptime i stället fönstret kortare:
+När en körning inte alls kommer förbi den sparade markören, till exempel för att de 10 minuterna av överlappning ensamma innehåller mer än 2 000 fynd, gör OneUptime i stället fönstret kortare:
 
 1. **Smalna av.** Nästa avsökning läser ett fönster som är hälften så långt, från samma startpunkt, och fortsätter att halvera tills ett fönster läses helt, ner till en minut. Körningens varning säger det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Växa igen.** När ett fönster har lästs helt är nästa dubbelt så långt igen, upp till 24 timmar.
@@ -201,7 +201,7 @@ Läs **Findings available to import** i testets rapport. `0` de senaste 7 dagarn
 :::
 
 :::details Ett fynd i Security Hub-konsolen kom aldrig fram
-Jämför dess `CreatedAt` med dess `ProcessedAt`, när Security Hub tog emot det. Ett fynd som kom mer än 30 minuter efter sitt `CreatedAt` kan hamna bakom markören: importera dess `CreatedAt` med **Importera det här tidsintervallet**.
+Jämför dess `CreatedAt` med dess `ProcessedAt`, när Security Hub tog emot det. Ett fynd som kom mer än 2 timmar efter sitt `CreatedAt` kan hamna bakom markören: importera dess `CreatedAt` med **Importera det här tidsintervallet**.
 :::
 
 ## Vad du får

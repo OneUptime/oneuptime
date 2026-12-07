@@ -554,6 +554,10 @@ beforeEach(() => {
     );
   jest.spyOn(ModelAPI, "getItem").mockResolvedValue(null as never);
   jest.spyOn(ModelAPI, "count").mockResolvedValue(0 as never);
+  // The status strip over the monitors list counts in one grouped read (#12436).
+  jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockResolvedValue({ groups: [], hasMore: false });
   jest
     .spyOn(ModelAPI, "deleteItem")
     .mockImplementation(

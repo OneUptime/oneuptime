@@ -303,9 +303,12 @@ import {
   FinalizeSessionOutcome,
   FinalizeSessionResult,
   finalizeSessionWithTabs,
+  FINALIZER_READ_TIME_LIMIT_SECONDS,
   getActiveSessionsKey,
   getEndedSessionsKey,
   getSessionSealHintKey,
+  HeaderStartTimeBounds,
+  headerStartTimeBoundsOf,
   MAX_ENDED_CANDIDATES_PER_PROJECT_PER_RUN,
   MAX_ENDED_SESSIONS_PER_RUN,
   MAX_EXCEPTION_FINGERPRINTS_PER_SESSION,
@@ -341,6 +344,16 @@ import RumSessionService from "Common/Server/Services/RumSessionService";
 import { ClientType } from "Common/Server/Infrastructure/Redis";
 import { Results } from "Common/Server/Services/AnalyticsDatabaseService";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
+import {
+  dataSourceOptions,
+  readDataSourceOptions,
+} from "Common/Server/Infrastructure/ClickhouseConfig";
+import {
+  AGGREGATION_SCAN_MAX_BLOCK_SIZE,
+  AGGREGATION_SCAN_MAX_THREADS,
+  DEFAULT_MAX_MEMORY_USAGE_IN_BYTES,
+} from "Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
 import { getErasedSessionsKey } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
 import {
   hasSessionRecordingEnded,
@@ -2278,8 +2291,16 @@ describe("Rum:FinalizeSessions queries", () => {
 
     expect(query).toContain("ORDER BY version DESC");
     expect(query).toContain("LIMIT 1");
-    /* Raw text, because startTime is a sort key and partition key. */
-    expect(query).toContain("toString(startTime) AS startTimeText");
+    /*
+     * Raw text, because startTime is a sort key and partition key, and the
+     * earliest start of every version, not the newest version's (#12524).
+     */
+    expect(query).toContain(
+      "toString(min(startTime) OVER ()) AS startTimeText",
+    );
+    expect(query).toContain(
+      "toUnixTimestamp64Milli(min(startTime) OVER ()) AS startTimeUnixMs",
+    );
     /* rumApplicationId narrows the key range to one application. */
     expect(query).toContain("rumApplicationId =");
   });
@@ -2727,6 +2748,54 @@ describe("Rum:SweepNeverFinalizedSessions statement", () => {
     });
   }
 
+  /*
+   * The pre-filter's subquery, and the outer query with it taken out
+   * (#12250).
+   */
+  function partsOf(statement: Statement): {
+    outer: string;
+    preFilter: string;
+  } {
+    const opening: string = "GLOBAL IN (";
+    const start: number = statement.query.indexOf(opening);
+
+    expect(start).toBeGreaterThan(-1);
+
+    // The parenthesis that closes it: its parameters' types hold some.
+    let depth: number = 1;
+    let end: number = start + opening.length;
+
+    for (; end < statement.query.length && depth > 0; end++) {
+      if (statement.query[end] === "(") {
+        depth++;
+      } else if (statement.query[end] === ")") {
+        depth--;
+      }
+    }
+
+    expect(depth).toBe(0);
+
+    return {
+      outer:
+        statement.query.substring(0, start) + statement.query.substring(end),
+      preFilter: statement.query.substring(start + opening.length, end - 1),
+    };
+  }
+
+  // The database and table a part of the statement reads.
+  function tableOf(statement: Statement, part: string): Array<unknown> {
+    const match: RegExpMatchArray | null = part.match(
+      /FROM \{(p\d+):Identifier\}\.\{(p\d+):Identifier\}/,
+    );
+
+    expect(match).not.toBeNull();
+
+    return [
+      statement.query_params[match![1]!],
+      statement.query_params[match![2]!],
+    ];
+  }
+
   test("dedupes with argMax over version, never a bare isFinalized filter", () => {
     const statement: Statement = buildStatement();
 
@@ -2742,7 +2811,43 @@ describe("Rum:SweepNeverFinalizedSessions statement", () => {
     expect(statement.query).toContain(
       "GROUP BY projectId, rumApplicationId, sessionId",
     );
-    expect(statement.query).not.toMatch(/WHERE[^G]*isFinalized/);
+    // The bare filter is the pre-filter's alone, and the re-check stays.
+    expect(partsOf(statement).outer).not.toMatch(/WHERE[^G]*isFinalized/);
+  });
+
+  test("groups only the sessions with a provisional row, named by session, never by start (#12250)", () => {
+    const statement: Statement = buildStatement();
+    const { outer, preFilter } = partsOf(statement);
+
+    /*
+     * idx_is_finalized skips every block that holds no provisional row, so
+     * the GROUP BY holds the candidates, not every session in the window.
+     */
+    expect(preFilter).toContain("AND isFinalized = false");
+    expect(preFilter).toMatch(
+      /^\s*SELECT projectId, rumApplicationId, sessionId\s+FROM /,
+    );
+    expect(tableOf(statement, preFilter)).toEqual([
+      databaseName,
+      AnalyticsTableName.RumSession,
+    ]);
+    expect(tableOf(statement, outer)).toEqual([
+      databaseName,
+      AnalyticsTableName.RumSession,
+    ]);
+    /*
+     * Named by start, a session finalized at its earliest start with a
+     * provisional row at a later one would be re-finalized every hour: the
+     * re-check would read the provisional row alone (#12524).
+     */
+    expect(statement.query).toContain(
+      "AND (projectId, rumApplicationId, sessionId) GLOBAL IN (",
+    );
+    expect(statement.query).not.toMatch(
+      /\(projectId, rumApplicationId, startTime, sessionId\)/,
+    );
+    // Once, through GLOBAL: a Distributed table in a cluster.
+    expect(statement.query.match(/ IN \(/g)).toHaveLength(1);
   });
 
   test("bounds the scan to sessions old enough that no chunk can still arrive", () => {
@@ -2766,6 +2871,61 @@ describe("Rum:SweepNeverFinalizedSessions statement", () => {
     expect(bound).toContain(MAX_SWEEP_SESSIONS_PER_RUN);
   });
 
+  test("the pre-filter finds sessions in the window, and the re-check reads a session length further back (#12250)", () => {
+    const statement: Statement = buildStatement();
+    const { outer, preFilter } = partsOf(statement);
+    const paramOf: (text: string, comparison: string) => unknown = (
+      text: string,
+      comparison: string,
+    ): unknown => {
+      const match: RegExpMatchArray | null = text.match(
+        new RegExp(`startTime ${comparison} \\{(p\\d+):DateTime64\\(9\\)\\}`),
+      );
+
+      expect(match).not.toBeNull();
+
+      return statement.query_params[match![1]!];
+    };
+
+    const cutoff: string = OneUptimeDate.toClickhouseDateTime64(
+      new Date(nowUnixMs - SWEEP_MIN_SESSION_AGE_MS),
+    );
+
+    expect(paramOf(preFilter, ">=")).toBe(
+      OneUptimeDate.toClickhouseDateTime64(
+        new Date(nowUnixMs - SWEEP_LOOKBACK_MS),
+      ),
+    );
+    expect(paramOf(preFilter, "<")).toBe(cutoff);
+    /*
+     * A finalized row that slipped below the floor while a provisional row
+     * at a later start did not is still read, so the session is not
+     * re-finalized every hour.
+     */
+    expect(paramOf(outer, ">=")).toBe(
+      OneUptimeDate.toClickhouseDateTime64(
+        new Date(nowUnixMs - SWEEP_LOOKBACK_MS - SESSION_REPLAY_MAX_SESSION_MS),
+      ),
+    );
+    expect(paramOf(outer, "<")).toBe(cutoff);
+  });
+
+  test("bounds the sweep's time and memory, and its scan's threads and blocks (#12250)", () => {
+    const query: string = buildStatement().query;
+
+    expect(query).toMatch(/LIMIT \{p\d+:Int32\} SETTINGS /);
+    expect(query).toContain(
+      `max_execution_time = ${FINALIZER_READ_TIME_LIMIT_SECONDS}, timeout_overflow_mode = 'throw'`,
+    );
+    expect(query).toContain(
+      `max_memory_usage = ${DEFAULT_MAX_MEMORY_USAGE_IN_BYTES}`,
+    );
+    expect(query).toContain(`max_threads = ${AGGREGATION_SCAN_MAX_THREADS}`);
+    expect(query).toContain(
+      `max_block_size = ${AGGREGATION_SCAN_MAX_BLOCK_SIZE}`,
+    );
+  });
+
   test("the sweep carries each session's startTime so correlation gets a window", () => {
     const statement: Statement = buildStatement();
 
@@ -2783,6 +2943,113 @@ describe("Rum:SweepNeverFinalizedSessions statement", () => {
     expect(SWEEP_MIN_SESSION_AGE_MS).toBeGreaterThan(
       SESSION_REPLAY_MAX_SESSION_MS,
     );
+  });
+});
+
+/*
+ * #12250. The finalizer's and the sweep's reads went out with no SETTINGS:
+ * the App pool's 58 s socket timer dropped a slow one while ClickHouse ran
+ * it on to the end, with no memory ceiling.
+ */
+describe("Rum:FinalizeSessions read limits (#12250)", () => {
+  const window: { windowStartUnixMs: number; windowEndUnixMs: number } = {
+    windowStartUnixMs: Date.UTC(2026, 6, 29, 9, 0, 0),
+    windowEndUnixMs: Date.UTC(2026, 6, 29, 15, 0, 0),
+  };
+
+  const statements: Array<[string, Statement]> = [
+    [
+      "the chunk aggregate",
+      buildTabAggregateStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        sessionId: sessionId,
+      }),
+    ],
+    [
+      "the header read",
+      buildProvisionalHeaderStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        rumApplicationId: "6600000000000000000000b2",
+        sessionId: sessionId,
+      }),
+    ],
+    [
+      "the header read within the starts",
+      buildProvisionalHeaderStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        rumApplicationId: "6600000000000000000000b2",
+        sessionId: sessionId,
+        startTimeBounds: {
+          earliestUnixMs: window.windowStartUnixMs,
+          latestUnixMs: window.windowEndUnixMs,
+        },
+      }),
+    ],
+    [
+      "the exception correlation",
+      buildSessionExceptionFingerprintStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        sessionIds: [sessionId],
+        ...window,
+      }),
+    ],
+    [
+      "the trace correlation",
+      buildSessionTraceIdStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        sessionIds: [sessionId],
+        ...window,
+      }),
+    ],
+    [
+      "the never-finalized sweep",
+      buildNeverFinalizedStatement({
+        databaseName: databaseName,
+        nowUnixMs: window.windowEndUnixMs,
+        limit: MAX_SWEEP_SESSIONS_PER_RUN,
+      }),
+    ],
+  ];
+
+  test.each(statements)(
+    "%s stops itself before the client's socket timer, and carries a memory ceiling",
+    (_name: string, statement: Statement) => {
+      const settings: Array<string> = statement.query.split(" SETTINGS ");
+
+      // One clause, the last thing in the statement.
+      expect(settings).toHaveLength(2);
+      expect(settings[1]).not.toMatch(/\b(FROM|WHERE|GROUP BY|LIMIT)\b/);
+      expect(settings[1]).toContain(
+        `max_execution_time = ${FINALIZER_READ_TIME_LIMIT_SECONDS}`,
+      );
+      expect(settings[1]).toContain("timeout_overflow_mode = 'throw'");
+      expect(settings[1]).toContain(
+        `max_memory_usage = ${DEFAULT_MAX_MEMORY_USAGE_IN_BYTES}`,
+      );
+      expect(settings[1]).toContain("max_bytes_before_external_group_by = ");
+    },
+  );
+
+  test("the limit sits under the pools' socket-idle timer", () => {
+    for (const options of [dataSourceOptions, readDataSourceOptions]) {
+      expect(FINALIZER_READ_TIME_LIMIT_SECONDS * 1000).toBeLessThan(
+        options.request_timeout!,
+      );
+    }
+  });
+
+  test("only the sweep, which reads its whole window, bounds its scan's threads", () => {
+    for (const [name, statement] of statements) {
+      expect([name, statement.query.includes("max_threads = ")]).toEqual([
+        name,
+        name === "the never-finalized sweep",
+      ]);
+    }
   });
 });
 
@@ -2893,6 +3160,11 @@ function stubClickhouse(data: {
    */
   tabRowsBySessionId?: Record<string, Array<JSONObject>>;
   headerRows?: Array<JSONObject>;
+  /*
+   * The headerRows start outside any start-time bound a header read
+   * carries: a bounded read finds none of them, an unbounded one all.
+   */
+  headerRowsOutsideBounds?: boolean;
   sweepRows?: Array<JSONObject>;
   failAggregate?: Error;
   /* What the grouped correlation reads over ExceptionInstance / Span find. */
@@ -2944,7 +3216,7 @@ function stubClickhouse(data: {
       return Promise.resolve(resultSetOf(data.tabRows || []));
     }
 
-    if (query.includes("toString(startTime) AS startTimeText")) {
+    if (query.includes("toString(min(startTime) OVER ()) AS startTimeText")) {
       /*
        * The provisional header read is application-pinned, so the stub
        * answers only the seeded rows for the application it was asked
@@ -2952,6 +3224,10 @@ function stubClickhouse(data: {
        * application its own header.
        */
       const boundValues: Array<unknown> = Object.values(statement.query_params);
+
+      if (data.headerRowsOutsideBounds && query.includes("startTime >=")) {
+        return Promise.resolve(resultSetOf([]));
+      }
 
       const headerRows: Array<JSONObject> = (data.headerRows || []).filter(
         (row: JSONObject): boolean => {
@@ -3541,9 +3817,9 @@ describe("Rum:SweepNeverFinalizedSessions loop", () => {
   });
 
   const sweepRow: JSONObject = {
-    projectId: projectId.toString(),
-    rumApplicationId: "6600000000000000000000b2",
-    sessionId: sessionId,
+    sweptProjectId: projectId.toString(),
+    sweptApplicationId: "6600000000000000000000b2",
+    sweptSessionId: sessionId,
     startTimeUnixMs: String(sessionStartUnixMs),
   };
 
@@ -3578,7 +3854,7 @@ describe("Rum:SweepNeverFinalizedSessions loop", () => {
 
   test("a deadline that passes mid-sweep: the session being recovered is finished, the rest are left", async () => {
     const deadline: JobDeadline = new JobDeadline();
-    const other: JSONObject = { ...sweepRow, sessionId: "c".repeat(32) };
+    const other: JSONObject = { ...sweepRow, sweptSessionId: "c".repeat(32) };
 
     const { inserted } = stubClickhouse({
       sweepRows: [sweepRow, other],
@@ -3646,6 +3922,67 @@ describe("Rum:SweepNeverFinalizedSessions loop", () => {
     expect(inserted[0]!["visitorId"]).toBe(visitorId);
   });
 
+  /*
+   * #12249. The chunks are gone, so the start the sweep found is the only
+   * one the seal knows: its header read is bounded by it, widened by the
+   * longest a session records, and reads the whole retention only when
+   * nothing is there.
+   */
+  test("the seal reads the header around the start the sweep found (#12249)", async () => {
+    const { inserted, statements } = stubClickhouse({
+      sweepRows: [sweepRow],
+      tabRows: [],
+      headerRows: [headerRowOf()],
+    });
+
+    const summary: { sealedLost: number } = await sweepNeverFinalizedSessions();
+
+    expect(summary.sealedLost).toBe(1);
+    expect(inserted).toHaveLength(1);
+
+    const headerReads: Array<Statement> = statements.filter(
+      (statement: Statement): boolean => {
+        return statement.query.includes("AS startTimeText");
+      },
+    );
+
+    expect(headerReads).toHaveLength(1);
+    expect(headerReads[0]!.query).toContain("AND startTime >=");
+    expect(Object.values(headerReads[0]!.query_params)).toEqual(
+      expect.arrayContaining([
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(sessionStartUnixMs - SESSION_REPLAY_MAX_SESSION_MS),
+        ),
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(sessionStartUnixMs + SESSION_REPLAY_MAX_SESSION_MS),
+        ),
+      ]),
+    );
+  });
+
+  test("a seal whose header starts outside that bound reads the whole retention for it (#12249)", async () => {
+    const { inserted, statements } = stubClickhouse({
+      sweepRows: [sweepRow],
+      tabRows: [],
+      headerRows: [headerRowOf()],
+      headerRowsOutsideBounds: true,
+    });
+
+    const summary: { sealedLost: number } = await sweepNeverFinalizedSessions();
+
+    expect(summary.sealedLost).toBe(1);
+    expect(inserted[0]!["visitorId"]).toBe(visitorId);
+    expect(
+      statements
+        .filter((statement: Statement): boolean => {
+          return statement.query.includes("AS startTimeText");
+        })
+        .map((statement: Statement): boolean => {
+          return statement.query.includes("startTime >=");
+        }),
+    ).toEqual([true, false]);
+  });
+
   test("skips an erased session without sealing or looping", async () => {
     const { inserted } = stubClickhouse({
       sweepRows: [sweepRow],
@@ -3667,7 +4004,7 @@ describe("Rum:SweepNeverFinalizedSessions loop", () => {
   });
 
   test("a failure on one session does not stop the sweep", async () => {
-    const other: JSONObject = { ...sweepRow, sessionId: "b".repeat(32) };
+    const other: JSONObject = { ...sweepRow, sweptSessionId: "b".repeat(32) };
     let calls: number = 0;
 
     const { inserted } = stubClickhouse({
@@ -3870,7 +4207,9 @@ describe("Rum:FinalizeEndedSessions gated finalization", () => {
 
   function issuedHeaderRead(statements: Array<Statement>): boolean {
     return statements.some((statement: Statement): boolean => {
-      return statement.query.includes("toString(startTime) AS startTimeText");
+      return statement.query.includes(
+        "toString(min(startTime) OVER ()) AS startTimeText",
+      );
     });
   }
 
@@ -4106,7 +4445,11 @@ describe("Rum:FinalizeEndedSessions gated finalization", () => {
     chunkServiceStub.executeQuery = (
       statement: Statement,
     ): Promise<unknown> => {
-      if (statement.query.includes("toString(startTime) AS startTimeText")) {
+      if (
+        statement.query.includes(
+          "toString(min(startTime) OVER ()) AS startTimeText",
+        )
+      ) {
         mockRedis.seedSet(
           getErasedSessionsKey(projectId.toString()),
           sessionId,
@@ -5525,6 +5868,230 @@ describe("Rum:FinalizeEndedSessions loop", () => {
   });
 });
 
+/*
+ * #12249. The finalizer's header read named the session but no start, so
+ * each lookup probed every day of the application's retention. It now
+ * reads the starts the session's versions can have, and the whole
+ * retention only when nothing is there.
+ */
+describe("Rum:FinalizeSessions header read bounds (#12249)", () => {
+  beforeEach(() => {
+    mockRedis.reset();
+  });
+
+  afterEach(() => {
+    chunkServiceStub.executeQuery = realExecuteQuery;
+    sessionServiceStub.insertJsonRows = realInsertJsonRows;
+    chunkServiceStub.database = realDatabase;
+  });
+
+  const HOUR_MS: number = 60 * 60 * 1000;
+
+  test("bounds widen the starts by the longest a session records, and no bounds read every start", () => {
+    const earliestUnixMs: number = Date.UTC(2026, 6, 29, 10, 0, 0);
+    const latestUnixMs: number = earliestUnixMs + HOUR_MS;
+
+    const bounded: Statement = buildProvisionalHeaderStatement({
+      databaseName: databaseName,
+      projectId: projectId,
+      rumApplicationId: "6600000000000000000000b2",
+      sessionId: sessionId,
+      startTimeBounds: {
+        earliestUnixMs: earliestUnixMs,
+        latestUnixMs: latestUnixMs,
+      },
+    });
+    const unbounded: Statement = buildProvisionalHeaderStatement({
+      databaseName: databaseName,
+      projectId: projectId,
+      rumApplicationId: "6600000000000000000000b2",
+      sessionId: sessionId,
+    });
+
+    expect(bounded.query).toMatch(
+      /AND startTime >= \{p\d+:DateTime64\(9\)\}\s+AND startTime <= \{p\d+:DateTime64\(9\)\}\s+ORDER BY version DESC\s+LIMIT 1 SETTINGS /,
+    );
+    expect(Object.values(bounded.query_params)).toEqual(
+      expect.arrayContaining([
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(earliestUnixMs - SESSION_REPLAY_MAX_SESSION_MS),
+        ),
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(latestUnixMs + SESSION_REPLAY_MAX_SESSION_MS),
+        ),
+      ]),
+    );
+    expect(unbounded.query).not.toContain("startTime >=");
+    expect(unbounded.query).not.toContain("startTime <=");
+    expect(unbounded.query).toMatch(
+      /ORDER BY version DESC\s+LIMIT 1 SETTINGS /,
+    );
+  });
+
+  test("the chunks bound the starts from their earliest start to their last end", () => {
+    const startUnixMs: number = Date.UTC(2026, 6, 29, 10, 0, 0);
+    const nowUnixMs: number = startUnixMs + 3 * HOUR_MS;
+
+    expect(
+      headerStartTimeBoundsOf(combineTabAggregates([]), nowUnixMs),
+    ).toBeUndefined();
+    expect(
+      headerStartTimeBoundsOf(
+        {
+          ...combineTabAggregates([]),
+          sessionStartUnixMs: startUnixMs,
+          lastChunkEndUnixMs: startUnixMs + 2 * HOUR_MS,
+        },
+        nowUnixMs,
+      ),
+    ).toEqual({
+      earliestUnixMs: startUnixMs,
+      latestUnixMs: startUnixMs + 2 * HOUR_MS,
+    });
+    // A last end before the start (a skewed clock) never narrows the bound.
+    expect(
+      headerStartTimeBoundsOf(
+        {
+          ...combineTabAggregates([]),
+          sessionStartUnixMs: startUnixMs,
+          lastChunkEndUnixMs: startUnixMs - HOUR_MS,
+        },
+        nowUnixMs,
+      ),
+    ).toEqual({ earliestUnixMs: startUnixMs, latestUnixMs: startUnixMs });
+  });
+
+  test("a last end past now counts only up to now, so the bound stays a date ClickHouse can read", () => {
+    const startUnixMs: number = Date.UTC(2026, 6, 29, 10, 0, 0);
+    const nowUnixMs: number = startUnixMs + 3 * HOUR_MS;
+    // The last instant DateTime64(9) holds, rounded down to a millisecond.
+    const lastDateTime64NineUnixMs: number = Date.UTC(2262, 3, 11, 23, 47, 16);
+
+    // A recorder's offset put the last chunk's end an hour short of it.
+    const bounds: HeaderStartTimeBounds | undefined = headerStartTimeBoundsOf(
+      {
+        ...combineTabAggregates([]),
+        sessionStartUnixMs: startUnixMs,
+        lastChunkEndUnixMs: lastDateTime64NineUnixMs - HOUR_MS,
+      },
+      nowUnixMs,
+    );
+
+    expect(bounds).toEqual({
+      earliestUnixMs: startUnixMs,
+      latestUnixMs: nowUnixMs,
+    });
+
+    const statement: Statement = buildProvisionalHeaderStatement({
+      databaseName: databaseName,
+      projectId: projectId,
+      rumApplicationId: "6600000000000000000000b2",
+      sessionId: sessionId,
+      startTimeBounds: bounds,
+    });
+
+    expect(Object.values(statement.query_params)).toEqual(
+      expect.arrayContaining([
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(nowUnixMs + SESSION_REPLAY_MAX_SESSION_MS),
+        ),
+      ]),
+    );
+
+    // A worker clock behind the start never puts the end before it.
+    expect(
+      headerStartTimeBoundsOf(
+        {
+          ...combineTabAggregates([]),
+          sessionStartUnixMs: startUnixMs,
+          lastChunkEndUnixMs: startUnixMs + HOUR_MS,
+        },
+        startUnixMs - HOUR_MS,
+      ),
+    ).toEqual({ earliestUnixMs: startUnixMs, latestUnixMs: startUnixMs });
+  });
+
+  test("finalizing reads the header between the chunks' earliest start and last end, once", async () => {
+    const tabRows: Array<JSONObject> = runGroupByOverChunkRows([
+      makeChunkRow({ chunkIndex: 0 }),
+      makeChunkRow({ chunkIndex: 1 }),
+    ]);
+    const { inserted, statements } = stubClickhouse({
+      tabRows: tabRows,
+      headerRows: [headerRowOf()],
+    });
+    const aggregate: SessionChunkAggregate = combineTabAggregates(
+      tabRows.map((row: JSONObject): TabChunkAggregate => {
+        return parseTabAggregateRow(row);
+      }),
+    );
+
+    // A real span, so the two ends of the bound differ.
+    expect(aggregate.sessionStartUnixMs).toBeGreaterThan(0);
+    expect(aggregate.lastChunkEndUnixMs).toBeGreaterThan(
+      aggregate.sessionStartUnixMs,
+    );
+
+    const outcome: FinalizeSessionOutcome = await finalizeSession({
+      projectId: projectId,
+      sessionId: sessionId,
+      databaseName: databaseName,
+    });
+
+    expect(outcome).toBe("written");
+    expect(inserted).toHaveLength(1);
+
+    const headerReads: Array<Statement> = statements.filter(
+      (statement: Statement): boolean => {
+        return statement.query.includes("AS startTimeText");
+      },
+    );
+
+    expect(headerReads).toHaveLength(1);
+    expect(Object.values(headerReads[0]!.query_params)).toEqual(
+      expect.arrayContaining([
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(
+            aggregate.sessionStartUnixMs - SESSION_REPLAY_MAX_SESSION_MS,
+          ),
+        ),
+        OneUptimeDate.toClickhouseDateTime64(
+          new Date(
+            aggregate.lastChunkEndUnixMs + SESSION_REPLAY_MAX_SESSION_MS,
+          ),
+        ),
+      ]),
+    );
+  });
+
+  test("a header outside the chunks' bound is read from the whole retention, and kept", async () => {
+    const { inserted, statements } = stubClickhouse({
+      tabRows: runGroupByOverChunkRows([makeChunkRow({ chunkIndex: 0 })]),
+      headerRows: [headerRowOf()],
+      headerRowsOutsideBounds: true,
+    });
+
+    const outcome: FinalizeSessionOutcome = await finalizeSession({
+      projectId: projectId,
+      sessionId: sessionId,
+      databaseName: databaseName,
+    });
+
+    expect(outcome).toBe("written");
+    expect(
+      statements
+        .filter((statement: Statement): boolean => {
+          return statement.query.includes("AS startTimeText");
+        })
+        .map((statement: Statement): boolean => {
+          return statement.query.includes("startTime >=");
+        }),
+    ).toEqual([true, false]);
+    // The header was found: the finalized row carries what only it holds.
+    expect(inserted[0]!["visitorId"]).toBe(visitorId);
+  });
+});
+
 describe("Rum:FinalizeSessions cron registration", () => {
   function registrationOf(jobName: string): Array<unknown> | undefined {
     return runCronRegistrations.find((call: Array<unknown>): boolean => {
@@ -5559,9 +6126,9 @@ describe("Rum:FinalizeSessions cron registration", () => {
     const { inserted } = stubClickhouse({
       sweepRows: [
         {
-          projectId: projectId.toString(),
-          rumApplicationId: "6600000000000000000000b2",
-          sessionId: sessionId,
+          sweptProjectId: projectId.toString(),
+          sweptApplicationId: "6600000000000000000000b2",
+          sweptSessionId: sessionId,
           startTimeUnixMs: String(sessionStartUnixMs),
         },
       ],

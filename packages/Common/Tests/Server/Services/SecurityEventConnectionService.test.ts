@@ -3,9 +3,15 @@ import SecurityEventConnectionService, {
   Service as SecurityEventConnectionServiceType,
 } from "../../../Server/Services/SecurityEventConnectionService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
-import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
+import DeleteBy from "../../../Server/Types/Database/DeleteBy";
+import {
+  OnCreate,
+  OnDelete,
+  OnUpdate,
+} from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import DataSourceEgressGuard from "../../../Server/Utils/DataSource/EgressGuard";
+import SecurityBlocklistJobs from "../../../Server/Utils/SecurityBlocklist/SecurityBlocklistJobs";
 import SecurityEventConnectorRegistry from "../../../Server/Utils/SecurityEvent/Connectors/SecurityEventConnectorRegistry";
 import {
   SecurityConnectorSettings,
@@ -19,6 +25,7 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import SecurityEventConnectorProvider from "../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
 import {
+  BLOCK_INDICATORS_KEY,
   ConnectorField,
   SecurityEventConnectorDefinition,
   getSecurityEventConnectorDefinition,
@@ -905,6 +912,7 @@ describe("SecurityEventConnectionService.onBeforeUpdate", () => {
         id: CONNECTION_ID,
         select: {
           _id: true,
+          projectId: true,
           provider: true,
           config: true,
           secrets: true,
@@ -1794,5 +1802,220 @@ describe("SecurityEventConnectionService - Google SecOps connections", () => {
         provided: { serviceAccountJson: null },
       }),
     ).toEqual({});
+  });
+});
+
+/*
+ * #12162: the blocklist is reconciled when something about it changes, not
+ * every minute whatever happens. A connection that blocks addresses - in
+ * Microsoft Defender, CrowdStrike Falcon or CrowdSec - is a destination of
+ * the blocklist, so creating one, turning its blocking on or off, changing
+ * its settings while it blocks, and deleting one queue its project's
+ * reconcile at once.
+ */
+describe("SecurityEventConnectionService: the blocklist hears of a connection that blocks (#12162)", () => {
+  type BlocklistHookCaller = {
+    onCreateSuccess: (
+      onCreate: OnCreate<SecurityEventConnection>,
+      createdItem: SecurityEventConnection,
+    ) => Promise<SecurityEventConnection>;
+    onUpdateSuccess: (
+      onUpdate: OnUpdate<SecurityEventConnection>,
+      updatedItemIds: Array<ObjectID>,
+    ) => Promise<OnUpdate<SecurityEventConnection>>;
+    onBeforeDelete: (
+      deleteBy: DeleteBy<SecurityEventConnection>,
+    ) => Promise<OnDelete<SecurityEventConnection>>;
+    onDeleteSuccess: (
+      onDelete: OnDelete<SecurityEventConnection>,
+      itemIdsBeforeDelete: Array<ObjectID>,
+    ) => Promise<OnDelete<SecurityEventConnection>>;
+  };
+
+  const hooks: BlocklistHookCaller =
+    SecurityEventConnectionService as unknown as BlocklistHookCaller;
+  const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+    "33333333-3333-4333-8333-333333333333",
+  );
+
+  let queued: Array<string>;
+
+  function crowdSec(
+    blocks: boolean,
+    overrides: Partial<SecurityEventConnection> = {},
+  ): SecurityEventConnection {
+    return storedConnection({
+      projectId: PROJECT_ID,
+      provider: SecurityEventConnectorProvider.CrowdSec,
+      config: {
+        lapiUrl: "https://crowdsec.example.com:8080",
+        machineId: "oneuptime",
+        [BLOCK_INDICATORS_KEY]: blocks,
+      },
+      secrets: JSON.stringify({ password: "machine-password" }),
+      ...overrides,
+    });
+  }
+
+  // An update saved: its before hook, then its success hook, as the service runs them.
+  async function saveUpdate(
+    stored: SecurityEventConnection,
+    data: JSONObject,
+  ): Promise<void> {
+    getJestSpyOn(
+      SecurityEventConnectionService,
+      "findOneById",
+    ).mockResolvedValue(stored as never);
+
+    const onUpdate: OnUpdate<SecurityEventConnection> =
+      await service.onBeforeUpdate(updateBy(data));
+
+    await hooks.onUpdateSuccess(onUpdate, [CONNECTION_ID]);
+  }
+
+  beforeEach(() => {
+    queued = [];
+
+    getJestSpyOn(SecurityBlocklistJobs, "queueReconciles").mockImplementation(
+      (async (projectIds: Array<ObjectID>): Promise<number> => {
+        queued.push(
+          ...projectIds.map((projectId: ObjectID): string => {
+            return projectId.toString();
+          }),
+        );
+        return projectIds.length;
+      }) as never,
+    );
+  });
+
+  test("a connection created blocking queues its project's reconcile, as a whole pass", async () => {
+    const queueReconcile: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
+      SecurityBlocklistJobs,
+      "queueReconcile",
+    );
+
+    await hooks.onCreateSuccess(
+      { createBy: createBy(crowdSec(true)), carryForward: null },
+      crowdSec(true),
+    );
+
+    expect(queueReconcile).toHaveBeenCalledWith(PROJECT_ID);
+    expect(queued).toEqual([PROJECT_ID.toString()]);
+  });
+
+  test("a connection created only to read alerts queues nothing", async () => {
+    await hooks.onCreateSuccess(
+      { createBy: createBy(crowdSec(false)), carryForward: null },
+      crowdSec(false),
+    );
+    await hooks.onCreateSuccess(
+      { createBy: createBy(buildConnection()), carryForward: null },
+      buildConnection(),
+    );
+
+    expect(queued).toEqual([]);
+  });
+
+  test("blocking turned on queues its project's reconcile once the update is saved", async () => {
+    await saveUpdate(crowdSec(false), {
+      config: {
+        lapiUrl: "https://crowdsec.example.com:8080",
+        machineId: "oneuptime",
+        [BLOCK_INDICATORS_KEY]: true,
+      },
+    });
+
+    expect(queued).toEqual([PROJECT_ID.toString()]);
+  });
+
+  test("blocking turned off queues it too: the connection's blocks are no longer held there", async () => {
+    await saveUpdate(crowdSec(true), {
+      config: {
+        lapiUrl: "https://crowdsec.example.com:8080",
+        machineId: "oneuptime",
+        [BLOCK_INDICATORS_KEY]: false,
+      },
+    });
+
+    expect(queued).toEqual([PROJECT_ID.toString()]);
+  });
+
+  test("new credentials of a connection that blocks queue it: the next pass writes with them", async () => {
+    await saveUpdate(crowdSec(true), {
+      secrets: { password: "rotated-machine-password" },
+    });
+
+    expect(queued).toEqual([PROJECT_ID.toString()]);
+  });
+
+  test("a connection that does not block queues nothing, whatever changes", async () => {
+    await saveUpdate(crowdSec(false), {
+      secrets: { password: "rotated-machine-password" },
+    });
+    await saveUpdate(storedConnection({ projectId: PROJECT_ID }), {
+      secrets: { apiToken: ROTATED_SECRET },
+    });
+
+    // Neither settings nor credentials: no read, nothing queued.
+    const onUpdate: OnUpdate<SecurityEventConnection> =
+      await service.onBeforeUpdate(updateBy({ name: "Renamed" }));
+    expect(onUpdate.carryForward).toBeNull();
+    await hooks.onUpdateSuccess(onUpdate, [CONNECTION_ID]);
+
+    expect(queued).toEqual([]);
+  });
+
+  test("connections deleted while they blocked queue their projects' reconciles, each project once", async () => {
+    getJestSpyOn(
+      SecurityEventConnectionService,
+      "findRowsAndHoldDeleteToThem",
+    ).mockResolvedValue([
+      crowdSec(true),
+      crowdSec(true, {
+        _id: "44444444-4444-4444-8444-444444444444",
+        projectId: PROJECT_ID,
+      }),
+      crowdSec(true, {
+        _id: "55555555-5555-4555-8555-555555555555",
+        projectId: OTHER_PROJECT_ID,
+      }),
+      // One that only read alerts is no destination.
+      crowdSec(false, {
+        _id: "66666666-6666-4666-8666-666666666666",
+        projectId: new ObjectID("77777777-7777-4777-8777-777777777777"),
+      }),
+    ] as never);
+
+    const onDelete: OnDelete<SecurityEventConnection> =
+      await hooks.onBeforeDelete({
+        query: { projectId: PROJECT_ID },
+        props: { isRoot: true },
+      } as unknown as DeleteBy<SecurityEventConnection>);
+
+    expect(queued).toEqual([]);
+
+    await hooks.onDeleteSuccess(onDelete, [CONNECTION_ID]);
+
+    expect(queued).toEqual([
+      PROJECT_ID.toString(),
+      OTHER_PROJECT_ID.toString(),
+    ]);
+  });
+
+  test("a connection deleted that did not block queues nothing", async () => {
+    getJestSpyOn(
+      SecurityEventConnectionService,
+      "findRowsAndHoldDeleteToThem",
+    ).mockResolvedValue([crowdSec(false), buildConnection()] as never);
+
+    const onDelete: OnDelete<SecurityEventConnection> =
+      await hooks.onBeforeDelete({
+        query: { _id: CONNECTION_ID.toString() },
+        props: { isRoot: true },
+      } as unknown as DeleteBy<SecurityEventConnection>);
+
+    await hooks.onDeleteSuccess(onDelete, [CONNECTION_ID]);
+
+    expect(queued).toEqual([]);
   });
 });

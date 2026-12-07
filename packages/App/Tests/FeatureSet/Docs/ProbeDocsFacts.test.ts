@@ -85,12 +85,17 @@ const PROBE_PRIVATE_NETWORK: string =
   "Probe/Utils/PrivateNetworkMonitorPolicy.ts";
 const PROBE_SYNTHETIC_LIMITS: string =
   "Probe/Utils/Monitors/SyntheticRuntime/Limits.ts";
+// The synthetic settings' defaults, which the probe fits to its memory limit.
+const PROBE_SYNTHETIC_MEMORY_BUDGET: string =
+  "Probe/Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget.ts";
 const PROBE_REVERSE_DNS: string = "Probe/Utils/Discovery/ReverseDnsResolver.ts";
 const PROBE_NETBIOS: string = "Probe/Utils/Discovery/NetbiosNameResolver.ts";
 const PROBE_MONITOR_TYPES_DIR: string = "Probe/Utils/Monitors/MonitorTypes";
 const PROBE_SSL_MONITOR: string = `${PROBE_MONITOR_TYPES_DIR}/SslMonitor.ts`;
 const PROBE_SYNTHETIC_MONITOR: string = `${PROBE_MONITOR_TYPES_DIR}/SyntheticMonitor.ts`;
 const PROBE_NETWORK_PATH_MONITOR: string = `${PROBE_MONITOR_TYPES_DIR}/NetworkPathMonitor.ts`;
+const PROBE_REVOCATION_CHECKER: string =
+  "Probe/Utils/Monitors/CertificateRevocation/CertificateRevocationChecker.ts";
 const ENVIRONMENT_CONFIG: string = "Common/Server/EnvironmentConfig.ts";
 const STATUS_API: string = "Common/Server/API/StatusAPI.ts";
 const APP_BODY_PARSERS: string = "Common/Server/Utils/StartServer.ts";
@@ -118,6 +123,7 @@ const CONSTANT_SOURCES: Array<string> = [
   PROBE_CONFIG,
   PROBE_DIAGNOSTICS,
   PROBE_SYNTHETIC_LIMITS,
+  PROBE_SYNTHETIC_MEMORY_BUDGET,
   PROBE_REVERSE_DNS,
   PROBE_NETBIOS,
   "Common/Types/NetFlow/NetworkFlowCollectorPorts.ts",
@@ -132,6 +138,8 @@ const CONSTANT_SOURCES: Array<string> = [
 const UNDOCUMENTED_VARIABLES: Record<string, string> = {
   HOSTNAME:
     "Docker and Kubernetes set it to the container's name; the probe only puts it in the report it sends when its own checks find it offline.",
+  PROBE_CONFIG_ENV_PREFIX:
+    "OneUptime's Docker Compose files set it on the global probes they run, so OneUptime Health can name each one's own settings in config.env; a custom probe has no settings there to name.",
 };
 
 // The environment-variable sections, each with one table of settings.
@@ -304,8 +312,15 @@ function numberSetting(name: string): NumberSetting {
 
   expect({ name, read: read >= 0 }).toEqual({ name, read: true });
 
-  const start: number = config.lastIndexOf("parseNumberWithDefault({", read);
-  const end: number = config.indexOf("})", read);
+  /*
+   * Prettier hugs the object, parseNumberWithDefault({ ... }), unless the
+   * declaration up to the call's parenthesis fills the line, as
+   * PROBE_CRL_CACHE_MAX_MB's does: then the object's braces get lines of
+   * their own. Either way the call is the last before the value, and its
+   * object, which holds no braces, ends at the first after it.
+   */
+  const start: number = config.lastIndexOf("parseNumberWithDefault(", read);
+  const end: number = config.indexOf("}", read);
   const call: string = config.slice(start, end);
 
   const field: (key: string) => string | undefined = (
@@ -586,8 +601,9 @@ describe("the Custom Probes page: every setting the probe reads", () => {
 
   it("bounds queued synthetic monitor runs and concurrent traceroutes", () => {
     const config: string = readSource(PROBE_CONFIG);
-    const concurrency: number = numberDefault(
-      "PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+    // Without a memory limit; with one, the probe fits it (#12132).
+    const concurrency: number = numericConstant(
+      "DEFAULT_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
     );
     const queueSetting: NumberSetting = numberSetting(
       "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE",
@@ -736,6 +752,44 @@ describe("the Custom Probes page: every setting the probe reads", () => {
     expect(row[2]).toContain("Set to `false` to stop asking");
     expect(row[2]).toContain(
       "An issuer the probe cannot reach is never taken as a revocation",
+    );
+  });
+
+  it("says what the CRLs are kept in, for how long, and when the probe warns that they do not fit", () => {
+    const row: Array<string> = rowFor(
+      tableRows(section(page, "### Checking monitors")),
+      "`PROBE_CRL_CACHE_MAX_MB`",
+    );
+    const setting: NumberSetting = numberSetting("PROBE_CRL_CACHE_MAX_MB");
+    const checker: string = readSource(PROBE_REVOCATION_CHECKER);
+
+    // Megabytes of memory, as many as the setting says, from 1 up.
+    expect(row[1]).toBe(`\`${setting.defaultValue}\``);
+    expect(row[2]).toContain(
+      `Memory, in megabytes, this probe keeps certificate revocation lists (CRLs) in, minimum ${setting.min}.`,
+    );
+    expect(checker).toContain(
+      "const MAX_CACHED_CRL_BYTES: number = PROBE_CRL_CACHE_MAX_MB * 1024 * 1024;",
+    );
+
+    // Kept until the issuer's next update, an hour at most; then asked whether it changed.
+    expect(row[2]).toContain(
+      "Each CRL is kept until its issuer's next update, an hour at most, and is then downloaded again only if it has changed.",
+    );
+    expect(checker).toContain(
+      "export const MAX_ANSWER_CACHE_TIME_IN_MS: number = 60 * 60 * 1000;",
+    );
+    expect(checker).toContain("RevocationCacheResult.NotModified");
+
+    // When they do not fit: the warning, at most once an hour.
+    expect(row[2]).toContain(
+      "If the CRLs your monitors use do not fit, the probe downloads some of them before they are due, and logs a warning at most once an hour.",
+    );
+    expect(checker).toContain(
+      "export const CRL_CACHE_FULL_WARNING_INTERVAL_IN_MS: number = 60 * 60 * 1000;",
+    );
+    expect(checker).toContain(
+      "Set PROBE_CRL_CACHE_MAX_MB higher to keep them all.",
     );
   });
 

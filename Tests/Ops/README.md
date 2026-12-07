@@ -148,8 +148,14 @@ ClickHouse's own system logs (`system.query_log`, `system.trace_log`, …) have
 no TTL in the stock config, so they grow forever;
 `system.processors_profile_log` reached 536 GiB on the hosted deployment before
 it was disabled. Both the Helm path and
-`Clickhouse/config.d/system-log-ttl.xml` (docker-compose) cap six of them at 6h
-and remove `processors_profile_log`.
+`Clickhouse/config.d/system-log-ttl.xml` (docker-compose) cap the ones OneUptime
+reads (`query_log`, `text_log`, `part_log`, `asynchronous_insert_log`) at 6h and
+remove `processors_profile_log` and the ones nothing reads (`trace_log`,
+`metric_log`, `asynchronous_metric_log`, `error_log`, #12227). The suite also
+keeps the profilers that only fed `trace_log` off on every path, checks that
+the Altinity operator's `config.d` files, read in name order, end with those
+tables removed, and that `compose.quickstart.yml` embeds the repository's
+drop-ins element for element.
 
 **The TTL keys off `event_time`, not `event_date`, and the tests pin that.**
 Both files carried `event_date + INTERVAL 6 HOUR DELETE` for a long time.
@@ -157,7 +163,7 @@ Both files carried `event_date + INTERVAL 6 HOUR DELETE` for a long time.
 the expiry lands at 06:00 on the row's _own_ date, meaning a row written at
 23:00 is born seventeen hours expired. That is not a 6 hour cap — in steady
 state it discards nearly everything written after 06:00. `event_time` is the
-`DateTime` column every one of these six tables has, and
+`DateTime` column every one of these tables has, and
 `event_time + INTERVAL 6 HOUR DELETE` is what actually retains six hours.
 `the shared TTL really is 6 hours from a DateTime column in both files` fails on
 the old expression, so it cannot come back.
@@ -373,21 +379,34 @@ reader that knows where its format keeps the level, then a severity parser.
    logrus with colours, MySQL 8's `[System]`, java.util.logging's `FINEST` to
    `CONFIG`, Sidekiq 7, PHP's error log and Gitea's `[I]`.
 6. **`parse-severity-from-body`** — a level word, believed only where a level
-   sits: in the line's **preamble** (punctuation, digits, word tokens that end
-   on a structural delimiter, colour codes, and a time at the very start, read
-   with its letters: RFC 3339's `T` and `Z`, a zone such as `UTC` or `GMT`,
-   ctime's day and month, zerolog's `3:04PM`), or as the value of a **level
-   field** (`level`, `lvl`, `severity`, `levelname`, `level_name`,
-   `log.level`, hclog's `@level`, Serilog's `@l`, …). Prose is not preamble:
-   `Connection error, retrying` stops at `Connection `. The preamble branch is
-   anchored, so it beats a level field further along the line.
+   sits. First in the line's **preamble** (punctuation, digits, word tokens
+   that end on a structural delimiter, colour codes, and a time at the very
+   start, read with its letters: RFC 3339's `T` and `Z`, a zone such as `UTC`
+   or `GMT`, ctime's day and month, zerolog's `3:04PM`). Prose is not
+   preamble: `Connection error, retrying` stops at `Connection `. Then, in
+   **`parse-severity-field`**, as the value of a **level field** (`level`,
+   `lvl`, `severity`, `levelname`, `level_name`, `log.level`, hclog's
+   `@level`, Serilog's `@l`, …), the first in the line. The preamble is read
+   first, so it beats a level field further along the line.
 7. **`parse-slog-severity`** — Go's log/slog between its four names,
    `level=ERROR+4`, at its level plus 9 as OpenTelemetry's slog bridge numbers
    it; after the general read, so a line that one reads keeps that level.
 8. **`add-fallback-severity`** — a line nothing read, on stdout: INFO.
 
-A line nothing read on **stderr** has no severity at all (the router's default,
-`severity-unspecified`). stderr carries every level of a program's diagnostics
+Readers 1 to 5 are the router's routes, each anchored at the line's start or
+at its format's own field, so the router tests them cheaply. The readers of 6
+and 7 search the whole line, so no route tests them (issue #12463): the
+router's default hands a line to `parse-severity-from-body`, whose pattern
+matches every line and leaves `severity_text` empty where it finds no level,
+and a router after each of the three (`severity-preamble-read`,
+`severity-field-read`, `severity-slog-read`) sends a line it read to the
+severity parser and the rest on. Each reads a line once, where a route's test
+and then its parser read it twice.
+
+A line nothing read on **stderr** has no severity at all
+(`severity-slog-read`'s default, `remove-unread-severity`, takes away the
+empty text the readers left and ends the chain at `severity-unspecified`).
+stderr carries every level of a program's diagnostics
 (klog, zap's production config, logrus, hclog, Python's logging and PostgreSQL
 write everything there), so it says nothing about a line's level. It used to be
 ERROR, which is issue #10972: hclog behind a time ending in `Z`, hclog's JSON
@@ -401,9 +420,12 @@ The chain is YAML duplicated in four configs, and nothing compiles it; `otelcol
 validate` only proves each operator is well-formed. So the suite holds it to:
 
 - **Structure.** Every operator, in order; the router's routes in their order,
-  with `severity-unspecified` as the default and the stdout route as the only
-  one that reads the stream; every reader converging on the severity parser,
-  the cleanup and then the noop. No operator computes a level from the stream.
+  with `parse-severity-from-body` as the default; each whole-line reader's
+  pattern matching every line, and the router after it sending what it read to
+  the severity parser and the rest to the next reader; the stdout route as the
+  only one that reads the stream; every reader converging on the severity
+  parser, the cleanup and then the noop. No operator computes a level from the
+  stream.
 - **Escaping.** A route's regex lives inside an expr-lang string literal
   (`\\s`), its parser's in a bare YAML scalar (`\s`). The suite decodes the
   route's the way expr-lang does — strictly, since `\s` in a Go string literal
@@ -1021,6 +1043,16 @@ the `entrypoint.sh` and inventory poller that sat beside the config never ran,
 and every script left in those folders has to be `install.sh` or one the image
 copies in.
 
+Every collector an agent runs is bounded however it is started (#12456,
+#12618): `GOMEMLIMIT` is its memory limiter's `limit_mib`, and its container's
+limit a quarter above that, as `mem_limit` in a compose file, `--memory` in the
+Docker and Podman agents' `install.sh`, and `MemoryMax` in the systemd unit of
+an install without Docker. The OpenStack agent's own limiter follows
+`OPENSTACK_AGENT_MEMORY_LIMIT_MIB`, which a very large cloud raises, so its
+collector has no fixed limit, in Compose or under systemd: `GOMEMLIMIT` follows
+the setting, and should the collector ever outgrow the machine it is the first
+thing the kernel stops (`oom_score_adj` and `OOMScoreAdjust` at 1000, #12617).
+
 ### `AgentTroubleshootTokenCheck.test.js`
 
 Runs the ingestion-key check of the Ceph, Proxmox, OpenStack, VMware, Storage Array,
@@ -1295,6 +1327,18 @@ does the work, and `ContainerAgentLogSeverity.test.js` checks that its files
 land where each config reads them. It needs docker and helm; the "Ops Config
 Test" workflow runs it after `agent-event-severity-behaviour.sh`.
 
+`--throughput` (issue #12463) measures the chain instead: the corpus 200 times
+over (`THROUGHPUT_REPEATS`) in eight pod log files, through the DaemonSet's
+receiver as the chart renders it, in a container held to the DaemonSet's CPU
+limit, once with the chain and once with every line sent past the readers to
+the stdout fallback, for three rounds (`THROUGHPUT_ROUNDS`). It prints the
+median lines a second and CPU microseconds a line of each, the CPU read from
+the container's cgroup so it holds on a busy machine, and what the readers
+cost. Helm flags after it go to the render (`--set image.tag=0.96.0` measures
+the collector `--reuse-values` keeps), and with `CONFIG_ROOT` it measures
+another checkout's chain, so a change is measured before and after. No
+workflow runs it.
+
 ### `agent-restarts-increase-behaviour.sh`
 
 What the Kubernetes agent sends for container restarts, in the collector the
@@ -1432,6 +1476,43 @@ series twice or changed its resource, or is empty. It also holds the config
 the script runs to the filter alone, first after the memory limiter in the
 render, on the receiver as the image names it, and the workflow to running the
 script.
+
+### `agent-object-trim-behaviour.sh`
+
+What the Kubernetes agent's cluster collector takes out of the Kubernetes
+objects it sends (issue #12451), in the collector the chart ships and in
+0.96.0, which an upgrade with `--reuse-values` keeps. It renders the chart,
+lifts the cluster collector's `transform/k8s-object-trim` (first in its `logs`
+pipeline after `memory_limiter`, and after the Route key's redaction on
+OpenShift) out of its ConfigMap as rendered, and feeds it the records the
+k8sobjects receiver sends: pulled objects (a Deployment applied with
+`kubectl apply`, a Pod with no annotations, a Node with annotations of its
+own, a Namespace with nothing to take out, a ClusterRole whose only annotation
+is kubectl's) and watched ones (an Event, a RoleBinding), beside bodies that
+are text where a statement looks for a map. Each object's
+`metadata.managedFields` and `kubectl.kubernetes.io/last-applied-configuration`
+annotation must go, off the body and off a watch event's `object`, and nothing
+else: the object's other annotations, a pod template's own annotations, an
+emptied annotations map and the watch event's type stay, every record comes
+out once with its attributes as they went in, and the collector logs nothing
+about the processor (a statement not guarded on the map it edits logs a
+warning for every object without one, on every pull). It needs docker and
+helm; the "Ops Config Test" workflow runs it after
+`agent-volume-series-behaviour.sh`. `Utils/KubernetesAgentObjectTrimBehaviour.js`
+builds its config and records and checks what comes out.
+
+### `KubernetesAgentObjectTrim.test.js`
+
+Holds `agent-object-trim-behaviour.sh` to its job: its records reach all four
+statements (managedFields and kubectl's annotation, on a pulled object and on
+a watched one) and every shape a statement must leave alone (no annotations,
+others only, neither part, text at every level a statement reads); what it
+expects of each is the object less those two parts and nothing else; its check
+passes that export in any key order and fails one that kept either part, took
+another annotation or an emptied map, dropped, doubled or invented a record,
+or changed its attributes. It also holds the config the script runs to the
+processor alone, early in the render's logs pipeline, on the receiver as the
+image names it, and the workflow to running the script.
 
 ### `CollectorComponentTypes.test.js`
 
@@ -1801,6 +1882,12 @@ What keeps the images free of the rest of what scanners reported, for every
   anything it installs, and none installs npm with `npm install -g npm`;
 - `.dockerignore` lets that one script into the build context, and still keeps
   the rest of `Scripts/` out;
+- `.dockerignore` leaves out Common/UI's component screenshots
+  (`Components/<Name>/Screenshots`, which only their READMEs show) and any
+  other picture under `Common/UI` outside its `Images` folder: every image that
+  copies `packages/Common` carried their 1.8 MB (#12658). No file an image runs
+  or serves names one, the E2E image's specs and the docs the App serves
+  included;
 - no image starts `FROM` a full Debian node image (buildpack-deps: compilers,
   kernel headers and ~70 `-dev` libraries), only alpine or slim;
 - a production image that installs a compiler removes it after the last step
@@ -1840,20 +1927,27 @@ What keeps the images free of the rest of what scanners reported, for every
   Runner, Nginx). Only the two images that exist to run tests keep them: the
   suite's own and the E2E image, whose fixtures import Common's test helpers,
   which is also why `.dockerignore` cannot leave them out. Where docker answers,
-  BuildKit builds the Probe's copies through the real `.dockerignore`;
+  BuildKit builds the Probe's copies through the real `.dockerignore`, Common's
+  component screenshots left out too;
 - the collector version is the same everywhere the container agents run it or
   it is validated.
 
 ### `PruneUnreachablePackages.test.js`
 
-`Scripts/Docker/PruneUnreachablePackages.js`, which the Nginx, Runner and
-App images' build stages run: it walks a program's imports with esbuild, from
-every `--entry`, refuses what it cannot follow in the program's own files (a
-`require()` of a computed name, a worker thread's `new Worker()`, a `fork()`)
-unless the file doing it is an `--entry-loader` whose code is another entry,
-and prunes the package to what the walk reached with `npm prune --omit=dev
---offline`. With real esbuild, TypeScript and npm on fixture programs, and
-the real sidecar's, Runner's and App's walks where their packages are
+`Scripts/Docker/PruneUnreachablePackages.js`, which the Nginx, Runner, Probe
+and App images' build stages run: it walks a program's imports with esbuild,
+from every `--entry`, refuses what it cannot follow in the program's own files
+(a `require()` of a computed name, a worker thread's `new Worker()`, a
+`fork()`) unless the file doing it is an `--entry-loader` whose code is
+another entry, and prunes the package to what the walk reached with `npm prune
+--omit=dev --offline`. With `--source` (the Nginx, Runner and Probe images
+give Common), it also walks the program's compiled JavaScript as `require()`
+loads it, and removes from the folder every module Precompile.js compiled that
+neither walk read: its TypeScript, JavaScript and source map. The suite
+compiles a fixture with Precompile.js's own `compileFiles()` and runs it before
+and after, including a module only its JavaScript requires (a decorated
+property's type). With real esbuild, TypeScript and npm on fixture programs,
+and the real sidecar's, Runner's and App's walks where their packages are
 installed (a developer's checkout; the image build is the check elsewhere).
 
 ### `AppImageRuntime.test.js`
@@ -2213,23 +2307,23 @@ two at a time, after installing Common (whose esbuild reads the configs), with
 
 ### `DashboardOfflineUiShards.test.js`
 
-App Test runs Event Overview and the OpenStack pages in thirds, and the
+App Test runs Event Overview in quarters, the OpenStack pages in thirds, and the
 Workflow Builder suite, Model Tables, Monitor Overview and Security Operations
 in halves, one part per Dashboard Offline UI group: a group's matrix sets
-`<suite>_shard` ("1/2", "2/2", or "1/3" to "3/3"), the job's env hands it to the
-suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
+`<suite>_shard` ("1/2", "2/2", "1/3" to "3/3", or "1/4" to "4/4"), the job's env
+hands it to the suite's config as a variable of its own (`EVENT_OVERVIEW_SHARD`,
 `WORKFLOW_BUILDER_SHARD`, `MODEL_TABLES_SHARD`, `MONITOR_OVERVIEW_SHARD`,
 `OPENSTACK_PAGES_SHARD`, `SECURITY_OPERATIONS_SHARD`), and the config passes it
 to Playwright's `shard`. The suite holds every part to running once, in a group
 that runs that suite and sets its key, with one count of parts; the env to
 naming the config's own variable, empty where a group sets none (the whole
 suite, as before); and each config to sharding by that variable. It reads each
-part's config as Playwright does, in a process of its own with the group's
-value (a config reads the environment when it is loaded), and holds it to the
-whole suite's config but for Playwright's `shard` and `fullyParallel`: a config
-never picks a part's tests by lists of its own, so the parts add up to the
-suite. Security Operations' `testIgnore`, the specs its two sibling suites
-run, is the same in every part.
+part's config as Playwright does, in a process of its own with the group's value
+(a config reads the environment when it is loaded), and holds it to the whole
+suite's config but for Playwright's `shard` and `fullyParallel`: a config never
+picks a part's tests by lists of its own, so the parts add up to the suite.
+Security Operations' `testIgnore`, the specs its two sibling suites run, is the
+same in every part.
 
 ### `E2EFixtureRouters.test.js`
 

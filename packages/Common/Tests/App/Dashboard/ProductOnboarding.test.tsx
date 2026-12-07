@@ -21,6 +21,7 @@ import * as React from "react";
 import { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import { tickOnTheInterval } from "./SlowLoadHarness";
 
 jest.setTimeout(120000);
 
@@ -236,6 +237,8 @@ function firstDataCounts(): Array<Record<string, unknown>> {
 }
 
 beforeEach(() => {
+  // The pages' first-data watches look exactly on their interval (#12692).
+  tickOnTheInterval();
   mockPermissions = [Permission.ProjectOwner];
   counts = new Map();
   newServices = [];

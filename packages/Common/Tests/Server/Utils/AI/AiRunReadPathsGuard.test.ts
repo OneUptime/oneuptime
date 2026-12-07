@@ -134,6 +134,10 @@ const RAW_SQL_READERS: Record<string, Classification> = {
     kind: "oneUptimesOwn",
     why: "The tokens a project used, summed for its daily AI budget: a number OneUptime holds the project to.",
   },
+  "packages/Common/Server/Utils/Retention/AIHistoryRetention.ts": {
+    kind: "oneUptimesOwn",
+    why: "Which old runs and chats the daily purge may delete (#12205) - none still going, written in since, or with a pull request still open or a fix still checked in production: rows OneUptime deletes, never answered to a person.",
+  },
 };
 
 // 2. API files that read AI runs or pull requests as OneUptime.

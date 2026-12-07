@@ -10,6 +10,10 @@ import RunnerJobService, {
   Service as RunnerJobServiceClass,
 } from "Common/Server/Services/RunnerJobService";
 import AiCommandKillSwitch from "Common/Server/Utils/AI/AiCommandKillSwitch";
+import AgentClaimLongPoll, {
+  AgentClaimAnswer,
+  AgentClaimAttempt,
+} from "Common/Server/Utils/Runner/AgentClaimLongPoll";
 import TelemetryIngest, {
   TelemetryRequest,
 } from "Common/Server/Middleware/TelemetryIngest";
@@ -41,14 +45,20 @@ import Response from "Common/Server/Utils/Response";
  * is a KubernetesAiAgent row, and it is only ever served AI kubectl jobs of
  * its own cluster, never a credential.
  *
- * Every route is a POST with a JSON body and a JSON answer; the wire shapes
- * are the contract with agents/KubernetesAIAgent and must not drift:
+ * Every route is a POST with a JSON body and a JSON answer - a body may be
+ * gzipped (Content-Encoding: gzip), as the agent sends a job's result over
+ * 1 KB (#12466, InflatedJsonBody); the wire shapes are the contract with
+ * agents/KubernetesAIAgent and must not drift:
  *
  *   /register              { agentId, agentKey, clusterId }
  *                          | 403 { message, reason, retryAfterSeconds? }
  *   /heartbeat             { status: "ok" }
  *   /claim-next-job        { job: null } | { job: { jobId, origin, stepId,
- *                          stepType, timeoutInMs, leaseExpiresAt, payload } }
+ *                          stepType, timeoutInMs, leaseExpiresAt, payload } };
+ *                          with waitSeconds in the body, held until a job
+ *                          is enqueued or the wait is over, and then
+ *                          { job: null, pollAfterSeconds: 0 }
+ *                          (AgentClaimLongPoll)
  *   /job/:jobId/heartbeat  { status: "ok" } | { status: "ok", stop: true,
  *                          reason } (Enable AI was turned off since the
  *                          claim: do not start the command) | 404 { message }
@@ -237,6 +247,8 @@ export default class KubernetesAiAgentIngressAPI {
         throw new BadDataException("Agent not found on request");
       }
 
+      const projectId: ObjectID = agent.projectId;
+
       /*
        * Only jobs targeted at THIS agent, and only AI kubectl jobs: the
        * authenticated agent's own id is the only thing trusted here, so a
@@ -246,64 +258,107 @@ export default class KubernetesAiAgentIngressAPI {
         kind: "k8s-agent",
         agentId: agent.id!.toString(),
       };
-      const { isIdle, seqBefore } =
-        await RunnerJobServiceClass.checkIdleHint(hintScope);
 
-      if (isIdle) {
-        return Response.sendJsonObjectResponse(req, res, { job: null });
-      }
+      // An agent that asks to wait is held until a job comes (#12448).
+      const clientLeft: AbortSignal =
+        AgentClaimLongPoll.abortWhenClientLeaves(res);
 
-      const job: RunnerJob | null =
-        await KubernetesAiAgentJobService.claimNextJob({
-          projectId: agent.projectId,
-          kubernetesAiAgentId: agent.id!,
+      const answer: AgentClaimAnswer<RunnerJob> =
+        await AgentClaimLongPoll.claim<RunnerJob>({
+          scope: hintScope,
+          waitSeconds: AgentClaimLongPoll.readWaitSeconds(req.body),
+          signal: clientLeft,
+          claimOnce: async (): Promise<AgentClaimAttempt<RunnerJob>> => {
+            return await KubernetesAiAgentIngressAPI.claimOnce({
+              agent,
+              projectId,
+              hintScope,
+            });
+          },
         });
 
-      if (!job) {
-        await RunnerJobServiceClass.markIdleHintIfUnchanged(
-          hintScope,
-          seqBefore,
-        );
-        return Response.sendJsonObjectResponse(req, res, { job: null });
+      if (clientLeft.aborted) {
+        return;
       }
 
-      /*
-       * Enable AI, read as the job leaves OneUptime: a job enqueued before
-       * the project turned AI off is failed, never run (AiCommandKillSwitch).
-       */
-      const refusal: string | null =
-        KubernetesAiAgentIngressAPI.getClaimRefusal({ job, agent }) ||
-        (await AiCommandKillSwitch.getClaimRefusal({
-          job,
-          projectId: agent.projectId,
-        }));
+      AgentClaimLongPoll.closeConnectionWhenShuttingDown(res);
 
-      if (refusal) {
-        /*
-         * Failed, not left pending: a job this agent cannot run would
-         * otherwise be claimed again on every poll until its deadline, and
-         * the AI run waiting on it would learn nothing about why.
-         */
-        logger.warn(
-          `Kubernetes AI agent ingress: failed job ${job.id?.toString()} at claim for agent ${agent.id?.toString()}: ${refusal}`,
-        );
-
-        await RunnerJobService.submitResult({
-          jobId: job.id!,
-          agentId: agent.id!,
-          success: false,
-          errorMessage: refusal,
-        });
-
-        return Response.sendJsonObjectResponse(req, res, { job: null });
-      }
-
-      return Response.sendJsonObjectResponse(req, res, {
-        job: KubernetesAiAgentIngressAPI.toWireJob(job),
-      });
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        AgentClaimLongPoll.toResponseBody({
+          job: answer.job
+            ? KubernetesAiAgentIngressAPI.toWireJob(answer.job)
+            : null,
+          waited: answer.waited,
+        }) as JSONObject,
+      );
     } catch (err) {
       next(err);
     }
+  }
+
+  /*
+   * One look for this agent's next job: nothing when the idle hint says so,
+   * else the claim from Postgres, and the claimed job failed instead of
+   * handed out when this agent may not run it.
+   */
+  private static async claimOnce(data: {
+    agent: KubernetesAiAgent;
+    projectId: ObjectID;
+    hintScope: PendingJobHintScope;
+  }): Promise<AgentClaimAttempt<RunnerJob>> {
+    const { agent, projectId, hintScope } = data;
+    const { isIdle, seqBefore } =
+      await RunnerJobServiceClass.checkIdleHint(hintScope);
+
+    if (isIdle) {
+      return { job: null };
+    }
+
+    const job: RunnerJob | null =
+      await KubernetesAiAgentJobService.claimNextJob({
+        projectId,
+        kubernetesAiAgentId: agent.id!,
+      });
+
+    if (!job) {
+      await RunnerJobServiceClass.markIdleHintIfUnchanged(hintScope, seqBefore);
+      return { job: null };
+    }
+
+    /*
+     * Enable AI, read as the job leaves OneUptime: a job enqueued before
+     * the project turned AI off is failed, never run (AiCommandKillSwitch).
+     */
+    const refusal: string | null =
+      KubernetesAiAgentIngressAPI.getClaimRefusal({ job, agent }) ||
+      (await AiCommandKillSwitch.getClaimRefusal({
+        job,
+        projectId,
+      }));
+
+    if (refusal) {
+      /*
+       * Failed, not left pending: a job this agent cannot run would
+       * otherwise be claimed again on every poll until its deadline, and
+       * the AI run waiting on it would learn nothing about why.
+       */
+      logger.warn(
+        `Kubernetes AI agent ingress: failed job ${job.id?.toString()} at claim for agent ${agent.id?.toString()}: ${refusal}`,
+      );
+
+      await RunnerJobService.submitResult({
+        jobId: job.id!,
+        agentId: agent.id!,
+        success: false,
+        errorMessage: refusal,
+      });
+
+      return { job: null, lookAgain: true };
+    }
+
+    return { job };
   }
 
   public async heartbeatJob(

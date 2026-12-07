@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Страница вкратце: её общий статус, статус каждого ресурса и затрагивают ли его идущие работы, активные инциденты, а также идущее и предстоящее плановое обслуживание. |
 | `/uptime/{statusPageId}` | `POST` | Процент времени работы по каждому ресурсу и группе за период. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Инциденты, которые показывает страница, с их публичными заметками и сменами состояний. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Один инцидент. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Эпизоды инцидентов, которые показывает страница. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Один эпизод. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Один инцидент. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Эпизоды инцидентов, которые показывает страница. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Один эпизод. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | События обслуживания, которые показывает страница, с их публичными заметками и сменами состояний. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Одно событие обслуживания. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Одно событие обслуживания. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Объявления, которые показывает страница. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Одно объявление. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Одно объявление. |
 
 Адреса следуют собственным настройкам страницы в карточке **Что показывает ваша страница статуса** (см. [Выбор того, что показывается на странице](/docs/status-pages/index#выбор-того-что-показывается-на-странице)):
 
@@ -77,6 +77,8 @@ flowchart TB
 Обзор — это один запрос на всю страницу. Это те же данные, которые рисует страница статуса, и им не больше 15 секунд.
 
 Дни полос времени работы — это дни по UTC, если вы не укажете часовой пояс: добавьте `?timezone=Asia/Shanghai` к `GET` или отправьте `{"timezone": "Asia/Shanghai"}` в теле `POST`, и `uptimeDailyAggregate` и `monitorGroupUptimeDailyAggregate` будут разбиты на дни этого пояса, как страница статуса запрашивает для каждого посетителя. Неизвестный серверу пояс считается UTC, и оба в своём `timezone` сообщают, в каком поясе они разбиты.
+
+`monitorStatusTimelines` содержит смены статуса мониторов страницы за период полос времени работы, сначала самые новые, не больше 10 000: на странице, чьи мониторы то и дело меняют статус, это большая часть ответа. Страница статуса ничего по ним не рисует и запрашивает обзор без них, и вы тоже можете: добавьте `?monitorStatusTimelines=false` к `GET` или отправьте `{"monitorStatusTimelines": false}` в теле `POST`. Полосы и проценты времени работы читаются из `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` и `monitorGroupMergedDowntime`, которые сервер измеряет по каждой смене статуса.
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Текущий статус каждой группы мониторов на странице и мониторы в ней. |
 | `notMonitoredResourceIds` | ID ресурсов, которые страница показывает как **Не отслеживается**: монитор с выключенным мониторингом или группа мониторов, у всех мониторов которой он выключен. В этот список входят и ресурсы из `notMonitoredYetResourceIds`. Они не определяют никакой статус, а у такой группы нет записи в `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID ресурсов, которые страница показывает как **Ещё не отслеживается**: монитор, который ещё ничто не проверило и который всё ещё в рабочем статусе, с которого начинает каждый монитор, или группа мониторов, ни один монитор которой ещё не был проверен. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Данные, по которым рисуются полосы времени работы, и правила цвета полос на странице. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Данные, по которым рисуются полосы времени работы, и правила цвета полос на странице. |
+| `monitorStatusTimelines` | Смены статуса мониторов страницы за период полос времени работы, сначала самые новые, не больше 10 000. Не входят в обзор, запрошенный без них. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Нерешённые инциденты, которые показывает страница, их публичные заметки и смены состояний, а также состояния инцидентов проекта. |
 | `timelineIncidents` | Инциденты в окне полос времени работы, включая решённые, — для всплывающих подсказок полос. |
 | `timelineEpisodes` | На странице, которая показывает эпизоды, но не инциденты, — то, что вместо этого перечисляют всплывающие подсказки полос и диалоговое окно каждого дня: каждый эпизод, к которому относится инцидент в окне полос времени работы, только с `declaredAt` и `monitors` страницы для каждого его инцидента, который страница показала бы и по отдельности. На всех остальных страницах пуст. |
@@ -343,7 +346,7 @@ for group in uptime["groupUptimes"]:
 
 ## Инциденты, эпизоды, обслуживание и объявления
 
-Адреса списков отвечают и на `GET`, и на `POST`; адреса отдельных записей и адреса эпизодов отвечают на `POST`.
+Каждый из этих адресов, и списки, и отдельные записи, отвечает и на `GET`, и на `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

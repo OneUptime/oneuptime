@@ -5,7 +5,10 @@ import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/Database
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { CloudBudgetScope } from "../../../Types/Cloud/CloudBudget";
-import { CloudCostBasis } from "../../../Types/Cloud/CloudCostBasis";
+import {
+  CloudCostBasis,
+  isCloudCostUsd,
+} from "../../../Types/Cloud/CloudCostBasis";
 import {
   addUtcDays,
   startOfUtcDay,
@@ -31,7 +34,9 @@ import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import CloudCostAllocation, {
+  CLOUD_COST_ALLOCATION_NO_EXTRAS,
   CloudCostAllocationClass,
+  CloudCostAllocationExtras,
   CloudCostLoadedGroup,
 } from "./CloudCostAllocation";
 import CloudCostAllocationFacts, {
@@ -66,7 +71,9 @@ import {
  *     items, which are spread evenly and never spike on their own.
  *
  * Every sum is on the read's cost basis (#11007): billed, amortized or net,
- * as the budget watches it.
+ * as the budget watches it - and in its currency: the costs billed in it,
+ * or, in US dollars, every cost's dollars, an account billed in another
+ * currency counting as its cloud converted it (#12585).
  *
  * By the day (a window of up to three months: a month and the week before
  * it) or by the month (up to the 400 days the costs are kept).
@@ -81,7 +88,11 @@ export interface CloudBudgetScopeRead {
   cloudAccountId?: ObjectID | null | undefined;
   cloudCostGroupId?: ObjectID | null | undefined;
   filterRules?: Array<CloudCostRule> | null | undefined;
-  // The currency read: only costs billed in it count.
+  /*
+   * The currency read: only costs billed in it count - in US dollars, the
+   * costs of accounts billed in another currency too, as their clouds
+   * converted them (#12585).
+   */
   currency: string;
   /*
    * The cost summed (#11007): billed, amortized or net - the budget's
@@ -96,11 +107,40 @@ export interface CloudBudgetScopeRead {
 // What a scope cost, by service: "2026-11-02" -> service -> amount.
 export type CloudBudgetDailyServiceTotals = Map<string, Map<string, number>>;
 
+/*
+ * A read's filter by currency: the costs billed in it - or, in US dollars,
+ * none, every cost's dollars being summed (spendColumnOf) and a cost its
+ * cloud gave no dollars for adding nothing.
+ */
+export function getCloudBudgetCurrencyFilter(currency: string): {
+  currency?: string;
+} {
+  return isCloudCostUsd(currency) ? {} : { currency };
+}
+
 // The read a part of a large one is (CloudCostAllocationClass.partition).
 type ScopePart = ReturnType<typeof CloudCostAllocationClass.partition>[number];
 
 // The service the unallocated spend and a group's costs are read by.
 const SERVICE_SQL: string = "service";
+
+/*
+ * What a budget asks of a cost group's read besides its figures: nothing
+ * for its days and months, and its top services for an alert's "where the
+ * money went" - never the view's unallocated tops or the rules' overlap.
+ *
+ * Read as a read is made, not copied as this module loads:
+ * CloudCostAllocation is of this module's import cycle, so a copy made as
+ * it loads would be undefined whenever CloudCostAllocation loads after it
+ * (ModuleLoadReadsGuard).
+ */
+function groupFiguresOnly(): Readonly<CloudCostAllocationExtras> {
+  return CLOUD_COST_ALLOCATION_NO_EXTRAS;
+}
+
+function groupTopServices(): Readonly<CloudCostAllocationExtras> {
+  return { ...CLOUD_COST_ALLOCATION_NO_EXTRAS, groupTops: ["service"] };
+}
 
 function toNumber(value: unknown): number {
   const number: number = Number(value);
@@ -173,7 +213,7 @@ export class CloudBudgetSpendReaderClass {
   ): Promise<{ parts: Array<ScopePart>; groupNumber: number }> {
     const query: Query<CloudCost> = {
       projectId: read.projectId,
-      currency: read.currency,
+      ...getCloudBudgetCurrencyFilter(read.currency),
       day: new InBetween<Date>(start, lastDay),
     } as Query<CloudCost>;
 
@@ -213,6 +253,7 @@ export class CloudBudgetSpendReaderClass {
       groups,
       facts,
       basis: read.basis,
+      currency: read.currency,
     };
 
     return {
@@ -292,6 +333,7 @@ export class CloudBudgetSpendReaderClass {
     start: Date;
     lastDay: Date;
     interval: CloudCostAllocationInterval;
+    extras: Readonly<CloudCostAllocationExtras>;
   }): Promise<{
     allocation: CloudCostAllocationResult;
     group: CloudCostAllocationGroupResult;
@@ -311,6 +353,7 @@ export class CloudBudgetSpendReaderClass {
       currency: data.read.currency,
       basis: data.read.basis,
       compareWithPrevious: false,
+      extras: data.extras,
       props: data.read.props,
       now: data.read.now,
     });
@@ -365,6 +408,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Day,
+          extras: groupFiguresOnly(),
         }),
         false,
       );
@@ -394,6 +438,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Month,
+          extras: groupFiguresOnly(),
         }),
         true,
       );
@@ -471,6 +516,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Month,
+          extras: groupTopServices(),
         })
       ).group;
 
@@ -584,7 +630,7 @@ export class CloudBudgetSpendReaderClass {
     const where: Statement = await CloudCostService.getScopedWhere({
       query: {
         projectId: read.projectId,
-        currency: read.currency,
+        ...getCloudBudgetCurrencyFilter(read.currency),
         day: new InBetween<Date>(start, lastDay),
       } as Query<CloudCost>,
       props: read.props,
@@ -606,6 +652,7 @@ export class CloudBudgetSpendReaderClass {
         groups,
         facts,
         basis: read.basis,
+        currency: read.currency,
       }),
       groupNumber,
     };

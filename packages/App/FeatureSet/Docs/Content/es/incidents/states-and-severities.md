@@ -146,7 +146,7 @@ El orden se aplica cuando se escribe un cambio de estado, no solo cuando se dibu
 
 Así que, cuando añadas un estado, colócalo donde de verdad pasaría un incidente por él. Ordenarlo mal no solo queda raro: hace imposibles algunas transiciones. Mover un estado más abajo cambia cómo cuentan los incidentes que ya están en él, en el momento en que lo sueltas.
 
-Un episodio solo mueve sus incidentes adonde pueden ir. Cuando un episodio cambia de estado, cada uno de sus incidentes se mueve con él solo si el orden propio del incidente permite el cambio: un incidente que ya está en ese estado, o más allá —resuelto por su cuenta, o en un estado personalizado posterior al estado resuelto—, se queda donde está.
+Un episodio solo mueve sus incidentes adonde pueden ir. Cuando un episodio cambia de estado, cada uno de sus incidentes se mueve con él solo si el orden propio del incidente permite el cambio: un incidente que ya está en ese estado, o más allá —resuelto por su cuenta, o en un estado personalizado posterior al estado resuelto—, se queda donde está. El movimiento de cada incidente queda en su propia cronología y su feed. En Slack y Microsoft Teams, el cambio de estado del propio episodio dice cuántos de sus incidentes se movieron con él: un mensaje, no uno por incidente. Un incidente con un canal propio también recibe allí el aviso de su movimiento, como cuando se mueve por sí solo. Un canal en el que publican tus reglas de incidentes y que no se entera del episodio recibe una sola vez los incidentes que movió, en un mensaje que los nombra.
 
 Un solo cambio vuelve a subir por la lista: la reapertura de una regla de agrupación. Una regla configurada para reabrir episodios resueltos recientemente reabre un episodio resuelto cuando un incidente que coincide llega dentro de su ventana, y devuelve el episodio a tu estado de creación. Es un cambio que hace el propio OneUptime —nada de lo que envíes puede pedirlo— y no reabre los incidentes del episodio.
 
@@ -248,7 +248,7 @@ La página **Cronología de estados** del menú lateral del incidente es el regi
 Cada cambio tiene dos acciones:
 
 - **Ver causa** — abre un diálogo **Causa raíz** que muestra el Markdown registrado con ese cambio de estado.
-- **Ver registros** — abre un diálogo que explica por qué cambió el estado, con un visor **Registro de estados del incidente**.
+- **Ver registros** — abre un diálogo que explica por qué cambió el estado, con un visor **Registro de estados del incidente**. Cuando el cambio tiene más de 90 días, el visor muestra solo el resumen de la comprobación que hay detrás, salvo que un servidor autoalojado conserve las comprobaciones completas más tiempo: consulte [Retención de datos](/docs/telemetry/data-retention).
 
 **Cronología** y **Tabla**, en la cabecera de la tarjeta, cambian entre la cronología y la tabla que era antes la página: una fila por cambio con **Comienza en**, **Termina en** y **Duración**, filtros, vistas guardadas y acciones masivas. Tu elección se guarda en tu navegador, para todas las cronologías de estado. Las alertas, los episodios y los eventos de mantenimiento dibujan sus cronologías de estados de la misma forma. La **Cronología de estados** de un monitor y de un sitio de red se abre en cambio en el último mes, elegido como cualquier otro intervalo de tiempo, con el periodo anterior y el siguiente a un clic.
 
@@ -264,6 +264,8 @@ En el panel, las filas de la cronología se pueden añadir y eliminar, pero no e
 El elemento del menú lateral lleva una insignia roja con un contador que usa la misma consulta, así que la insignia y la lista siempre coinciden. Cuando no hay nada que ver, la página lo dice.
 
 La consecuencia práctica: un estado personalizado que añadas por encima del estado resuelto mantiene los incidentes en esta lista —«Mitigated» no es «terminado»—, y uno que coloques después los saca de ella, como hace el estado resuelto. Las alertas y los episodios siguen la misma regla con sus propios estados, y los contadores del menú lateral, los recordatorios, las páginas de estado y la aplicación móvil la leen todos.
+
+**Todos los proyectos**, en la parte superior de esta lista cuando perteneces a más de un proyecto, la abre para todos los proyectos a los que perteneces a la vez, con el proyecto de cada incidente al lado. La campana de notificaciones y **Incidentes activos** en la paleta de comandos también la abren. Los incidentes de cada proyecto siguen sus propios estados, cada incidente se abre en su propio proyecto y ves lo que podrías ver en ese proyecto: nada de un proyecto donde tu rol no puede leer incidentes, o que exige el inicio de sesión único hasta que inicies sesión con él, y un incidente privado solo si es tuyo o de uno de tus equipos. **No reconocido** reduce la lista a los incidentes que siguen en el estado de creación de su proyecto. La campana cuenta esos, y abre la lista mostrándolos.
 
 ## Avisar a los suscriptores de la página de estado de un cambio de estado
 

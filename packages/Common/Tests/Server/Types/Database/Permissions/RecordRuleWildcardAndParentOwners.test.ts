@@ -30,6 +30,7 @@ import {
 import type { SpyInstance } from "jest-mock";
 import { FindOperator } from "typeorm";
 import PrivateRecordPermission from "../../../../../Server/Types/Database/Permissions/PrivateRecordPermission";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A write of an incident, an alert or an episode - or of a part of one - is
@@ -327,6 +328,7 @@ describe("every grant and scope a read accepts narrows the records it reaches", 
       .mockImplementation((async (): Promise<Array<ObjectID>> => {
         return ownedIds;
       }) as never);
+    readOwnedRecordsAsLists();
   });
 
   afterEach(() => {
@@ -773,9 +775,9 @@ describe("every grant and scope a read accepts narrows the records it reaches", 
         DatabaseRequestType.Read,
       )) as Query<IncidentInternalNote>;
 
-      expect(valuesOf(query._id)).toEqual([
-        ObjectID.getZeroObjectID().toString(),
-      ]);
+      // The key naming the parent matches nothing (#12191: no id stands in).
+      expect(sqlOf(query.incidentId, "incidentId")).toBe("TRUE = FALSE");
+      expect(valuesOf(query.incidentId)).toEqual([]);
     });
 
     test("a parent read over the whole project is broader than an owned one", async () => {

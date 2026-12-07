@@ -70,6 +70,8 @@ describe("external calendars in the API reference", () => {
         `POST ${CALENDARS_PATH}`,
         `POST ${CALENDARS_PATH}/get-list`,
         `POST ${CALENDARS_PATH}/count`,
+        // Counted by group too (#12670).
+        `POST ${CALENDARS_PATH}/count-by-group`,
         `POST ${CALENDARS_PATH}/{id}/get-item`,
         `PUT ${CALENDARS_PATH}/{id}`,
         `DELETE ${CALENDARS_PATH}/{id}`,

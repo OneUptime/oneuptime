@@ -55,6 +55,29 @@ export function foldCloudResourceAttribute(
   }
 }
 
+/*
+ * Whether a row keeps this event time, or stamps the event with when it is
+ * stored instead: a time that is no date, older than
+ * MAX_SECURITY_EVENT_AGE_IN_DAYS or more than
+ * MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES ahead of `now`. The duplicate
+ * check (SecurityEventDedupe) asks it too: a copy of a record whose time is
+ * not kept has the time it was stored with, which says nothing of where.
+ */
+export function isSecurityEventTimeKept(time: Date, now: Date): boolean {
+  if (!(time instanceof Date) || Number.isNaN(time.getTime())) {
+    return false;
+  }
+
+  const ageInDays: number = OneUptimeDate.getWholeDaysOfTimeBetween(time, now);
+  const futureSkewInMinutes: number =
+    (time.getTime() - now.getTime()) / (60 * 1000);
+
+  return (
+    ageInDays <= MAX_SECURITY_EVENT_AGE_IN_DAYS &&
+    futureSkewInMinutes <= MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES
+  );
+}
+
 // A trace, span or session id as the row keeps it: trimmed, '' when absent.
 export function readSecurityEventTelemetryId(value: unknown): string {
   if (typeof value !== "string") {
@@ -92,18 +115,7 @@ export function buildSecurityEventDbRow(data: {
       normalized.attributes as Dictionary<AttributeType | Array<AttributeType>>,
     );
 
-  const ageInDays: number = OneUptimeDate.getWholeDaysOfTimeBetween(
-    eventTime,
-    ingestionDate,
-  );
-  const futureSkewInMinutes: number =
-    (eventTime.getTime() - ingestionDate.getTime()) / (60 * 1000);
-
-  if (
-    Number.isNaN(eventTime.getTime()) ||
-    ageInDays > MAX_SECURITY_EVENT_AGE_IN_DAYS ||
-    futureSkewInMinutes > MAX_SECURITY_EVENT_FUTURE_SKEW_IN_MINUTES
-  ) {
+  if (!isSecurityEventTimeKept(eventTime, ingestionDate)) {
     // The copy is this row's own, so the key is added to it.
     attributes["oneuptime.original_time"] = String(normalized.time);
     eventTime = ingestionDate;

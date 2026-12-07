@@ -8,7 +8,8 @@ const NOTIFICATION_GLOBAL_CONFIG_CACHE_KEY: string =
 
 /*
  * Superset of all GlobalConfig columns cached by Notification/Config getters
- * (email, SendGrid, HTTP mail providers, Twilio, Meta WhatsApp, Telegram).
+ * (email, SendGrid, HTTP mail providers, Twilio, Meta WhatsApp, Telegram),
+ * and by TelegramUpdatePolling (whether to poll Telegram, #12338).
  * Shared between Notification/Config and GlobalConfigService so every cached
  * column is automatically watched for live invalidation.
  */
@@ -57,6 +58,7 @@ export const NOTIFICATION_GLOBAL_CONFIG_SELECT: Select<GlobalConfig> = {
   telegramBotToken: true,
   telegramBotUsername: true,
   telegramWebhookSecretToken: true,
+  telegramPollForUpdates: true,
 };
 
 const NOTIFICATION_GLOBAL_CONFIG_COLUMNS: ReadonlyArray<string> = Object.keys(
@@ -80,7 +82,8 @@ export function isNotificationGlobalConfigTouched(data: unknown): boolean {
  *
  * When GlobalConfig is updated in Admin Dashboard (rotating SMTP, SendGrid,
  * SES, Mailgun, Postmark, Resend, Twilio, Meta WhatsApp, or Telegram
- * credentials), GlobalConfigService.onUpdateSuccess bumps this generation:
+ * credentials, or turning Telegram polling on or off),
+ * GlobalConfigService.onUpdateSuccess bumps this generation:
  *   - immediately in the local process (both via local invalidation listeners
  *     and CacheGenerations' own token), and
  *   - across all replicas via Redis + Redis Pub/Sub push invalidation.

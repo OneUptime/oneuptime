@@ -1,7 +1,21 @@
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import { JSONObject } from "../../../Types/JSON";
+import { getMaxLengthFromTableColumnType } from "../../../Types/Database/ColumnLength";
+import TableColumnType from "../../../Types/Database/TableColumnType";
 import MonitorTemplateUtil from "./MonitorTemplateUtil";
 import SeriesContextEnricher from "./SeriesContextEnricher";
+
+/*
+ * The longest title an incident or alert keeps: Incident.title and
+ * Alert.title are LongText columns, and create refuses a longer one - the
+ * record would never open, and nobody would be paged. A template that places
+ * several values, or loops over a list, can render past it.
+ */
+export const MaxRecordTitleLength: number = getMaxLengthFromTableColumnType(
+  TableColumnType.LongText,
+)!;
+
+const TitleEllipsis: string = "...";
 
 // The title and description an incident or alert a monitor opens is given.
 export interface MonitorRecordTextResult {
@@ -15,7 +29,8 @@ export interface MonitorRecordTextResult {
  * which series they are about.
  *
  * - The title renders against the title map (buildTitleStorageMap): one
- *   bounded line.
+ *   bounded line, cut to MaxRecordTitleLength characters when the template
+ *   puts more together than a title keeps.
  * - The description is Markdown: what the monitored system sent goes into it
  *   as text (processMarkdownTemplateString).
  * - SeriesContextEnricher names the series a grouped monitor fired for, when
@@ -56,14 +71,16 @@ export default class MonitorRecordText {
       });
 
     return {
-      title: SeriesContextEnricher.enrichTitle({
-        title: MonitorTemplateUtil.processTemplateString({
-          value: data.titleTemplate,
-          storageMap: titleStorageMap,
+      title: MonitorRecordText.toKeptTitle(
+        SeriesContextEnricher.enrichTitle({
+          title: MonitorTemplateUtil.processTemplateString({
+            value: data.titleTemplate,
+            storageMap: titleStorageMap,
+          }),
+          seriesLabels: data.seriesLabels,
+          seriesContext: data.seriesContext,
         }),
-        seriesLabels: data.seriesLabels,
-        seriesContext: data.seriesContext,
-      }),
+      ),
       description: SeriesContextEnricher.enrichDescription({
         description: MonitorTemplateUtil.processMarkdownTemplateString({
           value: data.descriptionTemplate,
@@ -75,5 +92,29 @@ export default class MonitorRecordText {
         metricNames: data.metricNames,
       }),
     };
+  }
+
+  /*
+   * A title as the record keeps it: as rendered, or - longer than
+   * MaxRecordTitleLength - cut to it, ending in "...", never between the two
+   * halves of a character outside the basic plane, such as an emoji. Cut to
+   * `maxLength` instead when something is to follow it (MonitorSeriesRollup).
+   */
+  public static toKeptTitle(
+    title: string,
+    maxLength: number = MaxRecordTitleLength,
+  ): string {
+    if (title.length <= maxLength) {
+      return title;
+    }
+
+    let end: number = maxLength - TitleEllipsis.length;
+    const lastCharCode: number = title.charCodeAt(end - 1);
+
+    if (lastCharCode >= 0xd800 && lastCharCode <= 0xdbff) {
+      end -= 1;
+    }
+
+    return `${title.slice(0, end)}${TitleEllipsis}`;
   }
 }

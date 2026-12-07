@@ -15,11 +15,9 @@ import path from "path";
 import React from "react";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import { MemoryRouter } from "react-router-dom";
-import File from "../../../Models/DatabaseModels/File";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import Color from "../../../Types/Color";
-import MimeType from "../../../Types/File/MimeType";
 import StatusPageTheme from "../../../Types/StatusPage/StatusPageTheme";
 import Navigation from "../../../UI/Utils/Navigation";
 import StatusPageFooter, {
@@ -95,25 +93,12 @@ describe("Status Page UI polish (#12060)", () => {
     const title: HTMLElement = screen.getByTestId(STATUS_PAGE_NAME_TEST_ID);
     expect(title).toHaveTextContent(/^Acme Cloud Status$/);
 
-    const logoFile: File = new File();
-    logoFile.file = new Uint8Array([
-      60, 115, 118, 103, 47, 62,
-    ]) as unknown as Buffer;
-    logoFile.fileType = MimeType.svg;
-    Object.defineProperty(globalThis.URL, "createObjectURL", {
-      configurable: true,
-      writable: true,
-      value: (): string => {
-        return "blob:logo";
-      },
-    });
-
     rerender(
       <I18nextProvider i18n={translation}>
         <MemoryRouter>
           <StatusPageHeader
             name="Acme Cloud Status"
-            logo={logoFile}
+            logoUrl="/status-page-api/logo/3f3f3f3f-0000-4000-8000-000000012060"
             logoAltText="Acme Cloud Status"
             links={[]}
             overviewRoute={new Route("/")}

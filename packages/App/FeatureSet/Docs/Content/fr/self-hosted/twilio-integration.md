@@ -295,6 +295,8 @@ Un numéro vérifié pour les SMS l'est aussi pour les appels, sans second code.
 
 Le SMS qui contient le code est dans la langue dans laquelle la personne utilise OneUptime, comme l'appel, avec le code à la fin en chiffres simples. Il tient en un seul SMS dans toutes les langues : un SMS écrit en lettres latines part dans l'alphabet GSM-7, donc quelques accents, comme le ó de l'espagnol, sont omis, et un SMS dans une autre écriture, comme le russe ou le japonais, part en Unicode.
 
+Un administrateur principal peut laisser l'astreinte joindre un numéro pour les SMS ou les appels qu'un **Propriétaire du projet** ou un **Administrateur du projet** a ajouté pour un coéquipier, avant que son propriétaire ne le vérifie : activez **Autoriser l'appel des numéros ajoutés par un administrateur avant vérification** dans la carte **Vérification des numéros ajoutés par un administrateur**, sous **Plus de paramètres** dans **Admin Dashboard > Paramètres > Appel et SMS**. Aucun code n'est alors envoyé quand un tel numéro est ajouté, et il peut figurer sans attendre dans une étape de Comment me joindre de la personne, marqué non vérifié jusqu'à ce qu'elle le vérifie : voir [Les règles d'un coéquipier](/docs/notifications/on-call-rules#les-règles-dun-coéquipier). L'interrupteur est désactivé au départ, et tant qu'il l'est, l'astreinte ne joint un numéro qu'une fois que son propriétaire l'a vérifié. OneUptime Cloud ne le propose pas.
+
 ## Étapes suivantes
 
 :::cards

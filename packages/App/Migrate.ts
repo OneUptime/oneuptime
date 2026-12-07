@@ -17,9 +17,10 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
  * normally runs on boot, but as a single dedicated process (a Helm
  * pre-upgrade / post-install Job) instead of on every replica. This is what
  * lets the runtime pods be gated off (RUN_DATABASE_MIGRATIONS_ON_BOOT=false),
- * which keeps boot DDL off the pooled runtime connections and is now the ONLY
- * thing standing between two replicas and a concurrently-run data migration —
- * the runner itself no longer takes a lock (see Workers/Utils/DataMigration.ts).
+ * which keeps boot DDL off the pooled runtime connections. Runners that do
+ * start together take turns: the schema step, the startup migrations and the
+ * data migrations each hold a Postgres advisory lock (see
+ * Workers/Utils/DataMigration.ts).
  *
  * Connect to the backend DIRECTLY (the chart points this Job at the real
  * database, bypassing PgBouncer) so migrations never depend on the pooler.

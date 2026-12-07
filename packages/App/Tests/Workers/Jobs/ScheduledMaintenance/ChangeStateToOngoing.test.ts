@@ -84,6 +84,8 @@ jest.mock("Common/Server/Services/ScheduledMaintenanceService", () => {
 
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "Common/Server/Services/ScheduledMaintenanceStateService";
+import logger from "Common/Server/Utils/Logger";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import {
   PROGRESS_PROJECT_ID,
   ProgressStateKey,
@@ -606,5 +608,143 @@ describe("ScheduledMaintenance:ChangeStateToOngoing", () => {
     for (const call of readStates.mock.calls) {
       expect((call[0] as { props: unknown }).props).toEqual({ isRoot: true });
     }
+  });
+
+  /*
+   * The events are read in id order across every project. One whose start
+   * threw used to end the run - and threw first again on every run after
+   * it - so no later event of any project was ever started.
+   */
+  describe("an event that cannot be started", () => {
+    let countFailure: jest.Mock;
+
+    beforeEach(() => {
+      countFailure = jest.fn() as unknown as jest.Mock;
+      jest
+        .spyOn(AppMetrics, "getScheduledMaintenanceStateChangeFailureCounter")
+        .mockReturnValue({ add: countFailure } as never);
+    });
+
+    test("REGRESSION: one whose start throws does not stop the events after it, of its project or any other", async () => {
+      events = [
+        eventIn({
+          id: E_SCHEDULED,
+          projectId: PROGRESS_PROJECT_ID,
+          stateName: "Scheduled",
+        }),
+        eventIn({
+          id: E_CONFIRMED,
+          projectId: PROGRESS_PROJECT_ID,
+          stateName: "Confirmed",
+        }),
+        eventIn({
+          id: E_DRAFT_PROJECT_CONFIRMED,
+          projectId: DRAFT_PROJECT_ID,
+          stateName: "Confirmed",
+        }),
+      ];
+
+      changeState.mockImplementation((async (args: unknown) => {
+        const move: Record<string, unknown> = args as Record<string, unknown>;
+
+        if (String(move["scheduledMaintenanceId"]) === E_SCHEDULED) {
+          throw new Error("deadlock detected");
+        }
+      }) as never);
+
+      await expect(tick()).resolves.toBeUndefined();
+
+      // Every due event was started: the one that threw, and those after it.
+      expect(movedEventIds()).toEqual(
+        [E_SCHEDULED, E_CONFIRMED, E_DRAFT_PROJECT_CONFIRMED].sort(),
+      );
+
+      // The one that threw is logged by its id and project, and counted.
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(E_SCHEDULED),
+        {
+          projectId: PROGRESS_PROJECT_ID.toString(),
+          scheduledMaintenanceId: E_SCHEDULED,
+        },
+      );
+      expect(
+        (logger.error as unknown as jest.Mock).mock.calls.some(
+          (call: Array<unknown>): boolean => {
+            return String(call[0]).includes("deadlock detected");
+          },
+        ),
+      ).toBe(true);
+      expect(countFailure).toHaveBeenCalledTimes(1);
+      expect(countFailure).toHaveBeenCalledWith(1, {
+        "scheduled_maintenance.state_change": "ongoing",
+      });
+    });
+
+    test("a project whose states cannot be read is reported event by event, and the other projects' events still start", async () => {
+      events = [
+        eventIn({
+          id: E_DRAFT_PROJECT_CONFIRMED,
+          projectId: DRAFT_PROJECT_ID,
+          stateName: "Confirmed",
+        }),
+        eventIn({
+          id: E_SCHEDULED,
+          projectId: PROGRESS_PROJECT_ID,
+          stateName: "Scheduled",
+        }),
+      ];
+
+      // The states as the world stores them, but the draft project's read fails.
+      const readAsStored: typeof ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates =
+        ScheduledMaintenanceStateService.getAllScheduledMaintenanceStates.bind(
+          ScheduledMaintenanceStateService,
+        );
+
+      jest
+        .spyOn(
+          ScheduledMaintenanceStateService,
+          "getAllScheduledMaintenanceStates",
+        )
+        .mockImplementation((async (data: {
+          projectId: ObjectID;
+          props: { isRoot: boolean };
+        }) => {
+          if (data.projectId.toString() === DRAFT_PROJECT_ID.toString()) {
+            throw new Error("connection terminated");
+          }
+
+          return await readAsStored(data);
+        }) as never);
+
+      await expect(tick()).resolves.toBeUndefined();
+
+      expect(movedEventIds()).toEqual([E_SCHEDULED]);
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining(E_DRAFT_PROJECT_CONFIRMED),
+        {
+          projectId: DRAFT_PROJECT_ID.toString(),
+          scheduledMaintenanceId: E_DRAFT_PROJECT_CONFIRMED,
+        },
+      );
+      expect(countFailure).toHaveBeenCalledTimes(1);
+    });
+
+    test("an event that failed is tried again on the next run", async () => {
+      events = [
+        eventIn({
+          id: E_CONFIRMED,
+          projectId: PROGRESS_PROJECT_ID,
+          stateName: "Confirmed",
+        }),
+      ];
+
+      changeState.mockRejectedValueOnce(new Error("timeout") as never);
+
+      await tick();
+      await tick();
+
+      expect(changeState).toHaveBeenCalledTimes(2);
+      expect(countFailure).toHaveBeenCalledTimes(1);
+    });
   });
 });

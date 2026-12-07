@@ -106,6 +106,9 @@ import OneUptimeDate from "../../Types/Date";
 import { JSONObject } from "../../Types/JSON";
 import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
 import Redis, { ClientType } from "../Infrastructure/Redis";
+import ValkeySubscriptions, {
+  ChannelHandler,
+} from "../Infrastructure/ValkeySubscriptions";
 import GracefulShutdown, { ShutdownPriority } from "../Utils/GracefulShutdown";
 import logger from "../Utils/Logger";
 import Sleep from "../../Types/Sleep";
@@ -275,6 +278,45 @@ const PUBSUB_FALLBACK_POLL_INTERVAL_MS: number = 5_000;
 export const RUNNER_JOB_TERMINAL_CHANNEL: string = "runner-job:terminal";
 
 /*
+ * Published with a hint scope's name (getHintScopeName) whenever a job
+ * becomes pending for that scope (notifyPendingJobHint), so a claim waiting
+ * for work there (watchPendingJobs) looks again at once, on whichever
+ * server holds it (#12448). It is heard with RUNNER_JOB_TERMINAL_CHANNEL
+ * on the connection every channel of the process is heard on
+ * (ValkeySubscriptions, #12177): one per process, however many claims wait.
+ */
+export const RUNNER_JOB_PENDING_CHANNEL: string = "runner-job:pending";
+
+// What ensureTerminalSubscriber subscribes, together.
+const RUNNER_JOB_CHANNELS: Array<string> = [
+  RUNNER_JOB_TERMINAL_CHANNEL,
+  RUNNER_JOB_PENDING_CHANNEL,
+];
+
+/*
+ * Without Pub/Sub (Valkey down), a waiting claim looks again this often
+ * instead: still fewer reads than the agents' old 3-second polling.
+ */
+export const PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS: number = 5_000;
+
+/*
+ * A claim's wait for work in one hint scope (watchPendingJobs). Created
+ * before the claim's first look, so a job enqueued between that look and
+ * the wait still wakes it.
+ */
+export interface PendingJobWatch {
+  /*
+   * Resolves true to look again: a job became pending for the scope since
+   * the watch began or since the last wait (or, without Pub/Sub, the
+   * recheck interval passed). False when the time is up, the signal aborts
+   * or the server is shutting down.
+   */
+  wait(timeoutMs: number, signal?: AbortSignal | undefined): Promise<boolean>;
+  // Stop watching. Always call it, once the claim is answered.
+  close(): void;
+}
+
+/*
  * Redis fast-path idle hints for Runner and AI-agent claim loops.
  *
  * When a claim query finds zero pending jobs for a target scope (an agent id
@@ -321,6 +363,91 @@ export function isTerminalAgentJobStatus(
 ): boolean {
   return Boolean(status && TERMINAL_STATUSES.includes(status));
 }
+
+/*
+ * When a wait on a Runner job gives up on it (pollUntilTerminal): its claim
+ * window and its execution window from when the wait started, and 5 s more.
+ */
+export function getRunnerJobWaitDeadline(data: {
+  waitStartedAt: Date;
+  claimTimeoutInMs: number;
+  executionTimeoutInMs: number;
+}): Date {
+  return OneUptimeDate.addRemoveSeconds(
+    data.waitStartedAt,
+    Math.ceil(
+      (data.claimTimeoutInMs + data.executionTimeoutInMs + 5_000) / 1000,
+    ),
+  );
+}
+
+/*
+ * A RUNBOOK STEP PARKED ON ITS RUNNER JOB LOOKS AGAIN (#12161).
+ *
+ * A run no longer holds its queue job while its step's job waits for a
+ * Runner or runs on one: it parks, and the job's result queues it again
+ * (submitResult). What no result says - that no Runner took the job in its
+ * claim window, that the Runner holding it went quiet, that the step's whole
+ * window ran out - the run finds when it looks again, at the soonest of:
+ *
+ *   - while no Runner has the job: its claim deadline, and five minutes
+ *     from now at the latest;
+ *   - while a Runner has it: its lease, which the Runner's heartbeat moves
+ *     on every 15 s, so a minute from now at the soonest;
+ *   - the step's whole window (getRunnerJobWaitDeadline).
+ *
+ * A second past each, so the look finds the deadline passed. The latest
+ * look bounds what a result whose wake-up was lost costs: five minutes, or
+ * a minute while a Runner has the job. Each look is one short queue job and
+ * a few reads, where the run that waited held its job and read the Runner
+ * job every 5 s.
+ */
+export const RUNNER_JOB_LOOK_WHILE_UNCLAIMED_AT_LATEST_MS: number = 5 * 60_000;
+export const RUNNER_JOB_LOOK_WHILE_HELD_AT_SOONEST_MS: number = 60_000;
+const RUNNER_JOB_LOOK_PAST_DEADLINE_MS: number = 1_000;
+
+export function getRunnerJobNextLookAt(data: {
+  job: {
+    status?: RunnerJobStatus | undefined;
+    claimDeadlineAt?: Date | undefined;
+    leaseExpiresAt?: Date | undefined;
+  };
+  waitDeadline: Date;
+  now: Date;
+}): Date {
+  const nowMs: number = data.now.getTime();
+  let lookAtMs: number = data.waitDeadline.getTime();
+
+  if (data.job.status === RunnerJobStatus.Pending) {
+    lookAtMs = Math.min(
+      lookAtMs,
+      nowMs + RUNNER_JOB_LOOK_WHILE_UNCLAIMED_AT_LATEST_MS,
+    );
+
+    if (data.job.claimDeadlineAt) {
+      lookAtMs = Math.min(lookAtMs, data.job.claimDeadlineAt.getTime());
+    }
+  } else {
+    lookAtMs = Math.min(
+      lookAtMs,
+      Math.max(
+        data.job.leaseExpiresAt ? data.job.leaseExpiresAt.getTime() : 0,
+        nowMs + RUNNER_JOB_LOOK_WHILE_HELD_AT_SOONEST_MS,
+      ),
+    );
+  }
+
+  return new Date(Math.max(lookAtMs, nowMs) + RUNNER_JOB_LOOK_PAST_DEADLINE_MS);
+}
+
+/*
+ * What a runbook step's job reaching its result wakes (#12161): the run of
+ * its execution, parked while the job waited (RunnerJobService.submitResult).
+ * The Runbook feature set, which owns the runbook queue, registers it.
+ */
+export type RunbookStepJobFinishedListener = (data: {
+  runbookExecutionId: ObjectID;
+}) => Promise<void>;
 
 /*
  * TypeORM's dataSource.query returns `[rows, rowCount]` for UPDATE/DELETE
@@ -571,22 +698,43 @@ interface RunnerWriteScopeSettings {
 }
 
 export class Service extends DatabaseService<Model> {
-  private static terminalSubscriber: ClientType | null = null;
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
+  // RUNNER_JOB_CHANNELS are subscribed (ValkeySubscriptions), up or not.
+  private static terminalSubscribed: boolean = false;
   private static terminalSubscriberReady: Promise<boolean> | null = null;
+  /*
+   * Bumped by disconnectTerminalSubscriber: a subscription under way then
+   * is not kept.
+   */
+  private static terminalSubscriptionEpoch: number = 0;
   private static readonly terminalWaiters: Map<string, Set<() => void>> =
     new Map<string, Set<() => void>>();
   private static shutdownRegistered: boolean = false;
+  // Hint scope name -> the waiting claims' wake-ups (watchPendingJobs).
+  private static readonly pendingJobWatchers: Map<string, Set<() => void>> =
+    new Map<string, Set<() => void>>();
+  // The server is shutting down: no claim waits any more.
+  private static pendingJobWatchesReleased: boolean = false;
+  private static pendingJobWatchShutdownRegistered: boolean = false;
 
   public constructor() {
     super(Model);
+  }
+
+  // The name a hint scope's keys and Pub/Sub messages carry.
+  public static getHintScopeName(scope: PendingJobHintScope): string {
+    return scope.kind === "global"
+      ? "global"
+      : `${scope.kind}:${scope.agentId}`;
   }
 
   public static getIdleHintKeys(scope: PendingJobHintScope): {
     idleKey: string;
     seqKey: string;
   } {
-    const suffix: string =
-      scope.kind === "global" ? "global" : `${scope.kind}:${scope.agentId}`;
+    const suffix: string = Service.getHintScopeName(scope);
 
     return {
       idleKey: `runner:idle:${suffix}`,
@@ -677,6 +825,12 @@ export class Service extends DatabaseService<Model> {
       pipeline.expire(seqKey, PENDING_HINT_SEQ_TTL_SECONDS);
       pipeline.del(idleKey);
       await pipeline.exec();
+
+      // After the idle key is gone: a woken claim must not read it.
+      await client.publish(
+        RUNNER_JOB_PENDING_CHANNEL,
+        Service.getHintScopeName(scope),
+      );
     } catch (err) {
       logger.debug(
         `RunnerJobService pending hint notify skipped: ${String(err)}`,
@@ -712,6 +866,39 @@ export class Service extends DatabaseService<Model> {
     }
   }
 
+  private static runbookStepJobFinishedListener: RunbookStepJobFinishedListener | null =
+    null;
+
+  public static registerRunbookStepJobFinishedListener(
+    listener: RunbookStepJobFinishedListener | null,
+  ): void {
+    Service.runbookStepJobFinishedListener = listener;
+  }
+
+  /*
+   * Queues the next run of the execution whose step's job this was: it is
+   * parked until then (#12161). Started and not awaited, as the terminal
+   * signal is: the Runner's result never waits for it. A wake-up lost here
+   * costs the run the wait until its next look (getRunnerJobNextLookAt).
+   */
+  public static wakeRunbookExecution(runbookExecutionId: unknown): void {
+    const listener: RunbookStepJobFinishedListener | null =
+      Service.runbookStepJobFinishedListener;
+
+    if (!listener || !runbookExecutionId) {
+      return;
+    }
+
+    listener({
+      runbookExecutionId: new ObjectID(String(runbookExecutionId)),
+    }).catch((err: unknown) => {
+      logger.error(
+        `Could not queue runbook execution ${String(runbookExecutionId)} after its step's job finished; it looks again at its next look.`,
+      );
+      logger.error(err);
+    });
+  }
+
   public static async publishTerminalSignal(jobId: string): Promise<void> {
     if (!Redis.isConnected()) {
       return;
@@ -744,8 +931,8 @@ export class Service extends DatabaseService<Model> {
     }
 
     if (
-      Service.terminalSubscriber &&
-      Service.terminalSubscriber.status === "ready"
+      Service.terminalSubscribed &&
+      ValkeySubscriptions.isListening(RUNNER_JOB_CHANNELS)
     ) {
       return true;
     }
@@ -754,51 +941,31 @@ export class Service extends DatabaseService<Model> {
       return await Service.terminalSubscriberReady;
     }
 
+    /*
+     * Subscribed, but the connection dropped: it is subscribed again when
+     * it is back (ValkeySubscriptions), not replaced - every waiting claim
+     * asks (#12448), and none opens a connection. Meanwhile the claims
+     * poll.
+     */
+    const epoch: number = Service.terminalSubscriptionEpoch;
+
     Service.terminalSubscriberReady = (async (): Promise<boolean> => {
-      let subscriber: ClientType | null = null;
-
       try {
-        subscriber = client.duplicate();
+        await ValkeySubscriptions.subscribe(
+          RUNNER_JOB_CHANNELS,
+          Service.onSubscriptionMessage,
+        );
 
-        subscriber.on("error", (err: Error) => {
-          logger.debug(
-            `RunnerJobService terminal Pub/Sub subscriber error: ${err.message}`,
+        // Disconnected while subscribing: not kept.
+        if (Service.terminalSubscriptionEpoch !== epoch) {
+          await ValkeySubscriptions.unsubscribe(
+            RUNNER_JOB_CHANNELS,
+            Service.onSubscriptionMessage,
           );
-        });
-
-        subscriber.on("end", () => {
-          if (Service.terminalSubscriber === subscriber) {
-            Service.terminalSubscriber = null;
-          }
-        });
-
-        subscriber.on("message", (channel: string, message: string) => {
-          if (channel !== RUNNER_JOB_TERMINAL_CHANNEL) {
-            return;
-          }
-
-          const callbacks: Set<() => void> | undefined =
-            Service.terminalWaiters.get(message);
-
-          if (!callbacks) {
-            return;
-          }
-
-          for (const wake of Array.from(callbacks)) {
-            wake();
-          }
-        });
-
-        if (
-          subscriber.status === "wait" ||
-          subscriber.status === "close" ||
-          subscriber.status === "end"
-        ) {
-          await subscriber.connect();
+          return false;
         }
 
-        await subscriber.subscribe(RUNNER_JOB_TERMINAL_CHANNEL);
-        Service.terminalSubscriber = subscriber;
+        Service.terminalSubscribed = true;
 
         if (!Service.shutdownRegistered) {
           Service.shutdownRegistered = true;
@@ -811,19 +978,13 @@ export class Service extends DatabaseService<Model> {
           );
         }
 
-        return true;
+        // Subscribed, but the connection is down: polled until it is back.
+        return ValkeySubscriptions.isListening(RUNNER_JOB_CHANNELS);
       } catch (err) {
         logger.debug(
           `RunnerJobService terminal Pub/Sub unavailable, using poll fallback: ${String(err)}`,
         );
-        if (subscriber) {
-          try {
-            subscriber.disconnect();
-          } catch {
-            // ignore disconnect errors during failed setup
-          }
-        }
-        Service.terminalSubscriber = null;
+        Service.terminalSubscribed = false;
         return false;
       } finally {
         Service.terminalSubscriberReady = null;
@@ -833,18 +994,215 @@ export class Service extends DatabaseService<Model> {
     return await Service.terminalSubscriberReady;
   }
 
-  public static async disconnectTerminalSubscriber(): Promise<void> {
-    const subscriber: ClientType | null = Service.terminalSubscriber;
-    Service.terminalSubscriber = null;
-    Service.terminalSubscriberReady = null;
+  /*
+   * A job's terminal signal wakes its waiters; a job pending for a scope,
+   * the claims waiting there.
+   */
+  private static readonly onSubscriptionMessage: ChannelHandler = (
+    channel: string,
+    message: string,
+  ): void => {
+    if (channel === RUNNER_JOB_PENDING_CHANNEL) {
+      Service.wakePendingJobWatchers(message);
+      return;
+    }
 
-    if (subscriber) {
-      try {
-        subscriber.disconnect();
-      } catch {
-        // ignore disconnect error on shutdown
+    if (channel !== RUNNER_JOB_TERMINAL_CHANNEL) {
+      return;
+    }
+
+    const callbacks: Set<() => void> | undefined =
+      Service.terminalWaiters.get(message);
+
+    if (!callbacks) {
+      return;
+    }
+
+    for (const wake of Array.from(callbacks)) {
+      wake();
+    }
+  };
+
+  /*
+   * Wait for a job to become pending for an AI agent (or the Runner pool):
+   * the long poll of an agent's claim (AgentClaimLongPoll, #12448). Woken
+   * through RUNNER_JOB_PENDING_CHANNEL, on whichever server the job was
+   * enqueued; without Pub/Sub, the watch says to look again every
+   * PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS instead. When the server starts
+   * shutting down, every wait ends at once (releasePendingJobWatches), so
+   * the HTTP server is not held up by claims waiting for work.
+   */
+  public static async watchPendingJobs(
+    scope: PendingJobHintScope,
+  ): Promise<PendingJobWatch> {
+    Service.registerPendingJobWatchShutdown();
+
+    const isSubscribed: boolean =
+      !Service.pendingJobWatchesReleased &&
+      (await Service.ensureTerminalSubscriber());
+
+    const scopeName: string = Service.getHintScopeName(scope);
+    // A job became pending since the watch began, or since the last wait.
+    let isSignalled: boolean = false;
+    let wakeWaiting: (() => void) | null = null;
+
+    const onSignal: () => void = (): void => {
+      isSignalled = true;
+
+      if (wakeWaiting) {
+        wakeWaiting();
+      }
+    };
+
+    const watchers: Set<() => void> =
+      Service.pendingJobWatchers.get(scopeName) || new Set<() => void>();
+    watchers.add(onSignal);
+    Service.pendingJobWatchers.set(scopeName, watchers);
+
+    return {
+      wait: (
+        timeoutMs: number,
+        signal?: AbortSignal | undefined,
+      ): Promise<boolean> => {
+        return new Promise<boolean>((resolve: (value: boolean) => void) => {
+          if (Service.pendingJobWatchesReleased || signal?.aborted) {
+            resolve(false);
+            return;
+          }
+
+          if (isSignalled) {
+            isSignalled = false;
+            resolve(true);
+            return;
+          }
+
+          const waitMs: number = Math.max(0, timeoutMs);
+          // Without Pub/Sub, look again at the recheck interval.
+          const recheckMs: number | null =
+            !isSubscribed && waitMs > PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS
+              ? PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS
+              : null;
+          let isSettled: boolean = false;
+
+          const finish: (lookAgain: boolean) => void = (
+            lookAgain: boolean,
+          ): void => {
+            if (isSettled) {
+              return;
+            }
+
+            isSettled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", onAbort);
+            wakeWaiting = null;
+
+            if (isSignalled) {
+              isSignalled = false;
+            }
+
+            resolve(lookAgain && !Service.pendingJobWatchesReleased);
+          };
+
+          const onAbort: () => void = (): void => {
+            finish(false);
+          };
+
+          const timer: ReturnType<typeof setTimeout> = setTimeout((): void => {
+            finish(recheckMs !== null);
+          }, recheckMs ?? waitMs);
+
+          signal?.addEventListener("abort", onAbort, { once: true });
+          wakeWaiting = (): void => {
+            finish(true);
+          };
+        });
+      },
+      close: (): void => {
+        const current: Set<() => void> | undefined =
+          Service.pendingJobWatchers.get(scopeName);
+
+        if (!current) {
+          return;
+        }
+
+        current.delete(onSignal);
+
+        if (current.size === 0) {
+          Service.pendingJobWatchers.delete(scopeName);
+        }
+      },
+    };
+  }
+
+  // A job became pending for this scope: every claim waiting there looks again.
+  public static wakePendingJobWatchers(scopeName: string): void {
+    const watchers: Set<() => void> | undefined =
+      Service.pendingJobWatchers.get(scopeName);
+
+    if (!watchers) {
+      return;
+    }
+
+    for (const wake of Array.from(watchers)) {
+      wake();
+    }
+  }
+
+  /*
+   * The server is shutting down: every claim waiting for work is answered
+   * now (with no job), and none waits from here on.
+   */
+  public static releasePendingJobWatches(): void {
+    Service.pendingJobWatchesReleased = true;
+
+    for (const watchers of Array.from(Service.pendingJobWatchers.values())) {
+      for (const wake of Array.from(watchers)) {
+        wake();
       }
     }
+  }
+
+  // The server is shutting down (releasePendingJobWatches): no claim waits.
+  public static arePendingJobWatchesReleased(): boolean {
+    return Service.pendingJobWatchesReleased;
+  }
+
+  // For tests: claims may wait again, as on a server that just started.
+  public static resetPendingJobWatchesForTests(): void {
+    Service.pendingJobWatchesReleased = false;
+    Service.pendingJobWatchers.clear();
+  }
+
+  /*
+   * With the HTTP server, the first tier of a shutdown: its close waits for
+   * the requests in flight, and a claim would otherwise hold it for as long
+   * as it waits for work.
+   */
+  private static registerPendingJobWatchShutdown(): void {
+    if (Service.pendingJobWatchShutdownRegistered) {
+      return;
+    }
+
+    Service.pendingJobWatchShutdownRegistered = true;
+    GracefulShutdown.registerHandler(
+      "RunnerJobService.pendingJobWatches",
+      ShutdownPriority.HttpServer,
+      async (): Promise<void> => {
+        Service.releasePendingJobWatches();
+      },
+    );
+  }
+
+  public static async disconnectTerminalSubscriber(): Promise<void> {
+    Service.terminalSubscribed = false;
+    Service.terminalSubscriberReady = null;
+    Service.terminalSubscriptionEpoch++;
+
+    // Given up at once; only the UNSUBSCRIBE is waited for, below.
+    const unsubscribed: Promise<void> = ValkeySubscriptions.unsubscribe(
+      RUNNER_JOB_CHANNELS,
+      Service.onSubscriptionMessage,
+    );
 
     for (const callbacks of Service.terminalWaiters.values()) {
       for (const wake of Array.from(callbacks)) {
@@ -852,6 +1210,8 @@ export class Service extends DatabaseService<Model> {
       }
     }
     Service.terminalWaiters.clear();
+
+    await unsubscribed;
   }
 
   @CaptureSpan()
@@ -2958,7 +3318,7 @@ export class Service extends DatabaseService<Model> {
       WHERE "_id" = $5::uuid
         AND "assignedAgentId" = $6::uuid
         AND "status" IN ($7, $8)
-      RETURNING "_id", "origin", "runsOnGlobalRunner";
+      RETURNING "_id", "origin", "runsOnGlobalRunner", "runbookExecutionId";
     `;
     const rows: Array<JSONObject> = unwrapRows(
       await dataSource.query(sql, [
@@ -2990,6 +3350,8 @@ export class Service extends DatabaseService<Model> {
       if (rows[0]?.["runsOnGlobalRunner"] === true) {
         void Service.notifyPendingJobHint({ kind: "global" });
       }
+      // A runbook step's: its run is parked until now (#12161).
+      Service.wakeRunbookExecution(rows[0]?.["runbookExecutionId"]);
     }
 
     return rows.length > 0;
@@ -3089,6 +3451,12 @@ export class Service extends DatabaseService<Model> {
    * this Worker just enqueued — but a Worker re-attaching to a job left behind
    * by a restart passes the job's createdAt, so the step keeps the single
    * window its author configured instead of earning a fresh one per redelivery.
+   *
+   * parkAfterMs is a runbook step's (#12161): it waits that long at most,
+   * then returns the job still in flight - as last read, with its claim
+   * deadline and lease, never timed out for it - and its run parks until
+   * the job's result or its next look (getRunnerJobNextLookAt). 0 looks
+   * once. The deadlines above are still enforced on each look.
    */
   @CaptureSpan()
   public async pollUntilTerminal(data: {
@@ -3096,13 +3464,18 @@ export class Service extends DatabaseService<Model> {
     claimTimeoutInMs: number;
     executionTimeoutInMs: number;
     waitStartedAt?: Date | undefined;
+    parkAfterMs?: number | undefined;
   }): Promise<Model> {
-    const overallDeadline: Date = OneUptimeDate.addRemoveSeconds(
-      data.waitStartedAt || OneUptimeDate.getCurrentDate(),
-      Math.ceil(
-        (data.claimTimeoutInMs + data.executionTimeoutInMs + 5_000) / 1000,
-      ),
-    );
+    const overallDeadline: Date = getRunnerJobWaitDeadline({
+      waitStartedAt: data.waitStartedAt || OneUptimeDate.getCurrentDate(),
+      claimTimeoutInMs: data.claimTimeoutInMs,
+      executionTimeoutInMs: data.executionTimeoutInMs,
+    });
+    const parkAtMs: number | null =
+      data.parkAfterMs === undefined
+        ? null
+        : OneUptimeDate.getCurrentDate().getTime() +
+          Math.max(0, data.parkAfterMs);
     const jobIdStr: string = data.jobId.toString();
     const pubSubEnabled: boolean = await Service.ensureTerminalSubscriber();
 
@@ -3219,12 +3592,21 @@ export class Service extends DatabaseService<Model> {
           });
         }
 
+        // The step's wait is over, not its job (#12161).
+        if (parkAtMs !== null && now.getTime() >= parkAtMs) {
+          return job;
+        }
+
         if (pubSubEnabled) {
           if (wokeUp) {
             continue;
           }
 
           let nextDeadlineMs: number = overallDeadline.getTime();
+
+          if (parkAtMs !== null) {
+            nextDeadlineMs = Math.min(nextDeadlineMs, parkAtMs);
+          }
           if (job.status === RunnerJobStatus.Pending && job.claimDeadlineAt) {
             nextDeadlineMs = Math.min(
               nextDeadlineMs,
@@ -3269,7 +3651,14 @@ export class Service extends DatabaseService<Model> {
             timer = setTimeout(done, waitMs);
           });
         } else {
-          await Sleep.sleep(POLL_INTERVAL_MS);
+          await Sleep.sleep(
+            parkAtMs === null
+              ? POLL_INTERVAL_MS
+              : Math.max(
+                  1,
+                  Math.min(POLL_INTERVAL_MS, parkAtMs - now.getTime()),
+                ),
+          );
         }
       } finally {
         unregisterWaiter();

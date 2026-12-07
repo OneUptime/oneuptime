@@ -59,6 +59,9 @@ import SiteStatusRollupUtil, {
 import { parseSiteHealthRollupPolicy } from "../../Types/NetworkSite/SiteHealthRollupPolicy";
 import NetworkSiteMaintenanceSuppression from "../Utils/NetworkSite/NetworkSiteMaintenanceSuppression";
 import NetworkSiteHierarchyLock from "../Utils/NetworkSite/NetworkSiteHierarchyLock";
+import NetworkSiteRollupQueue from "../Utils/NetworkSite/NetworkSiteRollupQueue";
+import { nextRollupDueAt } from "../Utils/NetworkSite/NetworkSiteRollupDue";
+import JobDeadline from "../Utils/JobDeadline";
 import NetworkSiteLeafPurge, {
   LeafPurgeShape,
 } from "../Utils/NetworkSite/NetworkSiteLeafPurge";
@@ -69,9 +72,8 @@ import {
   deviceRollupStateForGroup,
 } from "../Utils/NetworkDevice/DeviceHealthAggregation";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Utils/Notification/CreatedNotificationHold";
+import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
+import HandedOverOwners from "../Utils/RecordCreatedFollowUp/HandedOverOwners";
 
 /**
  * How many sites are stamped with each MonitorStatus. `monitorStatusId` is
@@ -81,6 +83,36 @@ export interface SiteStatusCount {
   monitorStatusId: string | null;
   siteCount: number;
 }
+
+/*
+ * What one pass over a set of sites' rollups did
+ * (recomputeRollupsForSitesAndAncestors): how many sites it rolled up, and
+ * the sites it had not reached when its deadline passed, lowest first -
+ * those it was to roll up by themselves apart, when it was given any.
+ */
+export interface SiteRollupRun {
+  rolledUp: number;
+  notReached: Array<ObjectID>;
+  notReachedAlone?: Array<ObjectID> | undefined;
+}
+
+// A site whose rollup is asked for, with its project (requestRollupsForSitesAndAncestors).
+export interface SiteOfProject {
+  projectId: ObjectID;
+  siteId: ObjectID;
+}
+
+/*
+ * Every site of the projects ($1) not yet due made due at $2
+ * (markSitesOfProjectsDue, #12649). A site already due keeps its moment, and
+ * with it its place in the sweep's order. Read through the index on
+ * ("projectId", "parentSiteId").
+ */
+export const MARK_SITES_OF_PROJECTS_DUE_SQL: string = `UPDATE "NetworkSite"
+   SET "nextRollupDueAt" = $2
+ WHERE "projectId" = ANY($1::uuid[])
+   AND "deletedAt" IS NULL
+   AND "nextRollupDueAt" > $2`;
 
 /*
  * Both spellings of "this site's parent" in a write payload: the dashboard's
@@ -1448,6 +1480,13 @@ export class Service extends ProjectReferencesService<Model> {
     createdItem.materializedPath = path;
     createdItem.depth = MaterializedPathUtil.depthOf(path);
 
+    /*
+     * A site created with a Default Probe hands that probe its default
+     * credential profile, when that is SNMPv3, from the probe's next ask
+     * (SnmpTrapReceiverUsersGeneration, #12308). Never throws.
+     */
+    await SnmpTrapReceiverUsersGeneration.bumpProbes([createdItem.probeId]);
+
     return createdItem;
   }
 
@@ -1780,12 +1819,30 @@ export class Service extends ProjectReferencesService<Model> {
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
     /*
+     * A site's Default Probe or default credential profile is what its
+     * devices' probes, and the probe it names, hand their trap receivers:
+     * which probes those are takes reads to tell, and such writes are rare,
+     * so every probe's users are read again at its next ask
+     * (SnmpTrapReceiverUsersGeneration, #12308). Never throws.
+     */
+    if (
+      updatedItemIds.length > 0 &&
+      SnmpTrapReceiverUsersGeneration.isSiteWrite(
+        Object.keys(onUpdate.updateBy.data || {}),
+      )
+    ) {
+      await SnmpTrapReceiverUsersGeneration.bumpEveryProbe();
+    }
+
+    /*
      * Editing the rollup POLICY (or its threshold) changes what the site's
      * existing devices add up to, without touching a device or the tree. The
      * five-minute stale sweep would eventually notice, but a settings page
      * that leaves the status it just changed reading the old value for
-     * minutes looks broken, so re-roll immediately. Failures are swallowed:
-     * the sweep is still the backstop, and a rollup must not fail the save.
+     * minutes looks broken, so the project's rollup job rolls the sites up
+     * a few seconds later (requestRollupsForSitesAndAncestors). Failures
+     * are logged: the sweep is still the backstop, and a rollup must not
+     * fail the save.
      */
     const policyKeys: Array<string> = [
       "healthRollupPolicy",
@@ -1797,18 +1854,44 @@ export class Service extends ProjectReferencesService<Model> {
       );
     });
 
-    if (touchesPolicy) {
-      for (const siteId of updatedItemIds) {
-        try {
-          await this.recomputeRollupForSite(siteId);
-        } catch (error) {
-          logger.error(
-            `NetworkSiteService.onUpdateSuccess: rollup after a policy change failed for site ${siteId.toString()}: ${error}`,
-            {
-              siteId: siteId.toString(),
-            } as LogAttributes,
-          );
-        }
+    if (touchesPolicy && updatedItemIds.length > 0) {
+      try {
+        // Their projects, which the update names only by the caller's tenant.
+        const editedSites: Array<Model> = await this.findBy({
+          query: {
+            _id: QueryHelper.any(updatedItemIds),
+          },
+          select: {
+            _id: true,
+            projectId: true,
+          },
+          limit: updatedItemIds.length,
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+
+        await this.requestRollupsForSitesAndAncestors(
+          editedSites
+            .filter((site: Model): boolean => {
+              return Boolean(site.id && site.projectId);
+            })
+            .map((site: Model): SiteOfProject => {
+              return { projectId: site.projectId!, siteId: site.id! };
+            }),
+        );
+      } catch (error) {
+        logger.error(
+          `NetworkSiteService.onUpdateSuccess: could not ask for the rollups of the sites whose rollup policy changed: ${error}`,
+          {
+            siteIds: updatedItemIds
+              .map((siteId: ObjectID): string => {
+                return siteId.toString();
+              })
+              .join(","),
+          } as LogAttributes,
+        );
       }
     }
 
@@ -1845,6 +1928,9 @@ export class Service extends ProjectReferencesService<Model> {
         MaterializedPathUtil.segmentsOf(left.materializedPath).length
       );
     });
+
+    // The sites whose rollups the moves changed.
+    const sitesToRollUp: Array<SiteOfProject> = [];
 
     for (const previousItem of previousItemsDeepestFirst) {
       if (!previousItem.id || !updatedIds.has(previousItem.id.toString())) {
@@ -1924,23 +2010,40 @@ export class Service extends ProjectReferencesService<Model> {
 
       /*
        * Moving a subtree changes the rollup of both the new ancestor chain
-       * (via the moved site) and the old one (via the old parent). Rollup
-       * failures must never fail the move itself - the cron backstop
-       * reconciles.
+       * (via the moved site) and the old one (via the old parent).
        */
-      try {
-        await this.recomputeRollupForSiteAndAncestors(previousItem.id);
+      if (previousItem.projectId) {
+        sitesToRollUp.push({
+          projectId: previousItem.projectId,
+          siteId: previousItem.id,
+        });
+
         if (previousItem.parentSiteId) {
-          await this.recomputeRollupForSiteAndAncestors(
-            previousItem.parentSiteId,
-          );
+          sitesToRollUp.push({
+            projectId: previousItem.projectId,
+            siteId: previousItem.parentSiteId,
+          });
         }
+      }
+    }
+
+    /*
+     * Asked for once every move is written, so the sites are rolled up in
+     * the tree as it now is. Rollup failures must never fail the move
+     * itself - the cron backstop reconciles.
+     */
+    if (sitesToRollUp.length > 0) {
+      try {
+        await this.requestRollupsForSitesAndAncestors(sitesToRollUp);
       } catch (error) {
         logger.error(
-          `NetworkSiteService.onUpdateSuccess: rollup after site move failed for site ${previousItem.id.toString()}: ${error}`,
+          `NetworkSiteService.onUpdateSuccess: could not ask for the rollups after a site move: ${error}`,
           {
-            projectId: previousItem.projectId?.toString(),
-            siteId: previousItem.id.toString(),
+            siteIds: sitesToRollUp
+              .map((site: SiteOfProject): string => {
+                return site.siteId.toString();
+              })
+              .join(","),
           } as LogAttributes,
         );
       }
@@ -2086,6 +2189,11 @@ export class Service extends ProjectReferencesService<Model> {
     onDelete: OnDelete<Model>,
     itemIdsBeforeDelete: Array<ObjectID>,
   ): Promise<OnDelete<Model>> {
+    // A site gone takes its default credential profile from every probe that had it (#12308).
+    if (itemIdsBeforeDelete.length > 0) {
+      await SnmpTrapReceiverUsersGeneration.bumpEveryProbe();
+    }
+
     const carryForward: DeleteCarryForward | null =
       (onDelete.carryForward as DeleteCarryForward | null) || null;
 
@@ -2225,8 +2333,13 @@ export class Service extends ProjectReferencesService<Model> {
      * The deleted site's own devices were detached by their FK too, so the
      * surviving ancestor chain's rollup is now stale.
      */
-    if (deletedSite.parentSiteId) {
-      await this.recomputeRollupForSiteAndAncestors(deletedSite.parentSiteId);
+    if (deletedSite.parentSiteId && deletedSite.projectId) {
+      await this.requestRollupsForSitesAndAncestors([
+        {
+          projectId: deletedSite.projectId,
+          siteId: deletedSite.parentSiteId,
+        },
+      ]);
     }
   }
 
@@ -2646,11 +2759,27 @@ export class Service extends ProjectReferencesService<Model> {
       await NetworkDeviceService.getHealthGroupsForSites({
         projectId: site.projectId,
         siteIds: contributingSiteIds,
+        // When the answer can next change with no event (#12374).
+        withFreshUntil: true,
         now: now,
         props: {
           isRoot: true,
         },
       });
+
+    /*
+     * When the stale-rollup sweep next rolls this site up, if nothing marks
+     * it due first: when one of the voting devices on the freshness
+     * fallback goes stale, or the site's safety net (NetworkSiteRollupDue).
+     * A maintained descendant's devices are left out: their staleness moves
+     * them between up and down, both of which only pad the share, and the
+     * window's end marks the site due anyway.
+     */
+    const dueAt: Date = nextRollupDueAt({
+      siteId: site.id,
+      groups: deviceGroups,
+      now: now,
+    });
 
     /*
      * One extra aggregate, and only while a window is actually running: the
@@ -2855,6 +2984,7 @@ export class Service extends ProjectReferencesService<Model> {
       await this.clearStatusNothingReports({
         site: site,
         now: now,
+        nextRollupDueAt: dueAt,
       });
       return;
     }
@@ -2865,6 +2995,7 @@ export class Service extends ProjectReferencesService<Model> {
         id: site.id,
         data: {
           lastRollupAt: now,
+          nextRollupDueAt: dueAt,
         },
       });
       return;
@@ -2875,6 +3006,7 @@ export class Service extends ProjectReferencesService<Model> {
       data: {
         currentMonitorStatusId: new ObjectID(rolledUpStatusId),
         lastRollupAt: now,
+        nextRollupDueAt: dueAt,
       },
     });
 
@@ -2937,6 +3069,7 @@ export class Service extends ProjectReferencesService<Model> {
   private async clearStatusNothingReports(data: {
     site: Model;
     now: Date;
+    nextRollupDueAt: Date;
   }): Promise<void> {
     const site: Model = data.site;
 
@@ -2949,6 +3082,7 @@ export class Service extends ProjectReferencesService<Model> {
       data: {
         currentMonitorStatusId: null,
         lastRollupAt: data.now,
+        nextRollupDueAt: data.nextRollupDueAt,
       },
     });
 
@@ -3092,35 +3226,29 @@ export class Service extends ProjectReferencesService<Model> {
     alert.rootCause =
       mdText`Network site **${site.name || site.id.toString()}** rolled up to **${statusName}**.`.toString();
 
-    const createBy: CreateBy<Alert> = {
+    /*
+     * The site's owners own its alert (#10188), so they hear of it. They go
+     * with the create (#12642): the alert's own first steps add them,
+     * notified, before its owners' "Alert Created" notification goes out
+     * (CreatedNotificationHold), and its follow-up job adds them should this
+     * server stop right after the create (RecordCreatedFollowUp). Added once
+     * the create had returned, a stop in between lost them.
+     */
+    const owners: NetworkSiteOwners | null =
+      await this.readSiteOwnersForAlert(site);
+
+    const createdAlert: Alert = await AlertService.create({
       data: alert,
+      miscDataProps: owners
+        ? HandedOverOwners.toMiscDataProps({
+            userIds: owners.ownerUserIds,
+            teamIds: owners.ownerTeamIds,
+          })
+        : {},
       props: {
         isRoot: true,
       },
-    };
-
-    /*
-     * The site's owners own its alert (#10188), so they hear of it: added
-     * once it exists, and its owners' "Alert Created" notification waits for
-     * them (CreatedNotificationHold), as a monitor's alert waits for the
-     * owners of the device it watches.
-     */
-    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-    let createdAlert: Alert;
-
-    try {
-      createdAlert = await AlertService.create(createBy);
-
-      if (createdAlert.id) {
-        await this.addSiteOwnersToAlert({
-          site: site,
-          alertId: createdAlert.id,
-        });
-      }
-    } finally {
-      await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Caller);
-    }
+    });
 
     if (createdAlert.id) {
       await this.updateColumnsByIdWithoutHooks({
@@ -3133,48 +3261,28 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * The people and teams who own a site become owners of the alert it
-   * raises (#10188). Best effort: an alert without them is still the
-   * site's, and its "Alert Created" notification then goes to the
-   * project's owners, as any alert's with no owner does.
+   * Who owns a site, for the alert it raises. A failed read never costs the
+   * site its alert: logged, and the alert is raised without them, to the
+   * project's owners as an alert nobody owns is.
    */
-  private async addSiteOwnersToAlert(data: {
-    site: Model;
-    alertId: ObjectID;
-  }): Promise<void> {
-    if (!data.site.id || !data.site.projectId) {
-      return;
+  private async readSiteOwnersForAlert(
+    site: Model,
+  ): Promise<NetworkSiteOwners | null> {
+    if (!site.id || !site.projectId) {
+      return null;
     }
 
     try {
-      const owners: NetworkSiteOwners =
-        await NetworkSiteOwnerUserService.getSiteOwners({
-          projectId: data.site.projectId,
-          networkSiteId: data.site.id,
-        });
-
-      if (
-        owners.ownerUserIds.length === 0 &&
-        owners.ownerTeamIds.length === 0
-      ) {
-        return;
-      }
-
-      await AlertService.addOwners(
-        data.site.projectId,
-        data.alertId,
-        owners.ownerUserIds,
-        owners.ownerTeamIds,
-        true, // notify owners
-        {
-          isRoot: true,
-        },
-      );
+      return await NetworkSiteOwnerUserService.getSiteOwners({
+        projectId: site.projectId,
+        networkSiteId: site.id,
+      });
     } catch (err) {
       logger.error(
-        `Network site alerting: could not make the owners of site ${data.site.id.toString()} owners of alert ${data.alertId.toString()}.`,
+        `Network site alerting: could not read the owners of site ${site.id.toString()}; its alert is raised without them.`,
       );
       logger.error(err);
+      return null;
     }
   }
 
@@ -3224,35 +3332,415 @@ export class Service extends ProjectReferencesService<Model> {
     });
   }
 
-  // Recomputes the site itself, then each ancestor (nearest first).
+  /*
+   * The sites the stale-rollup sweep has rolled up
+   * (NetworkSite:RecomputeStaleRollups), at most `limit`, in that order,
+   * each with its project (#12374):
+   *
+   *   - every site never rolled up, the oldest first. A new site is due at
+   *     once anyway, but it goes first: right after an upgrade every site is
+   *     due, and a site that has never had a verdict must not wait behind
+   *     the ones that only have an old one;
+   *   - then the sites whose rollup is due (nextRollupDueAt): one of their
+   *     devices went stale with no event to say so, or the safety net came
+   *     round. The longest due first, so a sweep that cannot take them all
+   *     leaves the newest for the next one.
+   *
+   * Every other change marks its sites due when it happens
+   * (requestRollupsForSitesAndAncestors), so a site whose answer nothing
+   * can change on its own is not read again until the safety net.
+   */
   @CaptureSpan()
-  public async recomputeRollupForSiteAndAncestors(
-    siteId: ObjectID,
+  public async findSitesDueForRollup(data: {
+    limit: number;
+    now: Date;
+  }): Promise<Array<Model>> {
+    const neverRolledUp: Array<Model> = await this.findBy({
+      query: {
+        lastRollupAt: QueryHelper.isNull(),
+      },
+      select: {
+        _id: true,
+        projectId: true,
+      },
+      sort: {
+        createdAt: SortOrder.Ascending,
+      },
+      limit: data.limit,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const remaining: number = data.limit - neverRolledUp.length;
+
+    if (remaining <= 0) {
+      return neverRolledUp;
+    }
+
+    const due: Array<Model> = await this.findBy({
+      query: {
+        nextRollupDueAt: QueryHelper.lessThanEqualTo(data.now),
+        // Not the sites never rolled up: due from the moment they were made, they were taken above.
+        lastRollupAt: QueryHelper.notNull(),
+      },
+      select: {
+        _id: true,
+        projectId: true,
+      },
+      sort: {
+        nextRollupDueAt: SortOrder.Ascending,
+      },
+      limit: remaining,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return [...neverRolledUp, ...due];
+  }
+
+  /*
+   * Has these sites, and every site above them, rolled up by their
+   * project's rollup job (NetworkSiteRollupQueue): marks them due, and the
+   * job rolls up each due site and each site above them once, a few
+   * seconds later, however many changes marked them.
+   *
+   * Every change to what a site rolls up asks here: a monitor's status
+   * change, a probe's poll verdict that changes, a device added, archived,
+   * restored, removed, moved or stamped again from its monitor, a site
+   * moved or deleted, a rollup policy edited, a maintenance window starting
+   * or ending. The stale-rollup sweep marks its sites due the same way. So
+   * only the project's job rolls a site up, one job at a time per project,
+   * and two rollups of one site never run at once (#12526). Two that did
+   * could both read the site's old status and both write a transition: two
+   * open timeline rows, or a second alert that took the site's
+   * currentActiveAlertId from the first, which then never resolved.
+   *
+   * A project whose sites cannot be marked - no Valkey, or the queue cannot
+   * take its job - has them rolled up here and now instead, each once.
+   * Never throws: neither marking nor that pass does.
+   */
+  @CaptureSpan()
+  public async requestRollupsForSitesAndAncestors(
+    sites: Array<SiteOfProject>,
   ): Promise<void> {
-    await this.recomputeRollupForSite(siteId);
+    // Each project's sites, each once.
+    const sitesByProject: Map<
+      string,
+      { projectId: ObjectID; siteIds: Map<string, ObjectID> }
+    > = new Map();
 
-    const ancestorIds: Array<ObjectID> = await this.getAncestorIds(siteId);
+    for (const site of sites) {
+      const projectKey: string = site.projectId.toString();
 
-    // getAncestorIds returns root-first; recompute nearest ancestor first.
-    for (let i: number = ancestorIds.length - 1; i >= 0; i--) {
-      await this.recomputeRollupForSite(ancestorIds[i]!);
+      const project: { projectId: ObjectID; siteIds: Map<string, ObjectID> } =
+        sitesByProject.get(projectKey) || {
+          projectId: site.projectId,
+          siteIds: new Map<string, ObjectID>(),
+        };
+
+      project.siteIds.set(site.siteId.toString(), site.siteId);
+      sitesByProject.set(projectKey, project);
+    }
+
+    for (const project of sitesByProject.values()) {
+      const siteIds: Array<ObjectID> = Array.from(project.siteIds.values());
+
+      if (
+        await NetworkSiteRollupQueue.markDue({
+          projectId: project.projectId,
+          siteIds: siteIds,
+        })
+      ) {
+        continue;
+      }
+
+      await this.recomputeRollupsForSitesAndAncestors({ siteIds: siteIds });
     }
   }
 
   /*
-   * Re-rolls the chains a maintenance window just started or stopped
-   * covering.
+   * Rolls up each of the sites, and each site above them, once, the lowest
+   * first. Sites that share ancestors, such as the stores of one market,
+   * roll the shared ones up once between them, not once each as walking
+   * each site's chain would. Each rollup reads the devices of its whole
+   * subtree, never the rollups below it, so the order is only the one a
+   * single chain is walked in.
    *
-   * Only the attached sites and their ANCESTORS can have changed verdict:
-   * the maintained subtree keeps every one of its own devices either way
-   * (see recomputeRollupForSite), so nothing below an attached site needs
-   * recomputing. Each chain is deduplicated, because attaching a Region and
-   * one of its Markets to the same window would otherwise walk the shared
-   * ancestors twice.
+   * Then each of `siteIdsAlone` by itself, without the sites above it: the
+   * stale-rollup sweep's (#12374), each due on its own, as each site above
+   * it is. One the walk above reached already is not rolled up again.
    *
-   * Errors are swallowed per site: the five-minute stale-rollup sweep is the
-   * backstop, and a maintenance event must not fail to start because one
-   * site's rollup did.
+   * Errors are logged per site and the rest go on. A site whose rollup
+   * failed is due at once for the five-minute stale-rollup sweep
+   * (markRollupDueNow), its backstop, as for a maintenance change.
+   *
+   * Once the deadline has passed, the sites not reached yet are returned
+   * for the next run (recomputeDueRollups).
+   */
+  @CaptureSpan()
+  public async recomputeRollupsForSitesAndAncestors(data: {
+    siteIds: Array<ObjectID>;
+    siteIdsAlone?: Array<ObjectID> | undefined;
+    deadline?: JobDeadline | undefined;
+  }): Promise<SiteRollupRun> {
+    // Each site to roll up, by id, and how deep it sits: how many sites are above it.
+    const depthBySiteId: Map<string, number> = new Map<string, number>();
+
+    for (const siteId of data.siteIds) {
+      const key: string = siteId.toString();
+
+      /*
+       * Already there as the ancestor of a site below it. That site's path
+       * holds this site's whole path, so the sites above this one are
+       * there too.
+       */
+      if (depthBySiteId.has(key)) {
+        continue;
+      }
+
+      let ancestorIds: Array<ObjectID> = [];
+
+      try {
+        ancestorIds = await this.getAncestorIds(siteId);
+      } catch (error) {
+        logger.error(
+          `NetworkSiteService.recomputeRollupsForSitesAndAncestors: could not read the sites above site ${key}, so it is rolled up without them: ${error}`,
+          {
+            siteId: key,
+          } as LogAttributes,
+        );
+      }
+
+      depthBySiteId.set(key, ancestorIds.length);
+
+      // Root first: each ancestor's index is its depth.
+      ancestorIds.forEach((ancestorId: ObjectID, depth: number): void => {
+        if (!depthBySiteId.has(ancestorId.toString())) {
+          depthBySiteId.set(ancestorId.toString(), depth);
+        }
+      });
+    }
+
+    // The deepest first; sites at one depth in the order they came.
+    const ordered: Array<string> = Array.from(depthBySiteId.entries())
+      .sort((a: [string, number], b: [string, number]): number => {
+        return b[1] - a[1];
+      })
+      .map((entry: [string, number]): string => {
+        return entry[0];
+      });
+
+    // Then the sites to roll up by themselves, each once, that the walk does not reach.
+    const alone: Array<string> = Array.from(
+      new Set(
+        (data.siteIdsAlone || []).map((siteId: ObjectID): string => {
+          return siteId.toString();
+        }),
+      ),
+    ).filter((siteId: string): boolean => {
+      return !depthBySiteId.has(siteId);
+    });
+
+    const toIds: (siteIds: Array<string>) => Array<ObjectID> = (
+      siteIds: Array<string>,
+    ): Array<ObjectID> => {
+      return siteIds.map((siteId: string): ObjectID => {
+        return new ObjectID(siteId);
+      });
+    };
+
+    const sites: Array<string> = [...ordered, ...alone];
+    let rolledUp: number = 0;
+
+    for (let index: number = 0; index < sites.length; index++) {
+      if (data.deadline?.hasPassed()) {
+        return {
+          rolledUp: rolledUp,
+          notReached: toIds(ordered.slice(index)),
+          ...(data.siteIdsAlone
+            ? {
+                notReachedAlone: toIds(
+                  alone.slice(Math.max(index - ordered.length, 0)),
+                ),
+              }
+            : {}),
+        };
+      }
+
+      const siteId: string = sites[index]!;
+
+      try {
+        await this.recomputeRollupForSite(new ObjectID(siteId));
+        rolledUp++;
+      } catch (error) {
+        logger.error(
+          `NetworkSiteService.recomputeRollupsForSitesAndAncestors: rollup failed for site ${siteId}: ${error}`,
+          {
+            siteId: siteId,
+          } as LogAttributes,
+        );
+
+        await this.markRollupDueNow(new ObjectID(siteId));
+      }
+    }
+
+    return {
+      rolledUp: rolledUp,
+      notReached: [],
+      ...(data.siteIdsAlone ? { notReachedAlone: [] } : {}),
+    };
+  }
+
+  /*
+   * A rollup that failed wrote nothing, so the site is not due again until
+   * whatever its last rollup set - up to the safety net away (#12374). This
+   * makes it due at once, for the stale-rollup sweep to try again on its
+   * next run, as the sweep that rolled every site up used to. Never throws.
+   */
+  private async markRollupDueNow(siteId: ObjectID): Promise<void> {
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: siteId,
+        data: {
+          nextRollupDueAt: OneUptimeDate.getCurrentDate(),
+        },
+      });
+    } catch (error) {
+      logger.error(
+        `NetworkSiteService: could not mark site ${siteId.toString()} due for the stale-rollup sweep after its rollup failed: ${error}`,
+        {
+          siteId: siteId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * Makes every site of these projects due for the stale-rollup sweep, in
+   * one statement (#12649). A site rolls up to one of its project's monitor
+   * statuses, picked by their priorities and by which is the operational and
+   * which the offline one (recomputeRollupForSite). So an edit to them can
+   * change what every site of the project rolls up to while no device
+   * changes, and nothing else marks the sites (MonitorStatusService). The
+   * sweep then rolls them up, 500 a run, as it does any due site. Such edits
+   * are rare and made by hand, so nothing finer is needed. Never throws: the
+   * edit stands either way, and each site still comes due at its safety
+   * net.
+   */
+  @CaptureSpan()
+  public async markSitesOfProjectsDue(
+    projectIds: Array<ObjectID | null | undefined>,
+  ): Promise<void> {
+    const ids: Array<string> = Array.from(
+      new Set<string>(
+        projectIds
+          .filter((projectId: ObjectID | null | undefined): boolean => {
+            return Boolean(projectId);
+          })
+          .map((projectId: ObjectID | null | undefined): string => {
+            return projectId!.toString();
+          }),
+      ),
+    );
+
+    if (ids.length === 0) {
+      return;
+    }
+
+    try {
+      await this.getRepository().manager.query(MARK_SITES_OF_PROJECTS_DUE_SQL, [
+        ids,
+        OneUptimeDate.getCurrentDate(),
+      ]);
+    } catch (error) {
+      logger.error(
+        `NetworkSiteService: could not mark the sites of project(s) ${ids.join(", ")} due for the stale-rollup sweep after an edit to their monitor statuses: ${error}`,
+        {
+          projectId: ids[0],
+        } as LogAttributes,
+      );
+    }
+  }
+
+  /*
+   * The project's rollup job (NetworkSiteRollupQueue, #12355). It takes
+   * every site whose rollup was marked due (requestRollupsForSitesAndAncestors),
+   * and rolls up each of them and each site above them once - and each site
+   * the stale-rollup sweep marked due by itself (#12374). Sites not reached
+   * before the deadline are due again, and the project's next job is queued
+   * for them.
+   *
+   * Throws when Valkey cannot be read or written, so BullMQ runs the job
+   * again. The sites it took stay taken until then.
+   */
+  @CaptureSpan()
+  public async recomputeDueRollups(data: {
+    projectId: ObjectID;
+    deadline?: JobDeadline | undefined;
+  }): Promise<SiteRollupRun> {
+    const siteIds: Array<ObjectID> = await NetworkSiteRollupQueue.takeDueSites(
+      data.projectId,
+    );
+    const siteIdsAlone: Array<ObjectID> =
+      await NetworkSiteRollupQueue.takeDueSitesAlone(data.projectId);
+
+    if (siteIds.length === 0 && siteIdsAlone.length === 0) {
+      return { rolledUp: 0, notReached: [] };
+    }
+
+    /*
+     * Which sites are under maintenance is cached per process for a few
+     * seconds. A window that has just started or ended marks its sites due
+     * from the process that changed its state, which dropped its own cached
+     * answer (recomputeRollupsAfterMaintenanceChange); the worker running
+     * this job may still hold the answer from before. So each job reads it
+     * afresh, once, and rolls those sites up against the window as it is
+     * now.
+     */
+    NetworkSiteMaintenanceSuppression.invalidateCache(data.projectId);
+
+    const run: SiteRollupRun = await this.recomputeRollupsForSitesAndAncestors({
+      siteIds: siteIds,
+      siteIdsAlone: siteIdsAlone,
+      deadline: data.deadline,
+    });
+
+    await NetworkSiteRollupQueue.finish({
+      projectId: data.projectId,
+      notReached: run.notReached,
+      notReachedAlone: run.notReachedAlone || [],
+    });
+
+    if (run.notReached.length > 0 || (run.notReachedAlone || []).length > 0) {
+      // Out of time: the rest go on right after this job, not a burst later.
+      await NetworkSiteRollupQueue.queueJob({
+        projectId: data.projectId,
+        delayInMs: 0,
+      });
+    }
+
+    return run;
+  }
+
+  /*
+   * Has the sites a maintenance window just started or stopped covering
+   * rolled up again, by the project's rollup job
+   * (requestRollupsForSitesAndAncestors): every site of each attached
+   * site's subtree, and every site above them.
+   *
+   * The sites above an attached site stop or start counting its devices
+   * (see recomputeRollupForSite), and the sites below it change verdict too
+   * (below). Each is rolled up once, however many chains share it -
+   * attaching a Region and one of its Markets to the same window shares
+   * the Market's whole chain.
+   *
+   * Never throws for a rollup: the job logs a site that fails, and the
+   * five-minute stale-rollup sweep is the backstop, so a maintenance event
+   * never fails to start because one site's rollup did.
    */
   @CaptureSpan()
   public async recomputeRollupsAfterMaintenanceChange(data: {
@@ -3265,12 +3753,11 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * The suppression set is cached for a few seconds; a window that has
-     * just flipped state must not be recomputed against the previous
-     * answer.
+     * just flipped state must not be rolled up against the previous
+     * answer. This drops this process's; the project's job drops the
+     * worker's before it rolls up (recomputeDueRollups).
      */
     NetworkSiteMaintenanceSuppression.invalidateCache(data.projectId);
-
-    const recomputed: Set<string> = new Set<string>();
 
     /*
      * Descendants of an attached site change verdict too, which is easy to
@@ -3286,38 +3773,11 @@ export class Service extends ProjectReferencesService<Model> {
       projectId: data.projectId,
     });
 
-    const roots: Array<ObjectID> = Array.from(subtreeIds).map(
-      (id: string): ObjectID => {
-        return new ObjectID(id);
-      },
+    await this.requestRollupsForSitesAndAncestors(
+      Array.from(subtreeIds).map((id: string): SiteOfProject => {
+        return { projectId: data.projectId, siteId: new ObjectID(id) };
+      }),
     );
-
-    for (const siteId of roots) {
-      const chain: Array<ObjectID> = [
-        siteId,
-        ...(await this.getAncestorIds(siteId)).reverse(),
-      ];
-
-      for (const chainSiteId of chain) {
-        const key: string = chainSiteId.toString();
-        if (recomputed.has(key)) {
-          continue;
-        }
-        recomputed.add(key);
-
-        try {
-          await this.recomputeRollupForSite(chainSiteId);
-        } catch (error) {
-          logger.error(
-            `NetworkSiteService.recomputeRollupsAfterMaintenanceChange: rollup failed for site ${key}: ${error}`,
-            {
-              projectId: data.projectId.toString(),
-              siteId: key,
-            } as LogAttributes,
-          );
-        }
-      }
-    }
   }
 
   /*
@@ -3332,9 +3792,11 @@ export class Service extends ProjectReferencesService<Model> {
    * path every status change, probe-driven or manual, passes through) and
    * from MonitorService.refreshMonitorCurrentStatus when a repair moves the
    * id. Resolves which NetworkDevices these monitors report on, stamps those
-   * devices' currentMonitorStatusId, then recomputes the rollup for every
-   * affected site chain. Never throws - a rollup failure must never break a
-   * monitor status change.
+   * devices' currentMonitorStatusId, then marks every affected site's rollup
+   * due. The project's rollup job rolls up those sites and the sites above
+   * them, once for a whole burst (NetworkSiteRollupQueue). Without Valkey or
+   * the queue, they are rolled up here. Never throws - a rollup failure must
+   * never break a monitor status change.
    *
    * A device is reached two ways, and both are checked:
    *
@@ -3689,15 +4151,24 @@ export class Service extends ProjectReferencesService<Model> {
         });
       }
 
-      const distinctSiteIds: Map<string, ObjectID> = new Map();
+      const sitesToRollUp: Array<SiteOfProject> = [];
+
       for (const device of [...devicesToEmpty, ...devicesToStamp]) {
         if (device.siteId) {
-          distinctSiteIds.set(device.siteId.toString(), device.siteId);
+          sitesToRollUp.push({
+            projectId: data.projectId,
+            siteId: device.siteId,
+          });
         }
       }
 
-      for (const siteId of distinctSiteIds.values()) {
-        await this.recomputeRollupForSiteAndAncestors(siteId);
+      /*
+       * The status change only marks the sites due. The project's rollup
+       * job rolls them up, once for a whole burst of status changes
+       * (requestRollupsForSitesAndAncestors, #12355).
+       */
+      if (sitesToRollUp.length > 0) {
+        await this.requestRollupsForSitesAndAncestors(sitesToRollUp);
       }
     } catch (error) {
       logger.error(

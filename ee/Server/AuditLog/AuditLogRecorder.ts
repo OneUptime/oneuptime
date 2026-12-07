@@ -25,6 +25,7 @@ import {
   getAuditLogColumnSummarizer,
 } from "Common/Server/Utils/AuditLog/AuditLogColumnSummaries";
 import { getAuditLogResourceName } from "Common/Server/Utils/AuditLog/AuditLogResourceNames";
+import AuditLogWriteQueue from "Common/Server/Utils/AuditLog/AuditLogWriteQueue";
 import ColumnValueChange from "Common/Server/Utils/Database/ColumnValueChange";
 import RelationValueUtil from "Common/Server/Utils/Database/RelationValueUtil";
 import logger from "Common/Server/Utils/Logger";
@@ -177,6 +178,12 @@ import {
 /*
  * Where an entry is written: core's AuditLog analytics service by default.
  * Session events write in batches through createMany when the store has it.
+ *
+ * A recorder with the default store hands its entries to the AuditLogWrite
+ * queue first (#12230), and a worker stores them, so the audited change
+ * does not wait for ClickHouse. It writes through the store only the
+ * entries the queue did not take (AuditLogWriteQueue.add). A recorder given
+ * a store writes every entry to it.
  */
 export type AuditLogStore = Pick<AnalyticsDatabaseService<AuditLog>, "create"> &
   Partial<Pick<AnalyticsDatabaseService<AuditLog>, "createMany">>;
@@ -1045,9 +1052,12 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
 
   /*
    * Writes entries, as root, in batches: through the store's createMany when
-   * it has one (core's AuditLogService does), one by one otherwise.
+   * it has one (core's AuditLogService does), one by one otherwise. Only
+   * the entries the queue did not take (queue).
    */
-  private async insertMany(entries: Array<AuditLog>): Promise<void> {
+  private async insertMany(recorded: Array<AuditLog>): Promise<void> {
+    const entries: Array<AuditLog> = await this.queue(recorded);
+
     if (entries.length === 0) {
       return;
     }
@@ -1205,6 +1215,10 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
     auditLog.changes = params.changes;
     auditLog.retentionDate = this.computeRetentionDate(params.retentionInDays);
 
+    if ((await this.queue([auditLog])).length === 0) {
+      return;
+    }
+
     await this.getStore().create({
       data: auditLog,
       props: { isRoot: true },
@@ -1213,6 +1227,20 @@ export default class AuditLogRecorder implements AuditLogRecorderContract {
 
   private getStore(): AuditLogStore {
     return this.store || CoreAuditLogService;
+  }
+
+  /*
+   * Hands entries to the AuditLogWrite queue, for a worker to store, and
+   * returns the ones it did not take, for the caller to write now. A
+   * recorder given a store writes every entry to it. An entry that cannot
+   * be stored throws, as its insert would, and nothing is queued.
+   */
+  private async queue(entries: Array<AuditLog>): Promise<Array<AuditLog>> {
+    if (this.store) {
+      return entries;
+    }
+
+    return await AuditLogWriteQueue.add(entries);
   }
 
   /*

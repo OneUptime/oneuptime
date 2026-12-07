@@ -427,7 +427,7 @@ describe("the alert episode members' feed items", () => {
       .spyOn(AlertEpisodeService, "updateAlertCount")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(AlertEpisodeService, "updateLastAlertAddedAt")
+      .spyOn(AlertEpisodeService, "countAlertsAdded")
       .mockResolvedValue(undefined as never);
     // Removed from its only episode.
     jest.spyOn(AlertEpisodeMemberService, "findOneBy").mockResolvedValue(null);
@@ -698,7 +698,7 @@ describe("Slack and Teams summaries", () => {
     alert.alertSeverity = severityNamed(HOSTILE_NAME);
     alert.currentAlertState = stateNamed(HOSTILE_NAME);
 
-    jest.spyOn(AlertService, "findAllBy").mockResolvedValue([alert] as never);
+    jest.spyOn(AlertService, "findBy").mockResolvedValue([alert] as never);
 
     const markdown: Array<string> = await summaryOf(
       WorkspaceNotificationSummaryType.Alert,
@@ -715,7 +715,7 @@ describe("Slack and Teams summaries", () => {
 
   test("an alert episode's line keeps its title inside the link", async () => {
     jest
-      .spyOn(AlertEpisodeService, "findAllBy")
+      .spyOn(AlertEpisodeService, "findBy")
       .mockResolvedValue([episodeTitled(HOSTILE_TITLE)] as never);
 
     const markdown: Array<string> = await summaryOf(
@@ -735,7 +735,7 @@ describe("Slack and Teams summaries", () => {
     alert.alertSeverity = severityNamed(HOSTILE_NAME);
     alert.currentAlertState = stateNamed(HOSTILE_NAME);
 
-    jest.spyOn(AlertService, "findAllBy").mockResolvedValue([alert] as never);
+    jest.spyOn(AlertService, "findBy").mockResolvedValue([alert] as never);
 
     const markdown: Array<string> = await summaryOf(
       WorkspaceNotificationSummaryType.Alert,

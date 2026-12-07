@@ -8,6 +8,7 @@ import NetworkControllerConnection from "../../../../Models/DatabaseModels/Netwo
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import NetworkControllerConnectionService from "../../../../Server/Services/NetworkControllerConnectionService";
 import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
+import logger from "../../../../Server/Utils/Logger";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 
@@ -17,7 +18,8 @@ import ObjectID from "../../../../Types/ObjectID";
  * moved one interval on - and queued as one job each, deduplicated per
  * connection, so an organization is never read twice at once (which would
  * spend its API budget twice). The job carries the connection's id and
- * nothing else: never the key.
+ * nothing else: never the key. As many as are due, not 100 a minute
+ * (#12343).
  */
 
 const NOW: Date = new Date("2026-10-24T12:00:10Z");
@@ -37,19 +39,31 @@ function connection(
 let findBy: jest.SpiedFunction<
   typeof NetworkControllerConnectionService.findBy
 >;
-let updateOneById: jest.SpiedFunction<
-  typeof NetworkControllerConnectionService.updateOneById
->;
-let addJob: jest.SpiedFunction<typeof Queue.addJob>;
+let query: jest.Mock;
+let addJobs: jest.SpiedFunction<typeof Queue.addJobs>;
+
+function claimedUntil(): Array<string> {
+  return query.mock.calls[0]![1]![1] as Array<string>;
+}
 
 beforeEach(() => {
   findBy = jest
     .spyOn(NetworkControllerConnectionService, "findBy")
     .mockResolvedValue([connection(FIRST), connection(SECOND, 30)]);
-  updateOneById = jest
-    .spyOn(NetworkControllerConnectionService, "updateOneById")
-    .mockResolvedValue(undefined as never);
-  addJob = jest.spyOn(Queue, "addJob").mockResolvedValue(undefined as never);
+  query = jest.fn(async (_sql: string, parameters: Array<unknown>) => {
+    return (parameters[0] as Array<string>).map((id: string) => {
+      return { _id: id };
+    });
+  });
+  jest
+    .spyOn(NetworkControllerConnectionService, "getRepository")
+    .mockReturnValue({
+      metadata: { tableName: "NetworkControllerConnection" },
+      manager: { query },
+    } as never);
+  addJobs = jest.spyOn(Queue, "addJobs").mockResolvedValue([] as never);
+  jest.spyOn(Queue, "getQueueBacklogSize").mockResolvedValue(0);
+  jest.spyOn(logger, "error").mockImplementation((): void => {});
 });
 
 afterEach(() => {
@@ -57,7 +71,7 @@ afterEach(() => {
 });
 
 describe("NetworkControllerScheduler", () => {
-  test("asks for enabled connections whose next read is due or was never set, oldest first", async () => {
+  test("asks for enabled connections whose next read is due or was never set, those never set first, then oldest first", async () => {
     await NetworkControllerScheduler.enqueueDueConnections(NOW);
 
     const request: {
@@ -79,32 +93,83 @@ describe("NetworkControllerScheduler", () => {
     expect(operator._getSql("nextPullAt").replace(/:\w+/g, ":p")).toBe(
       expected._getSql("nextPullAt").replace(/:\w+/g, ":p"),
     );
-    expect(request.sort).toEqual({ nextPullAt: "ASC" });
-    expect(request.limit).toBe(100);
+    expect(request.sort).toEqual({
+      nextPullAt: { direction: "ASC", nulls: "FIRST" },
+      _id: "ASC",
+    });
+    expect(request.limit).toBe(500);
     expect(request.props).toEqual({ isRoot: true });
     // Never the secrets: the job reads those itself.
-    expect(Object.keys(request.select).sort()).toEqual(["_id", "config"]);
+    expect(Object.keys(request.select).sort()).toEqual([
+      "_id",
+      "config",
+      "nextPullAt",
+    ]);
   });
 
   test("claims each one its own interval ahead, then queues it with its id only", async () => {
     expect(await NetworkControllerScheduler.enqueueDueConnections(NOW)).toBe(2);
 
-    expect(
-      updateOneById.mock.calls.map((call: Array<unknown>) => {
-        return call[0];
-      }),
-    ).toEqual([
-      {
-        id: FIRST,
-        data: { nextPullAt: new Date(NOW.getTime() + 5 * 60 * 1000) },
-        props: { isRoot: true, ignoreHooks: true },
-      },
-      {
-        id: SECOND,
-        data: { nextPullAt: new Date(NOW.getTime() + 30 * 60 * 1000) },
-        props: { isRoot: true, ignoreHooks: true },
-      },
+    expect(query.mock.calls[0]![0]).toContain(
+      `UPDATE "NetworkControllerConnection"`,
+    );
+    expect(query.mock.calls[0]![1]![0]).toEqual([
+      FIRST.toString(),
+      SECOND.toString(),
     ]);
+    expect(claimedUntil()).toEqual([
+      new Date(NOW.getTime() + 5 * 60 * 1000).toISOString(),
+      new Date(NOW.getTime() + 30 * 60 * 1000).toISOString(),
+    ]);
+
+    expect(addJobs.mock.calls[0]![0]).toBe(QueueName.Worker);
+    expect(addJobs.mock.calls[0]![1][0]).toEqual({
+      jobId: `network-controller-read-${FIRST.toString()}-${Math.floor(NOW.getTime() / 60000)}`,
+      jobName: NETWORK_CONTROLLER_READ_JOB,
+      data: { connectionId: FIRST.toString() },
+      options: {
+        attempts: 1,
+        deduplication: { id: `network-controller-read-${FIRST.toString()}` },
+      },
+    });
+
+    // Claimed before queued, so a tick running meanwhile cannot queue it again.
+    expect(query.mock.invocationCallOrder[0]!).toBeLessThan(
+      addJobs.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("an interval that is not one of the choices reads as the default", async () => {
+    findBy.mockResolvedValue([connection(FIRST, 2)]);
+
+    await NetworkControllerScheduler.enqueueDueConnections(NOW);
+
+    expect(claimedUntil()).toEqual([
+      new Date(NOW.getTime() + 5 * 60 * 1000).toISOString(),
+    ]);
+  });
+
+  test("reads that cannot be queued are handed back, to be claimed again next minute", async () => {
+    addJobs.mockRejectedValueOnce(new Error("redis unavailable"));
+
+    expect(await NetworkControllerScheduler.enqueueDueConnections(NOW)).toBe(0);
+    expect(query.mock.calls[1]![0]).toContain(`"released" AS (`);
+  });
+
+  test("a connection without an id is passed over", async () => {
+    findBy.mockResolvedValue([new NetworkControllerConnection()]);
+
+    expect(await NetworkControllerScheduler.enqueueDueConnections(NOW)).toBe(0);
+    expect(query).not.toHaveBeenCalled();
+    expect(addJobs).not.toHaveBeenCalled();
+  });
+
+  test("Read now queues the same job the sweep does, and replaces this minute's read if it is stored still", async () => {
+    const addJob: jest.SpiedFunction<typeof Queue.addJob> = jest
+      .spyOn(Queue, "addJob")
+      .mockResolvedValue(undefined as never);
+
+    await NetworkControllerScheduler.enqueue(FIRST, NOW);
 
     expect(addJob.mock.calls[0]).toEqual([
       QueueName.Worker,
@@ -114,37 +179,9 @@ describe("NetworkControllerScheduler", () => {
       {
         attempts: 1,
         deduplication: { id: `network-controller-read-${FIRST.toString()}` },
+        replaceExisting: true,
       },
     ]);
-
-    // Claimed before queued, so a tick running meanwhile cannot queue it again.
-    expect(updateOneById.mock.invocationCallOrder[0]!).toBeLessThan(
-      addJob.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  test("an interval that is not one of the choices reads as the default", async () => {
-    findBy.mockResolvedValue([connection(FIRST, 2)]);
-
-    await NetworkControllerScheduler.enqueueDueConnections(NOW);
-
-    expect(
-      (updateOneById.mock.calls[0]![0] as { data: JSONObject }).data,
-    ).toEqual({ nextPullAt: new Date(NOW.getTime() + 5 * 60 * 1000) });
-  });
-
-  test("one connection that cannot be queued does not stop the others", async () => {
-    addJob.mockRejectedValueOnce(new Error("redis unavailable"));
-
-    expect(await NetworkControllerScheduler.enqueueDueConnections(NOW)).toBe(1);
-    expect(addJob).toHaveBeenCalledTimes(2);
-  });
-
-  test("a connection without an id is passed over", async () => {
-    findBy.mockResolvedValue([new NetworkControllerConnection()]);
-
-    expect(await NetworkControllerScheduler.enqueueDueConnections(NOW)).toBe(0);
-    expect(addJob).not.toHaveBeenCalled();
   });
 
   test("the same minute gives the same job id; the next minute a new one", () => {

@@ -10,10 +10,14 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
+import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import {
   SnmpCredentialCarrier,
   hasUsableCredentials,
 } from "../../Utils/NetworkDevice/SnmpCredentialUtil";
+
+// The columns of a profile that only label it: no probe is handed them.
+const PROFILE_LABEL_COLUMNS: ReadonlyArray<string> = ["name", "description"];
 
 /*
  * A profile is a row of credentials that other rows point at, and most of
@@ -22,7 +26,9 @@ import {
  * column access control keeps its secrets from the roles that may not read
  * them, and DatabaseService encrypts those secrets at rest. There is no
  * fan-out on edit because nothing is copied out of a profile - a device
- * using one is walked with whatever the profile says at poll time.
+ * using one is walked with whatever the profile says at poll time. Only
+ * the probes' SNMP trap receivers keep what a profile says, as the SNMPv3
+ * users they are handed, and an edit tells them (onUpdateSuccess).
  *
  * The service owns two things.
  *
@@ -79,6 +85,32 @@ export class Service extends DatabaseService<Model> {
     }
 
     return { updateBy, carryForward: null };
+  }
+
+  /*
+   * A profile's credentials are what the devices and sites that use it hand
+   * their probes' trap receivers: which probes those are takes reads to
+   * tell, and edits are rare, so every probe's users are read again at its
+   * next ask (SnmpTrapReceiverUsersGeneration, #12308). Not for its name or
+   * description, which no probe is handed. A profile is deleted only once
+   * nothing uses it, so a delete changes no probe's users. Never throws.
+   */
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<Model>> {
+    const isLabelOnly: boolean = Object.keys(
+      onUpdate.updateBy.data || {},
+    ).every((key: string): boolean => {
+      return PROFILE_LABEL_COLUMNS.includes(key);
+    });
+
+    if (updatedItemIds.length > 0 && !isLabelOnly) {
+      await SnmpTrapReceiverUsersGeneration.bumpEveryProbe();
+    }
+
+    return onUpdate;
   }
 
   /*

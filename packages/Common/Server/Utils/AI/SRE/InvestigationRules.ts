@@ -310,6 +310,71 @@ export default class InvestigationRules {
   }
 
   /*
+   * Each alert's AI rules that investigate, as one key: the ids of every
+   * such rule it matches, sorted ("" for none). Alerts with one key are
+   * investigated alike - with the same LLM provider, wait, external MCP
+   * servers, code repositories and AI context - so one investigation may
+   * cover them all (InvestigationCoverage, #12573). Null when the rules
+   * cannot be read; an alert that cannot be read has no key.
+   */
+  @RuleEvaluation()
+  public static async getAlertRuleKeys(data: {
+    projectId: ObjectID;
+    alertIds: Array<ObjectID>;
+  }): Promise<Map<string, string> | null> {
+    const rules: Array<AutoRemediationRule> | null = await this.readRules({
+      projectId: data.projectId,
+      triggerEntityType: AutoRemediationTriggerEntity.Alert,
+    });
+
+    if (rules === null) {
+      return null;
+    }
+
+    const keys: Map<string, string> = new Map<string, string>();
+
+    if (data.alertIds.length === 0) {
+      return keys;
+    }
+
+    const alerts: Array<Alert> = await AlertService.findBy({
+      query: {
+        projectId: data.projectId,
+        _id: QueryHelper.any(data.alertIds),
+      },
+      select: ALERT_MATCH_SELECT,
+      limit: data.alertIds.length,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    for (const alert of alerts) {
+      if (!alert.id) {
+        continue;
+      }
+
+      const matchedRuleIds: Array<string> = [];
+
+      for (const rule of rules) {
+        if (
+          rule.id &&
+          (await IncidentAlertRuleMatcher.doesAlertMatch(
+            alert,
+            rule,
+            "AI rule",
+          ))
+        ) {
+          matchedRuleIds.push(rule.id.toString());
+        }
+      }
+
+      keys.set(alert.id.toString(), matchedRuleIds.sort().join(","));
+    }
+
+    return keys;
+  }
+
+  /*
    * Whether the signal matches one of the rules, the shortest wait of those
    * it matches, and the LLM provider they pick. A rule that waits no less
    * than the shortest wait found so far cannot change the wait, so it is not

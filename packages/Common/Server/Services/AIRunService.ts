@@ -24,15 +24,22 @@ import CarriedRecords, {
   CarriedRecordIds,
 } from "../../Types/AI/CarriedRecords";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CountBy from "../Types/Database/CountBy";
 import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnFind } from "../Types/Database/Hooks";
-import DatabaseService from "./DatabaseService";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import ProjectService from "./ProjectService";
 import Model from "../../Models/DatabaseModels/AIRun";
+import { IsBillingEnabled } from "../EnvironmentConfig";
+import {
+  CLOUD_AI_HISTORY_RETENTION_IN_DAYS,
+  LogRetentionKind,
+} from "../../Types/Retention/LogRetention";
+import { getAIRunsPurgedByAge } from "../Utils/Retention/AIHistoryRetention";
 import { applyAIRunPrivacyFilter } from "../Utils/AI/AIRunPrivacyFilter";
 import {
   AI_RUN_ABOUT_KEYS,
@@ -107,8 +114,40 @@ export interface AIRunTransitionSet {
 }
 
 export class Service extends DatabaseService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
+
+    // OneUptime Cloud keeps AI history for a window of its own (#12205).
+    if (IsBillingEnabled) {
+      this.hardDeleteItemsOlderThanInDays(
+        "createdAt",
+        CLOUD_AI_HISTORY_RETENTION_IN_DAYS,
+      );
+    }
+  }
+
+  /*
+   * A self-hosted server keeps OneUptime AI's runs - with their steps and
+   * recordings - as long as its admin sets for AI history (#12205).
+   */
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.AIHistory,
+      columnName: "createdAt",
+    };
+  }
+
+  /*
+   * Of the runs older than the cutoff, the purge takes only those that are
+   * over, with every turn of their Code task due - none written since, none
+   * with its pull request open or its fix still checked in production - and
+   * not in a chat someone wrote in since (AIHistoryRetention).
+   */
+  public override getRowsPurgedByAge(cutoff?: Date): Query<Model> {
+    return getAIRunsPurgedByAge(cutoff || OneUptimeDate.getCurrentDate());
   }
 
   /*
@@ -946,6 +985,62 @@ export class Service extends DatabaseService<Model> {
       .where('"_id" = :id', { id: data.runId.toString() })
       .setParameters(parameters)
       .execute();
+  }
+
+  /*
+   * Adds an alert to those an alert's investigation covers (#12350,
+   * Utils/AI/SRE/InvestigationCoverage), in one conditional UPDATE: only
+   * while the run is a Queued or Running investigation of another alert of
+   * the project, the alert is not on its list yet, and the list is shorter
+   * than `maxCoveredAlerts`. True when the alert was added.
+   *
+   * The run's terminal transitions (attemptStatusTransition) are
+   * conditional UPDATEs of the same row, so the two take turns on its
+   * lock: either the alert is added before the run settles, and whoever
+   * settles it reads the alert on its list, or the run has settled and
+   * the alert is not added at all.
+   */
+  @CaptureSpan()
+  public async coverAlert(data: {
+    runId: ObjectID;
+    projectId: ObjectID;
+    alertId: ObjectID;
+    maxCoveredAlerts: number;
+  }): Promise<boolean> {
+    const result: UpdateResult = await this.getRepository()
+      .createQueryBuilder()
+      .update(Model)
+      .set({
+        coveredAlertIds: (): string => {
+          return `COALESCE("coveredAlertIds", CAST('[]' AS jsonb)) || CAST(:coveredAlertIds AS jsonb)`;
+        },
+      } as QueryDeepPartialEntity<Model>)
+      .where('"_id" = :id', { id: data.runId.toString() })
+      .andWhere('"projectId" = :projectId', {
+        projectId: data.projectId.toString(),
+      })
+      .andWhere('"runType" = :runType', { runType: AIRunType.Investigation })
+      .andWhere('"status" IN (:...coverableStatuses)', {
+        coverableStatuses: [AIRunStatus.Queued, AIRunStatus.Running],
+      })
+      .andWhere('"triggeredByAlertId" IS NOT NULL')
+      .andWhere('"triggeredByAlertId" <> :alertId', {
+        alertId: data.alertId.toString(),
+      })
+      .andWhere('"deletedAt" IS NULL')
+      .andWhere(
+        'COALESCE(jsonb_array_length("coveredAlertIds"), 0) < :maxCoveredAlerts',
+        { maxCoveredAlerts: data.maxCoveredAlerts },
+      )
+      .andWhere(
+        `NOT (COALESCE("coveredAlertIds", CAST('[]' AS jsonb)) @> CAST(:coveredAlertIds AS jsonb))`,
+      )
+      .setParameters({
+        coveredAlertIds: JSON.stringify([data.alertId.toString()]),
+      })
+      .execute();
+
+    return (result.affected || 0) > 0;
   }
 
   protected override async onBeforeFind(

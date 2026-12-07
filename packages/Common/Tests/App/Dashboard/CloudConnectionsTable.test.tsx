@@ -38,6 +38,11 @@ import { MemoryRouter } from "react-router-dom";
  *     Google Cloud one - and Stop streaming once it streams, asked first,
  *     in its cloud's words, with the command that deletes what streams -
  *     each greyed, with why, without the right to change connections;
+ *   - what each collects, under its status: its metrics and how often,
+ *     and its logs - which come only through a stream set up in the
+ *     cloud - with Set up logs beside logs not collected, which opens its
+ *     streaming dialog on its logs, locked with why for a reader who may
+ *     not change connections (#12549);
  *   - a connection that streams says how streaming is doing under how it
  *     is read, in its cloud's words;
  *   - Read now queues a read, and the row says it is reading - Read now
@@ -98,6 +103,12 @@ import ProjectUtil from "../../../UI/Utils/Project";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { getJestSpyOn } from "../../Spy";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 interface CapturedAction {
   title: string;
@@ -169,6 +180,8 @@ function readResult(data: JSONObject): JSONObject {
 
 beforeEach(() => {
   mockCapturedTableProps.length = 0;
+  // The read watch's looks come exactly on their interval.
+  tickOnTheInterval();
   goTo(`/dashboard/${PROJECT_ID}/cloud/connect`);
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
@@ -189,6 +202,7 @@ afterEach(() => {
   cleanup();
   jest.useRealTimers();
   jest.restoreAllMocks();
+  resetTabVisibility();
 });
 
 // The promises a tick of the read watch awaits.
@@ -536,6 +550,73 @@ describe("a row", () => {
     ).toHaveTextContent("Every 10 minutes");
   });
 
+  /*
+   * #12549: a connection that worked said "Working" and nothing of its
+   * logs, which come only through a stream set up in the cloud - so an
+   * account looked fully collected until someone looked for its logs.
+   */
+  test("what it collects: its metrics and how often, and its logs - not collected yet, with Set up logs beside them", () => {
+    renderTable();
+
+    const cell: HTMLElement = drawCell(
+      "Status",
+      connection({
+        lastPulledAt: READ_AT,
+        lastSuccessfulPullAt: READ_AT,
+      }),
+    );
+    const collection: HTMLElement = within(cell).getByTestId(
+      "cloud-connection-collection",
+    );
+
+    expect(collection).toHaveTextContent("Metrics");
+    expect(
+      within(collection).getByTestId("cloud-connection-read-interval"),
+    ).toHaveTextContent("Every 10 minutes");
+    expect(collection).toHaveTextContent("Logs");
+    expect(
+      within(collection).getByTestId("cloud-connection-logs"),
+    ).toHaveTextContent("Not collected");
+    expect(
+      within(collection).getByTestId("cloud-connection-set-up-logs"),
+    ).toBeEnabled();
+    // Under how it is doing and when it was last read.
+    expect(
+      within(cell)
+        .getByTestId("cloud-connection-last-read")
+        .compareDocumentPosition(collection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("a connection whose stream brings its logs says they come, and offers nothing to set up", () => {
+    renderTable();
+
+    const cell: HTMLElement = drawCell(
+      "Status",
+      connection({
+        lastSuccessfulPullAt: READ_AT,
+        streamKeyCreatedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        streamSummary: {
+          logSources: [
+            {
+              accountId: "123456789012",
+              region: "us-east-1",
+              logGroups: ["/aws/lambda/checkout"],
+              lastAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(within(cell).getByTestId("cloud-connection-logs")).toHaveTextContent(
+      "Receiving",
+    );
+    expect(
+      within(cell).queryByTestId("cloud-connection-set-up-logs"),
+    ).not.toBeInTheDocument();
+  });
+
   test("never read: waiting says so alone; a first read that failed says it was never read", () => {
     renderTable();
 
@@ -576,6 +657,10 @@ describe("a row", () => {
     expect(cell).toHaveTextContent("Last read");
     expect(
       within(cell).queryByTestId("cloud-connection-read-interval"),
+    ).not.toBeInTheDocument();
+    // Nothing is collected while it is off: no word of metrics or logs.
+    expect(
+      within(cell).queryByTestId("cloud-connection-collection"),
     ).not.toBeInTheDocument();
     expect(cell).not.toHaveTextContent("Every 10 minutes");
   });
@@ -898,11 +983,114 @@ describe("its actions", () => {
     await tick(READ_NOW_GIVE_UP_MS - READ_NOW_POLL_MS);
     expect(action("Read now").getDisabledReason!(item)).toBe("Reading now…");
 
-    await tick(READ_NOW_POLL_MS * 2);
+    // A look at a time, each answered before the next is due (#12692).
+    await tick(READ_NOW_POLL_MS);
+    await tick(READ_NOW_POLL_MS);
 
     expect(action("Read now").getDisabledReason!(item)).toBeUndefined();
     // The list loads again: whatever it now holds is what is shown.
     expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
+  });
+
+  /*
+   * #12692: the watch looks every five seconds only while the tab is
+   * shown - none while it is hidden, one on coming back - and never starts
+   * a look on top of one still running. A read is given up on by the
+   * clock, so one that ran out while the tab was hidden is let go on the
+   * look on coming back.
+   */
+  test("hidden for five minutes the watch asks nothing; shown again, once at once, and again five seconds later", async () => {
+    jest.useFakeTimers();
+    renderTable();
+    const item: CloudConnection = connection({
+      lastPulledAt: READ_AT,
+      lastSuccessfulPullAt: READ_AT,
+    });
+
+    await act(async () => {
+      await action("Read now").onClick(item, getJestMockFunction());
+    });
+
+    await setTabVisibility("hidden");
+    await advance(5 * 60 * 1000);
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(action("Read now").getDisabledReason!(item)).toBe("Reading now…");
+
+    await setTabVisibility("visible");
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await advance(READ_NOW_POLL_MS - 1);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+  });
+
+  test("a read that ran out while the tab was hidden is let go on coming back, without asking: the list loads again", async () => {
+    jest.useFakeTimers();
+    renderTable();
+    const item: CloudConnection = connection({ lastPulledAt: READ_AT });
+
+    await act(async () => {
+      await action("Read now").onClick(item, getJestMockFunction());
+    });
+
+    const toggleBefore: unknown = tableProps()["refreshToggle"];
+
+    await setTabVisibility("hidden");
+    await advance(READ_NOW_GIVE_UP_MS + 3 * 60 * 1000);
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(tableProps()["refreshToggle"]).toBe(toggleBefore);
+
+    await setTabVisibility("visible");
+
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(action("Read now").getDisabledReason!(item)).toBeUndefined();
+    expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
+
+    // Nothing more to watch.
+    await advance(READ_NOW_POLL_MS * 3);
+    expect(getItemSpy).not.toHaveBeenCalled();
+  });
+
+  test("a look that outlasts five seconds is left to land: no look starts on top of it", async () => {
+    jest.useFakeTimers();
+    const answers: Array<() => void> = [];
+    getItemSpy.mockImplementation((): Promise<CloudConnection> => {
+      return new Promise<CloudConnection>(
+        (resolve: (value: CloudConnection) => void) => {
+          answers.push(() => {
+            resolve(connection({ lastPulledAt: READ_AT }));
+          });
+        },
+      );
+    });
+    renderTable();
+    const item: CloudConnection = connection({ lastPulledAt: READ_AT });
+
+    await act(async () => {
+      await action("Read now").onClick(item, getJestMockFunction());
+    });
+
+    await advance(READ_NOW_POLL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // Half a minute goes by while it runs: not a look among them.
+    await advance(6 * READ_NOW_POLL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    });
+    await settle();
+
+    // Not ended yet: the next look comes on the next tick, not the six it skipped.
+    await advance(READ_NOW_POLL_MS);
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    expect(action("Read now").getDisabledReason!(item)).toBe("Reading now…");
   });
 
   test("a connection waiting for its first read is watched quietly, once: its row shows the read when it ends", async () => {
@@ -1382,6 +1570,68 @@ describe("streaming an AWS connection's metrics and logs", () => {
     expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
   });
 
+  test("Set up logs, beside logs not collected, opens the dialog on logs; closing it reads the list again (#12549)", async () => {
+    renderTable();
+
+    const toggleBefore: unknown = tableProps()["refreshToggle"];
+    const cell: HTMLElement = drawCell("Status", connection());
+
+    await act(async () => {
+      fireEvent.click(within(cell).getByTestId("cloud-connection-set-up-logs"));
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toBeInTheDocument();
+    expect(screen.getByTestId("setup-guide-option-logs")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    await act(async () => {
+      within(screen.getByTestId("modal-footer"))
+        .getByRole("button", { name: "Close" })
+        .click();
+    });
+
+    expect(screen.queryByTestId("cloud-stream")).not.toBeInTheDocument();
+    expect(tableProps()["refreshToggle"]).not.toBe(toggleBefore);
+  });
+
+  test("the row's Stream metrics and logs opens it where a stream that streams nothing starts: on metrics", async () => {
+    renderTable();
+
+    await act(async () => {
+      await action("Stream metrics and logs").onClick(
+        connection(),
+        getJestMockFunction(),
+      );
+    });
+
+    expect(screen.getByTestId("setup-guide-option-metrics")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+  });
+
+  test("without the right to change connections, Set up logs is locked and says why", async () => {
+    renderTable({ isAllowed: false, disabledReason: "Read only." });
+
+    const cell: HTMLElement = drawCell("Status", connection());
+    const setUp: HTMLElement = within(cell).getByTestId(
+      "cloud-connection-set-up-logs",
+    );
+
+    expect(setUp).toBeDisabled();
+    expect(
+      within(cell).getByTestId("cloud-connection-set-up-logs-disabled-wrapper"),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(setUp);
+    });
+
+    expect(screen.queryByTestId("cloud-stream")).not.toBeInTheDocument();
+  });
+
   test("Stop streaming asks first, says what stays, and hands over the command that deletes the stacks", () => {
     renderTable();
 
@@ -1758,6 +2008,45 @@ describe("streaming an Azure subscription and a Google Cloud project", () => {
 
     await act(async () => {
       await action("Stream logs").onClick(gcp(), getJestMockFunction());
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toHaveAttribute(
+      "data-provider",
+      "gcp",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("Stream logs");
+  });
+
+  test("Set up logs opens Azure's dialog on logs, and Google Cloud's (#12549)", async () => {
+    renderTable();
+
+    const azureCell: HTMLElement = drawCell("Status", azure());
+
+    await act(async () => {
+      fireEvent.click(
+        within(azureCell).getByTestId("cloud-connection-set-up-logs"),
+      );
+    });
+
+    expect(screen.getByTestId("cloud-stream")).toHaveAttribute(
+      "data-provider",
+      "azure",
+    );
+    expect(screen.getByTestId("setup-guide-option-logs")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    cleanup();
+    mockCapturedTableProps.length = 0;
+    renderTable();
+
+    const gcpCell: HTMLElement = drawCell("Status", gcp());
+
+    await act(async () => {
+      fireEvent.click(
+        within(gcpCell).getByTestId("cloud-connection-set-up-logs"),
+      );
     });
 
     expect(screen.getByTestId("cloud-stream")).toHaveAttribute(

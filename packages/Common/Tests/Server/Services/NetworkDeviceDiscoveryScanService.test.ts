@@ -14,6 +14,8 @@ import SnmpScanConfigUtil, {
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import OneUptimeDate from "../../../Types/Date";
+import ProbePendingWorkHints from "../../../Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "../../../Types/Probe/ProbePendingWork";
 import {
   afterEach,
   beforeEach,
@@ -22,6 +24,7 @@ import {
   it,
   jest,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import {
   stubRowsCallerMayWrite,
@@ -913,6 +916,24 @@ describe("NetworkDeviceDiscoveryScanService: editing a scan's settings", () => {
     await saveSettings({ cidr: "10.0.0.0/24" }, { isRoot: true });
 
     expect((lastFindByArgs as any).query).toEqual({ _id: SCAN_ID });
+  });
+
+  it("re-queued by a settings change, its probe hears of it within seconds; a rename marks nothing (#12300)", async () => {
+    const markSpy: SpyInstance<
+      typeof ProbePendingWorkHints.markPendingWithoutWaiting
+    > = jest
+      .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")
+      .mockImplementation(() => {});
+
+    await saveSettings({ name: "Region 1200" });
+    expect(markSpy).not.toHaveBeenCalled();
+
+    await saveSettings({ cidr: "10.0.0.0/24" });
+    expect(markSpy).toHaveBeenCalledTimes(1);
+    expect(String(markSpy.mock.calls[0]![0])).toBe(PROBE_ID.toString());
+    expect(markSpy.mock.calls[0]![1]).toBe(
+      ProbePendingWorkFeature.DiscoveryScans,
+    );
   });
 
   it("re-queues the scan and clears its results when the target changes", async () => {

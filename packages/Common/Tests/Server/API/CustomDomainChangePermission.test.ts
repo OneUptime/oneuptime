@@ -113,11 +113,9 @@ import BadDataException from "../../../Types/Exception/BadDataException";
 import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import ObjectID from "../../../Types/ObjectID";
-import HeldPermissionsUtil from "../../../Types/HeldPermissions";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import PermissionRefusalUtil from "../../../Types/PermissionRefusal";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import UserType from "../../../Types/UserType";
 import { customDomainCaller } from "./CustomDomainCallers";
 import { stubbedCnameCheck } from "./CnameCheckStub";
@@ -572,7 +570,7 @@ describe.each(KINDS)("%s", (_label: string, kind: Kind) => {
           expect(error).toBeInstanceOf(NotAuthorizedException);
           // A missing table permission, as the server words it (#11058).
           expect(error!.message).toContain(
-            `You do not have permission to update ${HeldPermissionsUtil.getRecordsInSentence(new kind.modelType())}.`,
+            `You do not have permission to update ${PermissionRefusalUtil.getRecordsInSentence(new kind.modelType())}.`,
           );
           expect(spies.findOneBy).not.toHaveBeenCalled();
           expect(spies.checkCname).not.toHaveBeenCalled();

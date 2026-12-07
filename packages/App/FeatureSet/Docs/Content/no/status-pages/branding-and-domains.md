@@ -255,14 +255,14 @@ OneUptime følger hele CNAME-kjeden, så en post som peker på et av dine egne n
 
 Så snart CNAME-posten er funnet, sier dialogen «CNAME-posten din er verifisert.» og hva som skjer med sertifikatet videre. Det gratis sertifikatet bestilles i det øyeblikket. Hvis forespørsler til adressen fortsatt ikke når OneUptime, for eksempel fordi en proxy foran en egendriftet server ikke sender adressen videre, sier dialogen fra om det: sertifikatet kan ikke utstedes før de gjør det.
 
-OneUptime sjekker CNAME-posten til hvert uverifiserte domene hvert 15. minutt og verifiserer ditt så snart den er aktiv, enten du kommer tilbake eller ikke. Til et domene er verifisert og sertifikatet er på plass, har raden handlingen **DNS-oppsett**, som åpner den samme dialogen. På et verifisert domene der sertifikatbestillingen stadig mislykkes, eller der sertifikatet er utløpt, bestiller **Sjekk nå** der på nytt og viser hvorfor den siste bestillingen mislyktes. Den bestiller høyst én gang per domene hvert 15. minutt; i mellomtiden fortsetter OneUptime selv å prøve på nytt.
+OneUptime sjekker CNAME-posten til hvert uverifiserte domene og verifiserer ditt så snart den er aktiv, enten du kommer tilbake eller ikke: hvert 15. minutt den første timen etter at domenet er lagt til, hver time det første døgnet, daglig de første 30 dagene og ukentlig etter det. Redigerer du domenet, eller finner **Sjekk nå** ingen post, begynner dette på nytt. Til et domene er verifisert og sertifikatet er på plass, har raden handlingen **DNS-oppsett**, som åpner den samme dialogen. På et verifisert domene der sertifikatbestillingen stadig mislykkes, eller der sertifikatet er utløpt, bestiller **Sjekk nå** der på nytt og viser hvorfor den siste bestillingen mislyktes. Den bestiller høyst én gang per domene hvert 15. minutt; i mellomtiden fortsetter OneUptime selv å prøve på nytt.
 
 ### SSL-sertifikater
 
 Hvert egendefinerte domene får et gratis sertifikat fra Let's Encrypt, som utstedes og fornyes automatisk. Det er ingenting å klikke på:
 
 - **Sjekk nå** bestiller sertifikatet i det øyeblikket posten blir funnet. Dialogen sier deretter at sertifikatet vanligvis er aktivt innen 15 minutter.
-- Når sjekken hvert 15. minutt verifiserer et domene, bestiller den domenets sertifikat i samme sjekk.
+- Når en planlagt sjekk verifiserer et domene, bestiller den domenets sertifikat i samme sjekk.
 - Fornyelse skjer automatisk, i god tid før sertifikatet utløper. Hvis DNS-en din ikke svarer et øyeblikk mens et sertifikat fornyes, fortsetter sertifikatet å bli servert og fornyes i et senere forsøk. En mislykket DNS-sjekk fjerner aldri et sertifikat som fortsatt er gyldig.
 
 Et nytt sertifikat serveres innen 15 minutter etter at det er utstedt, fordi sertifikatene så ofte skrives ut til serverne som svarer for domenet ditt. Kolonnen Status sier _vanligvis_ innen 15 minutter: når mange domener venter samtidig, behandles de noen få om gangen.
@@ -294,7 +294,7 @@ Kolonnen **Status** sier hvor langt hvert domene har kommet på vei mot HTTPS, i
 
 | Hva kolonnen Status sier | Hva det betyr |
 | --------------------------- | ------------- |
-| Venter på DNS: legg til CNAME-posten. | CNAME-posten er ikke funnet ennå. Åpne **DNS-oppsett** for å se posten, legg den til hos DNS-leverandøren din, og klikk deretter på **Sjekk nå**, eller vent på sjekken hvert 15. minutt. |
+| Venter på DNS: legg til CNAME-posten. | CNAME-posten er ikke funnet ennå. Åpne **DNS-oppsett** for å se posten, legg den til hos DNS-leverandøren din, og klikk deretter på **Sjekk nå**, eller vent på den neste planlagte sjekken. |
 | Utsteder et gratis sertifikat, vanligvis innen 15 minutter. | Posten er verifisert, og sertifikatet bestilles eller skrives ut. Du trenger ikke gjøre noe. |
 | Kunne ikke utstede et gratis sertifikat ennå. Vi fortsetter å prøve. | Posten er verifisert, men bestillingen av sertifikatet mislyktes, av årsaken på linjen under. Rett årsaken, åpne deretter **DNS-oppsett** og klikk på **Sjekk nå** for å bestille på nytt med en gang. |
 | Sertifikatet er utløpt. Vi fortsetter å prøve å fornye det. | Domenets sertifikat er utløpt fordi fornyelsene mislyktes. Åpne **DNS-oppsett** og klikk på **Sjekk nå** for å fornye det med en gang og se hvorfor. |

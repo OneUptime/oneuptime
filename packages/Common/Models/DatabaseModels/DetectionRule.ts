@@ -624,6 +624,7 @@ export default class DetectionRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Evaluated At",
     required: false,
     type: TableColumnType.Date,
@@ -678,6 +679,7 @@ export default class DetectionRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Failed At",
     required: false,
     type: TableColumnType.Date,
@@ -697,6 +699,7 @@ export default class DetectionRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Match At",
     required: false,
     type: TableColumnType.Date,
@@ -716,6 +719,7 @@ export default class DetectionRule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     title: "Last Error",
     required: false,
     /*
@@ -781,8 +785,7 @@ export default class DetectionRule extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

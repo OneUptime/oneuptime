@@ -380,7 +380,7 @@ describe("wiring in Routes.ts", () => {
     const registration: string = "app.use(redirectLegacyUrl);";
     const at: number = routesSource.indexOf(registration);
     const staticFiles: number = routesSource.indexOf(
-      "ExpressStatic(StaticPath",
+      "PrecompressedFiles.getStaticFilesHandler({",
     );
     const catchAll: number = routesSource.indexOf('app.get("/*"');
 

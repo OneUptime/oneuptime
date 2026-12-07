@@ -280,7 +280,7 @@ Each model is priced at its own rate, whatever form its id takes: `gpt-4o-2024-0
 
 Tokens a span reports as read from or written to the provider's prompt cache are priced at the provider's cache rates, writes at the 5-minute rate, and a model that charges more for a long prompt, such as Claude Haiku 5.5 past 100,000 tokens, is priced by its prompt's length. Estimates are list prices: batch discounts, fast modes and regional premiums are not applied.
 
-To price a model yourself (a negotiated rate, a fine-tune or a model you host), add it on the **Pricing** tab, in **Custom LLM Pricing**: a **Model Prefix**, an **Input Price (USD per 1M tokens)** and an **Output Price (USD per 1M tokens)**. The longest matching prefix wins across your prices and the built-in list; your price wins a tie. Your price is charged for every input token, cached or not. A price applies to calls that arrive about a minute after you save it; calls already stored keep their cost.
+To price a model yourself (a negotiated rate, a fine-tune or a model you host), add it on the **Pricing** tab, in **Custom LLM Pricing**: a **Model Prefix**, an **Input Price (USD per 1M tokens)** and an **Output Price (USD per 1M tokens)**. The longest matching prefix wins across your prices and the built-in list; your price wins a tie. Your price is charged for every input token, cached or not. A price applies to calls that arrive a few seconds after you save it; calls already stored keep their cost.
 
 ## Daily cost budgets
 

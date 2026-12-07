@@ -50,6 +50,10 @@ import TelemetryFanInWriter, {
   pushObservedAck,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import crypto from "crypto";
+import {
+  PROFILE_STACK_FRAME_SEPARATOR,
+  ProfileStackBatch,
+} from "Common/Server/Utils/Profile/ProfileStackStore";
 import { CloudAppTelemetrySignal } from "Common/Types/Cloud/CloudAppTelemetrySignal";
 import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
 import { countOtlpProfiles } from "Common/Utils/Telemetry/OtlpRecordCount";
@@ -244,6 +248,15 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
      * thrown mid-processing must not leave rejected acks unobserved.
      */
     const pendingAcks: Array<Promise<void>> = [];
+
+    /*
+     * The stacks the job's samples name (#12234): the stacks not yet
+     * stored are stored when the job's samples are built, whatever then
+     * becomes of the job, and once its gate is on a sample is written
+     * without its frames once its stack is stored. In this release every
+     * sample keeps them (ProfileStackStore, "IN TWO RELEASES").
+     */
+    const stackBatch: ProfileStackBatch = new ProfileStackBatch();
 
     try {
       /*
@@ -717,7 +730,9 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                         });
                         const hash: string = crypto
                           .createHash("sha256")
-                          .update(resolved.frames.join("|"))
+                          .update(
+                            resolved.frames.join(PROFILE_STACK_FRAME_SEPARATOR),
+                          )
                           .digest("hex");
                         cachedStack = {
                           frames: resolved.frames,
@@ -897,6 +912,7 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
                         profileType: profileType,
                         labels: sampleLabels,
                         serviceMetadata: profileServiceMetadata,
+                        stackBatch: stackBatch,
                       });
 
                       dbSamples.push(sampleRow);
@@ -1080,6 +1096,9 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       );
       logger.error(error, getLogAttributesFromRequest(req as RequestLike));
       throw error;
+    } finally {
+      // Runs on its own and never throws: the job neither waits for it nor fails by it.
+      stackBatch.write();
     }
   }
 
@@ -1384,6 +1403,8 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
     profileType: string;
     labels: Dictionary<string>;
     serviceMetadata: TelemetryServiceMetadata;
+    // Whether the sample is written without its frames, its stack stored (#12234).
+    stackBatch: ProfileStackBatch;
   }): JSONObject {
     const ingestionDate: Date = OneUptimeDate.getCurrentDate();
     const ingestionTimestamp: string =
@@ -1399,6 +1420,13 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       ingestionDate,
       retentionDays,
     );
+    const leavesOutFrames: boolean = data.stackBatch.leavesOutFrames({
+      projectId: data.projectId.toString(),
+      stacktraceHash: data.stacktraceHash,
+      frames: data.stacktrace,
+      retentionDate: retentionDate,
+      now: ingestionDate,
+    });
 
     return {
       _id: ObjectID.generateTimeOrdered().toString(),
@@ -1413,7 +1441,7 @@ export default class OtelProfilesIngestService extends OtelIngestBaseService {
       spanId: data.spanId || "",
       time: OneUptimeDate.toClickhouseDateTime(data.time.date),
       timeUnixNano: data.time.nano,
-      stacktrace: data.stacktrace,
+      stacktrace: leavesOutFrames ? [] : data.stacktrace,
       stacktraceHash: data.stacktraceHash,
       frameTypes: data.frameTypes,
       value: data.value.toString(),

@@ -4,11 +4,15 @@ server_names_hash_bucket_size ${SERVER_NAMES_HASH_BUCKET_SIZE};
 server_names_hash_max_size ${SERVER_NAMES_HASH_MAX_SIZE};
 
 ## Upstream connection pools for the app backend. The block below is kept only
-## when NGINX_UPSTREAM_KEEPALIVE=true (Kubernetes, where the backend is a stable
-## Service ClusterIP); envsubst-on-templates.sh strips it otherwise so
-## docker-compose keeps the resolver + per-request $backend_app path that
-## tolerates the app container changing IP. proxy_pass targets follow the same
-## toggle via ${BACKEND_APP_TARGET} / ${BACKEND_APP_GRPC_TARGET}.
+## when NGINX_UPSTREAM_KEEPALIVE=true, which Docker Compose and the Helm chart
+## set unless told otherwise (#12139); envsubst-on-templates.sh strips it
+## otherwise, for the resolver + per-request $backend_app path. Each server is
+## marked `resolve` (nginx 1.27.3+), so nginx starts while the name does not
+## resolve yet and looks it up again every 30 seconds (`valid=30s`): it follows
+## an app container that comes back at a new IP, or a Service recreated with a
+## new ClusterIP, without a reload. proxy_pass targets follow the same toggle
+## via ${BACKEND_APP_TARGET} / ${BACKEND_INGEST_TARGET}, and /realtime's via
+## ${BACKEND_APP_REALTIME_TARGET}.
 # BEGIN upstream-keepalive
 upstream backend_app {
     zone backend_app 64k;
@@ -25,6 +29,50 @@ upstream backend_app {
     keepalive_requests 1000;
     keepalive_time 30s;
 }
+
+## A page's live updates over HTTP long-polling, kept on one app pod (#12595).
+##
+## A page opens its live updates as one WebSocket (#12173), which stays with
+## the pod that answered it, so any pod may take it: backend_app. On a network
+## that blocks WebSockets the page falls back to long-polling, a stream of
+## requests (the handshake, then one poll and one send after another), each of
+## which has to reach the pod that holds the page's session. Through
+## backend_app each went to any pod, so with more than one app replica such a
+## page kept being refused ("Session ID unknown") and reconnecting.
+##
+## Those requests come here ($realtime_backend, below): to the app's pods, each
+## a server of its own (SERVER_APP_REALTIME_HOSTNAME, the Helm chart's
+## <release>-app-headless Service, looked up again as pods come and go). The
+## first, which carries no cookie, goes to any pod, and nginx's answer sets the
+## oneuptime_realtime_route cookie, which names that pod: every request the
+## browser sends here after it reaches the same pod. When that pod is gone, the
+## next request goes to another, and the cookie names that one. Open-source
+## nginx has `sticky` since 1.29.6.
+upstream backend_app_realtime {
+    # Room for every app pod, each a server of its own here: a 64k zone, as
+    # the pools that name one Service address have, holds about 40 of them
+    # and leaves the rest out ("no memory in upstream zone"); 1m holds over
+    # 1,000.
+    zone backend_app_realtime 1m;
+    resolver ${NGINX_RESOLVER} valid=30s;
+    server ${SERVER_APP_REALTIME_HOSTNAME}:${APP_PORT} ${NGINX_UPSTREAM_SERVER_PARAMS};
+    sticky cookie oneuptime_realtime_route path=/realtime httponly samesite=lax;
+    keepalive ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS};
+    keepalive_timeout 60s;
+    keepalive_requests 1000;
+    keepalive_time 30s;
+}
+
+## Where a request at /realtime goes (#12595), by engine.io's query: a
+## WebSocket that opens a connection (transport=websocket, no session id yet)
+## to backend_app, any pod, as every request there went before; the rest -
+## long-polling, and the WebSocket that upgrades a long-polling session - to
+## backend_app_realtime, the pod that holds the session.
+map "$arg_transport:$arg_sid" $realtime_backend {
+    "websocket:" backend_app;
+    default      backend_app_realtime;
+}
+
 upstream backend_ingest {
     zone backend_ingest 64k;
     resolver ${NGINX_RESOLVER} valid=30s;
@@ -44,20 +92,55 @@ upstream backend_ingest_grpc {
 }
 # END upstream-keepalive
 
-## Opt-in edge micro-cache for truly public GET status-page endpoints
+## Edge micro-cache for truly public GET status-page endpoints
 ## (NGINX_STATUS_PAGE_PROXY_CACHE=true). Stripped by envsubst-on-templates.sh
-## unless enabled. Honors upstream Cache-Control so private or restricted
-## status pages (which send no-store) are never cached.
+## unless enabled; Docker Compose and the Helm chart enable it unless told
+## otherwise (#12394). Keeps only what the app's own Cache-Control says any
+## cache may keep: private or restricted status pages (which send no-store)
+## are never cached, and neither is an answer that says nothing - its
+## locations have no proxy_cache_valid of their own, so a route that forgot
+## its Cache-Control is not kept for every visitor of its address.
+##
+## What the status page app reads of a page: its overview (one copy per
+## ?timezone=), summary, settings, SEO data and badge, and - read with GET
+## since #12391 - each tab's list and each item's page (incidents, episodes,
+## announcements, scheduled-maintenance-events). A tab still running the app
+## from before reads them with POST, which proxy_cache_methods never keeps.
+##
+## A kept answer is served stale only as long as the app's own
+## stale-while-revalidate says, never while "updating": proxy_cache_use_stale
+## has no `updating` in its locations below (#12391). With it, an answer the
+## app no longer lets anyone keep - a page made private, a list switched off -
+## never replaced the stale copy, and with proxy_cache_background_update every
+## request after it was served that copy, for as long as the page kept being
+## read: a page made private kept showing its public answer to everyone.
 # BEGIN status-page-proxy-cache
 proxy_cache_path /var/cache/nginx/status-page levels=1:2 keys_zone=status_page_cache:20m max_size=256m inactive=5m use_temp_path=off;
 # END status-page-proxy-cache
 
 ## Opt-in edge rate limiting for public status-page and dashboard API routes
-## (NGINX_EDGE_RATE_LIMIT=true). Stripped by envsubst-on-templates.sh unless
-## enabled.
+## (NGINX_EDGE_RATE_LIMIT=true), per address the connection came from.
+## Stripped by envsubst-on-templates.sh unless enabled. Its rate and burst
+## are NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND and
+## NGINX_EDGE_RATE_LIMIT_BURST, which the script checks (60 and 120 unset).
 # BEGIN edge-rate-limit
-limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=60r/s;
+limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}r/s;
 # END edge-rate-limit
+
+## The frontends' content-hashed chunks and versioned assets (the Tailwind
+## runtime, WOFF2 fonts), kept at the ingress after their first visitor
+## (#12395). Each of their URLs names one file for all time (see the
+## locations that use this), so nginx answers every visitor after the first
+## itself - an outage crowd is mostly first visits, which no browser cache
+## helps - and keeps answering while the App restarts or fails.
+##
+## nginx keeps what the App says may be kept: a year for these files
+## (FrontendStaticFiles.ts in the App), and never its no-store, so a missing
+## chunk's 404 is never kept. Keyed by host and path, as on a custom domain
+## the App picks the frontend by host. A file the App sends as brotli or gzip
+## says Vary: Accept-Encoding, and nginx keeps one copy for each
+## Accept-Encoding a browser sends. A file nobody reads for a week is dropped.
+proxy_cache_path /var/cache/nginx/static levels=1:2 keys_zone=static_asset_cache:10m max_size=512m inactive=7d use_temp_path=off;
 
 ## Ingest access logging switch.
 ##
@@ -108,6 +191,38 @@ map "${NGINX_INGEST_ACCESS_LOG}" $ingest_access_log {
 map $http_x_forwarded_proto $visitor_scheme {
     default                   $scheme;
     "~*^\s*https\s*(,|$)"   https;
+}
+
+## What /accounts, /dashboard and /admin add to the App's Cache-Control.
+##
+## Those three locations add "no-cache, no-store, must-revalidate", so that
+## no browser and no cache keeps a page of the sign-in pages, the Dashboard
+## or the Admin Dashboard. They used to add it to every answer, the
+## frontends' own files too: a development build's Index.js, build.json, the
+## reading-direction script, the icons and the images. The App sends those
+## with an ETag and a Last-Modified, as "public, max-age=0, must-revalidate"
+## (FrontendStaticFiles.ts in the App), so that a browser keeps them and
+## asks again. add_header adds a header and never replaces one, so a browser
+## got both headers, and no-store won: it kept none of those files, and
+## downloaded each whole on every load, reload and new tab, where the App
+## would have answered 304 (#12400).
+##
+## Now nothing is added to an answer the App says anyone may keep (public)
+## when it does not also say no one may keep or share it (no-store,
+## private) and it is not a page. The App's own header reaches the browser,
+## which asks again with If-None-Match and gets 304. A 304 carries the
+## App's Cache-Control and no Content-Type, so it is left alone too.
+## Everything else still gets no-store: every page; env.js, and a page that
+## carries its settings, beside the App's own private no-store, which these
+## locations do not hide; an answer the App says nothing about; and an error,
+## nginx's own 502 included. add_header sends no header for an empty value.
+## The hashed chunks, the Tailwind runtime and the fonts never reach these
+## locations: their regex locations keep them a year.
+map "$upstream_http_cache_control|$upstream_http_content_type" $spa_cache_control {
+    default                         "no-cache, no-store, must-revalidate";
+    "~*^[^|]*(no-store|private)"    "no-cache, no-store, must-revalidate";
+    "~*\|\s*text/html"              "no-cache, no-store, must-revalidate";
+    "~*^[^|]*\bpublic\b"            "";
 }
 
 # Status Pages
@@ -179,10 +294,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
     }
 
-    # Content-hashed bundle chunks on custom domains (status pages, public
-    # dashboards, custom-domain forms). Far-future immutable caching avoids
-    # re-downloading the SPA bundle on every visit.
-    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+    # Content-hashed bundle chunks, images and fonts on custom domains (status
+    # pages, public dashboards, custom-domain forms). Far-future immutable
+    # caching avoids re-downloading the SPA bundle on every visit.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -195,6 +310,14 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         if ($billing_enabled = true) {
@@ -221,6 +344,51 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header X-Content-Type-Options "nosniff" always;
+
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
+        if ($billing_enabled != true) {
+            proxy_pass ${BACKEND_APP_TARGET};
+        }
+    }
+
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
+    # files for every page of the product, on every host, which the App
+    # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
+    # at the ingress like the frontends' own fonts above, but keyed by the
+    # address alone: they are the same bytes on every host, so OneUptime's
+    # own and every status page's domain share one copy.
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         if ($billing_enabled = true) {
@@ -474,7 +642,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     }
 
     # BEGIN status-page-proxy-cache
-    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -486,7 +654,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Connection "";
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -494,9 +662,8 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_cache_methods GET HEAD;
         proxy_cache_lock on;
         proxy_cache_lock_timeout 5s;
-        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
-        proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
         proxy_cache_bypass $http_authorization;
         proxy_no_cache $http_authorization;
@@ -521,7 +688,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -594,7 +761,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -757,8 +924,8 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
     }
 
-    # Content-hashed bundle chunks on HTTPS custom domains.
-    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+    # Content-hashed bundle chunks, images and fonts on HTTPS custom domains.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -771,6 +938,14 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         proxy_pass ${BACKEND_APP_TARGET};
@@ -791,6 +966,45 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header X-Content-Type-Options "nosniff" always;
+
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
+    # files for every page of the product, on every host, which the App
+    # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
+    # at the ingress like the frontends' own fonts above, but keyed by the
+    # address alone: they are the same bytes on every host, so OneUptime's
+    # own and every status page's domain share one copy.
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         proxy_pass ${BACKEND_APP_TARGET};
@@ -957,7 +1171,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     }
 
     # BEGIN status-page-proxy-cache
-    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -969,7 +1183,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_set_header Connection "";
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -977,9 +1191,8 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_cache_methods GET HEAD;
         proxy_cache_lock on;
         proxy_cache_lock_timeout 5s;
-        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
-        proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
         proxy_cache_bypass $http_authorization;
         proxy_no_cache $http_authorization;
@@ -1004,7 +1217,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1077,7 +1290,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1333,7 +1546,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
 
     # BEGIN status-page-proxy-cache
-    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -1345,7 +1558,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Connection "";
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1353,9 +1566,8 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_cache_methods GET HEAD;
         proxy_cache_lock on;
         proxy_cache_lock_timeout 5s;
-        proxy_cache_use_stale updating error timeout http_500 http_502 http_503 http_504;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         proxy_cache_background_update on;
-        proxy_cache_valid 200 10s;
         proxy_cache_key "$scheme$host$request_uri";
         proxy_cache_bypass $http_authorization;
         proxy_no_cache $http_authorization;
@@ -1380,7 +1592,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1453,7 +1665,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Connection $connection_upgrade;
 
         # BEGIN edge-rate-limit
-        limit_req zone=edge_public_limit burst=120 nodelay;
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
         # END edge-rate-limit
 
@@ -1475,7 +1687,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # no-store on a page; a file the App says may be kept and asked
+        # again, as the App says ($spa_cache_control, #12400).
+        add_header Cache-Control $spa_cache_control always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header X-XSS-Protection "1; mode=block" always;
@@ -1953,32 +2167,35 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # outdir is wiped (fs.rmSync) before each build. A given URL therefore names
     # exactly one immutable byte sequence for all time, and a year-long cache
     # entry can never go stale: a rebuild changes the content, which changes the
-    # hash, which changes the URL.
+    # hash, which changes the URL. An image or font a production build writes
+    # as a file of its own, "assets/<name>-<HASH>.svg" (#12421), is named the
+    # same way, so it is kept here too.
     #
     # Without this block these requests fall through to the prefix locations
-    # below (/dashboard, /admin, /status-page, /public-dashboard, /accounts),
-    # every one of which sends "no-cache, no-store, must-revalidate". That is
-    # right for the HTML entrypoint and wrong for the chunks: it means every
-    # page load re-downloads the whole bundle. A regex location wins over all
-    # of those prefix locations, so a chunk request is served HERE and those
-    # blocks simply never run. Their no-store was never inheritable in the
-    # first place: add_header is inherited only DOWN a level -- http into
-    # server, server into a location that declares no add_header of its own --
-    # and never sideways from one location to a sibling. What declaring
-    # add_header here does affect is the level above: it would drop any
-    # server-level add_header. This server block declares none, so nothing is
-    # being suppressed.
+    # below (/dashboard, /admin, /status-page, /public-dashboard, /accounts).
+    # /status-page and /public-dashboard add "no-cache, must-revalidate" to
+    # every answer, which is right for the HTML entrypoint and wrong for the
+    # chunks: every page load would ask for the whole bundle again. (The
+    # other three add no-store only to what the App does not say may be
+    # kept: $spa_cache_control, at the top of this file.) A regex location
+    # wins over all of those prefix locations, so a chunk request is served
+    # HERE and those blocks simply never run. Their headers were never
+    # inheritable in the first place: add_header is inherited only DOWN a
+    # level -- http into server, server into a location that declares no
+    # add_header of its own -- and never sideways from one location to a
+    # sibling. What declaring add_header here does affect is the level above:
+    # it would drop any server-level add_header. This server block declares
+    # none, so nothing is being suppressed.
     #
-    # proxy_hide_header Cache-Control is what makes the immutable header take
-    # effect at all. add_header APPENDS; it can never replace a header the
-    # upstream already sent. The upstream is the ExpressStatic handler in
-    # App/FeatureSet/Frontend/Index.ts, registered with no maxAge, so `send`
-    # emits its own "Cache-Control: public, max-age=0". Left alone, the client
-    # receives BOTH and honours the first max-age it sees -- zero -- and the
-    # year-long cache never happens. The repo solves the same problem at the
-    # Express layer for vendored assets (Common/Server/Utils/VendorAssets.ts
-    # passes maxAge to ExpressStatic); the two are compatible, and if the
-    # frontend mount ever grows a maxAge the header here still agrees with it.
+    # proxy_hide_header Cache-Control keeps the header below the only one a
+    # browser gets. add_header APPENDS; it can never replace a header the
+    # upstream already sent. The upstream was the ExpressStatic handler with
+    # no maxAge, whose own "Cache-Control: public, max-age=0" a browser
+    # honoured over this one, so the year-long cache never happened. Since
+    # #12392 the App sends this same header for these files itself
+    # (App/FeatureSet/Frontend/FrontendStaticFiles.ts), and the ingress cache
+    # below keeps them as long as it says (#12395); hiding it still keeps a
+    # browser's copy a year should the App ever send another.
     #
     # A chunk that is MISSING -- one a deploy removed, asked for by a tab still
     # running the build before it -- is answered by the App with 404 and
@@ -1991,13 +2208,15 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # nothing a later build serves could be poisoned by it.
     #
     # The regex deliberately requires a "-<uppercase hash>" segment before the
-    # extension rather than matching /dist/ wholesale. The esbuild ENTRY file is
-    # /<app>/dist/Index.js, which is NOT content-hashed and must keep
-    # revalidating, or a client would pin itself to one build forever; the
-    # uppercase class is esbuild's base32 hash alphabet, so a lowercase
-    # hand-written filename can never match by accident. index.html and the
-    # .ejs-rendered pages cannot match at all -- they are not under /dist/ and
-    # do not end in .js/.css.
+    # extension rather than matching /dist/ wholesale. A production build names
+    # its esbuild ENTRY file for its content too, /<app>/dist/Index-<HASH>.js,
+    # which the page - never cached - names (Common/UI/esbuild-config.js,
+    # #12411), so it is cached here like any chunk. A development build's
+    # /<app>/dist/Index.js is NOT content-hashed and must keep revalidating, or
+    # a client would pin itself to one build forever; the uppercase class is
+    # esbuild's base32 hash alphabet, so a lowercase hand-written filename can
+    # never match by accident. index.html and the .ejs-rendered pages cannot
+    # match at all -- they are not under /dist/ and do not end in .js/.css.
     #
     # No "always" on the Cache-Control: it must not be attached to a 4xx/5xx,
     # or a transient upstream error would be cached by the client for a year.
@@ -2006,7 +2225,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # nginx's config tokeniser ends a word at an unquoted "{". Left bare, the
     # brace of {8,} would be read as the start of the location block and nginx
     # would refuse to start.
-    location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+    location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -2030,6 +2249,14 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # comment above this location.
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
 
         # The full security-header set from the prefix locations must be
         # repeated here. A regex location wins outright over the /dashboard
@@ -2065,6 +2292,48 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
 
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-XSS-Protection "1; mode=block" always;
+
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
+    # Inter, split by script (#12399), and Vazirmatn, its face for Arabic and
+    # Persian letters (#12653), each file named for its content: the same
+    # files for every page of the product, on every host, which the App
+    # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
+    # at the ingress like the frontends' own fonts above, but keyed by the
+    # address alone: they are the same bytes on every host, so OneUptime's
+    # own and every status page's domain share one copy.
+    location ~ "^/oneuptime-assets/fonts/(?:inter/inter-[a-z-]+|vazirmatn/vazirmatn-arabic)\.[0-9a-f]{10}\.woff2$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header X-XSS-Protection "1; mode=block" always;
@@ -2085,7 +2354,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # no-store on a page; a file the App says may be kept and asked
+        # again, as the App says ($spa_cache_control, #12400).
+        add_header Cache-Control $spa_cache_control always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header X-XSS-Protection "1; mode=block" always;
@@ -2106,7 +2377,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # no-store on a page; a file the App says may be kept and asked
+        # again, as the App says ($spa_cache_control, #12400).
+        add_header Cache-Control $spa_cache_control always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header X-XSS-Protection "1; mode=block" always;
@@ -2454,7 +2727,10 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
-        proxy_pass ${BACKEND_APP_TARGET};
+        # With the upstream pools: a WebSocket that opens a connection to any
+        # app pod, and long-polling to the pod that holds its session
+        # ($realtime_backend, #12595). Without them, as every other location.
+        proxy_pass ${BACKEND_APP_REALTIME_TARGET};
 
         # Keep idle Socket.IO WebSockets alive well past nginx's 60s default
         # (matching /mqtt).

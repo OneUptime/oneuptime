@@ -64,6 +64,10 @@ import TelemetryIngest, {
 } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import CacheGenerations from "Common/Server/Infrastructure/CacheGenerations";
+import {
+  TELEMETRY_CONFIG_TABLES,
+  TelemetryConfigKind,
+} from "Common/Server/Utils/Telemetry/TelemetryConfigVersions";
 import Response from "Common/Server/Utils/Response";
 import TelemetryIngestionKeyRateLimiter, {
   TelemetryIngestionKeyLimitOutcome,
@@ -94,7 +98,8 @@ import LogScrubAction from "Common/Types/Log/LogScrubAction";
 import LogScrubField from "Common/Types/Log/LogScrubField";
 import LogScrubPatternType from "Common/Types/Log/LogScrubPatternType";
 import ObjectID from "Common/Types/ObjectID";
-import Permission, { PermissionHelper } from "Common/Types/Permission";
+import Permission from "Common/Types/Permission";
+import { PermissionHelper } from "Common/Types/PermissionHelper";
 import { DEFAULT_SESSION_REPLAY_RETENTION_IN_DAYS } from "Common/Types/Rum/SessionReplay";
 import EntityRelationshipType from "Common/Types/Telemetry/EntityRelationshipType";
 import EntitySource from "Common/Types/Telemetry/EntitySource";
@@ -120,6 +125,22 @@ import TelemetryIngestionKeyPolicy, {
 } from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryUsage";
+import {
+  AI_HISTORY_RETENTION,
+  CLOUD_AI_HISTORY_RETENTION_IN_DAYS,
+  NOTIFICATION_LOG_RETENTION,
+  RUN_LOG_RETENTION,
+} from "Common/Types/Retention/LogRetention";
+import {
+  CLOUD_FULL_CHECK_RETENTION_IN_DAYS,
+  FULL_CHECK_RETENTION,
+} from "Common/Types/Retention/StoredCheckRetention";
+import {
+  LONGEST_SLO_WINDOW_IN_DAYS,
+  MONITOR_STATUS_HISTORY_RETENTION,
+} from "Common/Types/Retention/MonitorStatusHistoryRetention";
+import { KEPT_STATUS_HISTORY_DAYS } from "Common/Types/StateTimeline/RowsKeptOnDelete";
+import { LLM_LOG_CLOUD_RETENTION_IN_DAYS } from "Common/Server/Services/LlmLogService";
 import TelemetryIngestSurface, {
   BROWSER_ALLOWED_INGEST_SURFACES,
   IDENTITY_REGISTRATION_SURFACES,
@@ -1667,15 +1688,65 @@ describe("Data Retention (telemetry/data-retention)", () => {
     const limits: string = readPackageFile(
       "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/ResolvedRecordRetentionLimitsCopy.ts",
     );
+    // How long the server keeps its notification and run logs (#12202).
+    const logs: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/LogRetentionCopy.ts",
+    );
+    // How long the server keeps the check behind a change whole (#12203).
+    const fullChecks: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/FullCheckRetentionCopy.ts",
+    );
+    // How long the server keeps OneUptime AI's history (#12205).
+    const aiHistory: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/AIHistoryRetentionCopy.ts",
+    );
+    // How long the server keeps its monitors' status history (#12211).
+    const monitorStatusHistory: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/MonitorStatusHistoryRetentionCopy.ts",
+    );
 
     for (const label of ADMIN_DASHBOARD_LABELS[DATA_RETENTION] || []) {
       expect({
         label,
         isDrawn:
           admin.includes(`title: "${label}",`) ||
-          limits.includes(`translationKey("${label}")`),
+          limits.includes(`translationKey("${label}")`) ||
+          logs.includes(`translationKey("${label}")`) ||
+          fullChecks.includes(`translationKey("${label}")`) ||
+          aiHistory.includes(`translationKey("${label}")`) ||
+          monitorStatusHistory.includes(`translationKey("${label}")`),
       }).toEqual({ label, isDrawn: true });
       expect(adminDashboardLabel("en", label)).toBe(label);
+    }
+
+    // Named as the Dashboard's page, so the page's labels leave it out.
+    expect(logs).toContain('translationKey("Notification Logs")');
+    expect(page).toContain(
+      "On a self-hosted installation, **Notification Logs** in the Admin Dashboard",
+    );
+
+    /*
+     * The log lengths a server starts at (#12202), and OneUptime Cloud's own
+     * windows, which the table states beside them: 3 days for notification
+     * logs, 30 for run logs, 90 for data pipeline runs.
+     */
+    expect(NOTIFICATION_LOG_RETENTION.defaultInDays).toBe(30);
+    expect(RUN_LOG_RETENTION.defaultInDays).toBe(90);
+    expect(LLM_LOG_CLOUD_RETENTION_IN_DAYS).toBe(30);
+
+    for (const [service, days] of [
+      ["EmailLogService", 3],
+      ["SmsLogService", 3],
+      ["WorkflowLogService", 30],
+      ["OnCallDutyPolicyExecutionLogService", 30],
+      ["DataPipelineRunService", 90],
+    ] as Array<[string, number]>) {
+      expect({
+        service,
+        window: readCommonSource(`Server/Services/${service}.ts`).includes(
+          `this.hardDeleteItemsOlderThanInDays("createdAt", ${days});`,
+        ),
+      }).toEqual({ service, window: true });
     }
 
     const rows: Array<Array<string>> = tableRows(page, "Data");
@@ -1691,7 +1762,215 @@ describe("Data Retention (telemetry/data-retention)", () => {
       `${TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS} days unless changed`,
       // Every project starts at Never (Types/Retention/ResolvedRecordRetention).
       "Until the project picks a length",
+      `${NOTIFICATION_LOG_RETENTION.defaultInDays} days unless changed; 3 days on OneUptime Cloud`,
+      `${RUN_LOG_RETENTION.defaultInDays} days unless changed; on OneUptime Cloud, ${LLM_LOG_CLOUD_RETENTION_IN_DAYS} days, and 90 for data pipeline runs`,
+      `In full for ${FULL_CHECK_RETENTION.defaultInDays} days unless changed, ${CLOUD_FULL_CHECK_RETENTION_IN_DAYS} days on OneUptime Cloud; then only its summary: status code, response time and the criteria it matched`,
+      `${AI_HISTORY_RETENTION.defaultInDays} days unless changed, ${CLOUD_AI_HISTORY_RETENTION_IN_DAYS} days on OneUptime Cloud, counted from the last message of a task or chat; what is still going is kept, and so is a task whose pull request is open or whose merged fix is still being checked in production`,
+      // Every one until a length is picked (#12211).
+      "Every one unless changed; on OneUptime Cloud, feed items for 3 years",
     ]);
+  });
+
+  /*
+   * Each monitor's status changes and feed (#12211): kept in full until a
+   * server's admin picks a length, on every installation, OneUptime Cloud
+   * included. The row says where; the section under the table says what
+   * a length deletes, what always stays, and what it changes for uptime
+   * and SLOs - each figure the code's.
+   */
+  it("says how long monitor status history is kept, what always stays, and what a shorter length changes", () => {
+    const row: Array<string> | undefined = tableRows(page, "Data").find(
+      (cells: Array<string>): boolean => {
+        return (cells[0] || "").startsWith("Each monitor's status changes");
+      },
+    );
+    const copy: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/MonitorStatusHistoryRetentionCopy.ts",
+    );
+    const card: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/MonitorStatusHistoryRetentionCard.tsx",
+    );
+    const feed: string = readCommonSource(
+      "Server/Services/MonitorFeedService.ts",
+    );
+    const timeline: string = readCommonSource(
+      "Server/Services/MonitorStatusTimelineService.ts",
+    );
+    const slos: string = readCommonSource(
+      "Server/Services/ServiceLevelObjectiveService.ts",
+    );
+
+    expect(row).toEqual([
+      "Each monitor's status changes, with the check behind each, and its feed",
+      "Every one unless changed; on OneUptime Cloud, feed items for 3 years",
+      "On a self-hosted installation, **Status Changes** in the Admin Dashboard",
+    ]);
+
+    // Every one: no server starts with a length.
+    expect(MONITOR_STATUS_HISTORY_RETENTION.defaultInDays).toBe(0);
+    // OneUptime Cloud's own window on the feed: three years.
+    expect(feed).toContain(
+      'this.hardDeleteItemsOlderThanInDays("createdAt", 3 * 365); // 3 years',
+    );
+
+    // The lengths, as the Data Retention page words them.
+    expect(MONITOR_STATUS_HISTORY_RETENTION.choicesInDays).toEqual([
+      400, 730, 1095, 1825,
+    ]);
+    expect(page).toContain(
+      "until an admin picks a length under **Monitor Status History** in the Admin Dashboard: 400 days, or 2, 3 or 5 years. Then, every day:",
+    );
+
+    // Deleted by when a change ended, and the feed by when it was created.
+    expect(timeline).toMatch(
+      /kind: LogRetentionKind\.MonitorStatusHistory,\s*columnName: "endsAt",/,
+    );
+    expect(feed).toMatch(
+      /kind: LogRetentionKind\.MonitorStatusHistory,\s*columnName: "createdAt",/,
+    );
+    expect(page).toContain(
+      "- Each status change that ended longer ago than that is deleted, with the check behind it, and so is each item of a monitor's feed older than that.",
+    );
+
+    // What always stays: the rows every delete by query keeps.
+    expect(KEPT_STATUS_HISTORY_DAYS).toBe(90);
+    expect(timeline).toContain(
+      'StateTimelineRowsKept.forTable("MonitorStatusTimeline")',
+    );
+    expect(page).toContain(
+      `- A monitor's current status, and every change that covers part of the last ${KEPT_STATUS_HISTORY_DAYS} days, always stay, so status pages, monitor overviews and monitor groups never lose a day they show.`,
+    );
+
+    // Every length is longer than any SLO looks back.
+    expect(LONGEST_SLO_WINDOW_IN_DAYS).toBe(366);
+    expect(slos).toContain(`windowDays > ${LONGEST_SLO_WINDOW_IN_DAYS}`);
+    expect(
+      Math.min(...MONITOR_STATUS_HISTORY_RETENTION.choicesInDays),
+    ).toBeGreaterThan(LONGEST_SLO_WINDOW_IN_DAYS);
+    expect(page).toContain(
+      `- Every length is longer than the ${LONGEST_SLO_WINDOW_IN_DAYS} days an SLO can look back, so an SLO measures the same.`,
+    );
+    expect(page).toContain(
+      "- Uptime over a range that starts before the oldest change kept counts only the time the kept changes cover, and a monitor's status timeline starts at that change.",
+    );
+
+    // The labels the page names, on a card OneUptime Cloud draws too.
+    expect(copy).toContain('title: translationKey("Monitor Status History"),');
+    expect(copy).toContain(
+      'statusChangesTitle: translationKey("Status Changes"),',
+    );
+    expect(card).not.toContain("BILLING_ENABLED");
+    expect(card).toContain(
+      "MonitorStatusHistoryRetentionCopy.statusChangesTitle",
+    );
+  });
+
+  /*
+   * OneUptime AI's Code tasks, investigations and chats (#12205): deleted
+   * by the daily purge by age once older than the server keeps them, with
+   * every step AI took. The row says what the server does and what it
+   * keeps.
+   */
+  it("says how long OneUptime AI's history is kept, what stays, and where a self-hosted server changes it", () => {
+    const row: Array<string> | undefined = tableRows(page, "Data").find(
+      (cells: Array<string>): boolean => {
+        return (cells[0] || "").startsWith("OneUptime AI's Code tasks");
+      },
+    );
+    const copy: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/AIHistoryRetentionCopy.ts",
+    );
+    const card: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/AIHistoryRetentionCard.tsx",
+    );
+    const keeps: string = readCommonSource(
+      "Server/Utils/Retention/AIHistoryRetention.ts",
+    );
+
+    expect(row).toEqual([
+      "OneUptime AI's Code tasks, incident and alert investigations and chats, with every step AI took",
+      `${AI_HISTORY_RETENTION.defaultInDays} days unless changed, ${CLOUD_AI_HISTORY_RETENTION_IN_DAYS} days on OneUptime Cloud, counted from the last message of a task or chat; what is still going is kept, and so is a task whose pull request is open or whose merged fix is still being checked in production`,
+      "On a self-hosted installation, **Tasks, Investigations and Chats** in the Admin Dashboard",
+    ]);
+
+    // 90 days unless changed, on a server and on OneUptime Cloud alike.
+    expect(AI_HISTORY_RETENTION.defaultInDays).toBe(90);
+    expect(CLOUD_AI_HISTORY_RETENTION_IN_DAYS).toBe(90);
+
+    // OneUptime Cloud's window, on the runs and on the chats.
+    const cloudWindow: RegExp =
+      /this\.hardDeleteItemsOlderThanInDays\(\s*"createdAt",\s*CLOUD_AI_HISTORY_RETENTION_IN_DAYS,?\s*\);/;
+
+    for (const service of ["AIRunService", "AIConversationService"]) {
+      expect({
+        service,
+        window: cloudWindow.test(
+          readCommonSource(`Server/Services/${service}.ts`),
+        ),
+      }).toEqual({ service, window: true });
+    }
+
+    // What stays: a run still going, an open pull request, a fix checked in production.
+    expect(keeps).toContain("AIRunStatusHelper.terminalStatuses()");
+    expect(keeps).toContain(
+      `"pullRequest"."pullRequestState" = '\${PullRequestState.Open}'`,
+    );
+    expect(keeps).toContain('"pullRequest"."productionStatus" IN');
+    // Counted from a chat's last message, which moves its updatedAt.
+    expect(keeps).toContain('"chat"."updatedAt" < :');
+    // And from a task's last turn, by when each was last written.
+    expect(keeps).toContain('"turn"."updatedAt" >= :');
+
+    // The field the row names, on a card OneUptime Cloud does not draw.
+    expect(copy).toContain(
+      'aiHistoryTitle: translationKey("Tasks, Investigations and Chats"),',
+    );
+    expect(card).toContain("if (BILLING_ENABLED) {");
+    expect(card).toContain("AIHistoryRetentionCopy.aiHistoryTitle");
+  });
+
+  /*
+   * The check behind each incident, alert and monitor status change (#12203):
+   * kept whole for a length, then as its summary, by the hourly
+   * Monitor:TrimAgedStoredChecks. The row says what the server does.
+   */
+  it("says how long the check behind a change is kept whole, and where a self-hosted server changes it", () => {
+    const row: Array<string> | undefined = tableRows(page, "Data").find(
+      (cells: Array<string>): boolean => {
+        return (cells[0] || "").includes("monitor status change");
+      },
+    );
+    const copy: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/FullCheckRetentionCopy.ts",
+    );
+    const card: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/FullCheckRetentionCard.tsx",
+    );
+
+    expect(row).toEqual([
+      "The check behind each incident, alert and monitor status change, as **View Logs** shows it",
+      `In full for ${FULL_CHECK_RETENTION.defaultInDays} days unless changed, ${CLOUD_FULL_CHECK_RETENTION_IN_DAYS} days on OneUptime Cloud; then only its summary: status code, response time and the criteria it matched`,
+      "On a self-hosted installation, **Full Checks** in the Admin Dashboard",
+    ]);
+
+    // 90 days unless changed, on a server and on OneUptime Cloud alike.
+    expect(FULL_CHECK_RETENTION.defaultInDays).toBe(90);
+    expect(CLOUD_FULL_CHECK_RETENTION_IN_DAYS).toBe(90);
+
+    // The field the row names, on a card OneUptime Cloud does not draw.
+    expect(copy).toContain('fullChecksTitle: translationKey("Full Checks"),');
+    expect(copy).toContain(
+      "Then it keeps its status code, response time and matched criteria, not its response body.",
+    );
+    expect(card).toContain("if (BILLING_ENABLED) {");
+    expect(card).toContain("FullCheckRetentionCopy.fullChecksTitle");
+
+    // What View Logs shows of a check kept as its summary (TrimmedLogNote).
+    expect(
+      readCommonSource("UI/Components/SimpleLogViewer/TrimmedLogNote.tsx"),
+    ).toContain(
+      "Only this check's summary is kept, as checks are kept in full for a limited time.",
+    );
   });
 
   it("bills telemetry on OneUptime Cloud by the GB and the days it is kept, 15 days included", () => {
@@ -1795,14 +2074,27 @@ describe("Data Retention (telemetry/data-retention)", () => {
     expect(ttl).toContain("toStartOfDay(retentionDate");
     expect(ttl).toContain("+ INTERVAL 1 DAY DELETE");
 
-    for (const model of ["Log", "Metric"]) {
+    // Logs, metrics, exceptions and profile samples are partitioned on `time`...
+    for (const model of [
+      "Log",
+      "Metric",
+      "ExceptionInstance",
+      "ProfileSample",
+    ]) {
       expect(readCommonSource(`Models/AnalyticsModels/${model}.ts`)).toContain(
         "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,",
       );
     }
 
+    // ...spans and profiles on `startTime` (#12219).
+    for (const model of ["Span", "Profile"]) {
+      expect(readCommonSource(`Models/AnalyticsModels/${model}.ts`)).toContain(
+        'ttlExpression: retentionTtlRoundedUpToEventDay("startTime"),',
+      );
+    }
+
     expect(page).toContain(
-      "Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs and metrics are deleted at the first midnight after that, so their space comes back up to a day later.",
+      "Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs, metrics, traces, exceptions and profiles are deleted at the first midnight after that, so their space comes back up to a day later.",
     );
   });
 });
@@ -1963,27 +2255,43 @@ describe("Drop Filters & Scrub Rules (telemetry/drop-filters-and-scrub-rules)", 
     );
   });
 
-  it("applies a new or changed rule within a minute, and never to what is stored", () => {
-    for (const service of [
-      "LogDropFilterService",
-      "TraceDropFilterService",
-      "LogScrubRuleService",
-      "TraceScrubRuleService",
-    ]) {
+  it("applies a new or changed rule within a few seconds, and never to what is stored", () => {
+    for (const [service, table, kind] of [
+      ["LogDropFilterService", "LogDropFilter", "LogDropFilters"],
+      ["TraceDropFilterService", "TraceDropFilter", "TraceDropFilters"],
+      ["LogScrubRuleService", "LogScrubRule", "LogScrubRules"],
+      ["TraceScrubRuleService", "TraceScrubRule", "TraceScrubRules"],
+    ] as Array<[string, string, keyof typeof TelemetryConfigKind]>) {
+      const source: string = readPackageFile(
+        `App/FeatureSet/Telemetry/Services/${service}.ts`,
+      );
+
+      /*
+       * Kept until a write of them says they changed, which every server is
+       * told of within seconds (#12534) - a minute while it cannot be told.
+       */
       expect({
         service,
-        ttl: numberConstant(
-          readPackageFile(`App/FeatureSet/Telemetry/Services/${service}.ts`),
-          "CACHE_TTL_MS",
-        ),
-      }).toEqual({ service, ttl: 60 * 1000 });
+        ttl: numberConstant(source, "CACHE_TTL_MS"),
+        isToldOfWrites: source.includes(`TelemetryConfigKind.${kind}`),
+        table: TELEMETRY_CONFIG_TABLES[table],
+      }).toEqual({
+        service,
+        ttl: 60 * 1000,
+        isToldOfWrites: true,
+        table: TelemetryConfigKind[kind],
+      });
     }
+    expect(CacheGenerations.SHARED_READ_TTL_MS).toBe(1000);
 
     expect(dropForm).toContain(
       'translationKey(\n  "The filter applies to new logs within a minute of being created.",\n)',
     );
     expect(page).toContain(
-      "**They act on new records only.** A rule you create or change applies to records that arrive about a minute later. Records already stored are not changed.",
+      "**They act on new records only.** A rule you create or change applies to records that arrive a few seconds later. Records already stored are not changed.",
+    );
+    expect(page).toContain(
+      "The filter starts dropping within a few seconds. To save it without dropping anything yet, turn **Enabled** off under **Advanced** before you create it.",
     );
   });
 

@@ -37,8 +37,8 @@ import Express, {
   ExpressApplication,
   ExpressRequest,
   ExpressResponse,
-  ExpressStatic,
 } from "Common/Server/Utils/Express";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import "ejs";
 // xmlbuilder imports removed (handled inside Sitemap util)
 import OSSFriends, { OSSFriend, OSSCategory } from "./Utils/OSSFriends";
@@ -98,11 +98,14 @@ import {
 } from "./API/ResellerInquiryAPI";
 import { redirectPreservingQuery } from "./Utils/Redirect";
 import { redirectLegacyUrl } from "./Utils/LegacyRedirects";
-import { fetchGitHubContributors } from "./Utils/GitHubContributors";
 import { BackToMetal } from "./Utils/Books/BookCatalog";
 import { DefaultBookStore } from "./Utils/Books/BookStore";
 import { handleBookContent } from "./Utils/Books/BookContentRoute";
-import { getBookPageAssets } from "./Utils/StaticAssets";
+import {
+  getBookPageAssets,
+  getStaticCacheControl,
+  versionedStaticPath,
+} from "./Utils/StaticAssets";
 import {
   GuidePageContent,
   getGuidePageContent,
@@ -148,6 +151,7 @@ import logger from "Common/Server/Utils/Logger";
 import "./Jobs/UpdateBlog";
 import { getGitHubStarsCount, formatStarCount } from "./Jobs/FetchGitHubStars";
 import {
+  getGitHubContributors,
   getGitHubContributorsCount,
   getGitHubCommitsCount,
   formatCount,
@@ -196,6 +200,15 @@ const HomeFeatureSet: FeatureSet = {
     app.locals["tailwindStylesheetHref"] = tailwindStylesheet
       ? tailwindStylesheet.href
       : null;
+
+    /*
+     * The address a page loads one of its scripts under Static/js by, which
+     * names the script's content (Utils/StaticAssets.ts): the header's menus,
+     * the site's measurement and a blog post's features (#12711).
+     */
+    app.locals["homeScriptUrl"] = (assetPath: string): string => {
+      return versionedStaticPath(assetPath);
+    };
 
     if (tailwindStylesheet) {
       logger.info(`Serving compiled Tailwind CSS: ${tailwindStylesheet.href}`);
@@ -834,29 +847,23 @@ const HomeFeatureSet: FeatureSet = {
       redirectPreservingQuery(req, res, "/product/logs-management", 301);
     });
 
-    let gitHubContributors: Array<JSONObject> = [];
-
-    app.get("/about", async (_req: ExpressRequest, res: ExpressResponse) => {
-      if (gitHubContributors.length === 0) {
-        /*
-         * Bounded and never throws (Utils/GitHubContributors.ts): when GitHub
-         * refuses, the page renders with what arrived, or with none, and the
-         * next visit asks again. A list that arrived is kept.
-         */
-        gitHubContributors = await fetchGitHubContributors();
-      }
-
+    app.get("/about", (_req: ExpressRequest, res: ExpressResponse) => {
       const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
         "/about",
         res.locals["homeUrl"] as string,
       );
       res.render(`${ViewsPath}/about`, {
         /*
-         * Only the contributors: the page shows nothing else of GitHub's (the
-         * commit count it used to ask GitHub for on every visit, and the
-         * repository's details, were never on it).
+         * The contributors the hourly job keeps (Jobs/FetchGitHubStats.ts):
+         * the page asks GitHub nothing, so it never waits on GitHub, nor
+         * spends the requests GitHub allows this server (#12402). Until the
+         * job's first walk lands the list is empty, and Views/about.ejs
+         * links to GitHub's own. Only the contributors: the page shows
+         * nothing else of GitHub's (the commit count it used to ask GitHub
+         * for on every visit, and the repository's details, were never on
+         * it).
          */
-        contributors: gitHubContributors,
+        contributors: getGitHubContributors(),
         enableGoogleTagManager: GoogleTagManagerEnabled,
         seo,
       });
@@ -2679,13 +2686,23 @@ const HomeFeatureSet: FeatureSet = {
     });
 
     /*
-     * Cache policy for static contents
-     * Loads up the site faster
+     * The site's own files, kept a year. Each script, stylesheet and drawing
+     * goes as the image compressed it (Common/UI/esbuild-precompress.js
+     * --write) to a browser that takes it, rather than gzipped again by the
+     * ingress for every first visit (#12519). An address that names content
+     * the file no longer has is kept by nothing (getStaticCacheControl).
      */
     app.use(
-      ExpressStatic(StaticPath, {
-        setHeaders(res: ExpressResponse) {
-          res.setHeader("Cache-Control", "public,max-age=31536000,immutable");
+      PrecompressedFiles.getStaticFilesHandler({
+        root: StaticPath,
+        setHeaders: (res: ExpressResponse, filePath: string): void => {
+          res.setHeader(
+            "Cache-Control",
+            getStaticCacheControl({
+              filePath: filePath,
+              version: res.req?.query?.["v"],
+            }),
+          );
         },
       }),
     );

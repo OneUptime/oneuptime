@@ -1,8 +1,6 @@
-import os from "os";
-import path from "path";
 import { Browser } from "playwright";
-import WorkerController from "./WorkerController";
 import SyntheticBrowser, { SyntheticBrowserSession } from "./SyntheticBrowser";
+import SyntheticMonitorWorkerRun from "./SyntheticMonitorWorkerRun";
 import {
   SyntheticMonitorWorkerConfig,
   SyntheticMonitorWorkerResult,
@@ -14,7 +12,6 @@ import {
   createWorkerSuccessEnvelope,
   isWorkerStartEnvelope,
 } from "./WorkerProtocol";
-import { SandboxExecutionResult } from "./RpcProtocol";
 import SyntheticEgressProxy from "./SyntheticEgressProxy";
 
 let hasHandledMessage: boolean = false;
@@ -55,9 +52,16 @@ async function runAndReply(
   envelope: SyntheticWorkerStartEnvelope<SyntheticMonitorWorkerConfig>,
 ): Promise<void> {
   try {
-    const result: SyntheticMonitorWorkerResult = await executeMonitor(
-      envelope.config,
-    );
+    const result: SyntheticMonitorWorkerResult =
+      await SyntheticMonitorWorkerRun.execute({
+        config: envelope.config,
+        onLaunched: (browser: Browser): void => {
+          activeBrowser = browser;
+        },
+        onStarted: (session: SyntheticBrowserSession): void => {
+          activeEgress = session.egress;
+        },
+      });
     await sendMessage(
       createWorkerSuccessEnvelope({
         nonce: envelope.nonce,
@@ -89,71 +93,6 @@ async function runAndReply(
     }
     process.disconnect?.();
   }
-}
-
-async function executeMonitor(
-  config: SyntheticMonitorWorkerConfig,
-): Promise<SyntheticMonitorWorkerResult> {
-  const runDirectory: string | undefined = process.env["HOME"];
-  if (!runDirectory || !path.isAbsolute(runDirectory)) {
-    throw new Error("Synthetic worker run directory is unavailable.");
-  }
-  /*
-   * Playwright creates the browser's temporary profile and artifacts under
-   * os.tmpdir(). The disk watchdog and the cleanup only see the run
-   * directory, so everything the browser writes is accounted for only while
-   * the two are the same directory -- which ProcessRunner arranges, and which
-   * is checked here rather than assumed.
-   */
-  if (path.resolve(os.tmpdir()) !== path.resolve(runDirectory)) {
-    throw new Error(
-      "Synthetic worker temporary directory is not its run directory.",
-    );
-  }
-
-  const session: SyntheticBrowserSession = await SyntheticBrowser.start({
-    config,
-    onLaunched: (browser: Browser): void => {
-      activeBrowser = browser;
-    },
-  });
-  activeEgress = session.egress;
-
-  /*
-   * The script's axios goes out through the same egress proxy as the
-   * browser, so one policy - the probe's, from config.egressPolicy - holds
-   * every request the check can make.
-   */
-  const execution: SandboxExecutionResult = await WorkerController.execute({
-    browserContext: session.browserContext,
-    page: session.page,
-    code: config.code,
-    browserType: config.browserType,
-    screenSizeType: config.screenSizeType,
-    args: config.args,
-    timeoutInMs: config.timeoutInMs,
-    totpSecrets: config.totpSecrets,
-    egress: session.egress,
-  });
-
-  const screenshots: Record<string, string> = {};
-  for (const [name, screenshot] of Object.entries(execution.screenshots)) {
-    screenshots[name] = screenshot.toString("base64");
-  }
-
-  const result: SyntheticMonitorWorkerResult = {
-    returnValue: execution.returnValue,
-    logMessages: execution.logMessages,
-    capturedMetrics: execution.capturedMetrics,
-    screenshots,
-    scriptError: execution.scriptError,
-  };
-
-  if (execution.totpWaitInMs !== undefined) {
-    result.totpWaitInMs = execution.totpWaitInMs;
-  }
-
-  return result;
 }
 
 async function closeForSignal(signal: "SIGTERM" | "SIGINT"): Promise<void> {

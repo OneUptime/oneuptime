@@ -14,7 +14,7 @@ Un monitor API chiama un endpoint HTTP secondo una pianificazione, con il metodo
 
 ## Come funziona
 
-A ogni controllo una sonda invia la richiesta, segue i reindirizzamenti e registra il codice di stato, il tempo di risposta, le intestazioni e il corpo. Una richiesta che fallisce, va in timeout, risponde con uno stato `4xx` o `5xx`, o impiega più di 10 secondi viene ritentata, fino al numero di nuovi tentativi che consentite. OneUptime passa poi il risultato attraverso i criteri del monitor.
+A ogni controllo una sonda invia la richiesta, segue i reindirizzamenti e registra il codice di stato, il tempo di risposta, le intestazioni e il corpo. Una richiesta che fallisce, va in timeout, risponde con uno stato `4xx` o `5xx`, o impiega più di 10 secondi viene ritentata, fino al numero di nuovi tentativi che consentite. Non succede se i criteri del monitor accettano quella risposta così com'è. OneUptime passa poi il risultato attraverso i criteri del monitor.
 
 ```mermaid title="Un controllo di un'API"
 sequenceDiagram
@@ -98,7 +98,7 @@ Usate `{{random}}` allo stesso modo: `https://api.example.com/health?nocache={{r
 
 ### Tipo di richiesta API
 
-Il metodo HTTP da inviare. **GET** è il predefinito; gli altri sono **POST**, **PUT**, **PATCH**, **DELETE** e **HEAD**. Se una richiesta **HEAD** riceve uno stato `4xx` o `5xx`, la sonda la ripete come `GET`.
+Il metodo HTTP da inviare. **GET** è il predefinito; gli altri sono **POST**, **PUT**, **PATCH**, **DELETE** e **HEAD**. Se una richiesta **HEAD** riceve uno stato `4xx` o `5xx`, la sonda la ripete come `GET`. Dopo che un server ha risposto a `HEAD` con `405` o `501`, quel monitor invia subito `GET` per l'ora successiva.
 
 ### Altri campi
 
@@ -150,9 +150,9 @@ Il certificato client viene presentato solo finché la richiesta resta sull'orig
 
 #### Nuovi tentativi e timeout
 
-**Tentativi in caso di errore** conta i nuovi tentativi _dopo_ il primo, quindi `0` esegue il controllo una volta e `2` fino a tre volte. Se lasciato vuoto, usa il predefinito della sonda: 3, a meno che `PROBE_MONITOR_RETRY_LIMIT` della sonda non dica altro. La sonda attende un secondo tra un tentativo e l'altro, e ogni tentativo ha a disposizione l'intero **Timeout della richiesta (secondi)**.
+**Tentativi in caso di errore** conta i nuovi tentativi _dopo_ il primo, quindi `0` esegue il controllo una volta e `2` fino a tre volte. Se lasciato vuoto, usa il predefinito della sonda: 3, a meno che `PROBE_MONITOR_RETRY_LIMIT` della sonda non dica altro. La sonda attende un secondo tra un tentativo e l'altro. Un controllo deve stare nel 90% dell'intervallo di monitoraggio: ogni tentativo ha a disposizione l'intero **Timeout della richiesta (secondi)**, o il tempo rimasto quando è minore, e un tentativo fallito viene ripetuto solo se resta il tempo per un altro altrettanto lungo. Un monitor controllato ogni minuto, con il valore predefinito di 60 secondi, riceve un solo tentativo di 54 secondi quando nulla risponde.
 
-Questi errori vengono ritentati: errori di connessione, timeout, risposte `4xx` e `5xx`, e risposte più lente di 10 secondi. Questi no, perché ritentare non li cambia: un URL non valido o bloccato, più di 10 reindirizzamenti e una risposta più grande di 512 KiB.
+Questi errori vengono ritentati: errori di connessione, timeout, risposte `4xx` e `5xx`, e risposte più lente di 10 secondi. Questi no, perché ritentare non li cambia: un URL non valido o bloccato, più di 10 reindirizzamenti e una risposta più grande di 512 KiB. Nemmeno uno stato `4xx` o `5xx` che i vostri criteri contano come online, come il `401` di una pagina dietro un accesso o il `404` di un indirizzo che deve restare inesistente. Una risposta più lenta di 10 secondi viene ritentata solo quando un criterio legge il tempo di risposta.
 
 ## Criteri di monitoraggio
 

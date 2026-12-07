@@ -155,7 +155,7 @@ describe("registry wiring", () => {
 
   test("the setup routes the Overview calls are the ones the API serves", () => {
     const api: string = readSquashed(
-      "App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseApi.ts",
+      "App/FeatureSet/Dashboard/src/Components/SecurityOverview/SecuritySetupApi.ts",
     );
     const server: string = readSquashed("Common/Server/API/SecurityCaseAPI.ts");
 

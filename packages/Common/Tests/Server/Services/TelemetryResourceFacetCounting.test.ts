@@ -88,8 +88,9 @@ describe("resource facet counting covers the whole catalog", () => {
           expect(statement.query).toContain(
             "SELECT toString(primaryEntityId) AS val, count() AS cnt",
           );
+          // Written so idx_service_type can skip (#12641).
           expect(statement.query).toMatch(
-            / AND primaryEntityType = \{p\d+:String\}/,
+            / AND assumeNotNull\(primaryEntityType\) = \{p\d+:String\}/,
           );
           expect(paramValues(statement)).toContain(definition.serviceType);
 
@@ -131,8 +132,9 @@ describe("resource facet counting covers the whole catalog", () => {
         });
 
         expect(statement.query).toContain(
-          " AND (primaryEntityType = '' OR primaryEntityType = ",
+          " AND (assumeNotNull(primaryEntityType) IN ('', {p",
         );
+        expect(statement.query).toContain(" AND isNotNull(primaryEntityType))");
         expect(paramValues(statement)).toContain(ServiceType.OpenTelemetry);
         for (const definition of RESOURCE_FACET_CATALOG) {
           expect(paramValues(statement)).not.toContain(definition.serviceType);
@@ -145,7 +147,7 @@ describe("resource facet counting covers the whole catalog", () => {
         });
 
         expect(statement.query).toContain("mapContains(attributes");
-        expect(statement.query).not.toMatch(/ AND primaryEntityType = /);
+        expect(statement.query).not.toContain("primaryEntityType");
       });
 
       test("each resource facet key counts under a different type", () => {

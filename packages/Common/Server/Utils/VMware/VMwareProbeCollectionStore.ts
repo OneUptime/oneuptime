@@ -31,6 +31,11 @@ import {
   readSetAsideCounts,
   setAsideAfterClaim,
 } from "../Probe/ClaimSetAside";
+import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Probe/ClaimNextDue";
 
 /*
  * The database half of probe collection: which vCenters a probe collects
@@ -322,6 +327,51 @@ export default class VMwareProbeCollectionStore {
     );
 
     return readSetAsideCounts(rows);
+  }
+
+  /*
+   * When the first vCenter this probe may collect comes due after `after`,
+   * by the claim's own rule (getCollectableSql); null when none of the next
+   * ones read may be (Utils/Probe/ClaimNextDue). Read after a claim that
+   * handed out nothing, so the probe's pending-work hints can say when to
+   * ask again (#12300).
+   */
+  public static async getNextCollectionDueAt(
+    service: DatabaseService<VMwareVCenter>,
+    data: {
+      probeId: ObjectID;
+      after: Date;
+    },
+  ): Promise<Date | null> {
+    const rows: unknown = await service.getRepository().manager.query(
+      getClaimNextDueStatement({
+        due: `vc."nextCollectionAt"`,
+        sources: [
+          {
+            from: `"VMwareVCenter" vc
+            INNER JOIN "Project" p ON vc."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON vc."collectionProbeId" = pr."_id"`,
+            where: `vc."collectionProbeId" = $1`,
+          },
+        ],
+        claimable: VMwareProbeCollectionStore.getCollectableSql({
+          collectionMethodParameter: "$4",
+          statusesParameter: "$5",
+          isBillingEnabledParameter: "$6",
+        }),
+      }),
+      getClaimNextDueParameters({
+        probeId: data.probeId,
+        after: data.after,
+        ruleParameters: [
+          VMwareCollectionMethod.Probe,
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+          IsBillingEnabled,
+        ],
+      }),
+    );
+
+    return readClaimNextDue(rows);
   }
 
   /*

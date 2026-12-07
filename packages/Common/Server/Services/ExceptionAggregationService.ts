@@ -1,4 +1,5 @@
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
+import { rowsWithAttribute } from "../Utils/AnalyticsDatabase/AttributeKeyPrefilter";
 import HashedAddressSearch, {
   HashedAddressTokens,
 } from "../Utils/Telemetry/HashedAddressSearch";
@@ -18,6 +19,13 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import Includes from "../../Types/BaseDatabase/Includes";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsService,
+} from "../Utils/Telemetry/PrimaryEntityTypeCondition";
+import ResourceFacetsRead, {
+  ResourceFacetsReadPlan,
+} from "../Utils/Telemetry/ResourceFacetsRead";
 import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
 import { DbJSONResponse, Results } from "./AnalyticsDatabaseService";
 import ServiceType from "../../Types/Telemetry/ServiceType";
@@ -116,6 +124,17 @@ export interface FacetRequest extends ExceptionFilters {
   startTime: Date;
   endTime: Date;
   facetKey: string;
+  limit?: number | undefined;
+}
+
+// Resource facets counted by one read (getResourceFacetValues).
+export interface ResourceFacetsRequest extends ExceptionFilters {
+  projectId: ObjectID;
+  startTime: Date;
+  endTime: Date;
+  // The Services facet (primaryEntityId, or serviceId), and catalog keys.
+  facetKeys: Array<string>;
+  // The most ids each facet answers, the busiest first.
   limit?: number | undefined;
 }
 
@@ -273,6 +292,53 @@ export class ExceptionAggregationService {
       });
   }
 
+  /*
+   * Resource facets - Services and every resource type asked for - counted
+   * by ONE read of the window (#12274), facet key -> its values. Each facet
+   * answers what its own read answers (getFacetValues): the ids of its rows,
+   * at most `limit` of them, the busiest first. A read per type read the
+   * window again for each: the table is sorted by time, so every type with
+   * exceptions all day lies in nearly every granule. On a day of 1.45M
+   * exceptions, Services and three types read 5.8M rows that way; this
+   * read reads 1.45M once. How it groups: ResourceFacetsRead.
+   */
+  @CaptureSpan()
+  public static async getResourceFacetValues(
+    request: ResourceFacetsRequest,
+  ): Promise<Record<string, Array<FacetValue>>> {
+    const plan: ResourceFacetsReadPlan = ResourceFacetsRead.plan({
+      facetKeys: request.facetKeys,
+      explorer: "Exceptions",
+    });
+
+    if (plan.codes.size === 0) {
+      return {};
+    }
+
+    const statement: Statement = ResourceFacetsRead.buildStatement({
+      plan,
+      table: ExceptionAggregationService.TABLE_NAME,
+      projectId: request.projectId,
+      startTime: request.startTime,
+      endTime: request.endTime,
+      limit: request.limit ?? ExceptionAggregationService.DEFAULT_FACET_LIMIT,
+      appendFilters: (filtered: Statement): void => {
+        filtered.append(" AND retentionDate >= now()");
+        ExceptionAggregationService.appendCommonFilters(filtered, request);
+      },
+      // As each facet's own read: a stop at the limit throws (timedOutFacets).
+      settings: getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }),
+    });
+
+    const dbResult: Results =
+      await ExceptionInstanceService.executeQuery(statement);
+    const response: DbJSONResponse = await dbResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return ResourceFacetsRead.toFacetValues(plan, response.data || []);
+  }
+
   private static mapEscapedToSeries(raw: unknown): string {
     // ClickHouse returns booleans as 0/1
     if (raw === true || raw === 1 || raw === "1" || raw === "true") {
@@ -315,9 +381,7 @@ export class ExceptionAggregationService {
 
     /*
      * Read-side retention filter: rows past their per-service retention
-     * stay in their part until the whole part drops (ttl_only_drop_parts).
-     * Raw `time` predicates already make these queries ineligible for the
-     * proj_exception_group projection, so the extra predicate is free.
+     * stay on disk until the midnight after it (RetentionTtl).
      */
     statement.append(" AND retentionDate >= now()");
 
@@ -392,34 +456,21 @@ export class ExceptionAggregationService {
     );
 
     if (isResourceFacet) {
-      statement.append(
-        SQL` AND primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: resourceServiceType as string,
-        }}`,
-      );
+      // Written so idx_service_type skips the granules of other types (#12641).
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIs(resourceServiceType!));
     } else if (request.facetKey === "primaryEntityId") {
       /*
        * Constrain the canonical Services facet to rows that actually
        * belong to a Service. NULL / empty primaryEntityType covers legacy
        * rows ingested before the discriminator existed.
        */
-      statement.append(
-        SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: ServiceType.OpenTelemetry as string,
-        }})`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
-      statement.append(
-        SQL` AND has(attributeKeys, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }}) AND mapContains(attributes, ${{
-          type: TableColumnType.Text,
-          value: request.facetKey,
-        }})`,
-      );
+      // Its key's granules by the index alone, then its rows (#12510).
+      statement.append(" AND ");
+      statement.append(rowsWithAttribute(request.facetKey));
     }
 
     statement.append(" AND retentionDate >= now()");

@@ -3,6 +3,7 @@ import { mockStripe } from "./Helpers/Stripe.mock";
 import { mockIsBillingEnabled } from "./Helpers/StripeBillingProviderHelper";
 import type StripeBillingProvider from "../../../Server/Billing/StripeBillingProvider";
 import type BillingMarketingEvents from "../../../Server/Billing/BillingMarketingEvents";
+import type SubscriptionStatusSync from "../../../Server/Billing/SubscriptionStatusSync";
 import type Stripe from "stripe";
 import { describe, expect, it } from "@jest/globals";
 
@@ -30,6 +31,33 @@ const INVOICE_PAID: Stripe.Event = {
   },
 } as unknown as Stripe.Event;
 
+/*
+ * A provider whose status sync (SubscriptionStatusSync, which invoice.paid
+ * also reaches) answers at once: this suite is about the marketing events.
+ */
+async function billingProvider(
+  enabled: boolean,
+): Promise<StripeBillingProvider> {
+  const provider: StripeBillingProvider = await mockIsBillingEnabled(enabled);
+
+  jest
+    .spyOn(
+      (
+        provider as unknown as {
+          subscriptionStatusSync: SubscriptionStatusSync;
+        }
+      ).subscriptionStatusSync,
+      "syncFromWebhookEvent",
+    )
+    .mockResolvedValue({
+      subscriptionsFound: 0,
+      statusesWritten: 0,
+      failed: 0,
+    });
+
+  return provider;
+}
+
 function marketingEventsOf(
   provider: StripeBillingProvider,
 ): BillingMarketingEvents {
@@ -46,7 +74,7 @@ async function settle(): Promise<void> {
 
 describe("StripeBillingProvider.handleWebhookEvent - marketing events", () => {
   it("hands every event to the marketing events, on the provider's own Stripe client", async () => {
-    const provider: StripeBillingProvider = await mockIsBillingEnabled(true);
+    const provider: StripeBillingProvider = await billingProvider(true);
     const marketingEvents: BillingMarketingEvents = marketingEventsOf(provider);
     const report: jest.SpyInstance = jest
       .spyOn(marketingEvents, "report")
@@ -61,7 +89,7 @@ describe("StripeBillingProvider.handleWebhookEvent - marketing events", () => {
   });
 
   it("answers Stripe without waiting for them", async () => {
-    const provider: StripeBillingProvider = await mockIsBillingEnabled(true);
+    const provider: StripeBillingProvider = await billingProvider(true);
     jest
       .spyOn(marketingEventsOf(provider), "report")
       .mockReturnValue(new Promise<void>(() => {}));
@@ -72,7 +100,7 @@ describe("StripeBillingProvider.handleWebhookEvent - marketing events", () => {
   });
 
   it("answers Stripe when they fail", async () => {
-    const provider: StripeBillingProvider = await mockIsBillingEnabled(true);
+    const provider: StripeBillingProvider = await billingProvider(true);
     jest
       .spyOn(marketingEventsOf(provider), "report")
       .mockRejectedValue(new Error("the marketing receiver is down"));
@@ -85,7 +113,7 @@ describe("StripeBillingProvider.handleWebhookEvent - marketing events", () => {
   });
 
   it("answers Stripe when they throw before they start", async () => {
-    const provider: StripeBillingProvider = await mockIsBillingEnabled(true);
+    const provider: StripeBillingProvider = await billingProvider(true);
     jest
       .spyOn(marketingEventsOf(provider), "report")
       .mockImplementation((): Promise<void> => {
@@ -98,7 +126,7 @@ describe("StripeBillingProvider.handleWebhookEvent - marketing events", () => {
   });
 
   it("reports nothing with billing off", async () => {
-    const provider: StripeBillingProvider = await mockIsBillingEnabled(false);
+    const provider: StripeBillingProvider = await billingProvider(false);
     const report: jest.SpyInstance = jest.spyOn(
       marketingEventsOf(provider),
       "report",

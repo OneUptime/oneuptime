@@ -35,6 +35,8 @@ Een gat is een ernst zonder regel, op het tabblad voor incidenten, incidentepiso
 
 Als het project iedereen met dienst om een telefoonmethode vraagt, onder **Telefoon voor mensen met dienst**, krijgt een responder zonder geverifieerd nummer voor sms, telefoongesprekken of WhatsApp ook de markering **Geen telefoonmethode**, wat de status ook is, en Inrichtingsstatus noemt hem. Niemand wordt buitengesloten: een oproep bereikt hem nog steeds via de methoden die hij heeft.
 
+Waar een zelfgehoste server al oproepen stuurt naar een nummer voor sms of telefoongesprekken dat een beheerder heeft toegevoegd, voordat het is geverifieerd, telt Gereedheid dat nummer als een geverifieerde methode, en **Standaardreeks toepassen** ook: zie [Telefoonnummers van teamleden verifiëren](/docs/self-hosted/twilio-integration#5-telefoonnummers-van-teamleden-verifiëren).
+
 ## De pagina Gereedheid
 
 Open **Bereikbaarheid → Gereedheid**. De kaart **Paraatheid van diensten** toont iedereen die een bereikbaarheidsbeleid in het project kan bereiken, met de mensen die eerst iets nodig hebben bovenaan. Iedereen in het project kan de pagina openen.

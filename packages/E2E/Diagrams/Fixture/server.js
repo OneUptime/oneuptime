@@ -6,8 +6,9 @@
  *               frontends' own esbuild config - and so with mermaid built
  *               from its ES module source (Common/UI/esbuild-mermaid.js).
  *   /docs       the docs' real <head> (App/FeatureSet/Docs/Views/Partials/
- *               Head.ejs, rendered with ejs) above diagrams written the way
- *               the docs' Markdown renderer writes them.
+ *               Head.ejs, rendered with ejs, and the diagram script it links
+ *               from /docs/static/js) above diagrams written the way the
+ *               docs' Markdown renderer writes them.
  *   /blog       a post body under the blog's real scripts and stylesheet,
  *               taken out of Home/Views/Blog/Post.ejs.
  *
@@ -68,6 +69,9 @@ function docsStrings(lang) {
 // The docs languages written right to left (Common/Types/Docs/DocsLanguage.ts).
 const RIGHT_TO_LEFT_DOCS_LANGUAGES = ["fa"];
 const blogPost = path.join(repository, "packages/Home/Views/Blog/Post.ejs");
+// The site's scripts a page loads from /js/ - a post's features among them (#12711).
+const homeScriptsDirectory = path.join(repository, "packages/Home/Static/js");
+const BLOG_PAGE_SCRIPT = "/js/blog-post.js";
 
 const config = createConfig({
   serviceName: "diagrams-fixture",
@@ -371,6 +375,34 @@ function docsPage(url) {
 }
 
 /*
+ * The page script (copy buttons, table of contents...): since #12711 the
+ * site's own file, /js/blog-post.js, which a repeat visitor takes from
+ * cache, loaded deferred where Post.ejs held it inline. Post.ejs must load
+ * it, once, deferred; the page loads it the same way, from the file this
+ * server serves at that address, so a change there is what this tests.
+ */
+function pagePostScript(scripts) {
+  const found = scripts.filter((script) => {
+    return script.includes(BLOG_PAGE_SCRIPT);
+  });
+
+  if (found.length !== 1) {
+    throw new Error(
+      `Post.ejs has ${found.length} script blocks loading ${BLOG_PAGE_SCRIPT}, expected one`,
+    );
+  }
+
+  // Its src is EJS, which holds a ">" of its own: read the tag from its end.
+  if (!/\sdefer\s*><\/script>$/.test(found[0])) {
+    throw new Error(
+      `Post.ejs no longer loads ${BLOG_PAGE_SCRIPT} deferred, and empty`,
+    );
+  }
+
+  return `<script src="${BLOG_PAGE_SCRIPT}" defer></script>`;
+}
+
+/*
  * The blog's scripts and stylesheet, taken out of Post.ejs rather than
  * copied, so a change there is what this tests: the highlight.js loader in
  * its head (it strips the language-mermaid class at DOMContentLoaded), the
@@ -414,9 +446,7 @@ function blogScripts() {
     highlightLoader: pick("highlight.js loader", (script) => {
       return script.includes("langMap");
     }),
-    page: pick("page", (script) => {
-      return script.includes("Language name mapping for display");
-    }),
+    page: pagePostScript(scripts),
     diagrams: pick("diagrams", (script) => {
       return (
         script.includes('type="module"') &&
@@ -550,6 +580,15 @@ async function main() {
 
     if (url.pathname.startsWith("/dist/")) {
       serveFile(response, output, url.pathname.slice("/dist/".length));
+      return;
+    }
+
+    if (url.pathname.startsWith("/js/")) {
+      serveFile(
+        response,
+        homeScriptsDirectory,
+        url.pathname.slice("/js/".length),
+      );
       return;
     }
 

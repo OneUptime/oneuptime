@@ -14,10 +14,10 @@ import {
   RoleArea,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Permission/RoleCatalog";
 import IconProp from "../../../Types/Icon/IconProp";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import PermissionDescriptions, {
+  DescribedPermissionProps,
+} from "../../../Types/PermissionDescriptions";
 import { PERMISSIONS_NEVER_IN_A_CUSTOM_ROLE } from "../../../Types/Team/CustomRole";
 import {
   CardSelectOption,
@@ -121,11 +121,12 @@ describe("the role cards", () => {
   });
 
   test("hold every role exactly once, and nothing that is not a role", () => {
-    const roles: Array<string> = PermissionHelper.getRolePermissionProps().map(
-      (props: PermissionProps): string => {
-        return props.permission;
-      },
-    );
+    const roles: Array<string> =
+      PermissionDescriptions.getRolePermissionProps().map(
+        (props: DescribedPermissionProps): string => {
+          return props.permission;
+        },
+      );
 
     const offered: Array<string> = groups.flatMap(valuesOf);
 
@@ -134,7 +135,7 @@ describe("the role cards", () => {
   });
 
   test("show the role's own title, and its one line", () => {
-    for (const props of PermissionHelper.getRolePermissionProps()) {
+    for (const props of PermissionDescriptions.getRolePermissionProps()) {
       const option: CardSelectOption = getRoleCardSelectOption(props);
 
       expect(option.value).toBe(props.permission);
@@ -146,7 +147,7 @@ describe("the role cards", () => {
   });
 
   test("show the role's whole description when asked for it", () => {
-    for (const props of PermissionHelper.getRolePermissionProps()) {
+    for (const props of PermissionDescriptions.getRolePermissionProps()) {
       expect(
         getRoleCardSelectOption(props, { fullDescription: true }).description,
       ).toBe(props.description);
@@ -159,13 +160,13 @@ describe("the role cards", () => {
     });
 
     expect(described.length).toBe(
-      PermissionHelper.getRolePermissionProps().length,
+      PermissionDescriptions.getRolePermissionProps().length,
     );
 
     for (const option of described) {
       expect(option.description).toBe(
-        PermissionHelper.getRolePermissionProps().find(
-          (props: PermissionProps): boolean => {
+        PermissionDescriptions.getRolePermissionProps().find(
+          (props: DescribedPermissionProps): boolean => {
             return props.permission === option.value;
           },
         )?.description,
@@ -214,7 +215,7 @@ describe("the role cards", () => {
   test("give a role with no icon of its own a lock, and every role an icon", () => {
     expect(getRoleIcon(Permission.CreateProjectMonitor)).toBe(IconProp.Lock);
 
-    for (const props of PermissionHelper.getRolePermissionProps()) {
+    for (const props of PermissionDescriptions.getRolePermissionProps()) {
       expect(ROLE_ICONS[props.permission]).toBeDefined();
     }
   });
@@ -227,22 +228,22 @@ describe("the role cards", () => {
  * on the Built-in Roles card.
  */
 describe("the role cards' one-line summaries", () => {
-  const roles: Array<PermissionProps> =
-    PermissionHelper.getRolePermissionProps();
+  const roles: Array<DescribedPermissionProps> =
+    PermissionDescriptions.getRolePermissionProps();
 
   test("every role has one, and nothing that is not a role does", () => {
     const missing: Array<string> = roles
-      .filter((props: PermissionProps): boolean => {
+      .filter((props: DescribedPermissionProps): boolean => {
         return !ROLE_CARD_SUMMARIES[props.permission];
       })
-      .map((props: PermissionProps): string => {
+      .map((props: DescribedPermissionProps): string => {
         return props.title;
       });
 
     expect(missing).toEqual([]);
 
     const roleValues: Array<string> = roles.map(
-      (props: PermissionProps): string => {
+      (props: DescribedPermissionProps): string => {
         return props.permission;
       },
     );
@@ -452,7 +453,7 @@ describe("every place roles are offered reads them from here", () => {
       "utf8",
     );
 
-    expect(source).toContain("PermissionHelper.getRolePermissionProps()");
+    expect(source).toContain("PermissionDescriptions.getRolePermissionProps()");
   });
 
   test("the Access question of a new API key or team", () => {

@@ -1,10 +1,8 @@
 import AllModelTypes from "../../../Models/DatabaseModels/Index";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import { ColumnAccessControl } from "../../../Types/BaseDatabase/AccessControl";
-import Permission, {
-  PermissionHelper,
-  PermissionProps,
-} from "../../../Types/Permission";
+import Permission, { PermissionProps } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -176,6 +174,15 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
   "DataSecurityIssueGroup",
 
   /*
+   * When each blocklist destination was last read back (#12499). Nobody
+   * reads this table through the API: its access lists are empty, and the
+   * blocklist's enforcement rows - which the Security tiers read - carry it
+   * to their readers as each row's confirmation
+   * (SecurityBlockEnforcementService).
+   */
+  "SecurityBlockDestinationConfirmation",
+
+  /*
    * The live document an incident's postmortem is written in together
    * (#12071). Nobody reads this table through the API: its access lists are
    * empty, and the postmortem editor's realtime channel reads it as root for
@@ -183,6 +190,21 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
    * read deciding it.
    */
   "IncidentPostmortemDocument",
+
+  /*
+   * That document's edits, each kept as it is made until it is folded into
+   * the document (#12174): read and written only by OneUptime, as root,
+   * like the document itself.
+   */
+  "IncidentPostmortemDocumentEdit",
+
+  /*
+   * What a source map holds, kept once for its service (#12293). Nobody
+   * reads this table through the API: its access lists are empty, and a
+   * map's content is read through its TelemetrySourceMap row, with that
+   * row's permissions (TelemetrySourceMapService, as root).
+   */
+  "TelemetrySourceMapContent",
 
   /*
    * The inbound call policy, its attached phone numbers, and its escalation

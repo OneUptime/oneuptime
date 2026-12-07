@@ -4,6 +4,7 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import { QueueJob } from "Common/Server/Infrastructure/Queue";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import ObjectID from "Common/Types/ObjectID";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import CloudStreamReader, {
   CLOUD_STREAM_READ_JOB,
@@ -54,7 +55,7 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: 60 * 1000,
   },
-  async () => {
-    await CloudStreamReader.enqueueDue(new Date());
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    await CloudStreamReader.enqueueDue(new Date(), deadline);
   },
 );

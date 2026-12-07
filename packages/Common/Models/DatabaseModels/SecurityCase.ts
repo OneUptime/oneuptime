@@ -188,7 +188,6 @@ export default class SecurityCase extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -619,6 +618,7 @@ export default class SecurityCase extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     computed: true,
     canReadOnRelationQuery: true,
@@ -653,6 +653,7 @@ export default class SecurityCase extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
@@ -861,6 +862,7 @@ export default class SecurityCase extends BaseModel {
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     canReadOnRelationQuery: true,
@@ -883,6 +885,7 @@ export default class SecurityCase extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Next Target Check At",
@@ -906,6 +909,7 @@ export default class SecurityCase extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Next Step Check At",
@@ -934,8 +938,7 @@ export default class SecurityCase extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "closedByUserId" })
@@ -1226,6 +1229,7 @@ export default class SecurityCase extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "AI Next Look At",
@@ -1402,8 +1406,7 @@ export default class SecurityCase extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

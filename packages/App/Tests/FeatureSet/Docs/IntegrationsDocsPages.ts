@@ -937,6 +937,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "AWS Security Hub",
       "Authenticate with AWS",
       "Read findings",
+      // The poller's hourly sweep (LATE_SWEEP_CHECK_NAME, #12570).
+      "Read late records",
       "Findings available to import",
       "Background workers",
       "Poll scheduler",
@@ -957,6 +959,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Read risk detections",
       "Read background and app sign-ins",
       "Read the Microsoft 365 audit log",
+      // The poller's hourly sweep (LATE_SWEEP_CHECK_NAME, #12570).
+      "Read late records",
       "Records available to import",
       "Background workers",
       "Poll scheduler",
@@ -968,6 +972,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Read Drive activity",
       // The scope security cases read groups with (#11552).
       "Read groups for security cases",
+      // The poller's hourly sweep (LATE_SWEEP_CHECK_NAME, #12365).
+      "Read late records",
       "Read late OAuth token activity",
       "Activities available to import",
       "Background workers",
@@ -1309,7 +1315,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [AWS_SECURITY_HUB]: [
     "Creation time is the cursor.",
     "The first poll looks back 24 hours",
-    "Every later poll starts 30 minutes before the saved cursor.",
+    "Every later poll starts 10 minutes before the saved cursor.",
     "A poll reads at most 24 hours past the cursor.",
     "Duplicates are dropped by the finding's `Id`",
     "Narrow.",
@@ -1323,7 +1329,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [OKTA]: [
     "Publish time is the cursor.",
     "The first poll looks back 24 hours",
-    "Every later poll starts 15 minutes before the saved cursor.",
+    "Every later poll starts 5 minutes before the saved cursor.",
     "A poll reads at most 24 hours past the cursor.",
     "Duplicates are dropped by `uuid`",
     "Narrow.",
@@ -1337,7 +1343,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [ENTRA_ID]: [
     "Records are read by when Entra ID recorded them",
     "The first poll looks back 24 hours",
-    "Every later poll starts 30 minutes before the saved cursor.",
+    "Every later poll starts 10 minutes before the saved cursor.",
     "A poll reads at most 24 hours past the cursor.",
     "A tenant without Microsoft Entra ID P1 or P2",
     "A failed run changes nothing.",
@@ -1348,7 +1354,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [GOOGLE_WORKSPACE]: [
     "Activities are read by when they happened.",
     "The first poll looks back 24 hours",
-    "Every later poll starts 120 minutes before the saved cursor",
+    "Every later poll starts 5 minutes before the saved cursor",
     "A poll reads at most 24 hours past the cursor.",
     "Drive is read one event at a time",
     "A failed run changes nothing.",

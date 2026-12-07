@@ -680,10 +680,36 @@ describe("the numbers the checklist quotes", () => {
   });
 
   it("say which images move by themselves, and which the chart pins", () => {
-    // OneUptime's tag moves with every release, and a restart pulls it again.
+    /*
+     * The repository's values.yaml runs `release`, which moves with every
+     * release and is pulled again on a restart. The release job stamps the
+     * chart it publishes with the version it releases and IfNotPresent
+     * (#12628), and the install notes point out a tag that moves.
+     */
+    const release: string = repoFile(".github/workflows/release.yml");
+
     expect(valueAt(VALUES, "image.tag")).toBe("release");
     expect(valueAt(VALUES, "image.pullPolicy")).toBe("Always");
-    expect(text).toContain("The default tag, `release`, follows every release");
+    expect(release).toContain(
+      'sed -i "s/^  tag: release$/  tag: \\"${IMAGE_TAG}\\"/" oneuptime/values.yaml',
+    );
+    expect(release).toContain(
+      "sed -i 's/^  pullPolicy: Always$/  pullPolicy: IfNotPresent/' oneuptime/values.yaml",
+    );
+    expect(
+      repoFile("HelmChart/Public/oneuptime/templates/NOTES.txt"),
+    ).toContain(
+      '{{- if has (trimPrefix "enterprise-" $imageTag) (list "release" "latest") }}',
+    );
+    expect(text).toContain(
+      "The published chart sets `image.tag` to the version it was released with, so `helm upgrade` is what moves OneUptime to a new version and `helm rollback` takes it back.",
+    );
+    expect(text).toContain(
+      "If you set `image.tag` yourself, set a version, not `release`: that tag follows every release",
+    );
+    expect(text).toContain(
+      "The install notes point out a tag that follows releases.",
+    );
 
     expect(String(valueAt(VALUES, "postgresql.image.tag"))).toMatch(/^\d+/);
     expect(text).toContain(

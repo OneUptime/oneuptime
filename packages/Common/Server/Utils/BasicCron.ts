@@ -29,6 +29,41 @@ type BasicCronProps = {
 
 type BasicCronFunction = (props: BasicCronProps) => void;
 
+/*
+ * Each job's guarded tick, by its name: what runBasicCronJobNow runs.
+ * Resolves true when the tick ran, false when one was running already - and
+ * the job then runs once more when that tick ends.
+ */
+const guardedTicksByJobName: Map<string, () => Promise<boolean>> = new Map();
+
+/*
+ * Runs a job's tick now, outside its schedule: a probe's job woken when
+ * work is created for it (OneUptime issue #12300). Held to the job's own
+ * rule - never two ticks of it at once - and with no jitter, since what
+ * woke it is spread across the fleet already. A job woken while a tick of
+ * it runs runs once more when that tick ends: the tick may have looked for
+ * work before what woke it was made. Resolves true once it has run, false
+ * when there is no such job or a tick of it was running. Never rejects.
+ */
+export async function runBasicCronJobNow(jobName: string): Promise<boolean> {
+  const runTick: (() => Promise<boolean>) | undefined =
+    guardedTicksByJobName.get(jobName);
+
+  if (!runTick) {
+    return false;
+  }
+
+  try {
+    return await runTick();
+  } catch (e) {
+    logger.error(`Job ${jobName} failed when run out of schedule`, {
+      jobName,
+    });
+    logger.error(e, { jobName });
+    return false;
+  }
+}
+
 async function runInstrumentedCronTick(data: {
   jobName: string;
   runFunction: PromiseVoidFunction;
@@ -116,16 +151,34 @@ const BasicCron: BasicCronFunction = async (
       : 0;
 
   let isRunning: boolean = false;
+  /*
+   * Woken while a tick ran (#12300): the job runs once more when the tick
+   * ends - once, however often it was woken meanwhile.
+   */
+  let isRunAgainRequested: boolean = false;
 
-  const runGuardedTick: (isStartup: boolean) => Promise<void> = async (
+  const runGuardedTick: (
     isStartup: boolean,
-  ): Promise<void> => {
+    isOutOfSchedule?: boolean,
+  ) => Promise<boolean> = async (
+    isStartup: boolean,
+    isOutOfSchedule: boolean = false,
+  ): Promise<boolean> => {
     if (isRunning) {
+      if (isOutOfSchedule) {
+        isRunAgainRequested = true;
+        logger.debug(
+          `Job ${jobName} is running. It runs once more when it ends.`,
+          { jobName },
+        );
+        return false;
+      }
+
       logger.warn(
         `Job ${jobName} is still running from a previous tick. Skipping overlapping run.`,
         { jobName },
       );
-      return;
+      return false;
     }
 
     isRunning = true;
@@ -138,7 +191,18 @@ const BasicCron: BasicCronFunction = async (
     } finally {
       isRunning = false;
     }
+
+    if (isRunAgainRequested) {
+      isRunAgainRequested = false;
+      await runGuardedTick(false, true);
+    }
+
+    return true;
   };
+
+  guardedTicksByJobName.set(jobName, (): Promise<boolean> => {
+    return runGuardedTick(false, true);
+  });
 
   cron.schedule(options.schedule, async () => {
     if (jitterMs > 0) {

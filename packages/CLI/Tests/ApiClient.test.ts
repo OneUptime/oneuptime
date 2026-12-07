@@ -2,6 +2,8 @@ import {
   executeApiRequest,
   getAdminDoctorHealth,
   getServerVersion,
+  readAnswerHeader,
+  ApiRequestError,
   ApiRequestOptions,
   AdminDoctorResult,
 } from "../Core/ApiClient";
@@ -482,6 +484,62 @@ describe("ApiClient", () => {
           select: { _id: true },
         }),
       ).rejects.toThrow("API error (404): Incident not found.");
+    });
+
+    /*
+     * A refused answer keeps its status and the Retry-After it sent, for a
+     * caller that waits and asks again (`oneuptime logs --follow`, #12464),
+     * under the message every command has always printed.
+     */
+    it("keeps a refused answer's status and its Retry-After", async () => {
+      const refused: HTTPErrorResponse = createErrorResponse(
+        429,
+        "Too many requests.",
+      );
+      refused.headers = { "Retry-After": "12" };
+      (mockPost as jest.Mock).mockResolvedValue(refused);
+
+      const error: unknown = await executeApiRequest({
+        ...baseOptions,
+        operation: "list",
+      }).catch((caught: unknown) => {
+        return caught;
+      });
+
+      expect(error).toBeInstanceOf(ApiRequestError);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as ApiRequestError).message).toBe(
+        "API error (429): Too many requests.",
+      );
+      expect((error as ApiRequestError).statusCode).toBe(429);
+      expect((error as ApiRequestError).retryAfter).toBe("12");
+    });
+
+    it("has no Retry-After for a refused answer that sent none", async () => {
+      (mockPost as jest.Mock).mockResolvedValue(
+        createErrorResponse(500, "Server Error"),
+      );
+
+      const error: unknown = await executeApiRequest({
+        ...baseOptions,
+        operation: "list",
+      }).catch((caught: unknown) => {
+        return caught;
+      });
+
+      expect((error as ApiRequestError).statusCode).toBe(500);
+      expect((error as ApiRequestError).retryAfter).toBeUndefined();
+    });
+
+    it("reads an answer's header whatever the case of its name", () => {
+      expect(
+        readAnswerHeader({ Date: "Thu, 03 Dec 2026 12:00:00 GMT" }, "date"),
+      ).toBe("Thu, 03 Dec 2026 12:00:00 GMT");
+      expect(readAnswerHeader({ "retry-after": ["5"] }, "Retry-After")).toBe(
+        "5",
+      );
+      expect(readAnswerHeader({ date: 5 }, "date")).toBeUndefined();
+      expect(readAnswerHeader(undefined, "date")).toBeUndefined();
     });
   });
 

@@ -31,7 +31,7 @@ ARG BASE_TAG=26.13.0-npm12-yarn4-slim
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/app:enterprise-16.0.0 AS release
+FROM oneuptime/app:enterprise-18.3.0 AS release
 
 # The release without its tests, which no image runs: one of Common's test
 # fixtures (an SVG data URI with a script in it) is what ClamAV calls
@@ -86,12 +86,12 @@ COPY data-security-README.md /usr/src/DataSecurityModel/README.md
 # com.oneuptime.edition.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
-LABEL org.opencontainers.image.revision="dec5b8392bb8cb875251584a5d1b27774c3bf5a4"
+LABEL org.opencontainers.image.revision="cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c"
 LABEL com.oneuptime.edition="enterprise"
 
 ENV PRODUCTION=true
-ENV APP_VERSION=16.0.0
-ENV GIT_SHA=dec5b8392bb8cb875251584a5d1b27774c3bf5a4
+ENV APP_VERSION=18.3.0
+ENV GIT_SHA=cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c
 # The Enterprise loader's image marker (packages/App/Utils/EnterpriseLoader.ts):
 # ee/ must load, and the App refuses to boot when it cannot, instead of
 # silently running as the Community Edition.

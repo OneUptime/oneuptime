@@ -291,6 +291,13 @@ export default class RunnerOwnerUser extends BaseModel {
     ],
     update: [],
   })
+  /*
+   * Deleting a user deletes what they own (ON DELETE CASCADE), and the
+   * database finds it by this: the unique index leads with the runner, so
+   * without this one it read every runner's owners, inside the delete
+   * (#12212).
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -340,8 +347,7 @@ export default class RunnerOwnerUser extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

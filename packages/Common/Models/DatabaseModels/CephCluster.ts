@@ -173,7 +173,6 @@ export default class CephCluster extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -360,6 +359,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -465,6 +465,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -497,6 +498,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Monitor Count",
     description: "Cached count of Ceph monitors (mons) in this cluster",
@@ -528,6 +530,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "OSD Count",
     description: "Cached count of OSDs in this cluster",
@@ -559,6 +562,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "OSDs Up Count",
     description:
@@ -591,6 +595,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "OSDs In Count",
     description:
@@ -623,6 +628,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Pool Count",
     description: "Cached count of pools in this cluster",
@@ -654,6 +660,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Health Status",
     description:
@@ -685,6 +692,7 @@ export default class CephCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Capacity Used Percent",
     description:
@@ -751,8 +759,7 @@ export default class CephCluster extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -891,8 +898,7 @@ export default class CephCluster extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "archivedByUserId" })
@@ -1214,6 +1220,7 @@ export default class CephCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1241,6 +1248,7 @@ export default class CephCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

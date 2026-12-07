@@ -82,6 +82,10 @@ receivers:
     exclude:
       - /var/lib/docker/containers/${env:HOSTNAME}*/*-json.log
     start_at: end
+    # Look for new lines once a second, not every 200ms (the receiver's
+    # default): each look opens and fingerprints every container's log file,
+    # and the batch below holds lines for up to 10s anyway.
+    poll_interval: 1s
     include_file_path: true
     include_file_name: false
     operators:
@@ -144,8 +148,16 @@ receivers:
       # was written to; OTel log records have dedicated severity_number /
       # severity_text fields that downstream viewers rely on for filtering.
       #
-      # Derive a severity: the router hands each line to the FIRST reader that
-      # knows where its format keeps the level.
+      # Derive a severity. The router hands a line to the FIRST of the readers 1
+      # to 5 that knows where its format keeps the level. Each of those is
+      # anchored at the start of the line, so its check fails at once on a line
+      # of any other format, and one that lifts the level runs its pattern again
+      # only on the line it takes. A line none of them takes goes on to the
+      # readers of 6 and 7 in turn, then to 8. Those readers search the whole
+      # line, so each runs once and not also as a check (issue #12463): its
+      # pattern matches every line, with severity_text left empty where it finds
+      # no level, and the router after it hands the line to the severity parser
+      # when it found one.
       #
       #   1. parse-klog-severity. klog and glog (every Kubernetes
       #      component, cert-manager, ingress-nginx's controller) put the
@@ -190,44 +202,45 @@ receivers:
       #        parse-sidekiq-severity  Sidekiq 7's "pid=1 tid=x INFO:";
       #        parse-php-severity      PHP's error log, "PHP Warning:  ";
       #        parse-gitea-severity    Gitea's [I], after its caller.
-      #   6. parse-severity-from-body. A level word, believed only where a
-      #      level sits, not merely because the word turns up in the line:
-      #        LINE PREAMBLE. The word is on the first line and everything
-      #        before it is preamble: punctuation, digits, word tokens that
-      #        end on a structural delimiter (. ] = - : / | ) }), colour
-      #        codes, and a time at the very start, read with its letters
-      #        (RFC 3339's T and Z, a zone such as UTC or GMT, ctime's day
-      #        and month, zerolog's 3:04PM). That is "[ERROR] ...",
-      #        Monolog's "app.INFO: ...", hclog's
-      #        "2026-11-23T18:58:14.670Z [INFO] ...", Python's "... - myapp
-      #        - INFO - ..." and PostgreSQL's "2026-11-23 18:53:14.906 GMT
-      #        [27] LOG:  ...". Prose is not: "Connection error, retrying"
-      #        stops at "Connection ", a bare word followed by a space. The
-      #        repetition is lazy, so the first word in preamble position
-      #        wins.
-      #        LEVEL FIELD. The word is the value of a level key anywhere in
-      #        the line, quoted or not, after ":" or "=": level, lvl,
-      #        severity, severity_text, levelname, level_name, log.level,
-      #        log_level, hclog's @level, Serilog's @l. That is zap, logrus
-      #        and slog JSON, and logfmt.
-      #      The preamble is anchored, so it beats a level field further
-      #      along the line. The words are the OTel names, PSR-3's and
-      #      syslog's, and the ones formats write for them: PostgreSQL's LOG
-      #      (in capitals only: "Log rotated" is prose), MySQL's Note,
-      #      java.util.logging's SEVERE, .NET's trce, dbug and fail,
-      #      zerolog's and Serilog's three letters (INF, WRN, ...), log15's
-      #      eror, zap's DPanic.
+      #   6. parse-severity-from-body, then parse-severity-field. A level word,
+      #      believed only where a level sits, not merely because the word turns
+      #      up in the line:
+      #        LINE PREAMBLE (parse-severity-from-body). The word is on the
+      #        first line and everything before it is preamble: punctuation,
+      #        digits, word tokens that end on a structural delimiter (. ] = - :
+      #        / | ) }), colour codes, and a time at the very start, read with
+      #        its letters (RFC 3339's T and Z, a zone such as UTC or GMT,
+      #        ctime's day and month, zerolog's 3:04PM). That is "[ERROR] ...",
+      #        Monolog's "app.INFO: ...", hclog's "2026-11-23T18:58:14.670Z
+      #        [INFO] ...", Python's "... - myapp - INFO - ..." and PostgreSQL's
+      #        "2026-11-23 18:53:14.906 GMT [27] LOG:  ...". Prose is not:
+      #        "Connection error, retrying" stops at "Connection ", a bare word
+      #        followed by a space. The repetition is lazy, so the first word in
+      #        preamble position wins.
+      #        LEVEL FIELD (parse-severity-field). The word is the value of a
+      #        level key anywhere in the line, quoted or not, after ":" or "=":
+      #        level, lvl, severity, severity_text, levelname, level_name,
+      #        log.level, log_level, hclog's @level, Serilog's @l. That is zap,
+      #        logrus and slog JSON, and logfmt. The first such field in the
+      #        line wins.
+      #      The preamble is read first, so it beats a level field further along
+      #      the line. The words are the OTel names, PSR-3's and syslog's, and
+      #      the ones formats write for them: PostgreSQL's LOG (in capitals
+      #      only: "Log rotated" is prose), MySQL's Note, java.util.logging's
+      #      SEVERE, .NET's trce, dbug and fail, zerolog's and Serilog's three
+      #      letters (INF, WRN, ...), log15's eror, zap's DPanic.
       #   7. parse-slog-severity. Go's log/slog between its four names,
-      #      level=ERROR+4 or "level":"INFO+2", where the general read found
-      #      no level, so a line that one reads keeps that level.
+      #      level=ERROR+4 or "level":"INFO+2", where the general read found no
+      #      level, so a line that one reads keeps that level.
       #   8. add-fallback-severity. A line nothing read, on stdout: INFO, as
       #      stdout is a program's ordinary output.
-      # A line nothing read on STDERR gets no severity at all (the router's
-      # default, severity-unspecified). stderr is where programs write their
-      # diagnostics, every level of them: klog, zap's production config, logrus,
-      # hclog, Python's logging and PostgreSQL write everything there. So the
-      # stream says nothing about such a line's level. It used to make one
-      # ERROR, which stored every unread INFO and WARN line on stderr as an
+      # A line nothing read on STDERR gets no severity at all: the empty
+      # severity_text the readers left is removed (remove-unread-severity), and
+      # the line ends at severity-unspecified. stderr is where programs write
+      # their diagnostics, every level of them: klog, zap's production config,
+      # logrus, hclog, Python's logging and PostgreSQL write everything there.
+      # So the stream says nothing about such a line's level. It used to make
+      # one ERROR, which stored every unread INFO and WARN line on stderr as an
       # Error (issue #10972). OneUptime shows it as Unspecified, and a severity
       # filter keeps it, having no level to compare.
       #
@@ -279,13 +292,7 @@ receivers:
             expr: 'body matches "^PHP (Fatal error|Parse error|Recoverable fatal error|Warning|Notice|Deprecated):  "'
           - output: parse-gitea-severity
             expr: 'body matches "^\\d{4}/\\d\\d/\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? (?:\\S+\\(\\) )?\\[([TDIWEF])\\] "'
-          - output: parse-severity-from-body
-            expr: 'body matches "(?i)(?:^(?:(?:\\x1b\\[[0-9;]*m)*(?:\\[(?:\\x1b\\[[0-9;]*m)*)?(?:\\d{4}-\\d\\d-\\d\\d[T ]\\d\\d:\\d\\d(?::\\d\\d(?:[.,]\\d+)?)?(?:Z|[+-]\\d\\d(?::?\\d\\d)?)?(?:[ \\t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\\d\\d? \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)? \\d{4}|\\d\\d?:\\d\\d(?-i:AM|PM)))?(?:[^A-Za-z\"\\n\\x1b]|\\x1b\\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \\t]*[.:=,/>|)}\\]-])*?|(?:^|[\\s,{\\[])\"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)\"?[ \\t]*[:=][ \\t]*\"?)(TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\\s\\]:=,)\"}|>\\x1b]|/[A-Za-z][A-Za-z0-9_-]*\\])"'
-          - output: parse-slog-severity
-            expr: 'body matches "(?:^|[\\s{,])\"?level\"?[=:]\"?(DEBUG-[1-4]|DEBUG\\+[1-3]|INFO\\+[1-3]|WARN\\+[1-3]|ERROR\\+[1-7])(?:$|[\\s\",}])"'
-          - output: add-fallback-severity
-            expr: 'attributes["log.iostream"] != "stderr"'
-        default: severity-unspecified
+        default: parse-severity-from-body
       # 1. klog and glog: the first letter is the level.
       - type: regex_parser
         id: parse-klog-severity
@@ -384,24 +391,60 @@ receivers:
         regex: '^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?:\.\d+)? (?:\S+\(\) )?\[(?P<severity_text>[TDIWEF])\] '
         parse_from: body
         output: severity-parser
-      # 17. A level word where a level sits.
+      # 17. A level word where a level sits: first in the line's preamble. It
+      #     matches every line, leaving severity_text empty where it finds no
+      #     level, and the router after it checks what it found.
       - type: regex_parser
         id: parse-severity-from-body
-        regex: '(?i)(?:^(?:(?:\x1b\[[0-9;]*m)*(?:\[(?:\x1b\[[0-9;]*m)*)?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?(?:[ \t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? \d\d:\d\d:\d\d(?:\.\d+)? \d{4}|\d\d?:\d\d(?-i:AM|PM)))?(?:[^A-Za-z"\n\x1b]|\x1b\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?|(?:^|[\s,{\[])"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)"?[ \t]*[:=][ \t]*"?)(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\])'
+        regex: '(?i)^(?:(?:(?:\x1b\[[0-9;]*m)*(?:\[(?:\x1b\[[0-9;]*m)*)?(?:\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d(?::?\d\d)?)?(?:[ \t]+(?-i:UTC|GMT|CET|CEST|EET|EEST|WET|WEST|BST|IST|MSK|EST|EDT|CST|CDT|MST|MDT|PST|PDT|HST|AKST|AKDT|JST|KST|HKT|SGT|AEST|AEDT|ACST|ACDT|AWST|NZST|NZDT))?|(?-i:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?-i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d\d? \d\d:\d\d:\d\d(?:\.\d+)? \d{4}|\d\d?:\d\d(?-i:AM|PM)))?(?:[^A-Za-z"\n\x1b]|\x1b\[[0-9;]*m|[A-Za-z][A-Za-z0-9_]*[ \t]*[.:=,/>|)}\]-])*?(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\]))?'
         parse_from: body
-        output: severity-parser
-      # 18. Go's log/slog between its four names: level=ERROR+4.
+        output: severity-preamble-read
+      - type: router
+        id: severity-preamble-read
+        routes:
+          - output: severity-parser
+            expr: 'attributes["severity_text"] != ""'
+        default: parse-severity-field
+      # 18. ...then as the value of a level field, anywhere in the line.
+      - type: regex_parser
+        id: parse-severity-field
+        regex: '(?i)^(?:[\s\S]*?(?:^|[\s,{\[])"?(?:@?(?:log[._]?level|severity_?text|severity|level_?name|level|lvl)|@l)"?[ \t]*[:=][ \t]*"?(?P<severity_text>TRACE|TRCE|TRC|DEBUG|DBUG|DBG|VRB|INFORMATION|INFO|INF|NOTICE|NOTE|(?-i:LOG)|WARNING|WARN|WRN|EMERGENCY|EMERG|ALERT|CRITICAL|CRIT|ERROR|EROR|ERR|FAIL|SEVERE|DPANIC|FATAL|FTL|PANIC|PNC)(?:$|[\s\]:=,)"}|>\x1b]|/[A-Za-z][A-Za-z0-9_-]*\]))?'
+        parse_from: body
+        output: severity-field-read
+      - type: router
+        id: severity-field-read
+        routes:
+          - output: severity-parser
+            expr: 'attributes["severity_text"] != ""'
+        default: parse-slog-severity
+      # 19. Go's log/slog between its four names: level=ERROR+4.
       - type: regex_parser
         id: parse-slog-severity
-        regex: '(?:^|[\s{,])"?level"?[=:]"?(?P<severity_text>DEBUG-[1-4]|DEBUG\+[1-3]|INFO\+[1-3]|WARN\+[1-3]|ERROR\+[1-7])(?:$|[\s",}])'
+        regex: '^(?:[\s\S]*?(?:^|[\s{,])"?level"?[=:]"?(?P<severity_text>DEBUG-[1-4]|DEBUG\+[1-3]|INFO\+[1-3]|WARN\+[1-3]|ERROR\+[1-7])(?:$|[\s",}]))?'
         parse_from: body
-        output: severity-parser
-      # 19. Nothing read, on stdout: a program's ordinary output.
+        output: severity-slog-read
+      # A level slog found goes to the severity parser. With nothing read, a
+      # line is INFO on stdout, and has no severity on stderr.
+      - type: router
+        id: severity-slog-read
+        routes:
+          - output: severity-parser
+            expr: 'attributes["severity_text"] != ""'
+          - output: add-fallback-severity
+            expr: 'attributes["log.iostream"] != "stderr"'
+        default: remove-unread-severity
+      # 20. Nothing read, on stdout: a program's ordinary output.
       - type: add
         id: add-fallback-severity
         field: attributes.severity_text
         value: INFO
         output: severity-parser
+      # Nothing read, on stderr: the empty severity_text the readers left,
+      # removed, so the line leaves with no severity and no scratch attribute.
+      - type: remove
+        id: remove-unread-severity
+        field: attributes.severity_text
+        output: severity-unspecified
       # Promote the text onto the LogRecord, so OTel consumers see a real
       # severity_number. Each text is stored at the number OneUptime's ingest
       # stores the same word at (LOG_SEVERITY_NUMBER_BY_TEXT in
@@ -547,7 +590,7 @@ receivers:
       - type: remove
         id: remove-severity-attr
         field: attributes.severity_text
-      # Nothing read, on stderr: the router's default, which leaves the record
+      # Nothing read, on stderr: where remove-unread-severity hands the line,
       # with no severity. The end of the chain, after the cleanup.
       - type: noop
         id: severity-unspecified

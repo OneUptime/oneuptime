@@ -18,6 +18,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import Dictionary from "../../Types/Dictionary";
 import IconProp from "../../Types/Icon/IconProp";
+import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import ProbeMonitorResponse from "../../Types/Probe/ProbeMonitorResponse";
@@ -36,6 +37,12 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
  * DELETE CASCADE of a monitor or a probe; the bare `monitorId` and
  * `probeId` indexes went for that reason (OneUptime issue #7921).
  *
+ * A monitor has a row for each of its probes, a handful, so
+ * ("monitorId", "probeId") serves its reads within its project too:
+ * ("monitorId", "projectId"), which led with the same column, went for that
+ * reason, and with it one of every claim's five index writes (OneUptime
+ * issue #12208).
+ *
  * The scheduler's hot path, the probe claim
  * (MonitorProbeService.claimMonitorProbesForProbing), reads a probe's due
  * rows from ("probeId", "isEnabled", "nextPingAt", "lastPingAt") in its
@@ -43,8 +50,7 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
  * handed out longest ago first (OneUptime issue #11386). Both columns are
  * written by every claim already, so the wider key costs no write.
  */
-@Index(["monitorId", "probeId"]) // Composite index for efficient monitor-probe relationship queries
-@Index(["monitorId", "projectId"]) // Alternative index for monitor queries within project
+@Index(["monitorId", "probeId"]) // A monitor's probes, within its project or not, and its delete's cascade
 @Index(["probeId", "isEnabled", "nextPingAt", "lastPingAt"]) // Scheduler hot path: a probe's due rows, in the order the claim hands them out
 @TableAccessControl({
   create: [
@@ -311,8 +317,8 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   /*
-   * No bare @Index() here on purpose: ("monitorId", "probeId") and
-   * ("monitorId", "projectId") declared on the class lead with this column.
+   * No bare @Index() here on purpose: ("monitorId", "probeId") declared on
+   * the class leads with this column.
    */
   @TableColumn({
     type: TableColumnType.ObjectID,
@@ -352,6 +358,7 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
     description: "When the probe last checked the monitor. Set by OneUptime.",
@@ -386,6 +393,7 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     example: "2024-01-15T10:35:00.000Z",
     description:
@@ -433,8 +441,7 @@ export default class MonitorProbe extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -528,6 +535,7 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.JSON,
@@ -545,4 +553,31 @@ export default class MonitorProbe extends BaseModel {
     unique: false,
   })
   public lastMonitoringLog?: MonitorStepProbeResponse = undefined;
+
+  /*
+   * Each step's last check time and response time - the monitoredAt and
+   * responseTimeInMs of its check in lastMonitoringLog, by step id - kept in
+   * the row beside the log and written with it, so the Monitors list reads
+   * them without decompressing the log (MonitorProbeLastCheckTimes, #12493).
+   * Null where the log was written without it: the list reads the log then.
+   * Only the server writes or reads it, and it is not indexed, so a probe's
+   * result is still a HOT update. Not volatile: no one reads it through the
+   * API, so no Terraform resource or data source ever holds it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    isDefaultValueColumn: false,
+    required: false,
+    type: TableColumnType.JSON,
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+    unique: false,
+  })
+  public lastCheckTimes?: JSONObject = undefined;
 }

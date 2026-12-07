@@ -15,18 +15,35 @@ import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import OtelPayloadDecoder, {
+  MAX_DECOMPRESSED_OTLP_BODY_BYTES,
   OtelPayloadEncoding,
   OtelPayloadFormat,
 } from "../../Utils/OtelPayloadDecoder";
 import { headerValueToString } from "Common/Server/Utils/Express";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
+import {
+  BINARY_JSON,
+  binaryToBase64Replacer,
+} from "../../Utils/BinaryToBase64Replacer";
+import TelemetryJsonStaging, {
+  StagedJsonBody,
+  zstdCodeAtFastestLevel,
+} from "../../Utils/TelemetryJsonStaging";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
+import ProbeIngestScreenshots, {
+  StagedProbeIngestJob,
+  StagedScreenshotsOfJob,
+} from "../../Utils/ProbeIngestScreenshots";
 import IncomingRequestPendingStore, {
   PushedIncomingRequest,
 } from "../../Utils/IncomingRequestPendingStore";
 import NetworkDevicePollLatestStore from "../../Utils/NetworkDevicePollLatestStore";
 import SnmpTrapPendingStore from "../../Utils/SnmpTrapPendingStore";
-import { INCOMING_REQUEST_INGEST_COALESCE_ENABLED } from "../../Config";
+import {
+  INCOMING_REQUEST_INGEST_COALESCE_ENABLED,
+  TELEMETRY_BODY_STORE_COMPRESS,
+} from "../../Config";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import TelemetryIngestAttributionSettings from "Common/Server/Utils/Telemetry/TelemetryIngestAttributionSettings";
 import TelemetryIngestionBudget, {
   TelemetryIngestionBudgetAdmission,
@@ -37,6 +54,8 @@ import TelemetryIngestionBudget, {
 import {
   measureParsedTelemetryIngestBody,
   measureRawTelemetryIngestBody,
+  readGzipDeclaredSize,
+  readZstdDeclaredSize,
   TelemetryIngestBodySize,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestBodySize";
 import {
@@ -74,6 +93,20 @@ export enum TelemetryType {
   KubernetesCostIngest = "kubernetes-cost-ingest",
   SessionReplay = "session-replay",
   ProductAnalyticsEvents = "product-analytics-events",
+  /*
+   * A syslog, Fluent, security events or Kubernetes cost batch whose body
+   * is staged out of its job (#12279): in TelemetryBodyStore, the job
+   * carrying its key (bodyKey), as an OTLP job does. Types of their own, so
+   * a worker of an earlier release - which reads the batch off the job's
+   * data, would find none there and complete the job with nothing stored -
+   * hands them back to the queue for a worker of this one
+   * (describeUnknownTelemetryJob). The types above are still read, for jobs
+   * an earlier release queued.
+   */
+  SyslogStaged = "syslog-staged",
+  FluentLogsStaged = "fluentlogs-staged",
+  SecurityEventsStaged = "security-events-staged",
+  KubernetesCostIngestStaged = "kubernetes-cost-ingest-staged",
 }
 
 export type ProbeIngestJobType =
@@ -88,7 +121,15 @@ export type ProbeIngestJobType =
   // A sender's waiting traps, from SnmpTrapPendingStore.
   | "snmp-trap-batch"
   // A sweep-dispatched monitor evaluation fanned out onto QueueName.MonitorIngest (#11746).
-  | "monitor-sweep-evaluation";
+  | "monitor-sweep-evaluation"
+  /*
+   * A probe-response, probe-response-batch or monitor-test job whose
+   * checks' screenshots wait in the job-body store, under its bodyKey
+   * (ProbeIngestScreenshots, #12681). A kind of its own, so a worker of a
+   * release before it hands it back instead of reading the checks without
+   * their screenshots.
+   */
+  | "screenshots-staged";
 
 /*
  * Every kind of probe ingest this release processes. A kind a newer release
@@ -107,6 +148,7 @@ const PROBE_INGEST_JOB_TYPES: Record<ProbeIngestJobType, true> = {
   "network-device-poll": true,
   "snmp-trap-batch": true,
   "monitor-sweep-evaluation": true,
+  "screenshots-staged": true,
 };
 
 export function isKnownProbeIngestJobType(
@@ -149,6 +191,10 @@ const IS_BULK_TELEMETRY: Record<TelemetryType, boolean> = {
   [TelemetryType.FluentLogs]: true,
   [TelemetryType.SecurityEvents]: true,
   [TelemetryType.KubernetesCostIngest]: true,
+  [TelemetryType.SyslogStaged]: true,
+  [TelemetryType.FluentLogsStaged]: true,
+  [TelemetryType.SecurityEventsStaged]: true,
+  [TelemetryType.KubernetesCostIngestStaged]: true,
   [TelemetryType.SessionReplay]: true,
   [TelemetryType.ProductAnalyticsEvents]: true,
   // A probe's monitor result or test, SNMP trap, device poll, incoming email.
@@ -180,6 +226,10 @@ const QUEUE_KEY_BY_TELEMETRY_TYPE: Record<
   [TelemetryType.FluentLogs]: "Telemetry",
   [TelemetryType.SecurityEvents]: "Telemetry",
   [TelemetryType.KubernetesCostIngest]: "Telemetry",
+  [TelemetryType.SyslogStaged]: "Telemetry",
+  [TelemetryType.FluentLogsStaged]: "Telemetry",
+  [TelemetryType.SecurityEventsStaged]: "Telemetry",
+  [TelemetryType.KubernetesCostIngestStaged]: "Telemetry",
   [TelemetryType.ProductAnalyticsEvents]: "Telemetry",
   [TelemetryType.SessionReplay]: "SessionReplay",
   [TelemetryType.ProbeIngest]: "MonitorIngest",
@@ -288,6 +338,12 @@ export interface ProbeIngestJobData {
         probeMonitorResponses: Array<JSONObject>;
       }
     | undefined;
+  /*
+   * For screenshots-staged: the kind of job it is once its checks'
+   * screenshots are back, and where each of them is in the job's body
+   * (TelemetryIngestJobData.bodyKey, ProbeIngestScreenshots, #12681).
+   */
+  stagedScreenshots?: StagedScreenshotsOfJob | undefined;
   testId?: string | undefined;
   // For incoming-email
   incomingEmail?: IncomingEmailJobData | undefined;
@@ -428,8 +484,12 @@ export interface TelemetryMonitorEvaluationJobData {
 
 export interface KubernetesCostIngestJobData {
   projectId: string;
-  /** KubernetesCostIngestPayload as posted by the agent's cost poller. */
-  costPayload: JSONObject;
+  /*
+   * KubernetesCostIngestPayload as posted by the agent's cost poller. Absent
+   * on a staged job (KubernetesCostIngestStaged, #12279), whose payload is
+   * its body (bodyKey): the worker reads it from there.
+   */
+  costPayload?: JSONObject | undefined;
   ingestionTimestamp: Date;
 }
 
@@ -486,12 +546,13 @@ export interface TelemetryIngestJobData {
   type: TelemetryType;
   projectId?: string;
   /*
-   * Parsed JSON body. Used ONLY by the non-OTel ingest paths
-   * (Fluent, Syslog) whose worker cases read `requestBody`
-   * directly. OTel-type jobs (logs / traces / metrics / profiles)
-   * must never use this field — their worker cases resolve the
-   * payload exclusively through `bodyKey` below and throw if it
-   * is missing.
+   * Parsed JSON body, in the job's own data: only on a syslog, Fluent or
+   * security events job an earlier release queued, which the worker still
+   * reads. This release stages those bodies out of the job (the *Staged
+   * types, #12279) and never sets it. OTel-type jobs (logs / traces /
+   * metrics / profiles) must never use this field — their worker cases
+   * resolve the payload exclusively through `bodyKey` below and throw if
+   * it is missing.
    */
   requestBody?: JSONObject;
   /*
@@ -503,12 +564,33 @@ export interface TelemetryIngestJobData {
    * `bodyFormat` / `bodyEncoding`. Every OTel-type job carries
    * `bodyKey` + `bodyFormat` + `productType` — raw HTTP bodies are
    * stored as-is, while producers that hand us an already-parsed
-   * object (gRPC, Pyroscope conversion) are serialized to JSON
+   * object (gRPC, the cloud streams) are serialized to JSON
    * before storage so the worker has a single resolution path.
+   * A probe ingest job of kind screenshots-staged carries the key of
+   * its checks' screenshots (ProbeIngestScreenshots, #12681).
    */
   bodyKey?: string;
   bodyFormat?: OtelPayloadFormat;
   bodyEncoding?: OtelPayloadEncoding;
+  /*
+   * A staged syslog, Fluent, security events or Kubernetes cost body's size
+   * once its coding is undone: the JSON its worker parses, known exactly
+   * when it was staged (#12279). The worker's decode byte budget holds the
+   * job to it before the body is read.
+   */
+  stagedBodyBytes?: number;
+  /*
+   * The size an OTel job's body says it decodes to, read off it here
+   * without decompressing anything (readDecodeSizeHint, #12284): its own
+   * length when it is not coded, gzip's ISIZE, or a zstd frame's content
+   * size. Absent when the body declares none (deflate, a zstd frame
+   * without one). The worker reserves its decode bytes from it, in place of
+   * the 64 MiB ceiling, and inflates the body no further. Not a promise: a
+   * gzip body of several members declares only its last, and a hostile one
+   * whatever it likes, so the worker reads a body that inflates past it
+   * again under the ceiling. Not the size a budget counts (ingestBytes).
+   */
+  decodeSizeHint?: number;
   productType?: ProductType;
   requestHeaders?: Record<string, string>;
   /*
@@ -578,6 +660,14 @@ export interface TelemetryIngestJobData {
    * uses none of the job's attempts, so attemptsMade cannot say so.
    */
   wasHandedBack?: boolean;
+  /*
+   * Set when an attempt failed before it counted the batch against its
+   * resources' teams, labels and usage (TelemetryIngestAttribution): its
+   * project's scrub rules could not be read (#12550). The attempt that
+   * counts it - by its attemptsMade - is then this one, not the first, so a
+   * retry that stores the batch counts it once.
+   */
+  attributionCountsOnAttempt?: number;
   // ProbeIngest-specific
   probeIngest?: ProbeIngestJobData;
   // ServerMonitorIngest-specific
@@ -664,10 +754,13 @@ const BUDGET_SIGNAL_BY_TELEMETRY_TYPE: Partial<
   [TelemetryType.Logs]: ProductType.Logs,
   [TelemetryType.Syslog]: ProductType.Logs,
   [TelemetryType.FluentLogs]: ProductType.Logs,
+  [TelemetryType.SyslogStaged]: ProductType.Logs,
+  [TelemetryType.FluentLogsStaged]: ProductType.Logs,
   [TelemetryType.Traces]: ProductType.Traces,
   [TelemetryType.Metrics]: ProductType.Metrics,
   [TelemetryType.Profiles]: ProductType.Profiles,
   [TelemetryType.SecurityEvents]: ProductType.SecurityEvents,
+  [TelemetryType.SecurityEventsStaged]: ProductType.SecurityEvents,
 };
 
 export const getTelemetryIngestionBudgetSignalForTelemetryType: (
@@ -690,6 +783,26 @@ const SHEDDING_SIGNAL_BY_TELEMETRY_TYPE: Partial<
   [TelemetryType.SessionReplay]: ProductType.SessionReplay,
   [TelemetryType.ProductAnalyticsEvents]: "product-analytics-events",
   [TelemetryType.KubernetesCostIngest]: "kubernetes-cost",
+  [TelemetryType.KubernetesCostIngestStaged]: "kubernetes-cost",
+};
+
+/*
+ * The type a syslog, Fluent or security events batch is queued as by this
+ * release: its body staged out of the job (#12279). Its job id still starts
+ * with the type before it ("fluentlogs-<project>-..."), so every release's
+ * TelemetryIngestShedding counts it under its signal while a rollout runs
+ * two of them.
+ */
+const STAGED_TELEMETRY_TYPE: Partial<Record<TelemetryType, TelemetryType>> = {
+  [TelemetryType.Syslog]: TelemetryType.SyslogStaged,
+  [TelemetryType.FluentLogs]: TelemetryType.FluentLogsStaged,
+  [TelemetryType.SecurityEvents]: TelemetryType.SecurityEventsStaged,
+};
+
+export const getStagedTelemetryType: (
+  type: TelemetryType,
+) => TelemetryType | null = (type: TelemetryType): TelemetryType | null => {
+  return STAGED_TELEMETRY_TYPE[type] ?? null;
 };
 
 export const getTelemetryIngestSheddingSignalForTelemetryType: (
@@ -866,93 +979,195 @@ export function pickWorkerConsumedRequestHeaders(
 }
 
 /*
- * JSON.stringify replacer that rewrites binary values to base64
- * strings. The gRPC entry point hands us proto-loader output where
- * `bytes` fields (traceId / spanId / profileId / ...) are Buffers;
- * a plain stringify would serialize those as `{"type":"Buffer",
- * "data":[...]}` which the downstream ingest services cannot read.
- * protobufjs' `.toJSON()` (the deferred-decode path) emits base64
- * for bytes fields, so converting here keeps both producer paths
- * byte-for-byte compatible for the worker.
- *
- * Exported for tests. Must be a `function` (not an arrow function):
- * JSON.stringify invokes the replacer with `this` bound to the object
- * or array holding the property, which is what lets us reach the
- * pre-toJSON value below.
+ * The replacer the queue serializes decoded objects with (moved to its own
+ * module for the compatible endpoints' translation threads), exported from
+ * here as it always was.
  */
-export function binaryToBase64Replacer(
-  this: unknown,
-  key: string,
-  value: unknown,
-): unknown {
-  /*
-   * JSON.stringify calls Buffer.prototype.toJSON BEFORE the replacer,
-   * so by the time `value` arrives a Buffer has already been reshaped
-   * into { type: "Buffer", data: [one JS number per byte] }. The
-   * ORIGINAL value is still reachable as this[key], so detect binary
-   * there and emit base64 straight from the original bytes. That skips
-   * ever touching the per-byte number array — previously every
-   * traceId / spanId was reshaped into that array and then
-   * re-materialized into a second Buffer just to emit the same base64.
-   */
-  const originalValue: unknown = (this as Record<string, unknown>)?.[key];
+export { binaryToBase64Replacer };
 
-  if (Buffer.isBuffer(originalValue)) {
-    return originalValue.toString("base64");
+/*
+ * The size a raw OTel body declares it decodes to, read without
+ * decompressing anything (#12284): its own length when it is not coded,
+ * gzip's ISIZE (its last four bytes), or the content size a zstd frame's
+ * header gives. null when it declares none - deflate never does, nor does
+ * a zstd frame a streaming encoder wrote - or the bytes are not what their
+ * coding says. The worker holds the job to it (decodeSizeHint).
+ */
+export function readDecodeSizeHint(
+  body: Buffer,
+  encoding: OtelPayloadEncoding,
+): number | null {
+  switch (encoding) {
+    case "none":
+      return body.length;
+    case "gzip":
+      return readGzipDeclaredSize(body);
+    case "zstd":
+      return readZstdDeclaredSize(body);
+    default:
+      return null;
   }
+}
 
-  /*
-   * Plain Uint8Arrays have no toJSON (so `value` here IS the original)
-   * and would serialize as index maps. Wrap as a zero-copy Buffer VIEW
-   * over the same memory to emit base64 — Buffer.from(u8) would copy.
-   */
-  if (originalValue instanceof Uint8Array) {
-    return Buffer.from(
-      originalValue.buffer,
-      originalValue.byteOffset,
-      originalValue.byteLength,
-    ).toString("base64");
-  }
+/*
+ * AN UNCOMPRESSED OTEL BODY IS ZSTD-CODED BEFORE IT IS STORED (#12285).
+ *
+ * An OTLP/HTTP export is stored as it was sent, and the Collector's
+ * otlphttp exporter gzips it. But grpc-js undoes an OTLP/gRPC export's
+ * grpc-encoding before the handler sees its bytes, an SDK may send OTLP/HTTP
+ * uncompressed, and the OTLP JSON that MQTT, the cloud streams and the
+ * probe collections hand the queue is built here. Stored as they
+ * came, those bodies sat in Valkey at five to ten times the size of the same
+ * batch gzipped - for up to six hours while ClickHouse refuses inserts - and
+ * Valkey's memory is what the ingest sheds load on (TelemetryIngestShedding).
+ *
+ * So a body of 64 KiB or more is coded with zstd's fastest level, in
+ * libuv's thread pool rather than on the thread that takes the traffic
+ * (zstdCodeAtFastestLevel), and the worker undoes it as it undoes a zstd
+ * export: a 5 MiB OTLP/gRPC traces export is stored at about a ninth of
+ * that. A smaller body saves too little to be worth the trip to the pool.
+ * A body past the worker's ceiling is stored as it came, because the worker
+ * inflates nothing past it, and so is one zstd cannot shrink. On a runtime
+ * without zstd, or with TELEMETRY_BODY_STORE_COMPRESS=false, nothing is
+ * coded.
+ */
+export const BODY_STORE_COMPRESS_MIN_BYTES: number = 64 * 1024;
 
-  /*
-   * Legacy fallback, kept for exact behavior parity: a producer-supplied
-   * PLAIN object already shaped like Buffer JSON ({ type: "Buffer",
-   * data: [...] }) was converted to base64 by the previous
-   * implementation even though it never was a real Buffer. Real Buffers
-   * never reach this check — they returned above — so this costs the
-   * hot path nothing.
-   */
+let isBodyCodingFailureLogged: boolean = false;
+
+/*
+ * The body zstd-coded for the store, or null to store it as it came: under
+ * 64 KiB, past the worker's ceiling, no smaller once coded, or coding off.
+ * What it saved goes on the body store's bytes counter (compress_in and
+ * compress_out), so the ratio can be read off a dashboard.
+ */
+export async function codeBodyForStore(body: Buffer): Promise<Buffer | null> {
   if (
-    value &&
-    typeof value === "object" &&
-    (value as JSONObject)["type"] === "Buffer" &&
-    Array.isArray((value as JSONObject)["data"])
+    !TELEMETRY_BODY_STORE_COMPRESS ||
+    body.length < BODY_STORE_COMPRESS_MIN_BYTES ||
+    body.length > MAX_DECOMPRESSED_OTLP_BODY_BYTES
   ) {
-    return Buffer.from((value as { data: Array<number> }).data).toString(
-      "base64",
-    );
+    return null;
   }
 
-  /*
-   * Second half of the parity fallback: a value can also REACH here as a
-   * Uint8Array/Buffer without the holder having held one — when a custom
-   * toJSON on the original returned binary (JSON.stringify calls toJSON
-   * once and does not re-invoke it on the result). The legacy replacer
-   * base64'd that too. Ordinary Buffers / Uint8Arrays never get here —
-   * they matched `originalValue` above.
-   */
-  if (value instanceof Uint8Array) {
-    return Buffer.from(
-      value.buffer,
-      value.byteOffset,
-      value.byteLength,
-    ).toString("base64");
+  let coded: Buffer | null;
+
+  try {
+    coded = await zstdCodeAtFastestLevel(body);
+  } catch (error) {
+    // Stored as it came: no batch is refused for a coding the store can do without.
+    if (!isBodyCodingFailureLogged) {
+      isBodyCodingFailureLogged = true;
+      logger.warn(
+        `TelemetryQueueService: could not zstd-code a telemetry body for the store, so it is stored as it came: ${(error as Error)?.message || String(error)}`,
+      );
+    }
+
+    return null;
   }
 
-  return value;
+  if (!coded || coded.length >= body.length) {
+    return null;
+  }
+
+  try {
+    const counter: ReturnType<
+      typeof AppMetrics.getTelemetryBodyStoreBytesCounter
+    > = AppMetrics.getTelemetryBodyStoreBytesCounter();
+    counter.add(body.length, { operation: "compress_in" });
+    counter.add(coded.length, { operation: "compress_out" });
+  } catch {
+    // Ignore metric errors.
+  }
+
+  return coded;
+}
+
+// A decoded body as JSON, and whether a Buffer or a Uint8Array in it was written as base64.
+interface DecodedBodyJson {
+  json: string;
+  isBinaryWritten: boolean;
+}
+
+/*
+ * A decoded body as JSON with every Buffer and Uint8Array in it written as
+ * base64 (binaryToBase64Replacer), as the worker reads them, noting whether
+ * there was one.
+ */
+function stringifyWithBinaryAsBase64(body: unknown): DecodedBodyJson {
+  let isBinaryWritten: boolean = false;
+
+  const json: string = JSON.stringify(
+    body,
+    function (this: unknown, key: string, value: unknown): unknown {
+      const written: unknown = binaryToBase64Replacer.call(this, key, value);
+
+      // The replacer gives back the value it was given unless it wrote binary.
+      if (!Object.is(written, value)) {
+        isBinaryWritten = true;
+      }
+
+      return written;
+    },
+  );
+
+  return { json: json, isBinaryWritten: isBinaryWritten };
 }
 
 export default class TelemetryQueueService {
+  /*
+   * Whether this process has logged a decoded body that held a Buffer or a
+   * Uint8Array (#12283). Once is enough to find the producer.
+   */
+  private static isBinaryBodyLogged: boolean = false;
+
+  /*
+   * A decoded OTel body as the JSON the worker reads (#12283).
+   *
+   * A producer that built the body itself as OTLP JSON says so
+   * (bodyIsPlainJson), and the body is written with a plain JSON.stringify.
+   * binaryToBase64Replacer is called for every value and takes
+   * JSON.stringify off V8's fast path: about four times the time on a 6 MiB
+   * logs body, on the thread that also takes the traffic. The text is still
+   * checked for what a Buffer or a non-empty Uint8Array becomes (BINARY_JSON).
+   * If one got in after all, the body is written through the replacer, as it
+   * always was.
+   *
+   * Any other decoded body (a legacy decoded-protobuf caller) goes through
+   * the replacer. The first one that held binary is logged with its signal
+   * and path, so the caller can be found and moved to raw bytes.
+   */
+  public static stringifyDecodedBody(
+    req: TelemetryRequest,
+    type: TelemetryType,
+  ): string {
+    if (req.bodyIsPlainJson === true) {
+      const json: string = JSON.stringify(req.body);
+
+      if (!BINARY_JSON.test(json)) {
+        return json;
+      }
+    }
+
+    const written: DecodedBodyJson = stringifyWithBinaryAsBase64(req.body);
+
+    if (written.isBinaryWritten && !TelemetryQueueService.isBinaryBodyLogged) {
+      TelemetryQueueService.isBinaryBodyLogged = true;
+
+      logger.warn(
+        `TelemetryQueueService: a decoded ${type} body${
+          req.path ? ` for ${req.path}` : ""
+        } held a Buffer or a Uint8Array, written as base64${
+          req.bodyIsPlainJson === true
+            ? ", though its producer set bodyIsPlainJson"
+            : ""
+        }. A producer that builds its body as OTLP JSON leaves binary out and sets bodyIsPlainJson; one that has the wire bytes queues them as they are.`,
+      );
+    }
+
+    return written.json;
+  }
+
   public static async addTelemetryIngestJob(
     req: TelemetryRequest,
     type: TelemetryType,
@@ -1065,9 +1280,12 @@ export default class TelemetryQueueService {
        * HTTP and gRPC ingest refuse it before it gets here; this is for the
        * rest - MQTT, the cloud streams, the compatible endpoints,
        * OneUptime's own collectors - which answer a TooManyRequests as they
-       * answer a queue that cannot take the batch.
+       * answer a queue that cannot take the batch. Not asked again for a
+       * request its producer asked about whole before queuing any of it
+       * (telemetryIngestShedDecided: the compatible endpoints, Firehose),
+       * so it is queued whole or refused whole (#12291).
        */
-      if (budgetSignal) {
+      if (budgetSignal && !req.telemetryIngestShedDecided) {
         const shed: TelemetryIngestionBudgetRefusal | null =
           TelemetryIngestShedding.getRefusal({
             projectId: req.projectId,
@@ -1145,9 +1363,9 @@ export default class TelemetryQueueService {
          * (the ingest handlers turn it into a 503, so it fails loudly).
          * Refuse before storing anything: the worker cannot decode the
          * body, and falling back to "none" is the silent drop GH#3978 was.
-         * Syslog / Fluent / security-event jobs never decode a stored body
-         * (their worker cases read `requestBody`), so they keep being
-         * accepted as before.
+         * Syslog / Fluent / security-event producers hand over the batch
+         * their handler shaped (an object, staged as JSON below), never a
+         * raw body, so the check is the OTel types' alone, as it was.
          */
         if (bodyEncoding === null && isOtelType) {
           throw new Error(
@@ -1165,6 +1383,18 @@ export default class TelemetryQueueService {
 
         const isBudgetAdmitted: boolean = await admitToBudget(
           (): TelemetryIngestBodySize => {
+            /*
+             * At the size its producer says a budget counts it at, when it
+             * says (ingestBytes): a compatible endpoint's body decompressed,
+             * or the OTLP JSON it became, which is stored compressed here
+             * (CompatibleIngestService); an OTLP/gRPC export's protobuf
+             * size, which is this body's own length. Else measured off the
+             * body as it was sent.
+             */
+            if (jobData.ingestBytes !== undefined) {
+              return { bytes: jobData.ingestBytes, isExact: true };
+            }
+
             return measureRawTelemetryIngestBody({
               body: buffer,
               contentEncoding: req.headers["content-encoding"],
@@ -1189,25 +1419,57 @@ export default class TelemetryQueueService {
          * The body SET completes before the BullMQ enqueue so a
          * worker can never pick up a job whose body hasn't landed.
          */
-        jobData.bodyKey = await TelemetryBodyStore.storeBody(buffer);
+        const sentEncoding: OtelPayloadEncoding = bodyEncoding ?? "none";
+
+        /*
+         * An OTel body that came uncompressed - every OTLP/gRPC export,
+         * whose grpc-encoding grpc-js undid - is zstd-coded before it is
+         * stored (codeBodyForStore, #12285). One that came compressed is
+         * stored exactly as it was sent.
+         */
+        const coded: Buffer | null =
+          isOtelType && sentEncoding === "none"
+            ? await codeBodyForStore(buffer)
+            : null;
+
+        jobData.bodyKey = await TelemetryBodyStore.storeBody(coded ?? buffer);
         jobData.bodyFormat = isProtobuf
           ? OtelPayloadFormat.Protobuf
           : OtelPayloadFormat.Json;
-        jobData.bodyEncoding = bodyEncoding ?? "none";
+        jobData.bodyEncoding = coded ? "zstd" : sentEncoding;
+
+        /*
+         * The size the body declares it decodes to (#12284): the worker
+         * reserves its decode bytes from it instead of the 64 MiB ceiling
+         * every gzipped export used to hold while it was read. Read off the
+         * body as it was sent: one coded here declares its own length.
+         */
+        if (isOtelType) {
+          const decodeSizeHint: number | null = readDecodeSizeHint(
+            buffer,
+            sentEncoding,
+          );
+
+          if (decodeSizeHint !== null) {
+            jobData.decodeSizeHint = decodeSizeHint;
+          }
+        }
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else if (isOtelType) {
         /*
-         * Parsed-object producers (e.g. Pyroscope's pprof->OTLP conversion,
-         * or legacy decoded-object callers) hand us a decoded JS object. The
-         * worker resolves OTel payloads exclusively through `bodyKey`
-         * (resolveOtelBody throws without it), so serialize the object back
-         * to JSON and store it the same way as a raw body — every OTel-type
-         * job then carries `bodyKey` + `bodyFormat` + `productType`,
-         * regardless of which producer enqueued it.
+         * Parsed-object producers (e.g. the cloud streams, the probe
+         * collections, or legacy decoded-object callers) hand us a decoded
+         * JS object. The worker resolves OTel
+         * payloads exclusively through `bodyKey` (resolveOtelBody throws
+         * without it), so serialize the object back to JSON and store it
+         * the same way as a raw body — every OTel-type job then carries
+         * `bodyKey` + `bodyFormat` + `productType`, regardless of which
+         * producer enqueued it. A body its producer built as OTLP JSON is
+         * written without the replacer (stringifyDecodedBody, #12283).
          */
         const buffer: Buffer = Buffer.from(
-          JSON.stringify(req.body, binaryToBase64Replacer),
+          TelemetryQueueService.stringifyDecodedBody(req, type),
         );
 
         /*
@@ -1229,9 +1491,14 @@ export default class TelemetryQueueService {
           return;
         }
 
-        jobData.bodyKey = await TelemetryBodyStore.storeBody(buffer);
+        // zstd-coded once it is 64 KiB or more (codeBodyForStore, #12285).
+        const coded: Buffer | null = await codeBodyForStore(buffer);
+
+        jobData.bodyKey = await TelemetryBodyStore.storeBody(coded ?? buffer);
         jobData.bodyFormat = OtelPayloadFormat.Json;
-        jobData.bodyEncoding = "none";
+        jobData.bodyEncoding = coded ? "zstd" : "none";
+        // The JSON's length: what the worker reserves for it (#12284).
+        jobData.decodeSizeHint = buffer.length;
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else {
@@ -1248,10 +1515,36 @@ export default class TelemetryQueueService {
           return;
         }
 
-        // Syslog / FluentLogs — their worker cases read `requestBody` directly.
-        jobData.requestBody = req.body;
+        const stagedType: TelemetryType | null = getStagedTelemetryType(type);
+
+        if (stagedType) {
+          /*
+           * Syslog / Fluent / security events: the batch its handler shaped
+           * is staged out of the job (#12279) - serialized once, as the
+           * job's data was, zstd-coded off the event loop and stored as an
+           * OTLP body is - so the job's hash holds a key, not megabytes,
+           * the body is deleted once the job succeeds, and the worker reads
+           * it under its decode byte budget.
+           */
+          const staged: StagedJsonBody = await TelemetryJsonStaging.stage(
+            req.body,
+          );
+
+          jobData.type = stagedType;
+          jobData.bodyKey = await TelemetryBodyStore.storeBody(staged.body);
+          jobData.bodyFormat = OtelPayloadFormat.Json;
+          jobData.bodyEncoding = staged.encoding;
+          jobData.stagedBodyBytes = staged.jsonBytes;
+        } else {
+          jobData.requestBody = req.body;
+        }
       }
 
+      /*
+       * Named for the type the batch was handed in as, a staged one's too
+       * (STAGED_TELEMETRY_TYPE): TelemetryIngestShedding reads the project
+       * and signal off the id.
+       */
       const jobId: string = `${type}-${req.projectId?.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
       try {
@@ -1356,29 +1649,9 @@ export default class TelemetryQueueService {
         ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
       };
 
-      const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.ProbeIngest,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
-        probeIngest: probeData,
-      };
-
       const jobId: string = `probe-${data.jobType}-${data.testId || "general"}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        getQueueNameForTelemetryType(jobData.type),
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          /*
-           * Job ids carry a random UUID suffix and are therefore unique
-           * (the unix-nano prefix alone is millisecond-precision and
-           * collides under concurrency) — skip the duplicate-id
-           * existence check (2 Redis round trips).
-           */
-          skipExistenceCheck: true,
-        },
-      );
+      await this.queueProbeChecksJob({ probeIngest: probeData, jobId: jobId });
 
       logger.debug(`Added probe ingestion job: ${jobId}`);
     } catch (error) {
@@ -1414,23 +1687,9 @@ export default class TelemetryQueueService {
         },
       };
 
-      const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.ProbeIngest,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
-        probeIngest: probeData,
-      };
-
       const jobId: string = `probe-probe-response-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        getQueueNameForTelemetryType(jobData.type),
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          skipExistenceCheck: true,
-        },
-      );
+      await this.queueProbeChecksJob({ probeIngest: probeData, jobId: jobId });
 
       logger.debug(
         `Added probe batch ingestion job (${data.probeMonitorResponses.length} responses): ${jobId}`,
@@ -1439,6 +1698,51 @@ export default class TelemetryQueueService {
       logger.error(`Error adding probe batch ingestion job:`);
       logger.error(error);
       throw error;
+    }
+  }
+
+  /*
+   * Queues a job of a probe's checks on MonitorIngest. Their screenshots
+   * wait in the job-body store, not in the job (ProbeIngestScreenshots,
+   * #12681), and a job the queue refuses leaves no body behind.
+   */
+  private static async queueProbeChecksJob(data: {
+    probeIngest: ProbeIngestJobData;
+    jobId: string;
+  }): Promise<void> {
+    const staged: StagedProbeIngestJob | null =
+      await ProbeIngestScreenshots.stageJob(data.probeIngest);
+
+    const jobData: TelemetryIngestJobData = {
+      type: TelemetryType.ProbeIngest,
+      ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+      probeIngest: staged ? staged.probeIngest : data.probeIngest,
+      ...(staged ? { bodyKey: staged.bodyKey } : {}),
+    };
+
+    try {
+      await Queue.addJob(
+        getQueueNameForTelemetryType(jobData.type),
+        data.jobId,
+        "ProcessTelemetry",
+        jobData as unknown as JSONObject,
+        {
+          /*
+           * Job ids carry a random UUID suffix and are therefore unique
+           * (the unix-nano prefix alone is millisecond-precision and
+           * collides under concurrency) — skip the duplicate-id
+           * existence check (2 Redis round trips).
+           */
+          skipExistenceCheck: true,
+        },
+      );
+    } catch (addJobError) {
+      // No job will read the screenshots stored for it.
+      if (staged) {
+        await TelemetryBodyStore.deleteBody(staged.bodyKey);
+      }
+
+      throw addJobError;
     }
   }
 
@@ -1464,14 +1768,8 @@ export default class TelemetryQueueService {
     receivedAt?: Date | undefined;
   }): Promise<void> {
     try {
-      const probeData: ProbeIngestJobData = {
-        jobType: "snmp-trap",
-        snmpTrap: {
-          probeId: data.probeId.toString(),
-          snmpTrap: data.snmpTrap,
-        },
-        ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
-      };
+      const probeData: ProbeIngestJobData =
+        TelemetryQueueService.getSnmpTrapJobData(data);
 
       const sourceIpAddress: string | undefined =
         TelemetryQueueService.getTrapSender(data.snmpTrap);
@@ -1491,11 +1789,8 @@ export default class TelemetryQueueService {
         return;
       }
 
-      const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.ProbeIngest,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
-        probeIngest: probeData,
-      };
+      const jobData: TelemetryIngestJobData =
+        TelemetryQueueService.getSnmpTrapJobDataWithoutSender(probeData);
 
       const jobId: string = `probe-snmp-trap-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
@@ -1518,6 +1813,123 @@ export default class TelemetryQueueService {
   }
 
   /*
+   * Queues the traps of a batch one probe received (POST
+   * /probe/snmp-trap/batch, #12315) as addSnmpTrapIngestJob queues one
+   * trap, in fewer round trips: each sender's traps are pushed onto its list
+   * in one push, in the order the probe took them, every sender's push goes
+   * in one pipeline, and the jobs - one per sender, deduplicated as each
+   * trap's was - in one bulk add. So a storm's fifty traps from one device
+   * cost one push and one job, not fifty of each. A trap with no source
+   * address is queued on its own, as before.
+   */
+  public static async addSnmpTrapIngestJobs(data: {
+    probeId: ObjectID;
+    snmpTraps: Array<JSONObject>;
+    // When the ingest API received the batch, as for one trap.
+    receivedAt?: Date | undefined;
+  }): Promise<void> {
+    if (data.snmpTraps.length === 0) {
+      return;
+    }
+
+    try {
+      const probeId: string = data.probeId.toString();
+      const receivedAt: Date =
+        data.receivedAt || OneUptimeDate.getCurrentDate();
+
+      // Each sender's traps, in order; a Map keeps the senders in order too.
+      const trapsBySender: Map<string, Array<ProbeIngestJobData>> = new Map<
+        string,
+        Array<ProbeIngestJobData>
+      >();
+      const trapsWithoutSender: Array<ProbeIngestJobData> = [];
+
+      for (const snmpTrap of data.snmpTraps) {
+        const probeData: ProbeIngestJobData =
+          TelemetryQueueService.getSnmpTrapJobData({
+            probeId: data.probeId,
+            snmpTrap: snmpTrap,
+            receivedAt: receivedAt,
+          });
+
+        const sourceIpAddress: string | undefined =
+          TelemetryQueueService.getTrapSender(snmpTrap);
+
+        if (!sourceIpAddress) {
+          trapsWithoutSender.push(probeData);
+          continue;
+        }
+
+        const senderTraps: Array<ProbeIngestJobData> =
+          trapsBySender.get(sourceIpAddress) || [];
+        senderTraps.push(probeData);
+        trapsBySender.set(sourceIpAddress, senderTraps);
+      }
+
+      // Stored BEFORE any job is added: every job that runs finds its traps.
+      await SnmpTrapPendingStore.pushMany(
+        Array.from(trapsBySender.entries()).map(
+          ([sourceIpAddress, payloads]: [
+            string,
+            Array<ProbeIngestJobData>,
+          ]) => {
+            return {
+              probeId: probeId,
+              sourceIpAddress: sourceIpAddress,
+              payloads: payloads,
+            };
+          },
+        ),
+      );
+
+      const jobs: Array<QueueBulkJobInput> = [];
+
+      for (const sourceIpAddress of trapsBySender.keys()) {
+        const sender: { probeId: string; sourceIpAddress: string } = {
+          probeId: probeId,
+          sourceIpAddress: sourceIpAddress,
+        };
+
+        jobs.push({
+          jobId: `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: TelemetryQueueService.getSnmpTrapBatchJobData(
+            sender,
+          ) as unknown as JSONObject,
+          options: {
+            deduplication:
+              TelemetryQueueService.getSnmpTrapBatchJobDeduplication(sender),
+          },
+        });
+      }
+
+      for (const probeData of trapsWithoutSender) {
+        jobs.push({
+          jobId: `probe-snmp-trap-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: TelemetryQueueService.getSnmpTrapJobDataWithoutSender(
+            probeData,
+          ) as unknown as JSONObject,
+        });
+      }
+
+      // Every one a probe-ingest job, routed as one trap's is.
+      await Queue.addJobs(
+        getQueueNameForTelemetryType(TelemetryType.ProbeIngest),
+        jobs,
+      );
+
+      logger.debug(
+        `Added ${jobs.length} SNMP trap job(s) for a batch of ${data.snmpTraps.length} trap(s) from probe ${probeId}`,
+      );
+    } catch (error) {
+      logger.error(`Error adding a batch of SNMP trap ingestion jobs:`);
+      logger.error(error);
+      throw error;
+    }
+  }
+
+  /*
    * Queues the job that processes a sender's waiting traps - unless one is
    * waiting already, which will process them. Added while the sender's job
    * is running, it is queued after it (keepLastIfActive), so a trap pushed
@@ -1527,7 +1939,48 @@ export default class TelemetryQueueService {
     probeId: string;
     sourceIpAddress: string;
   }): Promise<void> {
-    const jobData: TelemetryIngestJobData = {
+    const jobData: TelemetryIngestJobData =
+      TelemetryQueueService.getSnmpTrapBatchJobData(data);
+
+    const jobId: string = `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+
+    await Queue.addJob(
+      getQueueNameForTelemetryType(jobData.type),
+      jobId,
+      "ProcessTelemetry",
+      jobData as unknown as JSONObject,
+      {
+        skipExistenceCheck: true,
+        deduplication:
+          TelemetryQueueService.getSnmpTrapBatchJobDeduplication(data),
+      },
+    );
+
+    logger.debug(`Added SNMP trap batch job: ${jobId}`);
+  }
+
+  // A trap as its sender's list - or its own job - carries it.
+  private static getSnmpTrapJobData(data: {
+    probeId: ObjectID;
+    snmpTrap: JSONObject;
+    receivedAt?: Date | undefined;
+  }): ProbeIngestJobData {
+    return {
+      jobType: "snmp-trap",
+      snmpTrap: {
+        probeId: data.probeId.toString(),
+        snmpTrap: data.snmpTrap,
+      },
+      ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
+    };
+  }
+
+  // The data of the job that processes a sender's waiting traps.
+  private static getSnmpTrapBatchJobData(data: {
+    probeId: string;
+    sourceIpAddress: string;
+  }): TelemetryIngestJobData {
+    return {
       type: TelemetryType.ProbeIngest,
       ingestionTimestamp: OneUptimeDate.getCurrentDate(),
       probeIngest: {
@@ -1539,24 +1992,31 @@ export default class TelemetryQueueService {
         },
       },
     };
+  }
 
-    const jobId: string = `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+  /*
+   * One job per sender: added while the sender's job waits, it is dropped;
+   * while it runs, it is queued after it (keepLastIfActive).
+   */
+  private static getSnmpTrapBatchJobDeduplication(data: {
+    probeId: string;
+    sourceIpAddress: string;
+  }): { id: string; keepLastIfActive: boolean } {
+    return {
+      id: TelemetryQueueService.getSnmpTrapDeduplicationId(data),
+      keepLastIfActive: true,
+    };
+  }
 
-    await Queue.addJob(
-      getQueueNameForTelemetryType(jobData.type),
-      jobId,
-      "ProcessTelemetry",
-      jobData as unknown as JSONObject,
-      {
-        skipExistenceCheck: true,
-        deduplication: {
-          id: TelemetryQueueService.getSnmpTrapDeduplicationId(data),
-          keepLastIfActive: true,
-        },
-      },
-    );
-
-    logger.debug(`Added SNMP trap batch job: ${jobId}`);
+  // The data of the job of a trap with no source address to key a list by.
+  private static getSnmpTrapJobDataWithoutSender(
+    probeData: ProbeIngestJobData,
+  ): TelemetryIngestJobData {
+    return {
+      type: TelemetryType.ProbeIngest,
+      ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+      probeIngest: probeData,
+    };
   }
 
   public static getSnmpTrapDeduplicationId(data: {
@@ -2370,34 +2830,54 @@ export default class TelemetryQueueService {
         throw new TelemetryIngestShedError(shed);
       }
 
+      /*
+       * The report is staged out of the job (#12279), as a syslog or Fluent
+       * batch is: its job carries the key of its body.
+       */
+      const staged: StagedJsonBody = await TelemetryJsonStaging.stage(
+        data.costPayload,
+      );
+
       const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.KubernetesCostIngest,
+        type: TelemetryType.KubernetesCostIngestStaged,
         projectId: data.projectId.toString(),
         ingestionTimestamp: OneUptimeDate.getCurrentDate(),
         kubernetesCostIngest: {
           projectId: data.projectId.toString(),
-          costPayload: data.costPayload,
           ingestionTimestamp: OneUptimeDate.getCurrentDate(),
         },
+        bodyKey: await TelemetryBodyStore.storeBody(staged.body),
+        bodyFormat: OtelPayloadFormat.Json,
+        bodyEncoding: staged.encoding,
+        stagedBodyBytes: staged.jsonBytes,
       };
 
       const jobId: string = `kubernetes-cost-${data.projectId.toString()}-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
-      await Queue.addJob(
-        getQueueNameForTelemetryType(jobData.type),
-        jobId,
-        "ProcessTelemetry",
-        jobData as unknown as JSONObject,
-        {
-          /*
-           * Job ids carry a random UUID suffix and are therefore unique
-           * (the unix-nano prefix alone is millisecond-precision and
-           * collides under concurrency) — skip the duplicate-id
-           * existence check (2 Redis round trips).
-           */
-          skipExistenceCheck: true,
-        },
-      );
+      try {
+        await Queue.addJob(
+          getQueueNameForTelemetryType(jobData.type),
+          jobId,
+          "ProcessTelemetry",
+          jobData as unknown as JSONObject,
+          {
+            /*
+             * Job ids carry a random UUID suffix and are therefore unique
+             * (the unix-nano prefix alone is millisecond-precision and
+             * collides under concurrency) — skip the duplicate-id
+             * existence check (2 Redis round trips).
+             */
+            skipExistenceCheck: true,
+          },
+        );
+      } catch (addJobError) {
+        // No job will read the body: reclaim it now, not at its TTL.
+        if (jobData.bodyKey) {
+          await TelemetryBodyStore.deleteBody(jobData.bodyKey);
+        }
+
+        throw addJobError;
+      }
 
       logger.debug(`Added kubernetes cost ingestion job: ${jobId}`);
     } catch (error) {

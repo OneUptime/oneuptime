@@ -77,7 +77,7 @@ Metti il tag su ogni pagina, con la tua chiave e l'identificatore della tua appl
 Apri una delle tue pagine e fai clic qua e là per qualche secondo. Entro circa un minuto, la sessione compare nella pagina **Riproduzione delle sessioni** dell'applicazione, contrassegnata come **Registrazione in corso**. Se non compare, la pagina **Integrità** dell'applicazione dice perché: vedi [Stato della registrazione](#stato-della-registrazione).
 :::
 
-Lo script in `/v1/recorder.js` è un piccolo loader. Controlla Do Not Track, recupera la policy della tua applicazione e solo allora carica `/latest/recorder.js`. La policy e il registratore vengono serviti con `no-store`, quindi una modifica a uno dei due arriva al caricamento di pagina successivo senza attendere che scada una cache del browser.
+Lo script in `/v1/recorder.js` è un piccolo loader. Controlla Do Not Track, recupera la policy della tua applicazione e solo allora carica la build del registratore indicata dalla policy; ogni build ha un proprio indirizzo, che il browser conserva. Quando la tua pagina non indica il proprio visitatore (né `data-oneuptime-user-ref` né `userRef`), il browser conserva anche la policy fino a un minuto, quindi una sua modifica raggiunge i nuovi caricamenti di pagina entro due minuti. Una pagina che indica il proprio visitatore recupera la policy a ogni caricamento, e una pagina che sta già registrando mantiene la policy con cui è partita.
 
 ### Attributi del tag script
 

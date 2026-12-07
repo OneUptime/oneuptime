@@ -1,5 +1,5 @@
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
-import MonitorRecommendationCatalog from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalog";
+import { loadRecommendations } from "Common/Types/Monitor/Recommendation/MonitorRecommendationCatalogLoader";
 import {
   MonitorRecommendation,
   MonitorRecommendationContext,
@@ -10,10 +10,7 @@ import RecommendationType from "Common/Types/Recommendation/RecommendationType";
 import MonitorRecommendationCoverageApi from "../Recommendations/MonitorRecommendationCoverageApi";
 import RecommendationDismissalUtil from "../Recommendations/RecommendationDismissalUtil";
 import RecommendationFilterUtil from "../Recommendations/RecommendationFilterUtil";
-import {
-  RecommendationStatus,
-  RecommendationViewModel,
-} from "../Recommendations/RecommendationViewModel";
+import { RecommendationViewModel } from "../Recommendations/RecommendationViewModel";
 
 /*
  * "Will I hear about it when this part is in trouble?" for a part's own
@@ -29,10 +26,12 @@ import {
  * (MonitorRecommendationUtil's fingerprint diff), minus what the team
  * dismissed. Like the Recommendations side-menu badge, it passes
  * placeholder monitor-status and severity ids: they never reach the
- * fingerprint.
+ * fingerprint. And like it, it loads the resource type's recommendations
+ * alone, with its alert templates and no other type's
+ * (MonitorRecommendationCatalogLoader, #12734).
  */
 
-export function getResourcePartAlertRecommendations(data: {
+export async function loadResourcePartAlertRecommendations(data: {
   resourceType: MonitorRecommendationResourceType;
   // The template ids that watch this kind of part, in the order to list them.
   templateIds: Array<string>;
@@ -41,12 +40,10 @@ export function getResourcePartAlertRecommendations(data: {
    * page passes it: a storage array's platform.
    */
   context?: MonitorRecommendationContext | undefined;
-}): Array<MonitorRecommendation> {
+}): Promise<Array<MonitorRecommendation>> {
+  // What the catalog offers the resource (MonitorRecommendationCatalog.getRecommendations).
   const recommendations: Array<MonitorRecommendation> =
-    MonitorRecommendationCatalog.getRecommendations(
-      data.resourceType,
-      data.context,
-    );
+    await loadRecommendations(data.resourceType, data.context);
 
   return data.templateIds
     .map((templateId: string): MonitorRecommendation | undefined => {
@@ -74,7 +71,7 @@ export async function loadResourcePartAlertCoverage(data: {
   context?: MonitorRecommendationContext | undefined;
 }): Promise<Array<RecommendationViewModel>> {
   const recommendations: Array<MonitorRecommendation> =
-    getResourcePartAlertRecommendations({
+    await loadResourcePartAlertRecommendations({
       resourceType: data.resourceType,
       templateIds: data.templateIds,
       context: data.context,
@@ -120,27 +117,8 @@ export async function loadResourcePartAlertCoverage(data: {
   });
 }
 
-/*
- * The alerts nobody turned on or dismissed yet: what "Turn on" ticks on the
- * Recommendations page. A dismissed one stays dismissed - the team said no
- * to it there, and restoring it is that page's call.
- */
-export function getResourcePartAlertsToTurnOn(
-  viewModels: Array<RecommendationViewModel>,
-): Array<string> {
-  return viewModels
-    .filter((viewModel: RecommendationViewModel): boolean => {
-      return viewModel.status === RecommendationStatus.Available;
-    })
-    .map((viewModel: RecommendationViewModel): string => {
-      return viewModel.recommendation.recommendationId;
-    });
-}
-
-export function countResourcePartAlertsOn(
-  viewModels: Array<RecommendationViewModel>,
-): number {
-  return viewModels.filter((viewModel: RecommendationViewModel): boolean => {
-    return viewModel.status === RecommendationStatus.Created;
-  }).length;
-}
+// What the alerts read here say, kept apart for the card's page (#12704).
+export {
+  countResourcePartAlertsOn,
+  getResourcePartAlertsToTurnOn,
+} from "./ResourcePartAlertStatus";

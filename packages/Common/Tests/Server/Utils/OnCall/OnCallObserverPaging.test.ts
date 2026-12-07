@@ -1,8 +1,18 @@
 import OnCallDutyPolicyExecutionLog from "../../../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import OnCallDutyPolicyExecutionLogService from "../../../../Server/Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyService from "../../../../Server/Services/OnCallDutyPolicyService";
+import logger from "../../../../Server/Utils/Logger";
 import OnCallObserverPaging from "../../../../Server/Utils/OnCall/OnCallObserverPaging";
+import {
+  ON_CALL_PAGE_ROLE_ATTRIBUTE,
+  OnCallPolicyPageRole,
+} from "../../../../Server/Utils/OnCall/OnCallPolicyStartFailures";
 import { OnCallRulePagingHold } from "../../../../Server/Utils/OnCall/OnCallRulePagingHold";
+import AppMetrics from "../../../../Server/Utils/Telemetry/AppMetrics";
+import {
+  NotificationMetricAttribute,
+  NotificationTriggerType,
+} from "../../../../Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import ObjectID from "../../../../Types/ObjectID";
 import UserNotificationEventType from "../../../../Types/UserNotification/UserNotificationEventType";
 import {
@@ -124,6 +134,51 @@ describe("paging a record's observer policies", () => {
     });
 
     expect(paged).toEqual([POLICY_B]);
+  });
+
+  test("one that cannot be paged is logged with the record and the policy, and counted as an observer's page that never started", async () => {
+    const countFailure: jest.Mock = jest.fn() as unknown as jest.Mock;
+    jest
+      .spyOn(AppMetrics, "getOnCallPolicyStartFailureCounter")
+      .mockReturnValue({ add: countFailure } as never);
+    (logger.error as unknown as jest.Mock).mockReset();
+
+    executePolicy.mockImplementation(async (policyId: ObjectID) => {
+      if (policyId.toString() === POLICY_A) {
+        throw new Error("archived");
+      }
+    });
+
+    await OnCallObserverPaging.pagePolicies({
+      projectId: PROJECT_ID,
+      policyIds: [POLICY_A, POLICY_B],
+      holds: new Map<string, OnCallRulePagingHold>(),
+      record: {
+        triggeredByIncidentId: INCIDENT_ID,
+        userNotificationEventType: UserNotificationEventType.IncidentCreated,
+      },
+    });
+
+    const lines: Array<Array<unknown>> = (
+      (logger.error as unknown as jest.Mock).mock.calls as Array<Array<unknown>>
+    ).filter((call: Array<unknown>): boolean => {
+      return typeof call[0] === "string";
+    });
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]![0]).toContain(POLICY_A);
+    expect(lines[0]![0]).toContain("as observers");
+    expect(lines[0]![0]).toContain(INCIDENT_ID.toString());
+    expect(lines[0]![1]).toEqual({
+      projectId: PROJECT_ID.toString(),
+      onCallDutyPolicyId: POLICY_A,
+      incidentId: INCIDENT_ID.toString(),
+    });
+    expect(countFailure).toHaveBeenCalledWith(1, {
+      [NotificationMetricAttribute.TriggerType]:
+        NotificationTriggerType.Incident,
+      [ON_CALL_PAGE_ROLE_ATTRIBUTE]: OnCallPolicyPageRole.Observer,
+    });
   });
 
   test("nothing to page about, or nobody to page: nothing paged", async () => {

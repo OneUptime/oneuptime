@@ -33,6 +33,7 @@ describe("a run's status, in words", () => {
     [WorkflowStatus.Error, "Error"],
     [WorkflowStatus.Timeout, "Timeout"],
     [WorkflowStatus.WorkflowCountExceeded, "Execution Exceeded Current Plan"],
+    [WorkflowStatus.NotScheduled, "Not Scheduled"],
   ])("%s reads as %s", (status: WorkflowStatus, label: string) => {
     expect(getWorkflowStatusLabel(status)).toBe(label);
   });

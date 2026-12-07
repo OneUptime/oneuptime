@@ -51,7 +51,7 @@ De är åtskilda med flit. Att slå på alla kanaler i **Aviseringsinställninga
 
 **Kom igång** och **Larm och aviseringar** är öppna; de andra avsnitten börjar ihopfällda, och ett avsnitt öppnas av sig självt när du är på en av dess sidor. **Arbetsyta** visas bara när projektet har anslutit Slack, Microsoft Teams eller Mattermost.
 
-Projektägare och Projektadministratörer kan också se din konfiguration: under **Användare** öppnar de din rad och dess avsnitt **Jour**, med **Beredskap**, **Aviseringsmetoder** och **Så når man mig**. De kan lägga till en metod åt dig där, men koden går till själva metoden, så bara du kan verifiera den.
+Projektägare och Projektadministratörer kan också se din konfiguration: under **Användare** öppnar de din rad och dess avsnitt **Jour**, med **Beredskap**, **Aviseringsmetoder** och **Så når man mig**. De kan lägga till en metod åt dig där, men koden går till själva metoden, så bara du kan verifiera den. På en självhostad server vars administratör tillåter det skickas ingen kod till ett nummer för SMS eller samtal som de lägger till, och numret kan larma dig innan du verifierar det, markerat **Ej verifierad** i Så når man mig: se [En kollegas regler](/docs/notifications/on-call-rules#en-kollegas-regler).
 
 ## Det här börjar du med
 

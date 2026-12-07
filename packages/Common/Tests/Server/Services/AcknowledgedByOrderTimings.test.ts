@@ -384,7 +384,7 @@ describe("the workspace summary's time to acknowledge", () => {
     incident.currentIncidentStateId = rows[rows.length - 1]!.incidentStateId!;
 
     jest
-      .spyOn(IncidentService, "findAllBy")
+      .spyOn(IncidentService, "findBy")
       .mockResolvedValue([incident] as never);
     jest
       .spyOn(IncidentStateTimelineService, "findAllBy")

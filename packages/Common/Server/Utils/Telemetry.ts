@@ -36,7 +36,7 @@ import {
 } from "@opentelemetry/sdk-metrics";
 import type { PushMetricExporter } from "@opentelemetry/sdk-metrics/build/src/export/MetricExporter";
 import * as opentelemetry from "@opentelemetry/sdk-node";
-import { SpanExporter } from "@opentelemetry/sdk-trace-base";
+import { Sampler, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import {
   ATTR_SERVICE_NAME,
   ATTR_SERVICE_VERSION,
@@ -47,6 +47,7 @@ import { AppVersion, Env, DisableTelemetry } from "../EnvironmentConfig";
 import logger, { EXTERNAL_FAULT } from "./Logger";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
 import ContextSpanProcessor from "./Telemetry/ContextSpanProcessor";
+import TraceSampling from "./Telemetry/TraceSampling";
 import { createSpanExportProcessor } from "./Telemetry/SpanExportQueue";
 import { createLogExportProcessor } from "./Telemetry/LogExportQueue";
 import ErrorClassResolver from "./Telemetry/ErrorClassResolver";
@@ -471,6 +472,16 @@ export default class Telemetry {
       );
 
       /*
+       * Which traces are kept (TraceSampling): every request, job and cron
+       * run, and one telemetry ingest request in ten, unless the operator
+       * set other ratios - or OTEL_TRACES_SAMPLER, which the SDK then reads
+       * itself. Without a trace exporter there is nothing to sample.
+       */
+      const sampler: Sampler | undefined = traceExporter
+        ? TraceSampling.createSampler()
+        : undefined;
+
+      /*
        * Explicitly pass empty arrays for signals managed directly by
        * Telemetry (metrics via this.meterProvider, logs via
        * this.loggerProvider) or disabled (traces when traceExporter is
@@ -483,6 +494,7 @@ export default class Telemetry {
       const nodeSdkConfiguration: Partial<opentelemetry.NodeSDKConfiguration> =
         {
           idGenerator: new AWSXRayIdGenerator(),
+          ...(sampler ? { sampler: sampler } : {}),
           instrumentations: [],
           resource:
             loggerProviderResource as unknown as opentelemetry.NodeSDKConfiguration["resource"],
@@ -757,9 +769,20 @@ export default class Telemetry {
   public static startActiveSpan<T>(data: {
     name: string;
     options?: SpanOptions | undefined;
+    // The context to start the span in: the active one when not given.
+    context?: opentelemetry.api.Context | undefined;
     fn: (span: Span) => T;
   }): T {
     const { name } = data;
+
+    if (data.context) {
+      return this.getTracer().startActiveSpan(
+        name,
+        data.options || {},
+        data.context,
+        data.fn,
+      );
+    }
 
     return this.getTracer().startActiveSpan(name, data.options || {}, data.fn);
   }

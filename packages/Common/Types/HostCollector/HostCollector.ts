@@ -87,8 +87,16 @@ export const HOST_COLLECTOR_INGESTION_KEY_ENV: string =
 export const HOST_COLLECTOR_URL_REFERENCE: string = `\${env:${HOST_COLLECTOR_URL_ENV}}`;
 export const HOST_COLLECTOR_INGESTION_KEY_REFERENCE: string = `\${env:${HOST_COLLECTOR_INGESTION_KEY_ENV}}`;
 
+/*
+ * Where on OneUptime a host's collector sends its data: beside the OpAMP
+ * path it asks for its config at, which a proxy in front of OneUptime has
+ * to let through as well (the Add Host guide's last step says so when a
+ * connected host sends nothing).
+ */
+export const HOST_COLLECTOR_OTLP_PATH: string = "/otlp";
+
 // The exporter every config sends with, and where it sends to.
-export const HOST_COLLECTOR_EXPORTER_ENDPOINT: string = `${HOST_COLLECTOR_URL_REFERENCE}/otlp`;
+export const HOST_COLLECTOR_EXPORTER_ENDPOINT: string = `${HOST_COLLECTOR_URL_REFERENCE}${HOST_COLLECTOR_OTLP_PATH}`;
 
 /*
  * The installer's --label key=value flags reach OneUptime as agent

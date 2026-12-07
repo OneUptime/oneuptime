@@ -1,5 +1,8 @@
 import EnterpriseEdition from "../../Enterprise/EnterpriseEdition";
 import Redis, { ClientType } from "../../Infrastructure/Redis";
+import ValkeySubscriptions, {
+  ChannelHandler,
+} from "../../Infrastructure/ValkeySubscriptions";
 import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import logger from "../Logger";
 import RealtimeReaders from "./RealtimeReaders";
@@ -182,7 +185,11 @@ export default class RealtimeAccessChanges {
    */
   public static readonly LISTEN_RETRY_IN_MS: number = 30 * 1000;
 
-  private static subscriber: ClientType | null = null;
+  /*
+   * Whether this server listens to the channel, on the connection every
+   * channel of this process is heard on (ValkeySubscriptions, #12177).
+   */
+  private static listening: boolean = false;
 
   // A subscription being made right now, so two never are at once.
   private static subscribing: Promise<void> | null = null;
@@ -269,13 +276,13 @@ export default class RealtimeAccessChanges {
    * server that holds sockets (Realtime.init). Never throws. When Valkey is
    * not there yet, or will not take the subscription, it tries again every
    * LISTEN_RETRY_IN_MS until it listens; meanwhile the entries this server
-   * keeps still run out on their own. Once subscribed, the client renews
-   * the subscription itself after a reconnect.
+   * keeps still run out on their own. Once subscribed, ValkeySubscriptions
+   * renews the subscription itself after a reconnect.
    */
   public static listen(): Promise<void> {
     RealtimeAccessChanges.wantsToListen = true;
 
-    if (RealtimeAccessChanges.subscriber) {
+    if (RealtimeAccessChanges.listening) {
       return Promise.resolve();
     }
 
@@ -299,20 +306,28 @@ export default class RealtimeAccessChanges {
       RealtimeAccessChanges.listenRetry = null;
     }
 
-    const subscriber: ClientType | null = RealtimeAccessChanges.subscriber;
-
-    RealtimeAccessChanges.subscriber = null;
-
-    if (!subscriber) {
+    if (!RealtimeAccessChanges.listening) {
       return;
     }
 
-    try {
-      subscriber.disconnect();
-    } catch (err) {
-      logger.error(err);
-    }
+    RealtimeAccessChanges.listening = false;
+
+    await ValkeySubscriptions.unsubscribe(
+      [RealtimeAccessChanges.CHANNEL],
+      RealtimeAccessChanges.onMessage,
+    );
   }
+
+  private static readonly onMessage: ChannelHandler = (
+    channel: string,
+    message: string,
+  ): void => {
+    if (channel !== RealtimeAccessChanges.CHANNEL) {
+      return;
+    }
+
+    RealtimeAccessChanges.receive(message);
+  };
 
   private static async subscribe(): Promise<void> {
     const client: ClientType | null = Redis.getClient();
@@ -327,34 +342,22 @@ export default class RealtimeAccessChanges {
       return;
     }
 
-    let subscriber: ClientType | null = null;
-
     try {
-      // A connection in subscriber mode can do nothing else, so it is its own.
-      subscriber = client.duplicate();
+      await ValkeySubscriptions.subscribe(
+        [RealtimeAccessChanges.CHANNEL],
+        RealtimeAccessChanges.onMessage,
+      );
 
-      subscriber.on("error", (err: Error): void => {
-        logger.error("Realtime: the access change channel reported an error.");
-        logger.error(err);
-      });
-
-      subscriber.on("message", (channel: string, message: string): void => {
-        if (channel !== RealtimeAccessChanges.CHANNEL) {
-          return;
-        }
-
-        RealtimeAccessChanges.receive(message);
-      });
-
-      await subscriber.subscribe(RealtimeAccessChanges.CHANNEL);
-
-      // Stopped while subscribing: this connection is not kept.
+      // Stopped while subscribing: the subscription is not kept.
       if (!RealtimeAccessChanges.wantsToListen) {
-        subscriber.disconnect();
+        await ValkeySubscriptions.unsubscribe(
+          [RealtimeAccessChanges.CHANNEL],
+          RealtimeAccessChanges.onMessage,
+        );
         return;
       }
 
-      RealtimeAccessChanges.subscriber = subscriber;
+      RealtimeAccessChanges.listening = true;
       RealtimeAccessChanges.failedListens = 0;
 
       if (!RealtimeAccessChanges.shutdownHandlerRegistered) {
@@ -375,12 +378,6 @@ export default class RealtimeAccessChanges {
         isError: true,
         err: err,
       });
-
-      try {
-        subscriber?.disconnect();
-      } catch {
-        // Already gone.
-      }
 
       RealtimeAccessChanges.retryListening();
     }

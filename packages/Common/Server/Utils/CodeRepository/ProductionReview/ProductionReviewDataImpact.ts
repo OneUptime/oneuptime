@@ -33,11 +33,13 @@ import SpanService from "../../../Services/SpanService";
 import { Results } from "../../../Services/AnalyticsDatabaseService";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import { SQL, Statement } from "../../AnalyticsDatabase/Statement";
+import { granulesWithAnyAttributeKey } from "../../AnalyticsDatabase/AttributeKeyPrefilter";
 import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../../AnalyticsDatabase/QuerySettingsHelper";
 import { getClickhouseDatabaseName } from "../../AnalyticsDatabase/ClusterConfig";
+import { primaryEntityTypeIs } from "../../Telemetry/PrimaryEntityTypeCondition";
 import { CodeHostChangedFile } from "../CodeHost/CodeHostTypes";
 import DataTableDashboards, {
   TableDashboard,
@@ -1232,9 +1234,18 @@ export default class ProductionReviewDataImpact {
   }
 }
 
+// The attributes a client span keeps its statement in (statementText below).
+export const STATEMENT_TEXT_ATTRIBUTES: ReadonlyArray<string> = [
+  "db.query.text",
+  "db.statement",
+];
+
 /*
  * The read: the services' client spans of the window whose statement names
- * the table and, as a whole word, the column, counted per service.
+ * the table and, as a whole word, the column, counted per service. Only the
+ * granules holding a span that keeps a statement are read: the index over
+ * the spans' attribute keys skips the rest of the day, whose attribute maps
+ * are never decoded (#12348).
  */
 export function buildColumnQueryStatement(data: {
   projectId: ObjectID;
@@ -1250,10 +1261,12 @@ export function buildColumnQueryStatement(data: {
     SQL` WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: data.projectId,
-    }} AND primaryEntityType = ${{
-      type: TableColumnType.Text,
-      value: ServiceType.OpenTelemetry,
-    }} AND kind = ${{
+    }} AND `,
+  );
+  // Written so idx_service_type skips the granules of other types (#12641).
+  statement.append(primaryEntityTypeIs(ServiceType.OpenTelemetry));
+  statement.append(
+    SQL` AND kind = ${{
       type: TableColumnType.Text,
       value: SpanKind.Client,
     }} AND startTime >= ${{
@@ -1262,7 +1275,11 @@ export function buildColumnQueryStatement(data: {
     }} AND has(${{
       type: TableColumnType.ArrayText,
       value: data.serviceIds,
-    }}, toString(primaryEntityId))) WHERE statementText != '' AND positionCaseInsensitive(statementText, ${{
+    }}, toString(primaryEntityId)) AND `,
+  );
+  statement.append(granulesWithAnyAttributeKey(STATEMENT_TEXT_ATTRIBUTES));
+  statement.append(
+    SQL`) WHERE statementText != '' AND positionCaseInsensitive(statementText, ${{
       type: TableColumnType.Text,
       value: data.table,
     }}) > 0 AND match(statementText, ${{

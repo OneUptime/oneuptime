@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import LlmUsageReader, {
   LLM_USAGE_MAX_ROWS,
+  LlmBudgetScopeSpanRow,
   LlmUsageReadQuery,
 } from "../../../../Server/Utils/Telemetry/LlmUsageReader";
+import { LlmBudgetScopesReadQuery } from "../../../../Server/Utils/Telemetry/LlmMetricUsageReader";
 import MetricService from "../../../../Server/Services/MetricService";
 import SpanService from "../../../../Server/Services/SpanService";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
@@ -610,5 +612,178 @@ describe("read", () => {
     await expect(LlmUsageReader.read(query())).rejects.toThrow(
       "metric timeout",
     );
+  });
+});
+
+/*
+ * A project's calls by service, provider and model: the rows every cost
+ * budget of the project folds its spend from (#12262). Each budget keeps
+ * the rows of its scope, so the calls, and the calls inside them, must be
+ * the ones an unscoped read adds up - a budget's scopes never narrowed
+ * the calls inside them.
+ */
+describe("a project's calls by service, provider and model (#12262)", () => {
+  const scopes: LlmBudgetScopesReadQuery = {
+    projectId: PROJECT,
+    startTime: START,
+    endTime: END,
+  };
+  const statement: Statement =
+    LlmUsageReader.buildBudgetScopesSpanStatement(scopes);
+  const sql: string = statement.query;
+
+  // What a read adds up after its keys: the calls, and the calls inside them.
+  function calls(text: string): string {
+    return text.slice(
+      text.indexOf("statusCode, llmInputTokens, "),
+      text.lastIndexOf(") GROUP BY "),
+    );
+  }
+
+  test("adds up each service's calls by provider and model, each as stored", () => {
+    expect(sql).toContain(
+      "SELECT serviceKey, llmSystemKey, llmModelKey, count() AS calls, countIf(statusCode = 2) AS erroredCalls, ",
+    );
+    expect(sql).toContain(
+      "FROM (SELECT toString(primaryEntityId) AS serviceKey, ifNull(llmSystem, '') AS llmSystemKey, ifNull(llmRequestModel, '') AS llmModelKey, statusCode, ",
+    );
+    expect(sql).toContain(
+      ") GROUP BY serviceKey, llmSystemKey, llmModelKey ORDER BY costUsd DESC, serviceKey ASC, llmSystemKey ASC, llmModelKey ASC LIMIT ",
+    );
+  });
+
+  test("its calls, and the calls inside them, are an unscoped read's, value for value", () => {
+    const unscoped: Statement = LlmUsageReader.buildSpanStatement(query());
+    // The figures a read adds up: each model call's once.
+    const figures: (text: string) => string = (text: string): string => {
+      return text.slice(
+        text.indexOf("count() AS calls"),
+        text.indexOf("FROM (SELECT "),
+      );
+    };
+
+    expect(figures(sql)).toContain(
+      "sum(if(costCovered, 0, llmCost)) AS costUsd",
+    );
+    expect(figures(sql)).toBe(figures(unscoped.query));
+    expect(calls(sql)).toContain("AS costCovered FROM SpanItemV3 WHERE ");
+    expect(calls(sql)).toBe(calls(unscoped.query));
+    expect(statement.query_params).toEqual(unscoped.query_params);
+  });
+
+  test("narrows to no service, provider or model: every budget keeps its own rows", () => {
+    expect(sql).not.toContain("AND primaryEntityId = ");
+    expect(sql).not.toContain("AND primaryEntityId IN (");
+    expect(sql).not.toContain("AND primaryEntityId NOT IN (");
+    expect(sql).not.toContain("AND llmSystem IN (");
+    expect(sql).not.toContain("AND llmRequestModel = ");
+  });
+
+  test("reads one row more than it returns, and a read cut short throws", () => {
+    expect(values(statement)).toContain(LLM_USAGE_MAX_ROWS + 1);
+    expect(sql).toContain("timeout_overflow_mode = 'throw'");
+    expect(sql).not.toContain("'break'");
+  });
+
+  test("the rows: totals, every field read defensively", () => {
+    expect(
+      LlmUsageReader.toBudgetScopeSpanRows([
+        {
+          serviceKey: SERVICE_A.toString(),
+          llmSystemKey: "openai",
+          llmModelKey: "gpt-4o",
+          calls: "3",
+          erroredCalls: 1,
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+          costUsd: "0.25",
+        },
+        { serviceKey: 7, llmSystemKey: null, costUsd: "not a number" },
+      ]),
+    ).toEqual([
+      {
+        service: SERVICE_A.toString(),
+        isTotal: true,
+        group: "",
+        calls: 3,
+        erroredCalls: 1,
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 15,
+        costUsd: 0.25,
+        llmSystem: "openai",
+        llmModel: "gpt-4o",
+      },
+      {
+        service: "",
+        isTotal: true,
+        group: "",
+        calls: 0,
+        erroredCalls: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        llmSystem: "",
+        llmModel: "",
+      },
+    ]);
+  });
+
+  describe("readBudgetScopeSpanRows", () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    function answerRows(count: number): void {
+      jest.spyOn(SpanService, "executeQuery").mockResolvedValue({
+        json: async () => {
+          return {
+            data: Array.from(
+              { length: count },
+              (_value: unknown, index: number): JSONObject => {
+                return {
+                  serviceKey: SERVICE_A.toString(),
+                  llmSystemKey: "openai",
+                  llmModelKey: `model ${index}`,
+                  costUsd: 1,
+                };
+              },
+            ),
+          };
+        },
+      } as never);
+    }
+
+    test("every row, when one read holds them", async () => {
+      answerRows(2);
+
+      const read: { rows: Array<LlmBudgetScopeSpanRow>; truncated: boolean } =
+        await LlmUsageReader.readBudgetScopeSpanRows(scopes);
+
+      expect(read.truncated).toBe(false);
+      expect(read.rows).toHaveLength(2);
+    });
+
+    test("more rows than one read returns: said, so each budget reads its own", async () => {
+      answerRows(LLM_USAGE_MAX_ROWS + 1);
+
+      const read: { rows: Array<LlmBudgetScopeSpanRow>; truncated: boolean } =
+        await LlmUsageReader.readBudgetScopeSpanRows(scopes);
+
+      expect(read.truncated).toBe(true);
+      expect(read.rows).toHaveLength(LLM_USAGE_MAX_ROWS);
+    });
+
+    test("a failed read throws", async () => {
+      jest
+        .spyOn(SpanService, "executeQuery")
+        .mockRejectedValue(new Error("span timeout"));
+
+      await expect(
+        LlmUsageReader.readBudgetScopeSpanRows(scopes),
+      ).rejects.toThrow("span timeout");
+    });
   });
 });

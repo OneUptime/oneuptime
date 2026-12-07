@@ -33,6 +33,8 @@ import {
   getCriticalAlertVolume,
 } from "../storage/preferences";
 import type { CriticalAlertSoundIdValue } from "../notifications/criticalAlertSounds";
+import { refreshForPush } from "../notifications/pushRefresh";
+import { queryClient } from "../api/queryClient";
 import logger from "../utils/logger";
 
 const RETRY_DELAY_MS: number = 5000;
@@ -393,15 +395,31 @@ export function usePushNotifications(navigationRef: unknown): void {
     if (Platform.OS === "web") {
       return undefined;
     }
+    /*
+     * A push that arrives with the app open is shown by the handler in
+     * setup.ts. What it is about - a new incident paging this phone, an
+     * incident resolved - is refreshed here, so the badge and the lists count
+     * it now rather than at their next timer (notifications/pushRefresh).
+     */
     receivedListenerRef.current = Notifications.addNotificationReceivedListener(
-      (_notification: Notifications.Notification): void => {
-        // Foreground notification received — handler in setup.ts shows it
+      (notification: Notifications.Notification): void => {
+        refreshForPush(queryClient, notification.request.content.data);
       },
     );
 
+    /*
+     * A tap on a push that arrived while the app was away: iOS told the app
+     * nothing when it arrived, so this is the first the app hears of it.
+     */
     responseListenerRef.current =
       Notifications.addNotificationResponseReceivedListener(
-        handleNotificationResponse,
+        (response: Notifications.NotificationResponse): void => {
+          refreshForPush(
+            queryClient,
+            response.notification.request.content.data,
+          );
+          handleNotificationResponse(response);
+        },
       );
 
     // Handle cold-start: check if app was opened via notification

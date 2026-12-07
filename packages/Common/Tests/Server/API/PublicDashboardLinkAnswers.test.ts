@@ -1637,15 +1637,17 @@ describe("a dashboard's public link answers only what its visitor may see", () =
     /*
      * A dashboard only people who sign in can view (#10250). The routes
      * that answer before anyone signs in - the metadata and page head the
-     * sign-in page is drawn from, the domain lookup, and the password route
-     * (which opens nothing here) - have tests of their own above; every
-     * other route serves the dashboard's content, and is walked here,
+     * sign-in page is drawn from, the favicon it shows (#12479), the domain
+     * lookup, and the password route (which opens nothing here) - have
+     * tests of their own (above, and PublicDashboardImagesFromTheirRoutes);
+     * every other route serves the dashboard's content, and is walked here,
      * routes added later included.
      */
     const SIGN_IN_PAGE_ROUTES: Array<string> = [
       DOMAIN_ROUTE,
       "POST /dashboard/metadata/:dashboardId",
       "GET /dashboard/seo/:dashboardIdOrDomain",
+      "GET /dashboard/favicon/:dashboardIdOrDomain",
       "POST /dashboard/master-password/:dashboardId",
     ];
 

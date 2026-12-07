@@ -19,6 +19,7 @@ import {
   buildUnhealthyCriteriaInstance,
   getRecoveryFilterType,
 } from "./Recommendation/RecommendationCriteriaBuilder";
+import { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE } from "./AlertScopeAttributes";
 
 /*
  * The curated alert library for ONE database server (a DatabaseServer row),
@@ -232,8 +233,8 @@ interface DatabaseTemplateEngine {
  * the one every template query filters on. Kept as a literal here rather than
  * imported from the server-side ingest code: Types must stay isomorphic.
  */
-export const DATABASE_SERVER_ID_SCOPE_ATTRIBUTE: string =
-  "oneuptime.database.server.id";
+// Declared with the other scope attributes, so reading it loads no templates (#12734).
+export { DATABASE_SERVER_ID_SCOPE_ATTRIBUTE };
 
 /*
  * How a metric's value behaves over time, which decides whether a static

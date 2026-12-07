@@ -14,7 +14,7 @@ import { APP_DIR, REPO_ROOT, readSource } from "./RouteReservationSource";
  *
  * That is the worst possible answer for a missing stylesheet or script: a
  * <script> given HTML fires onload rather than onerror, so the docs' lazy
- * highlight.js grammar loader (App/FeatureSet/Docs/Views/Partials/Head.ejs)
+ * highlight.js grammar loader (App/FeatureSet/Docs/Static/js/code-highlight.js)
  * counts it as loaded and quietly highlights nothing. Nothing logs, nothing
  * 404s, and the page looks like it worked.
  *

@@ -47,7 +47,8 @@ import { ConnectorTransport } from "../Types";
  *    Hub; ProcessedAt is when Security Hub received it. Delivery lags
  *    CreatedAt (GuardDuty and AWS Config: usually within five minutes;
  *    EventBridge retries a failed delivery for up to 24 hours), which is
- *    why the catalog gives this provider a 30 minute cursor overlap.
+ *    why the catalog gives this provider a 10 minute cursor overlap and an
+ *    hourly late sweep over the 3 hours before the cursor (#12570).
  *    https://docs.aws.amazon.com/securityhub/1.0/APIReference/API_AwsSecurityFinding.html
  *    https://docs.aws.amazon.com/securityhub/latest/userguide/securityhub-internal-providers.html
  *  - DateFilter: { Start, End } timestamps, ISO 8601 with a Z suffix and
@@ -421,9 +422,10 @@ export default class AwsSecurityHubClient {
    * activity, which can be well after FirstObservedAt, and a control
    * finding is created when the control first evaluates the resource.
    * CreatedAt is the provider's timestamp, so a finding can become
-   * readable here minutes after it; the catalog's 30 minute cursor overlap
-   * re-reads that span on every poll and the dedupe by finding Id drops
-   * what was already imported. DateFilter bounds are inclusive, which the
+   * readable here minutes after it; the catalog's 10 minute cursor overlap
+   * re-reads that span on every poll, its hourly late sweep the 3 hours
+   * before the cursor, and the dedupe by finding Id drops what was already
+   * imported. DateFilter bounds are inclusive, which the
    * same dedupe makes harmless. The ascending sort is what lets the
    * connector report the CreatedAt of the last finding it read as a
    * resume point when a bound stops it.

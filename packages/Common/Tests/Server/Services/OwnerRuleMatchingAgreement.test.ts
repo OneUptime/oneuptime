@@ -89,7 +89,9 @@ import {
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import ProbeMonitorResponse from "../../../Types/Probe/ProbeMonitorResponse";
+import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
+import MonitorHandOver from "../TestingUtils/MonitorHandOver";
 import {
   afterEach,
   beforeEach,
@@ -1033,6 +1035,15 @@ const DATA_TO_PROCESS: ProbeMonitorResponse = {
 
 let createdIncidents: Array<Incident> = [];
 let createdAlerts: Array<Alert> = [];
+// What each record's create handed over: the monitor's owners among it (#12533).
+const createOfIncident: WeakMap<Incident, CreateBy<Incident>> = new WeakMap<
+  Incident,
+  CreateBy<Incident>
+>();
+const createOfAlert: WeakMap<Alert, CreateBy<Alert>> = new WeakMap<
+  Alert,
+  CreateBy<Alert>
+>();
 
 const ENGINES: Array<EngineCase> = [
   {
@@ -1059,8 +1070,16 @@ const ENGINES: Array<EngineCase> = [
         props: {},
       });
 
-      // What the create's chain runs on the new incident (IncidentService.onCreateSuccess).
+      /*
+       * What the create's chain runs on the new incident
+       * (IncidentService.onCreateSuccess): the owners the monitor handed
+       * over with the create (#12533), then the owner rules'.
+       */
       for (const incident of createdIncidents) {
+        await MonitorHandOver.applyToIncident(
+          createOfIncident.get(incident)!,
+          incident,
+        );
         await IncidentOwnerRuleEngineService.applyRulesToIncident(incident);
       }
 
@@ -1093,8 +1112,13 @@ const ENGINES: Array<EngineCase> = [
         props: {},
       });
 
-      // What the create's chain runs on the new alert (AlertService.onCreateSuccess).
+      /*
+       * What the create's chain runs on the new alert
+       * (AlertService.onCreateSuccess): the owners the monitor handed over
+       * with the create (#12533), then the owner rules'.
+       */
       for (const alert of createdAlerts) {
+        await MonitorHandOver.applyToAlert(createOfAlert.get(alert)!, alert);
         await AlertOwnerRuleEngineService.applyRulesToAlert(alert);
       }
 
@@ -1272,19 +1296,21 @@ describe.each(ENGINES)("$label", (engine: EngineCase) => {
         return MonitorResourceContextUtil.emptyContext();
       }) as never);
     jest.spyOn(DataAlertCause, "getSubject").mockResolvedValue(null);
-    jest.spyOn(IncidentService, "create").mockImplementation((async (createBy: {
-      data: Incident;
-    }) => {
+    jest.spyOn(IncidentService, "create").mockImplementation((async (
+      createBy: CreateBy<Incident>,
+    ) => {
       const incident: Incident = createBy.data;
       incident._id = ObjectID.generate().toString();
+      createOfIncident.set(incident, createBy);
       createdIncidents.push(incident);
       return incident;
     }) as never);
-    jest.spyOn(AlertService, "create").mockImplementation((async (createBy: {
-      data: Alert;
-    }) => {
+    jest.spyOn(AlertService, "create").mockImplementation((async (
+      createBy: CreateBy<Alert>,
+    ) => {
       const alert: Alert = createBy.data;
       alert._id = ObjectID.generate().toString();
+      createOfAlert.set(alert, createBy);
       // A create names the monitor in its ID column too (fillIdColumnsFromRelations).
       const monitorId: ObjectID | undefined =
         alert.monitorId || alert.monitor?.id || undefined;

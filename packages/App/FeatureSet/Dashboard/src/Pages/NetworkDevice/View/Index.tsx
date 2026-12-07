@@ -13,7 +13,6 @@ import DeviceSnmpTrapRefusals from "../../../Components/NetworkDevice/DeviceSnmp
 import SnmpEngineIdValue from "../../../Components/Probe/SnmpEngineIdValue";
 import DeviceAttachmentCard from "../../../Components/NetworkDevice/DeviceAttachmentCard";
 import DeviceDiagnosticsCard from "../../../Components/NetworkDevice/DeviceDiagnosticsCard";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import {
@@ -22,6 +21,8 @@ import {
   getDeviceNameSourceLabel,
 } from "../../../Components/NetworkDevice/DeviceNameSourceDisplay";
 import EditInSettingsLink from "../../../Components/TelemetryResource/EditInSettingsLink";
+import { RoleNameWithIcon } from "../../../Components/NetworkDevice/RoleIcon";
+import { DEVICE_ROLE_FIELD_TITLE } from "../../../Components/NetworkDevice/DeviceRoleFormFields";
 import { isDifferentText } from "../../../Components/NetworkDevice/DeviceDetailText";
 import AssetFactValue from "../../../Components/Inventory/AssetFactValue";
 import {
@@ -51,7 +52,9 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useState,
 } from "react";
@@ -60,8 +63,21 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
+
+/*
  * Device Overview — the "is it OK, and what is it?" page. Health hero on
- * top, then identity and inventory, an interfaces digest, and the monitors
+ * top, its open incidents and alerts, and whether it can be reached right
+ * now (Connectivity: round-trip time, packet loss, Ping and Traceroute);
+ * then identity and inventory, an interfaces digest, and the monitors
  * watching the device. Deep data lives on its own sub-pages (Interfaces,
  * Metrics, Traffic, Monitors), and SNMP credentials live in Settings.
  *
@@ -144,7 +160,7 @@ const NetworkDeviceView: FunctionComponent<
    * snapshot is still in flight, and disabled buttons would accuse a
    * permitted operator of lacking a permission they hold. Only the Ping /
    * Traceroute buttons are behind it; the card's read-only latency trend
-   * shows for everyone who can see the device.
+   * and latest check show for everyone who can see the device.
    */
   const canRunDiagnostics: boolean = PermissionGate.check(
     new NetworkDeviceDiagnostic(),
@@ -226,6 +242,18 @@ const NetworkDeviceView: FunctionComponent<
           RouteMap[PageMap.NETWORK_DEVICE_VIEW_ALERTS] as Route,
           { modelId: modelId },
         )}
+      />
+      {/*
+       * Whether it can be reached right now, and how well (issue #12546):
+       * its round-trip time and packet loss this past hour, the latest ping
+       * or traceroute, and the buttons that run one. It sat under the
+       * details, the interfaces and what the device is connected to - three
+       * cards down, past the fold, for the check people open a device page
+       * to run.
+       */}
+      <DeviceDiagnosticsCard
+        modelId={modelId}
+        canRunDiagnostics={canRunDiagnostics}
       />
       <CardModelDetail<NetworkDevice>
         name="Network Device Details"
@@ -355,6 +383,33 @@ const NetworkDeviceView: FunctionComponent<
                 return Boolean(item.description);
               },
             },
+            /*
+             * What the device is, with the icon the map draws it with
+             * (#12555), when a role is given to it. A device whose role SNMP
+             * works out has no row: its Settings say so, and the map shows
+             * what was worked out.
+             */
+            {
+              field: {
+                networkDeviceRole: {
+                  name: true,
+                  topologyIcon: true,
+                },
+              },
+              title: DEVICE_ROLE_FIELD_TITLE,
+              fieldType: FieldType.Element,
+              showIf: (item: NetworkDevice): boolean => {
+                return Boolean(item.networkDeviceRole?.name);
+              },
+              getElement: (item: NetworkDevice): ReactElement => {
+                return (
+                  <RoleNameWithIcon
+                    name={item.networkDeviceRole?.name || ""}
+                    icon={item.networkDeviceRole?.topologyIcon}
+                  />
+                );
+              },
+            },
             {
               field: {
                 site: {
@@ -482,10 +537,6 @@ const NetworkDeviceView: FunctionComponent<
       />
       <DeviceInterfacesPreview modelId={modelId} />
       <DeviceAttachmentCard modelId={modelId} />
-      <DeviceDiagnosticsCard
-        modelId={modelId}
-        canRunDiagnostics={canRunDiagnostics}
-      />
       <DeviceInventoryCard
         modelId={modelId}
         onRead={() => {
@@ -511,10 +562,12 @@ const NetworkDeviceView: FunctionComponent<
        * syslog events name a device by its name or its addresses - for
        * whoever may read it (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.NetworkDevice}
-        modelId={modelId}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.NetworkDevice}
+          modelId={modelId}
+        />
+      </Suspense>
     </Fragment>
   );
 };

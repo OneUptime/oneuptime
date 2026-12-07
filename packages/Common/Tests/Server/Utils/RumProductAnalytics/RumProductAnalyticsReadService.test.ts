@@ -1,5 +1,8 @@
-import RumProductAnalyticsReadService from "../../../../Server/Utils/RumProductAnalytics/RumProductAnalyticsReadService";
+import RumProductAnalyticsReadService, {
+  PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS,
+} from "../../../../Server/Utils/RumProductAnalytics/RumProductAnalyticsReadService";
 import RumProductAnalyticsSessionService from "../../../../Server/Services/RumProductAnalyticsSessionService";
+import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
 import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { JSONObject } from "../../../../Types/JSON";
@@ -27,6 +30,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * The statements behind the product analytics pages (issue #6444), and how
@@ -61,7 +65,13 @@ const range: {
   endTime: endTime,
 };
 
-type Answer = (statement: Statement) => Array<JSONObject>;
+/* A read's rows, or its rows and the WITH TOTALS row ClickHouse adds. */
+interface RowsWithTotals {
+  data: Array<JSONObject>;
+  totals: JSONObject;
+}
+
+type Answer = (statement: Statement) => Array<JSONObject> | RowsWithTotals;
 
 let answer: Answer = (): Array<JSONObject> => {
   return [];
@@ -69,12 +79,19 @@ let answer: Answer = (): Array<JSONObject> => {
 
 let statements: Array<Statement> = [];
 
-function resultSetOf(rows: Array<JSONObject>): unknown {
+function resultSetOf(answered: Array<JSONObject> | RowsWithTotals): unknown {
   return {
-    json: async (): Promise<{ data: Array<JSONObject> }> => {
-      return { data: rows };
+    json: async (): Promise<JSONObject> => {
+      return (Array.isArray(answered)
+        ? { data: answered }
+        : answered) as unknown as JSONObject;
     },
   };
+}
+
+/* Is this the read of when data started: the first row in the table's order? */
+function isDataStartedAt(statement: Statement): boolean {
+  return statement.query.includes("ORDER BY startTime ASC LIMIT 1");
 }
 
 function params(statement: Statement): Array<unknown> {
@@ -117,7 +134,7 @@ function expectSessionsFolded(): void {
       params(statement).includes(
         AnalyticsTableName.RumProductAnalyticsSession,
       ) &&
-      !statement.query.includes("AS paRows")
+      !isDataStartedAt(statement)
     ) {
       expect(statement.query).toContain("GROUP BY sessionId, startTime");
     }
@@ -136,6 +153,13 @@ beforeEach(() => {
       statements.push(statement);
       return resultSetOf(answer(statement));
     }) as never);
+
+  /*
+   * A cache that keeps nothing, so every test reads ClickHouse: the reads
+   * kept per application are tested on their own, with a cache that keeps.
+   */
+  jest.spyOn(GlobalCache, "getJSONObject").mockResolvedValue(null);
+  jest.spyOn(GlobalCache, "setJSON").mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -201,8 +225,8 @@ describe("getSummary", () => {
         return [{ paTotalUsers: 40, paDormantUsers: 25 }];
       }
 
-      if (query.includes("AS paRows")) {
-        return [{ paRows: 7, paFirst: 1700000000000 }];
+      if (isDataStartedAt(statement)) {
+        return [{ paFirst: 1700000000000 }];
       }
 
       return [];
@@ -239,10 +263,9 @@ describe("getSummary", () => {
   });
 
   test("an application with nothing yet answers zeros and no start", async () => {
-    answer = (statement: Statement): Array<JSONObject> => {
-      return statement.query.includes("AS paRows")
-        ? [{ paRows: 0, paFirst: 0 }]
-        : [];
+    /* No first row: no start. */
+    answer = (): Array<JSONObject> => {
+      return [];
     };
 
     const summary: ProductAnalyticsSummaryDto =
@@ -281,17 +304,49 @@ describe("getSummary", () => {
     expect(summary.current.newUsers).toBe(0);
   });
 
-  test("the read of when data started needs no fold: it reads only whether a row exists and the earliest start", async () => {
-    await RumProductAnalyticsReadService.getDataStartedAt({
-      projectId: projectId,
-      rumApplicationId: applicationId,
-    });
+  /*
+   * #12251: counting the rows read every row the application kept, 13
+   * months of them, only to print a date. The first row in the table's
+   * order - project, application, start - is read in order, a granule of
+   * each part.
+   */
+  test("the read of when data started needs no fold: it reads the application's first row in the table's order", async () => {
+    answer = (): Array<JSONObject> => {
+      return [{ paFirst: 1700000000000 }];
+    };
 
+    const startedAt: number | null =
+      await RumProductAnalyticsReadService.getDataStartedAt({
+        projectId: projectId,
+        rumApplicationId: applicationId,
+      });
+
+    expect(startedAt).toBe(1700000000000);
     expect(statements).toHaveLength(1);
-    expect(statements[0]!.query).toMatch(
-      /^SELECT toFloat64\(count\(\)\) AS paRows, toFloat64\(toUnixTimestamp64Milli\(min\(startTime\)\)\) AS paFirst FROM /,
+
+    const query: string = statements[0]!.query;
+
+    expect(query).toMatch(
+      /^SELECT toFloat64\(toUnixTimestamp64Milli\(startTime\)\) AS paFirst FROM \{p\d+:Identifier\} WHERE projectId = \{p\d+:String\} AND rumApplicationId = \{p\d+:String\} ORDER BY startTime ASC LIMIT 1 SETTINGS /,
+    );
+    expect(query).not.toContain("count(");
+    expect(query).not.toContain("min(");
+    expect(query).not.toContain("GROUP BY");
+    expect(params(statements[0]!)).toContain(
+      AnalyticsTableName.RumProductAnalyticsSession,
     );
     expectScopedAndLimited();
+  });
+
+  test("an application with no row yet started at no time", async () => {
+    const startedAt: number | null =
+      await RumProductAnalyticsReadService.getDataStartedAt({
+        projectId: projectId,
+        rumApplicationId: applicationId,
+      });
+
+    expect(startedAt).toBeNull();
+    expect(statements).toHaveLength(1);
   });
 
   test("dormant counts back from now by the window asked for", async () => {
@@ -312,6 +367,188 @@ describe("getSummary", () => {
         );
       }),
     ).toBe(true);
+  });
+});
+
+/*
+ * #12251: every summary load read the history (every person the
+ * application has, and every session of the dormant window) and when its
+ * data started, whatever range it asked for. Both are kept per application
+ * for a few minutes.
+ */
+describe("the reads kept per application", () => {
+  let store: Map<string, JSONObject>;
+  let setSpy: SpyInstance<typeof GlobalCache.setJSON>;
+
+  beforeEach(() => {
+    store = new Map<string, JSONObject>();
+
+    jest
+      .spyOn(GlobalCache, "getJSONObject")
+      .mockImplementation(
+        async (namespace: string, key: string): Promise<JSONObject | null> => {
+          return store.get(`${namespace}|${key}`) || null;
+        },
+      );
+    setSpy = jest
+      .spyOn(GlobalCache, "setJSON")
+      .mockImplementation(
+        async (
+          namespace: string,
+          key: string,
+          value: JSONObject,
+        ): Promise<void> => {
+          store.set(`${namespace}|${key}`, value);
+        },
+      );
+
+    answer = (statement: Statement): Array<JSONObject> => {
+      if (statement.query.includes("AS paTotalUsers")) {
+        return [{ paTotalUsers: 40, paDormantUsers: 25 }];
+      }
+
+      if (isDataStartedAt(statement)) {
+        return [{ paFirst: 1700000000000 }];
+      }
+
+      return [];
+    };
+  });
+
+  const otherApplication: { projectId: ObjectID; rumApplicationId: ObjectID } =
+    {
+      projectId: projectId,
+      rumApplicationId: new ObjectID("6600000000000000000000b2"),
+    };
+
+  test("when data started is read once, then kept for the application for a few minutes", async () => {
+    const first: number | null =
+      await RumProductAnalyticsReadService.getDataStartedAt(range);
+    const second: number | null =
+      await RumProductAnalyticsReadService.getDataStartedAt(range);
+
+    expect(first).toBe(1700000000000);
+    expect(second).toBe(1700000000000);
+    expect(statements).toHaveLength(1);
+
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    const [namespace, key, value, options] = setSpy.mock.calls[0]!;
+    expect(namespace).toBe("rum-product-analytics-data-started-at");
+    expect(key).toBe(`${projectId.toString()}:${applicationId.toString()}`);
+    expect(value).toEqual({ dataStartedAt: 1700000000000 });
+    expect(options).toEqual({
+      expiresInSeconds: PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS,
+    });
+    expect(PRODUCT_ANALYTICS_APPLICATION_CACHE_SECONDS).toBe(300);
+
+    /* Another application's start is its own. */
+    await RumProductAnalyticsReadService.getDataStartedAt(otherApplication);
+    expect(statements).toHaveLength(2);
+  });
+
+  test("no data yet is never kept: the first session shows as soon as it lands", async () => {
+    answer = (): Array<JSONObject> => {
+      return [];
+    };
+
+    expect(
+      await RumProductAnalyticsReadService.getDataStartedAt(range),
+    ).toBeNull();
+    expect(
+      await RumProductAnalyticsReadService.getDataStartedAt(range),
+    ).toBeNull();
+
+    expect(statements).toHaveLength(2);
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  test("the history is kept per application and dormant window", async () => {
+    const history: () => Promise<{
+      totalUsers: number;
+      dormantUsers: number;
+    }> = async (): Promise<{ totalUsers: number; dormantUsers: number }> => {
+      return await RumProductAnalyticsReadService.getHistory({
+        ...range,
+        dormantAfterDays: 30,
+        now: now,
+      });
+    };
+
+    expect(await history()).toEqual({ totalUsers: 40, dormantUsers: 25 });
+    expect(await history()).toEqual({ totalUsers: 40, dormantUsers: 25 });
+    expect(statements).toHaveLength(1);
+    expect(setSpy.mock.calls[0]![0]).toBe("rum-product-analytics-history");
+    expect(setSpy.mock.calls[0]![1]).toBe(
+      `${projectId.toString()}:${applicationId.toString()}:30`,
+    );
+
+    /* Another window, or another application, is a read of its own. */
+    await RumProductAnalyticsReadService.getHistory({
+      ...range,
+      dormantAfterDays: 7,
+      now: now,
+    });
+    await RumProductAnalyticsReadService.getHistory({
+      ...otherApplication,
+      dormantAfterDays: 30,
+      now: now,
+    });
+    expect(statements).toHaveLength(3);
+  });
+
+  test("a second summary of another range reads only its two periods", async () => {
+    await RumProductAnalyticsReadService.getSummary({
+      ...range,
+      dormantAfterDays: 30,
+      now: now,
+    });
+    expect(statements).toHaveLength(6);
+
+    statements = [];
+
+    const summary: ProductAnalyticsSummaryDto =
+      await RumProductAnalyticsReadService.getSummary({
+        ...range,
+        startTime: new Date(startTime.getTime() - 7 * 86400000),
+        dormantAfterDays: 30,
+        now: now,
+      });
+
+    /* Users and sessions for each of the two ranges; nothing else. */
+    expect(statements).toHaveLength(4);
+    expect(statements.some(isDataStartedAt)).toBe(false);
+    expect(
+      statements.some((statement: Statement): boolean => {
+        return statement.query.includes("AS paTotalUsers");
+      }),
+    ).toBe(false);
+    expect(summary.totalUsers).toBe(40);
+    expect(summary.dormantUsers).toBe(25);
+    expect(summary.dataStartedAt).toBe(1700000000000);
+  });
+
+  test("with Redis away every read is run, and answers the same", async () => {
+    jest
+      .spyOn(GlobalCache, "getJSONObject")
+      .mockRejectedValue(new Error("Cache is not connected"));
+    jest
+      .spyOn(GlobalCache, "setJSON")
+      .mockRejectedValue(new Error("Cache is not connected"));
+
+    for (let attempt: number = 0; attempt < 2; attempt++) {
+      expect(await RumProductAnalyticsReadService.getDataStartedAt(range)).toBe(
+        1700000000000,
+      );
+      expect(
+        await RumProductAnalyticsReadService.getHistory({
+          ...range,
+          dormantAfterDays: 30,
+          now: now,
+        }),
+      ).toEqual({ totalUsers: 40, dormantUsers: 25 });
+    }
+
+    expect(statements).toHaveLength(4);
   });
 });
 
@@ -422,7 +659,9 @@ describe("getBreakdown", () => {
         dimension: dimension,
       });
 
-      expect(statements).toHaveLength(2);
+      /* #12251: the rows and their totals in one pass over the range. */
+      expect(statements).toHaveLength(1);
+      expect(statements[0]!.query).toContain(" WITH TOTALS ORDER BY ");
       expectScopedAndLimited();
       expectSessionsFolded();
       expectNoName();
@@ -455,7 +694,7 @@ describe("getBreakdown", () => {
 
     expect(statements[0]!.query).toContain("SELECT min(paValue) AS paLabel");
     expect(statements[0]!.query).toContain(
-      `GROUP BY ${pathSpellingKeySql("paValue")} ORDER BY paUsers DESC, paSessions DESC, paLabel ASC`,
+      `GROUP BY ${pathSpellingKeySql("paValue")} WITH TOTALS ORDER BY paUsers DESC, paSessions DESC, paLabel ASC`,
     );
 
     statements = [];
@@ -473,7 +712,7 @@ describe("getBreakdown", () => {
       `${pathSpellingKeySql("paPage")} AS paKey, min(paPage) AS paPageName`,
     );
     expect(page).toContain(
-      "GROUP BY paSessionId, paStartTime, paPersonKey, paKey) GROUP BY paKey ORDER BY paUsers DESC, paSessions DESC, paLabel ASC",
+      "GROUP BY paSessionId, paStartTime, paPersonKey, paKey) GROUP BY paKey WITH TOTALS ORDER BY paUsers DESC, paSessions DESC, paLabel ASC",
     );
 
     // Any other dimension groups its values as they are.
@@ -485,7 +724,7 @@ describe("getBreakdown", () => {
     });
 
     expect(statements[0]!.query).toContain(
-      "GROUP BY paValue ORDER BY paUsers DESC, paSessions DESC, paValue ASC",
+      "GROUP BY paValue WITH TOTALS ORDER BY paUsers DESC, paSessions DESC, paValue ASC",
     );
     expect(statements[0]!.query).not.toContain("normalizeUTF8NFC");
   });
@@ -568,17 +807,27 @@ describe("getBreakdown", () => {
   });
 
   test("a full page says there is more, and the totals come with it", async () => {
-    answer = (statement: Statement): Array<JSONObject> => {
-      if (statement.query.includes("GROUP BY paKey")) {
-        return Array.from(
+    answer = (statement: Statement): RowsWithTotals => {
+      expect(statement.query).toContain("GROUP BY paKey WITH TOTALS");
+
+      return {
+        data: Array.from(
           { length: PRODUCT_ANALYTICS_BREAKDOWN_LIMIT + 1 },
           (_unused: unknown, index: number): JSONObject => {
             return { paLabel: `/page-${index}`, paUsers: 2, paSessions: 3 };
           },
-        );
-      }
-
-      return [{ paUsers: 20, paSessions: 90 }];
+        ),
+        /*
+         * paSessions totals a session once per page it saw; paAllSessions
+         * once. The total is the second.
+         */
+        totals: {
+          paLabel: "",
+          paUsers: 20,
+          paSessions: 150,
+          paAllSessions: 90,
+        },
+      };
     };
 
     const breakdown: ProductAnalyticsBreakdownDto =
@@ -587,6 +836,7 @@ describe("getBreakdown", () => {
         dimension: ProductAnalyticsDimension.Page,
       });
 
+    expect(statements).toHaveLength(1);
     expect(breakdown.dimension).toBe(ProductAnalyticsDimension.Page);
     expect(breakdown.rows).toHaveLength(PRODUCT_ANALYTICS_BREAKDOWN_LIMIT);
     expect(breakdown.rows[0]).toEqual({
@@ -597,6 +847,107 @@ describe("getBreakdown", () => {
     expect(breakdown.hasMore).toBe(true);
     expect(breakdown.totalUsers).toBe(20);
     expect(breakdown.totalSessions).toBe(90);
+  });
+
+  test.each(
+    PRODUCT_ANALYTICS_DIMENSIONS.filter(
+      (dimension: ProductAnalyticsDimension): boolean => {
+        return dimension !== ProductAnalyticsDimension.Page;
+      },
+    ),
+  )(
+    "%s: the totals are the totals row's users and sessions, not a sum of the rows",
+    async (dimension: ProductAnalyticsDimension) => {
+      answer = (): RowsWithTotals => {
+        return {
+          data: [
+            { paValue: "a", paLabel: "/a", paUsers: 3, paSessions: 4 },
+            { paValue: "b", paLabel: "/b", paUsers: 1, paSessions: 1 },
+          ],
+          totals: { paValue: "", paLabel: "", paUsers: 9, paSessions: 12 },
+        };
+      };
+
+      const breakdown: ProductAnalyticsBreakdownDto =
+        await RumProductAnalyticsReadService.getBreakdown({
+          ...range,
+          dimension: dimension,
+        });
+
+      expect(breakdown.rows).toHaveLength(2);
+      expect(breakdown.hasMore).toBe(false);
+      expect(breakdown.totalUsers).toBe(9);
+      expect(breakdown.totalSessions).toBe(12);
+    },
+  );
+
+  /*
+   * A session that saw three pages is a row on each, so paSessions over
+   * every row is three for it. Its first page - position 1 of the joined
+   * array, [''] for a session that named none - marks one row per session.
+   */
+  test("the page breakdown totals each session once: by the row that holds its first page", async () => {
+    await RumProductAnalyticsReadService.getBreakdown({
+      ...range,
+      dimension: ProductAnalyticsDimension.Page,
+    });
+
+    const page: string = statements[0]!.query;
+
+    expect(page).toContain(
+      `ARRAY JOIN arrayMap(paUrl -> ${productAnalyticsPageOfUrlSql("paUrl")}, if(empty(paPages), [''], paPages)) AS paPage, arrayEnumerate(if(empty(paPages), [''], paPages)) AS paPagePosition`,
+    );
+    expect(page).toContain("min(paPagePosition) = 1 AS paFirstPage");
+    expect(page).toContain("toFloat64(countIf(paFirstPage)) AS paAllSessions");
+  });
+
+  test("a range nobody came in answers no rows and zero totals", async () => {
+    for (const dimension of PRODUCT_ANALYTICS_DIMENSIONS) {
+      answer = (): RowsWithTotals => {
+        return {
+          data: [],
+          totals: {
+            paValue: "",
+            paLabel: "",
+            paUsers: 0,
+            paSessions: 0,
+            paAllSessions: 0,
+          },
+        };
+      };
+
+      const breakdown: ProductAnalyticsBreakdownDto =
+        await RumProductAnalyticsReadService.getBreakdown({
+          ...range,
+          dimension: dimension,
+        });
+
+      expect(breakdown).toEqual({
+        dimension: dimension,
+        rows: [],
+        hasMore: false,
+        totalUsers: 0,
+        totalSessions: 0,
+      });
+    }
+  });
+
+  test("an answer without a totals row reads as zero totals, never NaN", async () => {
+    answer = (): Array<JSONObject> => {
+      return [{ paValue: "desktop", paUsers: 1, paSessions: 2 }];
+    };
+
+    const breakdown: ProductAnalyticsBreakdownDto =
+      await RumProductAnalyticsReadService.getBreakdown({
+        ...range,
+        dimension: ProductAnalyticsDimension.DeviceType,
+      });
+
+    expect(breakdown.rows).toEqual([
+      { value: "desktop", users: 1, sessions: 2 },
+    ]);
+    expect(breakdown.totalUsers).toBe(0);
+    expect(breakdown.totalSessions).toBe(0);
   });
 });
 

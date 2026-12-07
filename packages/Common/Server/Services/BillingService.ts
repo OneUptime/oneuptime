@@ -7,6 +7,7 @@ import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import type BillingProvider from "../Types/Billing/BillingProvider";
 import type {
   Invoice,
+  MeteredUsageWriteOptions,
   PaymentIntentState,
   PaymentMethod,
   SubscriptionItem,
@@ -16,7 +17,6 @@ import Errors from "../Utils/Errors";
 import logger from "../Utils/Logger";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BaseService from "./BaseService";
-import type { LiveUsageAuthorization } from "./PayAsYouGoBillingService";
 import type SubscriptionPlan from "../../Types/Billing/SubscriptionPlan";
 import SubscriptionStatus, {
   SubscriptionStatusUtil,
@@ -191,15 +191,7 @@ export class BillingService extends BaseService {
     subscriptionId: string,
     serverMeteredPlan: ServerMeteredPlan,
     quantity: number,
-    options?: {
-      /*
-       * The live authorization the reporting plan made for this usage a
-       * moment ago. requireMeteredSubscriptionPayment still ties it to the
-       * project that owns this subscription's customer, and checks live
-       * without one.
-       */
-      liveAuthorization?: LiveUsageAuthorization | undefined;
-    },
+    options?: MeteredUsageWriteOptions,
   ): Promise<void> {
     await this.getProviderOrThrow().addOrUpdateMeteredPricingOnSubscription(
       subscriptionId,

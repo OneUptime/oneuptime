@@ -14,9 +14,9 @@ import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import Permission, {
   PermissionGroup,
-  PermissionHelper,
   PermissionProps,
 } from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import RULE_CRITERIA_FIELDS_BY_MODEL from "../../../Types/Rules/RuleCriteriaFieldRegistry";
 import SloMetricType from "../../../Types/ServiceLevelObjective/SloMetricType";
 import { describe, expect, test } from "@jest/globals";
@@ -533,18 +533,32 @@ describe("ServiceLevelObjective archive columns", () => {
     },
   );
 
-  test("the archiving user relation is SET NULL, so deleting a user keeps the SLO", () => {
-    const relation: { options: { onDelete?: string } } | undefined =
-      getMetadataArgsStorage().relations.find(
-        (candidate: { target: ModelClass; propertyName: string }): boolean => {
-          return (
-            candidate.target === ServiceLevelObjective &&
-            candidate.propertyName === "archivedByUser"
-          );
-        },
-      ) as { options: { onDelete?: string } } | undefined;
+  test("the archiving user relation keeps no key, so deleting a user keeps the SLO, and who archived it (#12212)", () => {
+    const relation:
+      | {
+          options: {
+            onDelete?: string;
+            createForeignKeyConstraints?: boolean;
+          };
+        }
+      | undefined = getMetadataArgsStorage().relations.find(
+      (candidate: { target: ModelClass; propertyName: string }): boolean => {
+        return (
+          candidate.target === ServiceLevelObjective &&
+          candidate.propertyName === "archivedByUser"
+        );
+      },
+    ) as
+      | {
+          options: {
+            onDelete?: string;
+            createForeignKeyConstraints?: boolean;
+          };
+        }
+      | undefined;
 
-    expect(relation?.options.onDelete).toBe("SET NULL");
+    expect(relation?.options.createForeignKeyConstraints).toBe(false);
+    expect(relation?.options.onDelete).toBeUndefined();
   });
 
   test("DatabaseService can stamp the audit fields, because both columns exist", () => {

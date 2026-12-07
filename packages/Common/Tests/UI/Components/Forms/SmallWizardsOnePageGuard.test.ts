@@ -141,7 +141,7 @@ describe("Admin Dashboard > Settings > Global LLM Providers", () => {
     ]);
   });
 
-  test("folds the description, Additional Parameters, the response timeout and the cost per million tokens at the end of Connection", () => {
+  test("folds the description, Additional Parameters, the response timeout, the fast model and both costs per million tokens at the end of Connection", () => {
     expect(
       keysOf(
         form.fields.filter((field: FormFieldFacts): boolean => {
@@ -163,13 +163,17 @@ describe("Admin Dashboard > Settings > Global LLM Providers", () => {
       "description",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
       "costPerMillionTokensInUSDCents",
+      "fastModelCostPerMillionTokensInUSDCents",
     ]);
     expect(keysOf(foldedFields(form))).toEqual([
       "description",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
       "costPerMillionTokensInUSDCents",
+      "fastModelCostPerMillionTokensInUSDCents",
     ]);
     expectOneAdvancedSection(form);
   });

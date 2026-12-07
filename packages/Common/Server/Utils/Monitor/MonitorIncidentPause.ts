@@ -25,6 +25,20 @@ import QueryHelper from "../../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../Logger";
 import { MONITOR_PAUSE_FLAGS_SELECT } from "../../../Utils/Monitor/MonitorPauseState";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import MonitorStatusChangeBatch from "./MonitorStatusChangeBatch";
+
+/*
+ * How many monitors syncMonitors works out at once (#12190). A maintenance
+ * event's start, an incident declared or resolved, and an edit to either
+ * work out every monitor they hold. Each monitor's own steps - its pause,
+ * the status what pauses it holds it in, what its time counts as - still
+ * run in order, under its own monitor's locks, so monitors never wait on
+ * each other. They used to be worked out one after another: an event on
+ * 1,000 monitors marked the last monitor's time minutes after the first.
+ * As few as MONITOR_STATUS_CHANGES_AT_ONCE (MonitorService), for the same
+ * reason: the server's other work keeps most of its database connections.
+ */
+export const MONITOR_PAUSES_SYNCED_AT_ONCE: number = 8;
 
 /*
  * WHEN AN INCIDENT DECLARED BY HAND PAUSES A MONITOR (issue #11141).
@@ -512,32 +526,79 @@ export default class MonitorIncidentPause {
     monitorIds: Array<ObjectID>;
     putInHeldStatus?: boolean | undefined;
   }): Promise<void> {
+    /*
+     * Many monitors put in the status of what holds them at once are
+     * followed up together once all are: their network devices stamped at
+     * once, and each Slack and Microsoft Teams channel told once of the
+     * monitors it would have heard of
+     * (MonitorStatusTimelineService.followUpTogether, #12330).
+     */
+    if (data.putInHeldStatus && data.monitorIds.length > 1) {
+      return await MonitorStatusTimelineService.followUpTogether(
+        (): Promise<void> => {
+          return MonitorIncidentPause.syncEachMonitor(data);
+        },
+      );
+    }
+
+    return await MonitorIncidentPause.syncEachMonitor(data);
+  }
+
+  /*
+   * Each monitor worked out (syncMonitors), MONITOR_PAUSES_SYNCED_AT_ONCE at
+   * a time, in the order given (#12190). A change of many
+   * (MonitorStatusChangeBatch) follows up the status changes they lead to
+   * together, in that order, as it did when they were worked out one after
+   * another. A monitor listed twice is worked out once: two at once would
+   * race each other's writes.
+   */
+  private static async syncEachMonitor(data: {
+    projectId: ObjectID;
+    monitorIds: Array<ObjectID>;
+    putInHeldStatus?: boolean | undefined;
+  }): Promise<void> {
+    const monitorIds: Array<ObjectID> = [];
+    const listed: Set<string> = new Set<string>();
+
     for (const monitorId of data.monitorIds) {
-      try {
-        const state: MonitorIncidentPauseState | null =
-          await MonitorIncidentPause.syncPause({
-            projectId: data.projectId,
-            monitorId: monitorId,
-          });
+      const key: string = MonitorIncidentPause.idKey(monitorId);
 
-        if (state) {
-          if (data.putInHeldStatus) {
-            await MonitorIncidentPause.putInHeldStatus({ state: state });
-          }
-
-          await MonitorIncidentPause.markUptime(state);
-        }
-      } catch (error) {
-        logger.error(
-          `MonitorIncidentPause.syncMonitors: working out whether monitor ${monitorId.toString()} is paused, and what its time counts as, failed; continuing with the remaining monitors.`,
-          {
-            projectId: data.projectId.toString(),
-            monitorId: monitorId.toString(),
-          } as LogAttributes,
-        );
-        logger.error(error);
+      if (!listed.has(key)) {
+        listed.add(key);
+        monitorIds.push(monitorId);
       }
     }
+
+    await MonitorStatusChangeBatch.forEachInOrder({
+      items: monitorIds,
+      concurrency: MONITOR_PAUSES_SYNCED_AT_ONCE,
+      work: async (monitorId: ObjectID): Promise<void> => {
+        try {
+          const state: MonitorIncidentPauseState | null =
+            await MonitorIncidentPause.syncPause({
+              projectId: data.projectId,
+              monitorId: monitorId,
+            });
+
+          if (state) {
+            if (data.putInHeldStatus) {
+              await MonitorIncidentPause.putInHeldStatus({ state: state });
+            }
+
+            await MonitorIncidentPause.markUptime(state);
+          }
+        } catch (error) {
+          logger.error(
+            `MonitorIncidentPause.syncMonitors: working out whether monitor ${monitorId.toString()} is paused, and what its time counts as, failed; continuing with the remaining monitors.`,
+            {
+              projectId: data.projectId.toString(),
+              monitorId: monitorId.toString(),
+            } as LogAttributes,
+          );
+          logger.error(error);
+        }
+      },
+    });
   }
 
   /*

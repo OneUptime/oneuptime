@@ -290,38 +290,56 @@ beforeEach(() => {
     memberships.push(row);
     return row;
   });
-  jest
-    .spyOn(TeamMemberService, "getRepository")
-    .mockReturnValue({ save: saveSpy } as never);
+  /*
+   * The counts the seat limit makes, of the in-memory table: with the
+   * INSERT, in the limit's own transaction, and of the project's people
+   * outside one (getUniqueTeamMemberCountInProject, the same statement).
+   */
+  const count: (statement: string, parameters: Array<unknown>) => number = (
+    statement: string,
+    parameters: Array<unknown>,
+  ): number => {
+    const rows: Array<TeamMember> = memberships.filter(
+      (row: TeamMember): boolean => {
+        return row.projectId?.toString() === String(parameters[0]);
+      },
+    );
+
+    if (statement === MEMBERSHIPS_OF_PERSON_STATEMENT) {
+      return rows.filter((row: TeamMember): boolean => {
+        return row.userId?.toString() === String(parameters[1]);
+      }).length;
+    }
+
+    if (statement === PEOPLE_IN_PROJECT_STATEMENT) {
+      return new Set(
+        rows.map((row: TeamMember): string => {
+          return row.userId!.toString();
+        }),
+      ).size;
+    }
+
+    throw new Error(`Not a count the seat limit makes: ${statement}`);
+  };
+
+  jest.spyOn(TeamMemberService, "getRepository").mockReturnValue({
+    save: saveSpy,
+    manager: {
+      query: async (
+        statement: string,
+        parameters: Array<unknown>,
+      ): Promise<Array<{ count: number }>> => {
+        return [{ count: count(statement, parameters) }];
+      },
+    },
+  } as never);
 
   /*
    * A create held to a limit is inserted in the limit's own transaction,
    * which counts the same in-memory table.
    */
   limitTransactions = useInMemoryLimitTransactions({
-    count: (statement: string, parameters: Array<unknown>): number => {
-      const rows: Array<TeamMember> = memberships.filter(
-        (row: TeamMember): boolean => {
-          return row.projectId?.toString() === String(parameters[0]);
-        },
-      );
-
-      if (statement === MEMBERSHIPS_OF_PERSON_STATEMENT) {
-        return rows.filter((row: TeamMember): boolean => {
-          return row.userId?.toString() === String(parameters[1]);
-        }).length;
-      }
-
-      if (statement === PEOPLE_IN_PROJECT_STATEMENT) {
-        return new Set(
-          rows.map((row: TeamMember): string => {
-            return row.userId!.toString();
-          }),
-        ).size;
-      }
-
-      throw new Error(`Not a count the seat limit makes: ${statement}`);
-    },
+    count: count,
     save: async (_tableName: string, row: unknown): Promise<unknown> => {
       return await saveSpy(row as TeamMember);
     },

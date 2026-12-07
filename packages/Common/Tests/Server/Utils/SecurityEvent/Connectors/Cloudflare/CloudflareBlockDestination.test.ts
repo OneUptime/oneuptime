@@ -42,6 +42,7 @@ import {
   SecurityBlockEnforcementState,
 } from "../../../../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
 import InMemoryLocks from "../../../../TestingUtils/InMemoryLocks";
+import { confirmSecurityBlockRowsInMemory } from "../../../../TestingUtils/SecurityBlockConfirmationsInMemory";
 import {
   InMemoryTable,
   StoredRow,
@@ -342,6 +343,9 @@ beforeEach(() => {
         Object.assign(row, data.data);
       }
     }) as never);
+
+  // A pass's confirmations, written many rows at once (#12366).
+  confirmSecurityBlockRowsInMemory(rows);
 
   jest
     .spyOn(SecurityCaseFeedService, "createSecurityCaseFeedItem")
@@ -785,7 +789,11 @@ describe("the destinations of a project", () => {
       } as never);
 
     const found: Array<ObjectID> =
-      await CloudflareBlockDestinations.findProjectIdsWithWork(1000);
+      await CloudflareBlockDestinations.findProjectIdsWithWork({
+        after: null,
+        limit: 1000,
+        now: at(0),
+      });
 
     expect(
       found.map((id: ObjectID): string => {
@@ -794,13 +802,51 @@ describe("the destinations of a project", () => {
     ).toEqual([PROJECT_ID.toString()]);
 
     const [sql, parameters] = asked[0]!;
+
+    // A connection checked within its check interval has no work of its own (#12162).
     expect(parameters).toEqual([
       SecurityEventConnectorProvider.Cloudflare,
+      new Date(
+        at(0).getTime() - CLOUDFLARE_BLOCKING_CHECK_INTERVAL_IN_MS,
+      ).toISOString(),
       1000,
     ]);
     expect(sql).toContain(`"blockingSettings"->>'isEnabled' = 'true'`);
+    expect(sql).toContain(`"blockingStatus"->>'checkedAt' <= $2`);
+    expect(sql).toContain(`"blockingSettings"->>'setupRequestedAt'`);
     expect(sql).toContain(`"blockingSettings"->>'removalRequestedAt'`);
     expect(sql).toContain(`"deletedAt" IS NULL`);
+    expect(sql).toContain(`ORDER BY "projectId"`);
+    expect(sql).not.toContain(`"projectId" > $4`);
+  });
+
+  // #12379: read a page at a time, to the end, as the every-minute pass reads every source.
+  test("the next page of projects with Cloudflare blocking work starts after the last project of the one before", async () => {
+    const asked: Array<[string, Array<unknown>]> = [];
+
+    jest
+      .spyOn(SecurityEventConnectionService, "getRepository")
+      .mockReturnValue({
+        manager: {
+          query: async (
+            sql: string,
+            parameters: Array<unknown>,
+          ): Promise<Array<JSONObject>> => {
+            asked.push([sql, parameters]);
+            return [];
+          },
+        },
+      } as never);
+
+    await CloudflareBlockDestinations.findProjectIdsWithWork({
+      after: PROJECT_ID,
+      limit: 1000,
+      now: at(0),
+    });
+
+    const [sql, parameters] = asked[0]!;
+    expect(sql).toContain(`AND "projectId" > $4`);
+    expect(parameters[3]).toBe(PROJECT_ID.toString());
   });
 });
 

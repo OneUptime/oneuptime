@@ -147,6 +147,8 @@ const LEFT_OUT: Readonly<Record<string, LeftOut>> = {
   IncidentVideoCall: LeftOut.PartOfAnotherRecord,
   // A person following a form submission, by the name they or others gave.
   FormSubmissionFollower: LeftOut.PartOfAnotherRecord,
+  // A day of a holiday calendar (#12639): "Christmas Day" is in the Danish and the Swedish calendar alike.
+  Holiday: LeftOut.PartOfAnotherRecord,
   IncidentPostmortemActionItem: LeftOut.PartOfAnotherRecord,
   // A saved version of a postmortem, by the name someone gave it: two may share one.
   IncidentPostmortemVersion: LeftOut.PartOfAnotherRecord,

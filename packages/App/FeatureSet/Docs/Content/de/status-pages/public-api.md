@@ -54,13 +54,13 @@ Wo ein Pfad unten `{statusPageIdOrDomain}` sagt, können Sie die ID der Seite od
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Die Seite in Kürze: ihr Gesamtstatus, der Status jeder Ressource und ob eine laufende Wartung sie betrifft, die aktiven Vorfälle und die laufende und anstehende Wartung. |
 | `/uptime/{statusPageId}` | `POST` | Verfügbarkeit in Prozent pro Ressource und pro Gruppe, für einen Zeitraum. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Die Vorfälle, die die Seite auflistet, mit ihren öffentlichen Notizen und Statuswechseln. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Ein Vorfall. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Die Vorfall-Episoden, die die Seite auflistet. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Eine Episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Ein Vorfall. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Die Vorfall-Episoden, die die Seite auflistet. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Eine Episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Die Wartungsereignisse, die die Seite auflistet, mit ihren öffentlichen Notizen und Statuswechseln. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Ein Wartungsereignis. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Ein Wartungsereignis. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Die Ankündigungen, die die Seite auflistet. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Eine Ankündigung. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Eine Ankündigung. |
 
 Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre Statusseite zeigt** (siehe [Auswählen, was auf der Seite erscheint](/docs/status-pages/index#auswählen-was-auf-der-seite-erscheint)):
 
@@ -77,6 +77,8 @@ Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre
 Die Übersicht ist eine Anfrage für die ganze Seite. Es sind dieselben Daten, die die Statusseite zeichnet, und sie sind höchstens 15 Sekunden alt.
 
 Die Tage der Verfügbarkeitsbalken sind UTC-Tage, solange Sie keine Zeitzone angeben: Hängen Sie `?timezone=Asia/Shanghai` an ein `GET` an oder senden Sie `{"timezone": "Asia/Shanghai"}` als Body eines `POST`, dann werden `uptimeDailyAggregate` und `monitorGroupUptimeDailyAggregate` in die Tage dieser Zone geschnitten, so wie die Statusseite es für jeden Besucher anfragt. Eine Zone, die der Server nicht kennt, ist UTC, und beide sagen in ihrem `timezone`, in welcher Zone sie geschnitten wurden.
+
+`monitorStatusTimelines` enthält die Statuswechsel der Monitore der Seite im Zeitraum der Verfügbarkeitsbalken, die neuesten zuerst, höchstens 10.000: auf einer Seite, deren Monitore flattern, den größten Teil der Antwort. Die Statusseite zeichnet nichts daraus und fragt die Übersicht ohne sie an, und das können Sie auch: Hängen Sie `?monitorStatusTimelines=false` an ein `GET` an oder senden Sie `{"monitorStatusTimelines": false}` als Body eines `POST`. Die Balken und Verfügbarkeitsprozente werden aus `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` und `monitorGroupMergedDowntime` gelesen, die der Server aus jedem Statuswechsel misst.
 
 :::tabs
 @tab curl
@@ -139,7 +141,8 @@ Der Gesamtstatus ist der schlechteste aktuelle Status der Monitore und Monitorgr
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Den aktuellen Status jeder Monitorgruppe auf der Seite und die Monitore darin. |
 | `notMonitoredResourceIds` | Die IDs der Ressourcen, die die Seite als **Nicht überwacht** zeigt: ein Monitor mit ausgeschalteter Überwachung oder eine Monitorgruppe, deren Monitore sie alle ausgeschaltet haben. Die Liste enthält auch die Ressourcen in `notMonitoredYetResourceIds`. Sie entscheiden keinen Status, und eine solche Gruppe hat keinen Eintrag in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Die IDs der Ressourcen, die die Seite als **Noch nicht überwacht** zeigt: ein Monitor, den noch nichts geprüft hat und der noch im betriebsbereiten Status ist, in dem jeder Monitor beginnt, oder eine Monitorgruppe, von deren Monitoren noch keiner geprüft wurde. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Woraus die Verfügbarkeitsbalken gezeichnet werden, und die Balkenfarbregeln der Seite. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Woraus die Verfügbarkeitsbalken gezeichnet werden, und die Balkenfarbregeln der Seite. |
+| `monitorStatusTimelines` | Die Statuswechsel der Monitore der Seite im Zeitraum der Verfügbarkeitsbalken, die neuesten zuerst, höchstens 10.000. Fehlen, wenn Sie die Übersicht ohne sie anfragen. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Die nicht behobenen Vorfälle, die die Seite zeigt, ihre öffentlichen Notizen und Statuswechsel sowie die Vorfallstatus des Projekts. |
 | `timelineIncidents` | Die Vorfälle im Zeitfenster der Verfügbarkeitsbalken, behobene eingeschlossen, für die Tooltips der Balken. |
 | `timelineEpisodes` | Auf einer Seite, die Episoden, aber keine Vorfälle zeigt, das, was die Tooltips und Tagesdialoge der Verfügbarkeitsbalken stattdessen auflisten: jede Episode hinter einem Vorfall im Zeitfenster der Balken und von jedem ihrer Vorfälle, den die Seite einzeln zeigen würde, nur `declaredAt` und die `monitors` der Seite. Auf jeder anderen Seite leer. |
@@ -343,7 +346,7 @@ Zeit zählt als Ausfallzeit, wenn ihr Monitorstatus einer der Status unter **Zä
 
 ## Vorfälle, Episoden, Wartung und Ankündigungen
 
-Die Listen-Endpunkte beantworten `GET` ebenso wie `POST`; die Endpunkte für einzelne Einträge und die Episoden-Endpunkte beantworten `POST`.
+Jeder dieser Endpunkte, die Listen wie die einzelnen Einträge, beantwortet `GET` ebenso wie `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +355,7 @@ Die Listen-Endpunkte beantworten `GET` ebenso wie `POST`; die Endpunkte für ein
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

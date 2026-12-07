@@ -22,14 +22,16 @@ import MetricSeriesFingerprint from "../../../Utils/Metrics/MetricSeriesFingerpr
 export default class EvaluationEventSeries {
   /*
    * The field an event about `fingerprint` carries: none for a record of no
-   * series or of the whole monitor, whose events are the whole monitor's.
+   * series or of the whole monitor, whose events are the whole monitor's,
+   * nor for one that stands for many series (MonitorSeriesRollup).
    */
   public static of(
     fingerprint: string | null | undefined,
   ): Pick<MonitorEvaluationEvent, "seriesFingerprint"> {
     if (
       !fingerprint ||
-      fingerprint === MetricSeriesFingerprint.WholeMonitorFingerprint
+      fingerprint === MetricSeriesFingerprint.WholeMonitorFingerprint ||
+      MetricSeriesFingerprint.isRollupFingerprint(fingerprint)
     ) {
       return {};
     }

@@ -1,6 +1,5 @@
 import InventoryItem from "../../../Models/DatabaseModels/InventoryItem";
 import ManagedDevice from "../../../Models/DatabaseModels/ManagedDevice";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import ColumnLength from "../../../Types/Database/ColumnLength";
 import QueryDeepPartialEntity from "../../../Types/Database/PartialEntity";
 import Dictionary from "../../../Types/Dictionary";
@@ -456,8 +455,28 @@ export interface ManagedDeviceInventoryOutcome {
   releasedHostCount: number;
 }
 
-// What the inventory pass reads of a device.
-const DEVICE_SELECT: {
+export interface ManagedDeviceInventoryRecordInput {
+  projectId: ObjectID;
+  connectionId: ObjectID;
+  // The connection's service: what its devices' own facts are namespaced by.
+  provider?: string | undefined;
+  now: Date;
+  /*
+   * Every device of the connection, removed ones too, in _id order, as the
+   * read wrote them (#12378): the read reads its fleet once, with at least
+   * MANAGED_DEVICE_INVENTORY_SELECT, and hands it on, so nothing here reads
+   * the fleet again.
+   */
+  devices: ReadonlyArray<ManagedDevice>;
+  // Whether the connection is still there: asked before each page.
+  isConnectionThere: () => Promise<boolean>;
+}
+
+/*
+ * What the inventory pass reads of a device: the read runner loads it with
+ * the rest of the fleet, once a read (#12378), and hands the devices here.
+ */
+export const MANAGED_DEVICE_INVENTORY_SELECT: {
   _id: true;
   projectId: true;
   connectionId: true;
@@ -538,7 +557,7 @@ const HOST_SELECT: {
   lastSeenAt: true,
 };
 
-// Devices read, and written, per page of the pass.
+// Devices whose hosts are read and written together, a page of the pass.
 const PAGE_SIZE: number = 500;
 
 function toCandidate(item: InventoryItem): ManagedDeviceHostCandidate {
@@ -613,109 +632,62 @@ function toFacts(
 export default class ManagedDeviceInventory {
   /*
    * Gives each device of a connection its host, and the host what the
-   * service knows. One device's trouble is logged and left to the next
-   * read; it never stops the others.
+   * service knows, a page of devices at a time. One device's trouble is
+   * logged and left to the next read; it never stops the others.
    */
-  public static async record(data: {
-    projectId: ObjectID;
-    connectionId: ObjectID;
-    // The connection's service: what its devices' own facts are namespaced by.
-    provider?: string | undefined;
-    now: Date;
-  }): Promise<ManagedDeviceInventoryOutcome> {
+  public static async record(
+    data: ManagedDeviceInventoryRecordInput,
+  ): Promise<ManagedDeviceInventoryOutcome> {
     const outcome: ManagedDeviceInventoryOutcome = {
       matchedHostCount: 0,
       createdHostCount: 0,
       releasedHostCount: 0,
     };
 
-    // The names two of the connection's devices share, which neither's host goes by.
-    const sharedNames: Set<string> =
-      await ManagedDeviceInventory.loadSharedNames(data);
+    /*
+     * The names more than one of the connection's devices in service has
+     * (getSharedManagedDeviceNames), which neither's host goes by: over all
+     * of them, so two that share a name are told apart whichever pages they
+     * are on.
+     */
+    const sharedNames: Set<string> = getSharedManagedDeviceNames(
+      data.devices
+        .filter((device: ManagedDevice): boolean => {
+          return !device.removedAt;
+        })
+        .map((device: ManagedDevice): ManagedDeviceNaming => {
+          return {
+            deviceName: device.deviceName,
+            serialNumber: device.serialNumber,
+            providerDeviceId: device.providerDeviceId,
+          };
+        }),
+    );
 
-    let skip: number = 0;
-
-    for (;;) {
-      const devices: Array<ManagedDevice> = await ManagedDeviceService.findBy({
-        query: { projectId: data.projectId, connectionId: data.connectionId },
-        select: DEVICE_SELECT,
-        sort: { _id: SortOrder.Ascending },
-        skip: skip,
-        limit: PAGE_SIZE,
-        props: { isRoot: true },
-      });
-
-      if (devices.length === 0) {
+    for (
+      let start: number = 0;
+      start < data.devices.length;
+      start += PAGE_SIZE
+    ) {
+      /*
+       * A connection deleted while it was read has let its devices' hosts
+       * go, and its devices go with it: none of them is given a host after.
+       */
+      if (!(await data.isConnectionThere())) {
         break;
       }
 
       await ManagedDeviceInventory.recordPage({
         projectId: data.projectId,
         provider: data.provider,
-        devices,
+        devices: data.devices.slice(start, start + PAGE_SIZE),
         sharedNames,
         now: data.now,
         outcome,
       });
-
-      if (devices.length < PAGE_SIZE) {
-        break;
-      }
-
-      skip += PAGE_SIZE;
     }
 
     return outcome;
-  }
-
-  /*
-   * The names more than one of a connection's devices in service has
-   * (getSharedManagedDeviceNames), read over all of them before any page
-   * is recorded, so two that share a name are told apart whichever pages
-   * they are on.
-   */
-  private static async loadSharedNames(data: {
-    projectId: ObjectID;
-    connectionId: ObjectID;
-  }): Promise<Set<string>> {
-    const naming: Array<ManagedDeviceNaming> = [];
-    let skip: number = 0;
-
-    for (;;) {
-      const devices: Array<ManagedDevice> = await ManagedDeviceService.findBy({
-        query: {
-          projectId: data.projectId,
-          connectionId: data.connectionId,
-          removedAt: QueryHelper.isNull(),
-        },
-        select: {
-          _id: true,
-          deviceName: true,
-          serialNumber: true,
-          providerDeviceId: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        skip: skip,
-        limit: PAGE_SIZE,
-        props: { isRoot: true },
-      });
-
-      for (const device of devices) {
-        naming.push({
-          deviceName: device.deviceName,
-          serialNumber: device.serialNumber,
-          providerDeviceId: device.providerDeviceId,
-        });
-      }
-
-      if (devices.length < PAGE_SIZE) {
-        break;
-      }
-
-      skip += PAGE_SIZE;
-    }
-
-    return getSharedManagedDeviceNames(naming);
   }
 
   private static async recordPage(data: {
@@ -1238,6 +1210,11 @@ export default class ManagedDeviceInventory {
    * to it; otherwise handed back to telemetry - its source "discovered", no
    * pointer to a device, and the facts only the import keeps current taken
    * off - so it ages out as any host telemetry stops reporting does.
+   *
+   * The prune finds what it ages out by coarseLastSeenAt, lastSeenAt a day at
+   * a time (#12217), which the import's own bumps of lastSeenAt never write.
+   * So a host handed back takes it, from its lastSeenAt: without it the
+   * prune would never find the host once telemetry stopped reporting it.
    */
   public static async releaseHost(data: {
     item: ManagedDeviceHostCandidate;
@@ -1276,6 +1253,9 @@ export default class ManagedDeviceInventory {
         resourceType: null,
         resourceId: null,
         descriptiveAttributes: attributes,
+        ...(data.item.lastSeenAt
+          ? { coarseLastSeenAt: data.item.lastSeenAt }
+          : {}),
       } as never,
       props: { isRoot: true, ignoreHooks: true },
     });
@@ -1353,36 +1333,25 @@ export default class ManagedDeviceInventory {
     return released;
   }
 
-  // Lets go of the hosts of every device of a connection.
+  /*
+   * Lets go of the hosts of every device of a connection, a page at a time
+   * along the connection's index (forEachDeviceOfConnection, #12378).
+   */
   public static async releaseConnection(data: {
     projectId: ObjectID;
     connectionId: ObjectID;
   }): Promise<number> {
     let released: number = 0;
-    let skip: number = 0;
 
-    for (;;) {
-      const devices: Array<ManagedDevice> = await ManagedDeviceService.findBy({
-        query: { projectId: data.projectId, connectionId: data.connectionId },
-        select: DEVICE_SELECT,
-        sort: { _id: SortOrder.Ascending },
-        skip: skip,
-        limit: PAGE_SIZE,
-        props: { isRoot: true },
-      });
-
-      if (devices.length === 0) {
-        break;
-      }
-
-      released += await ManagedDeviceInventory.releaseDevices(devices);
-
-      if (devices.length < PAGE_SIZE) {
-        break;
-      }
-
-      skip += PAGE_SIZE;
-    }
+    await ManagedDeviceService.forEachDeviceOfConnection({
+      projectId: data.projectId,
+      connectionId: data.connectionId,
+      select: MANAGED_DEVICE_INVENTORY_SELECT,
+      pageSize: PAGE_SIZE,
+      onPage: async (devices: Array<ManagedDevice>): Promise<void> => {
+        released += await ManagedDeviceInventory.releaseDevices(devices);
+      },
+    });
 
     return released;
   }

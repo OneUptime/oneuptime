@@ -11,7 +11,10 @@ import UserMiddleware from "../Middleware/UserAuthorization";
 import CloudCostGroupService, {
   Service as CloudCostGroupServiceType,
 } from "../Services/CloudCostGroupService";
-import CloudCostAllocation from "../Utils/CloudCost/CloudCostAllocation";
+import CloudCostAllocation, {
+  CLOUD_COST_ALLOCATION_ALL_EXTRAS,
+  CloudCostAllocationExtras,
+} from "../Utils/CloudCost/CloudCostAllocation";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -21,6 +24,17 @@ import Response from "../Utils/Response";
 import BaseAPI from "./BaseAPI";
 import CommonAPI from "./CommonAPI";
 import { readAllocationBody } from "./CloudCostViewAPI";
+
+/*
+ * What a group's spend reads besides its figures: its own tops and what its
+ * rules would match, as its entry carries them - never the unallocated
+ * spend's tops, which it does not send.
+ */
+export const CLOUD_COST_GROUP_SPEND_EXTRAS: Readonly<CloudCostAllocationExtras> =
+  {
+    ...CLOUD_COST_ALLOCATION_ALL_EXTRAS,
+    unallocatedTops: false,
+  };
 
 /*
  * Cost groups: the CRUD routes, and
@@ -86,6 +100,7 @@ export default class CloudCostGroupAPI extends BaseAPI<
       currency: body.currency,
       basis: body.basis,
       compareWithPrevious: body.compareWithPrevious,
+      extras: CLOUD_COST_GROUP_SPEND_EXTRAS,
       props,
     });
 

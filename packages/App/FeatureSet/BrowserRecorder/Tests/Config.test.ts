@@ -923,5 +923,35 @@ describe("Config", (): void => {
 
       expect(init["credentials"]).toBe("omit");
     });
+
+    /*
+     * The server lets the browser keep an anonymous visitor's policy for a
+     * minute (issue #12450). An ordinary fetch takes that copy; a
+     * revalidating one - the loader's retry after the artifact a kept policy
+     * named would not load - asks the server past it, and so replaces it.
+     */
+    it("takes the browser's kept policy unless told to revalidate", async (): Promise<void> => {
+      const fetchMock: jest.Mock = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async (): Promise<unknown> => {
+          return validBody;
+        },
+      });
+
+      (globalThis as unknown as Record<string, unknown>)["fetch"] = fetchMock;
+
+      expect(await Config.fetchConfig(options)).not.toBeNull();
+      expect(await Config.fetchConfig(options, false)).not.toBeNull();
+      expect(await Config.fetchConfig(options, true)).not.toBeNull();
+
+      const cacheModes: Array<unknown> = fetchMock.mock.calls.map(
+        (call: Array<unknown>): unknown => {
+          return (call[1] as Record<string, unknown>)["cache"];
+        },
+      );
+
+      expect(cacheModes).toEqual(["default", "default", "no-cache"]);
+    });
   });
 });

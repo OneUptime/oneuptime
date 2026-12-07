@@ -275,8 +275,28 @@ jobs:
           helm lint oneuptime
           helm template oneuptime --values oneuptime/values.yaml
           if publishes oneuptime; then
+            # The repository's values.yaml runs the `release` images, which
+            # move to every new version: a pod that restarted after a release
+            # came back on the new code before `helm upgrade` had run its
+            # migrations, pods ran mixed versions, and `helm rollback`
+            # rendered `release` again, so no code went back. The packaged
+            # chart pins the images of its own version (the tags the image
+            # jobs push, with "+" written "-"), and pulls them only when a
+            # node lacks them. Then `helm upgrade` is what moves OneUptime to
+            # a new version and `helm rollback` takes it back. An install
+            # that sets image.tag keeps it. The step fails if either line is
+            # not where the stamp expects it.
+            IMAGE_TAG="${VERSION//+/-}"
+            sed -i "s/^  tag: release$/  tag: \"${IMAGE_TAG}\"/" oneuptime/values.yaml
+            grep -qx "  tag: \"${IMAGE_TAG}\"" oneuptime/values.yaml
+            sed -i 's/^  pullPolicy: Always$/  pullPolicy: IfNotPresent/' oneuptime/values.yaml
+            grep -qx '  pullPolicy: IfNotPresent' oneuptime/values.yaml
+            helm lint oneuptime
             helm package --sign --key 'key@oneuptime.com' --keyring ~/.gnupg/secring.gpg oneuptime --version ${{needs.read-version.outputs.major_minor}} --app-version ${{needs.read-version.outputs.major_minor}}
             echo "OneUptime Helm Chart Package created successfully"
+            # The stamp is for the package; the source copied to the
+            # helm-chart repository below keeps the repository's values.yaml.
+            git checkout -- oneuptime/values.yaml
           fi
           # chartDefaultsVersion is the version of the chart its values.yaml
           # comes with, so it is stamped with the version the chart is
@@ -3797,6 +3817,11 @@ jobs:
             echo "publish=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Every folder the script and the build read from. The Antigravity logo
+      # is made from OneUptime's own icon, in Common's favicons: without that
+      # folder 18.3.0's run failed (#12565).
+      # Tests/Ops/CodingAgentPluginRelease.test.js publishes from a copy of
+      # only these folders.
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.publish == 'true'
         with:
@@ -3804,6 +3829,7 @@ jobs:
             Scripts/MCP
             Scripts/PackageManagers
             packages/App/FeatureSet/MCP
+            packages/Common/Server/Static/Brand/favicons
 
       # The build is plain Node.js, which the runner has, with no packages.
       - name: Publish the plugin to its repository

@@ -3614,6 +3614,9 @@ describePostgres("erasing a person from Security Events, in Postgres", () => {
       const created: SecurityUserErasureRequest = await file(ALICE);
       const progress: SecurityUserErasureProgress = {
         toldAt: "2026-11-26T10:02:00.000Z",
+        checkedAt: "2026-11-26T10:03:00.000Z",
+        check: null,
+        tell: null,
         namedEvents: 4,
         cleanSince: "2026-11-26T10:03:00.000Z",
         unnamedFindings: 120,

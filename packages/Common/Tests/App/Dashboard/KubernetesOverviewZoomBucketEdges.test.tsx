@@ -158,11 +158,8 @@ jest.mock(
       default: {
         formatCpuValue: actual.default.formatCpuValue,
         formatMemoryValue: actual.default.formatMemoryValue,
-        fetchResourceListWithMemory: () => {
-          return Promise.resolve([]);
-        },
-        fetchNodeAllocatableMemory: () => {
-          return Promise.resolve(new Map<string, number>());
+        fetchTopPods: () => {
+          return Promise.resolve({ byCpu: [], byMemory: [] });
         },
       },
     };

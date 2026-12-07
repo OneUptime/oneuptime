@@ -8,6 +8,7 @@ import {
   buildProbeCollectWork,
   ClaimedTableHealthStore,
   claimDueTableHealthStoresForProbe,
+  getNextTableHealthCollectionDueAt,
 } from "Common/Server/Utils/DataObservability/DataObservabilityProbeClaim";
 import {
   DATA_OBSERVABILITY_PROBE_RESULT_ROUTE,
@@ -115,6 +116,9 @@ router.post(
         return Response.sendJsonObjectResponse(req, res, { stores: [] });
       }
 
+      // Before the claim reads anything (ProbePendingWorkHints.recordPollOutcome).
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const claimed: Array<ClaimedTableHealthStore> =
         await claimDueTableHealthStoresForProbe({
           probeId,
@@ -122,11 +126,21 @@ router.post(
         });
 
       if (claimed.length === 0) {
-        ProbePendingWorkHints.recordPollOutcome(
-          probeId,
-          ProbePendingWorkFeature.DataObservability,
-          false,
-        ).catch(() => {});
+        /*
+         * Nothing to collect: the hints say when the next store comes due,
+         * so the probe asks then, not at its fallback poll (#12511).
+         */
+        ProbePendingWorkHints.recordEmptyPoll({
+          probeId: probeId,
+          feature: ProbePendingWorkFeature.DataObservability,
+          pollStartedAt: pollStartedAt,
+          readNextDueAt: async (): Promise<Date | null> => {
+            return await getNextTableHealthCollectionDueAt({
+              probeId: probeId,
+              after: pollStartedAt,
+            });
+          },
+        }).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, { stores: [] });
       }
 
@@ -134,6 +148,7 @@ router.post(
         probeId,
         ProbePendingWorkFeature.DataObservability,
         true,
+        { pollStartedAt: pollStartedAt },
       ).catch(() => {});
 
       const stores: Array<DataStore> = await DataStoreService.findBy({
@@ -154,6 +169,7 @@ router.post(
           scanExclusions: true,
           tableHealthCollectedAt: true,
           tableHealthSkippedTables: true,
+          watchedTables: true,
         },
         limit: claimed.length,
         skip: 0,

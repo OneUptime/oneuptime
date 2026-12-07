@@ -14,9 +14,12 @@ import {
   MAX_RUNS_PER_JOB,
   readTraceJobRun,
   toTraceJobEvents,
+  TRACE_JOB_ATTRIBUTES,
   TraceJobRun,
   TraceJobTableRow,
 } from "../../../../Server/Utils/DataObservability/TraceJobDiscovery";
+import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import { DATABASE_SYSTEM_ATTRIBUTES } from "../../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 
 /*
  * A CronJob or a function on a timer, found in its traces and recorded as a
@@ -238,7 +241,68 @@ describe("the reads", () => {
     expect(query).toContain("dbSystem != ''");
     expect(query).toContain("kind = ");
   });
+
+  /*
+   * #12348: the reads took every span of the project in the window and
+   * decoded the attribute map of each, to keep the few of a job. Only a span
+   * holding one of the attributes that name a job can be part of one, so
+   * the index over the attribute keys skips the granules holding none.
+   */
+  test("only spans that name a job are read, asked for by key", () => {
+    for (const statement of [
+      buildTraceJobRunsStatement(window),
+      buildTraceJobTablesStatement(window),
+    ]) {
+      const inner: string = innerReadOf(statement.query);
+      const keys: Array<unknown> = keysAskedFor(statement);
+
+      expect(inner).toContain("indexHint(hasAny(attributeKeys, {p");
+      expect(keys).toContainEqual([...TRACE_JOB_ATTRIBUTES]);
+    }
+  });
+
+  test("every attribute that names a job is one the read asks for", () => {
+    const jobAttributes: Array<string> = Array.from(
+      buildTraceJobRunsStatement(window)
+        .query.split(" AS jobName")[0]!
+        .matchAll(/attributes\['([^']+)'\] != ''/g),
+      (found: RegExpMatchArray): string => {
+        return found[1]!;
+      },
+    );
+
+    expect(new Set(jobAttributes)).toEqual(new Set(TRACE_JOB_ATTRIBUTES));
+  });
+
+  test("a job's tables are read only from its calls that name a database", () => {
+    const statement: Statement = buildTraceJobTablesStatement(window);
+
+    expect(keysAskedFor(statement)).toContainEqual([
+      ...DATABASE_SYSTEM_ATTRIBUTES,
+    ]);
+    // The runs need no database: a job that touches none still ran.
+    expect(keysAskedFor(buildTraceJobRunsStatement(window))).not.toContainEqual(
+      [...DATABASE_SYSTEM_ATTRIBUTES],
+    );
+  });
 });
+
+// The read of the spans themselves, inside the grouping.
+function innerReadOf(query: string): string {
+  return query.slice(query.indexOf("FROM ("));
+}
+
+// The key lists the statement's index hints name.
+function keysAskedFor(statement: Statement): Array<unknown> {
+  return Array.from(
+    statement.query.matchAll(
+      /indexHint\(hasAny\(attributeKeys, \{(p\d+):Array\(String\)\}\)\)/g,
+    ),
+    (found: RegExpMatchArray): unknown => {
+      return statement.query_params[found[1]!];
+    },
+  );
+}
 
 describe("which try a run is", () => {
   test("Airflow's provider says", () => {

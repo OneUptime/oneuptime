@@ -13,8 +13,15 @@ import "./Jobs/Incident/SendNotificationToSubscribers";
 import "./Jobs/Incident/SendPostmortemNotificationToSubscribers";
 import "./Jobs/Incident/SettlePostmortemDocuments";
 import "./Jobs/Incident/SendPostmortemMentionNotifications";
-import "./Jobs/Incident/KeepCurrentStateConsistent";
 import "./Jobs/Incident/DeleteResolvedIncidents";
+
+/*
+ * The owner notification jobs - of incidents, alerts, episodes, monitors and
+ * every other record - have no schedules of their own: this job looks for
+ * their work every minute and runs those that have some
+ * (Utils/OwnerNotificationJobs, #12153).
+ */
+import "./Jobs/OwnerNotifications/Dispatch";
 
 // Incident Owners
 import "./Jobs/IncidentOwners/SendCreatedResourceNotification";
@@ -44,8 +51,10 @@ import "./Jobs/TelemetryException/MergeBackExceptionsSplitByFailedLookups";
 
 // Monitor Jobs.
 import "./Jobs/Monitor/KeepCurrentStateConsistent";
+import "./Jobs/Monitor/FollowUpStatusChanges";
 import "./Jobs/Monitor/ClearStoredLogScreenshots";
 import "./Jobs/Monitor/TrimOversizedStoredChecks";
+import "./Jobs/Monitor/TrimAgedStoredChecks";
 
 // Alert Owners
 import "./Jobs/AlertOwners/SendCreatedResourceNotification";
@@ -53,7 +62,6 @@ import "./Jobs/AlertOwners/SendNotePostedNotification";
 import "./Jobs/AlertOwners/SendOwnerAddedNotification";
 import "./Jobs/AlertOwners/SendStateChangeNotification";
 import "./Jobs/AlertOwners/SendUnresolvedReminderNotification";
-import "./Jobs/Alert/KeepCurrentStateConsistent";
 import "./Jobs/Alert/DeleteResolvedAlerts";
 
 // Alert Incident Rules
@@ -123,6 +131,7 @@ import "./Jobs/NetworkDeviceDiscovery/SyncDiscoveredDeviceInventory";
 
 // Network Sites
 import "./Jobs/NetworkSite/RecomputeStaleRollups";
+import "./Jobs/NetworkSite/RecomputeDueRollups";
 
 // Network Alert Policies
 import "./Jobs/NetworkAlertPolicy/ReconcilePolicies";
@@ -163,7 +172,6 @@ import "./Jobs/ScheduledMaintenance/ChangeStateToOngoing";
 import "./Jobs/ScheduledMaintenance/SendNotificationToSubscribers";
 import "./Jobs/ScheduledMaintenance/ScheduleRecurringEvents";
 import "./Jobs/ScheduledMaintenance/SendSubscriberRemindersOnEventScheduled";
-import "./Jobs/ScheduledMaintenance/KeepCurrentStateConsistent";
 import "./Jobs/ScheduledMaintenance/RefreshExternalCalendars";
 
 // Scheduled Event Owners
@@ -364,11 +372,15 @@ import "./Jobs/SecurityAutomaticResponse/DecideAutomaticResponse";
 import "./Jobs/SecurityAutomaticResponse/AutomaticResponseSweeps";
 
 /*
- * Instance capacity management (Community Edition). The Postgres and Redis
- * health evaluations are Enterprise jobs: the enterprise module registers them
- * through EnterpriseLoader.registerWorkerJobs() in init() below.
+ * Instance capacity management (Community Edition): ClickHouse's disks, and
+ * what else the server is about to run out of - Valkey memory, background
+ * jobs, PostgreSQL connections and the global probes (OneUptime Health >
+ * Capacity). The Postgres and Redis health evaluations are Enterprise jobs:
+ * the enterprise module registers them through
+ * EnterpriseLoader.registerWorkerJobs() in init() below.
  */
 import "./Jobs/InstanceHealth/EvaluateClickhouseCapacity";
+import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";
 
 // Derived / recording-rule metrics.
 import "./Jobs/Metrics/ComputeRecordingRules";
@@ -568,6 +580,7 @@ import "./Jobs/TelemetryIngestionBudget/PublishTelemetryIngestionBudgetMetrics";
 
 import "./Jobs/OnCallDutySchedule/RefreshHandoffTime";
 import "./Jobs/OnCallDutySchedule/TellLayerChanges";
+import "./Jobs/OnCallDutySchedule/RefreshHolidayCalendars";
 
 /*
  * On-call shift reminders ("your shift starts in 1 hour") and the ledger
@@ -615,6 +628,8 @@ import Queue, { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import MarketingEventWebhook from "Common/Server/Utils/Marketing/MarketingEventWebhook";
 import AIInvestigationQueue from "Common/Server/Utils/AI/SRE/InvestigationQueue";
+import RecordCreatedFollowUpRun from "Common/Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUpRun";
+import AuditLogWriteQueue from "Common/Server/Utils/AuditLog/AuditLogWriteQueue";
 import { MarketingEvent } from "Common/Types/Marketing/MarketingEvent";
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import logger from "Common/Server/Utils/Logger";
@@ -626,6 +641,8 @@ import {
 } from "Common/Server/EnvironmentConfig";
 import {
   AI_INVESTIGATION_CONCURRENCY,
+  AUDIT_LOG_WRITE_CONCURRENCY,
+  RECORD_CREATED_FOLLOW_UP_CONCURRENCY,
   WORKER_CONCURRENCY,
   WORKER_CRITICAL_CONCURRENCY,
   WORKER_NOTIFICATIONS_CONCURRENCY,
@@ -695,6 +712,9 @@ const WorkersFeatureSet: FeatureSet = {
        * Deployments WITHOUT a dedicated migrate Job leave the flag at its default
        * (true) and keep the original behavior: every boot reconciles the schema
        * (idempotent CREATE ... IF NOT EXISTS + drift checks) and runs migrations.
+       * A boot of an unchanged schema sends no ON CLUSTER DDL: the CREATE goes
+       * out only for a table some host lacks, and the drift checks only read
+       * until they find something to add (#12138).
        *
        * createTables() + createMaterializedViews() are awaited BEFORE the
        * fire-and-forget data migrations so migration ALTERs against model-owned
@@ -843,6 +863,43 @@ const WorkersFeatureSet: FeatureSet = {
         AIInvestigationQueue.startWorker({
           concurrency: AI_INVESTIGATION_CONCURRENCY,
         });
+
+        /*
+         * New incidents' and alerts' follow-up jobs (RecordCreatedFollowUp,
+         * #12323): the rest of their create's steps - their channels,
+         * "Created" messages, SLAs, reminders, AI and remediation - a
+         * bounded number at a time on each worker. And every step of a
+         * record whose server stopped before handing them over, its pages
+         * among them: so these run on their own queue, never behind the
+         * Worker queue's batch jobs.
+         */
+        QueueWorker.getWorker(
+          QueueName.RecordCreatedFollowUp,
+          async (job: QueueJob): Promise<void> => {
+            await RecordCreatedFollowUpRun.run(job);
+          },
+          {
+            concurrency: RECORD_CREATED_FOLLOW_UP_CONCURRENCY,
+            lockDuration: 2 * 60 * 1000,
+            drainDelay: 5,
+          },
+        );
+
+        /*
+         * Audit log entries (AuditLogWrite, #12230): an audited change queues
+         * its entries and returns, and these store them in ClickHouse. A job
+         * whose insert ClickHouse refuses throws, and BullMQ tries it again.
+         */
+        QueueWorker.getWorker(
+          QueueName.AuditLogWrite,
+          async (job: QueueJob): Promise<void> => {
+            await AuditLogWriteQueue.run(job);
+          },
+          {
+            concurrency: AUDIT_LOG_WRITE_CONCURRENCY,
+            drainDelay: 5,
+          },
+        );
       }
     } catch (err) {
       logger.error("App Init Failed:", { service: "workers" });

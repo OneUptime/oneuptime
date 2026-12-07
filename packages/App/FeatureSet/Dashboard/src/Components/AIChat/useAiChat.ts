@@ -17,6 +17,7 @@ import AIChatPermissionMode, {
 } from "Common/Types/AI/AIChatPermissionMode";
 import { AIChatToolAction } from "Common/Types/AI/AIChatTypes";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import GreaterThanOrEqual from "Common/Types/BaseDatabase/GreaterThanOrEqual";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ModelEventType from "Common/Types/Realtime/ModelEventType";
@@ -27,6 +28,8 @@ import GlobalEvents from "Common/UI/Utils/GlobalEvents";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Realtime from "Common/UI/Utils/Realtime";
+import CoalescedRefresh from "Common/UI/Utils/CoalescedRefresh";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -35,6 +38,11 @@ import { isAIAccessibleOnCurrentPlan } from "../AI/AIPlanGate";
 import EventName from "../../Utils/EventName";
 import { getAskAiReaderTimezone } from "./AskAiReaderTimezone";
 import WorkflowChangesSeen from "./WorkflowChangedByAi";
+import {
+  getOldestActiveMessageTime,
+  getRunBeingWritten,
+  layNewestMessagesOver,
+} from "./AskAiAnswerBeingWritten";
 import {
   getSetupApprovedEvent,
   takeNewSetupProposal,
@@ -54,7 +62,18 @@ import PageContextUtil, {
 // The thumbs rating a user can put on an assistant answer.
 export type ChatMessageFeedback = AIConversationMessageFeedback;
 
-const POLL_INTERVAL_MS: number = 1200;
+/*
+ * While an answer is written, Ask AI reads it again when its run says it
+ * moved on (the run's own realtime room: a step started or ended, the
+ * answer is written) and, when the run has said nothing for a while, every
+ * two seconds - only while the tab is shown, never two reads at once and
+ * never more than one a second (#12440).
+ */
+export const ASK_AI_POLL_INTERVAL_MS: number = 2000;
+export const ASK_AI_REFRESH_MIN_INTERVAL_MS: number = 1000;
+// A read this recent, for the run's own news, stands in for the poll's.
+const ASK_AI_POLL_SKIP_AFTER_READ_MS: number =
+  (ASK_AI_POLL_INTERVAL_MS * 3) / 4;
 const CONVERSATIONS_PAGE_SIZE: number = 25;
 
 /*
@@ -160,8 +179,8 @@ export interface UseAiChat {
 
 /*
  * The whole Ask AI experience as a headless hook, behind the Ask AI panel
- * (AskAiPanel): optimistic sends, and change-detected polling accelerated
- * by AIRunEvent realtime pings.
+ * (AskAiPanel): optimistic sends, and, while an answer is written,
+ * change-detected reads of it, sped up by its run's own realtime news.
  *
  * `enabled` gates every fetch: nothing is read until Ask AI is first
  * opened. It stays on after that, so an answer still being written arrives
@@ -530,14 +549,30 @@ export function useAiChat(options: {
     [],
   );
 
-  const fetchMessages: (conversationId: string) => Promise<void> = useCallback(
-    async (conversationId: string): Promise<void> => {
+  /*
+   * Reads the thread: whole, or - `since`, for a read in the background
+   * while an answer is written - only its messages from the oldest one
+   * still going on, laid over the rest as last read (#12440).
+   */
+  const fetchMessages: (
+    conversationId: string,
+    options?: { since?: Date | undefined } | undefined,
+  ) => Promise<void> = useCallback(
+    async (
+      conversationId: string,
+      options?: { since?: Date | undefined } | undefined,
+    ): Promise<void> => {
+      const since: Date | undefined = options?.since;
+
       try {
         const result: ListResult<AIConversationMessage> =
           await ModelAPI.getList<AIConversationMessage>({
             modelType: AIConversationMessage,
             query: {
               conversationId: new ObjectID(conversationId),
+              ...(since
+                ? { createdAt: new GreaterThanOrEqual<Date>(since) }
+                : {}),
             },
             select: {
               _id: true,
@@ -563,9 +598,13 @@ export function useAiChat(options: {
           return;
         }
 
-        const ordered: Array<AIConversationMessage> = [
-          ...result.data,
-        ].reverse();
+        const ordered: Array<AIConversationMessage> = since
+          ? layNewestMessagesOver({
+              held: messagesRef.current,
+              since: since,
+              newestFirst: result.data,
+            })
+          : [...result.data].reverse();
 
         const signature: string = ordered
           .map((message: AIConversationMessage) => {
@@ -868,46 +907,108 @@ export function useAiChat(options: {
     },
   );
 
+  /*
+   * The reads in the background while an answer is written (#12440): one
+   * at a time and at most one a second, however many news and ticks ask -
+   * each only from the oldest message still going on.
+   */
+  const activeMessagesSinceRef: React.MutableRefObject<Date | null> =
+    useRef<Date | null>(null);
+  activeMessagesSinceRef.current = getOldestActiveMessageTime(messages);
+  const backgroundReadRef: React.MutableRefObject<CoalescedRefresh | null> =
+    useRef<CoalescedRefresh | null>(null);
+  /*
+   * When the last of them started, on the monotonic clock: how long ago is
+   * an interval, not a time of day, so a wall clock set back - or held
+   * still - never leaves every tick looking just after a read.
+   */
+  const lastBackgroundReadAtRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(null);
+
   useEffect(() => {
-    if (!enabled || !isWorking || !activeConversationId) {
-      return;
+    if (!enabled || !activeConversationId) {
+      return undefined;
     }
 
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchMessages(activeConversationId).catch(() => {
-        // handled in fetchMessages
-      });
-    }, POLL_INTERVAL_MS);
+    const backgroundRead: CoalescedRefresh = new CoalescedRefresh({
+      refresh: (): Promise<void> => {
+        lastBackgroundReadAtRef.current = performance.now();
+        return fetchMessages(activeConversationId, {
+          since: activeMessagesSinceRef.current || undefined,
+        });
+      },
+      minIntervalInMs: ASK_AI_REFRESH_MIN_INTERVAL_MS,
+    });
+    backgroundReadRef.current = backgroundRead;
 
     return () => {
-      clearInterval(interval);
+      backgroundRead.stop();
+      if (backgroundReadRef.current === backgroundRead) {
+        backgroundReadRef.current = null;
+      }
     };
-  }, [enabled, isWorking, activeConversationId, fetchMessages]);
+  }, [enabled, activeConversationId, fetchMessages]);
+
+  /*
+   * Every two seconds while an answer is written and the tab is shown - not
+   * while it is hidden, once on coming back - unless its run's news was
+   * read just now.
+   */
+  useVisibilityAwareInterval(
+    (): void => {
+      const lastReadAt: number | null = lastBackgroundReadAtRef.current;
+
+      if (
+        lastReadAt !== null &&
+        performance.now() - lastReadAt < ASK_AI_POLL_SKIP_AFTER_READ_MS
+      ) {
+        return;
+      }
+      backgroundReadRef.current?.request();
+    },
+    enabled && isWorking && activeConversationId
+      ? ASK_AI_POLL_INTERVAL_MS
+      : null,
+  );
+
+  /*
+   * The news of the run writing the answer, in that run's own room: a step
+   * started or ended (its heartbeat), the answer written, failed or waiting
+   * for an approval. Nothing of the person's other runs, and nothing at all
+   * while no answer is written - a project-wide subscription to every run
+   * event read the thread again for each, in every tab Ask AI was opened in.
+   */
+  const runBeingWritten: string | null = getRunBeingWritten(messages);
 
   useEffect(() => {
-    if (!enabled || !projectIdString) {
-      return;
+    if (!enabled || !projectIdString || !runBeingWritten) {
+      return undefined;
     }
 
     const unsubscribe: () => void = Realtime.listenToModelEvent(
       {
-        modelType: AIRunEvent,
-        eventType: ModelEventType.Create,
+        modelType: AIRun,
+        eventType: ModelEventType.Update,
         tenantId: new ObjectID(projectIdString),
+        modelId: new ObjectID(runBeingWritten),
       },
-      () => {
-        if (activeConversationIdRef.current) {
-          fetchMessages(activeConversationIdRef.current).catch(() => {
-            // handled in fetchMessages
-          });
+      (): void => {
+        // Hidden, the poll reads it once the tab is shown again.
+        if (
+          typeof document !== "undefined" &&
+          document.visibilityState === "hidden"
+        ) {
+          return;
         }
+        backgroundReadRef.current?.request();
       },
     );
 
     return () => {
       unsubscribe();
     };
-  }, [enabled, projectIdString, fetchMessages]);
+  }, [enabled, projectIdString, runBeingWritten]);
 
   // ---- actions -------------------------------------------------------------
 

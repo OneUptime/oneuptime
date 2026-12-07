@@ -1,6 +1,8 @@
 import { apiKeyFromAuthorizationHeader } from "../Middleware/CompatibleQueryAuthorization";
 import CompatibleQueryRateLimit, {
   CompatibleQueryApi,
+  CompatibleQueryRateLimitedException,
+  CompatibleQueryRefusal,
 } from "../Middleware/CompatibleQueryRateLimit";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import Express, {
@@ -24,16 +26,26 @@ import {
   LokiBounds,
   LokiCountingSource,
   LokiErrorAnswer,
+  LokiInstantQueryParameters,
+  LokiRangeQueryParameters,
   lokiLabelNamesOf,
   lokiLabelValuesOf,
   lokiSuccess,
+  nanosecondsToMilliseconds,
   readLokiBounds,
+  readLokiInstantQuery,
+  readLokiRangeQuery,
   readMatchSelectors,
   readStreamSelector,
   runLokiInstantQuery,
   runLokiRangeQuery,
   toLokiErrorAnswer,
 } from "../Utils/LogQL/LokiHttpApi";
+import CompatibleQueryAnswerCache, {
+  CompatibleQueryAnswerApi,
+  CompatibleQueryAnswerKey,
+  CompatibleQueryAnswerRoute,
+} from "../Utils/Telemetry/CompatibleQueryAnswerCache";
 import Log from "../../Models/AnalyticsModels/Log";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../Types/Exception/BadDataException";
@@ -68,7 +80,8 @@ import { copyOwnValues } from "../../Utils/LookupTable";
  * services they may read (TelemetryReadAccess), as on the Logs explorer. A
  * project API key is accepted in the ApiKey header, as a bearer token or
  * as a basic-auth password (CompatibleQueryAuthorization), and each
- * project's queries are held to a rate (CompatibleQueryRateLimit).
+ * project's requests, and the queries they have worked out, are held to a
+ * rate (CompatibleQueryRateLimit, #12690).
  *
  * Errors are plain text, as Loki writes them, which is what its clients
  * show: Grafana shows the text under the panel.
@@ -99,11 +112,20 @@ const answerText: (
   });
 };
 
+// A project over its rate: 429, in plain text.
+const refuseTooMany: CompatibleQueryRefusal = (data: {
+  req: ExpressRequest;
+  res: ExpressResponse;
+  message: string;
+}): void => {
+  answerText(data.req, data.res, { statusCode: 429, text: data.message });
+};
+
 /*
  * The log read access the Log model declares, so these routes let in
- * exactly who the Logs explorer lets read logs; then the project's rate.
+ * exactly who the Logs explorer lets read logs.
  */
-const requireLogReadAccess: Array<RequestHandler> = [
+const logReadAccess: Array<RequestHandler> = [
   apiKeyFromAuthorizationHeader,
   UserMiddleware.getUserMiddleware,
   UserMiddleware.requireUserAuthentication,
@@ -111,15 +133,28 @@ const requireLogReadAccess: Array<RequestHandler> = [
     permissions: new Log().getReadPermissions(),
     wildcard: Permission.ReadAllOperationalResources,
   }),
+];
+
+// Then the project's rate: each request is a query too.
+const requireLogReadAccess: Array<RequestHandler> = [
+  ...logReadAccess,
   CompatibleQueryRateLimit.getMiddleware({
     api: CompatibleQueryApi.Loki,
-    refuse: (data: {
-      req: ExpressRequest;
-      res: ExpressResponse;
-      message: string;
-    }): void => {
-      answerText(data.req, data.res, { statusCode: 429, text: data.message });
-    },
+    refuse: refuseTooMany,
+  }),
+];
+
+/*
+ * query and query_range: the request is counted here, and a query only
+ * when its answer is worked out rather than kept (keptAnswer, #12690). A
+ * log query's lines are never kept, so it is a query every time.
+ */
+const requireLogQueryAccess: Array<RequestHandler> = [
+  ...logReadAccess,
+  CompatibleQueryRateLimit.getMiddleware({
+    api: CompatibleQueryApi.Loki,
+    refuse: refuseTooMany,
+    countsQueryInRoute: true,
   }),
 ];
 
@@ -199,6 +234,15 @@ const handle: (
 
       Response.sendJsonObjectResponse(req, res, body);
     } catch (error: unknown) {
+      if (error instanceof CompatibleQueryRateLimitedException) {
+        return CompatibleQueryRateLimit.answerRefusal({
+          req,
+          res,
+          retryAfterSeconds: error.retryAfterSeconds,
+          refuse: refuseTooMany,
+        });
+      }
+
       const answer: LokiErrorAnswer | undefined = toLokiErrorAnswer(error);
 
       if (answer) {
@@ -383,24 +427,125 @@ const labelValues: (
 
 const router: ExpressRouter = Express.getRouter();
 
+/*
+ * A metric query's answer, kept for a few seconds for the next caller who
+ * asks the same of the same services (CompatibleQueryAnswerCache, #12266).
+ * One worked out - a log query's always is - is a query of the project's
+ * minute; one answered from what was kept is not (#12690).
+ */
+const keptAnswer: (data: {
+  context: LokiRequestContext;
+  route: CompatibleQueryAnswerRoute;
+  readKey: () => CompatibleQueryAnswerKey | null;
+  work: () => Promise<JSONObject>;
+}) => Promise<JSONObject> = (data: {
+  context: LokiRequestContext;
+  route: CompatibleQueryAnswerRoute;
+  readKey: () => CompatibleQueryAnswerKey | null;
+  work: () => Promise<JSONObject>;
+}): Promise<JSONObject> => {
+  return CompatibleQueryAnswerCache.answer({
+    api: CompatibleQueryAnswerApi.Loki,
+    route: data.route,
+    projectId: data.context.projectId,
+    serviceFilter: data.context.serviceFilter,
+    nowMs: nanosecondsToMilliseconds(data.context.nowNs),
+    readKey: data.readKey,
+    work: async (): Promise<JSONObject> => {
+      await CompatibleQueryRateLimit.countQuery({
+        api: CompatibleQueryApi.Loki,
+        projectId: data.context.projectId,
+      });
+
+      return await data.work();
+    },
+  });
+};
+
 const instantQuery: LokiRouteHandler = handle(
   (context: LokiRequestContext): Promise<JSONObject> => {
-    return runLokiInstantQuery({
-      engine: context.engine,
-      source: context.counted,
-      params: context.params,
-      nowNs: context.nowNs,
+    return keptAnswer({
+      context,
+      route: CompatibleQueryAnswerRoute.Query,
+      readKey: (): CompatibleQueryAnswerKey | null => {
+        const asked: LokiInstantQueryParameters = readLokiInstantQuery(
+          context.params,
+          context.nowNs,
+        );
+
+        // A log query is refused at one time: said by the query, never kept.
+        if (asked.query.kind === "LogQuery") {
+          return null;
+        }
+
+        const timeMs: number = nanosecondsToMilliseconds(asked.timeNs);
+
+        return {
+          startMs: timeMs,
+          endMs: timeMs,
+          exactWindow: { timeNs: asked.timeNs.toString() },
+          parameters: { query: asked.queryText },
+        };
+      },
+      work: (): Promise<JSONObject> => {
+        return runLokiInstantQuery({
+          engine: context.engine,
+          source: context.counted,
+          params: context.params,
+          nowNs: context.nowNs,
+        });
+      },
     });
   },
 );
 
 const rangeQuery: LokiRouteHandler = handle(
   (context: LokiRequestContext): Promise<JSONObject> => {
-    return runLokiRangeQuery({
-      engine: context.engine,
-      source: context.counted,
-      params: context.params,
-      nowNs: context.nowNs,
+    return keptAnswer({
+      context,
+      route: CompatibleQueryAnswerRoute.QueryRange,
+      readKey: (): CompatibleQueryAnswerKey | null => {
+        const asked: LokiRangeQueryParameters = readLokiRangeQuery(
+          context.params,
+          context.nowNs,
+        );
+
+        /*
+         * Log lines are never kept. A client pages back through them by
+         * moving the end of its window to the nanosecond (Grafana's log
+         * panels, logcli), so a slot shared by neighbouring windows would
+         * hand it the page it already has; a live log panel's window is
+         * never asked twice; and a page of lines is the largest answer
+         * there is, up to 5,000 of them.
+         */
+        if (asked.query.kind === "LogQuery") {
+          return null;
+        }
+
+        return {
+          startMs: nanosecondsToMilliseconds(asked.bounds.startNs),
+          endMs: nanosecondsToMilliseconds(asked.bounds.endNs),
+          exactWindow: {
+            startNs: asked.bounds.startNs.toString(),
+            endNs: asked.bounds.endNs.toString(),
+          },
+          parameters: {
+            query: asked.queryText,
+            limit: asked.limit,
+            direction: asked.direction,
+            stepMs: asked.stepMs,
+            intervalMs: asked.intervalMs,
+          },
+        };
+      },
+      work: (): Promise<JSONObject> => {
+        return runLokiRangeQuery({
+          engine: context.engine,
+          source: context.counted,
+          params: context.params,
+          nowNs: context.nowNs,
+        });
+      },
     });
   },
 );
@@ -422,13 +567,17 @@ const labelValuesOfRequest: LokiRouteHandler = (
   return handle(labelValues(labelName))(req, res, next);
 };
 
-router.get(`${LOKI_API_PATH}/query`, ...requireLogReadAccess, instantQuery);
-router.post(`${LOKI_API_PATH}/query`, ...requireLogReadAccess, instantQuery);
+router.get(`${LOKI_API_PATH}/query`, ...requireLogQueryAccess, instantQuery);
+router.post(`${LOKI_API_PATH}/query`, ...requireLogQueryAccess, instantQuery);
 
-router.get(`${LOKI_API_PATH}/query_range`, ...requireLogReadAccess, rangeQuery);
+router.get(
+  `${LOKI_API_PATH}/query_range`,
+  ...requireLogQueryAccess,
+  rangeQuery,
+);
 router.post(
   `${LOKI_API_PATH}/query_range`,
-  ...requireLogReadAccess,
+  ...requireLogQueryAccess,
   rangeQuery,
 );
 

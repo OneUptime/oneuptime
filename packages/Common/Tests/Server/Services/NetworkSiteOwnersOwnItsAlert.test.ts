@@ -32,17 +32,21 @@ import {
  * Meraki import's 700 stores at a time - and what owning a site does is
  * this:
  *
- *   - the site's people and teams are made the alert's owners, told as
- *     any alert's owners are (notify owners on);
- *   - the alert's "Alert Created" notification waits for them: the create
- *     is held while they are added, and let go once they are in - or once
- *     adding them failed (CreatedNotificationHold), so it never waits for
- *     ever;
- *   - a site nobody owns adds nobody, and its alert's created notification
- *     goes to the project's owners as before;
- *   - adding them failing never loses the alert: the site still tracks it.
+ *   - the site's people and teams are handed over with the alert's create
+ *     to be its owners, told as any alert's owners are (notify owners on).
+ *     The alert's own first steps add them - or its follow-up job, should
+ *     the server stop right after the create, which lost them when the site
+ *     added them once the create had returned (#12642);
+ *   - so the alert's "Alert Created" notification waits for them as it
+ *     waits for any owners its chain adds (CreatedNotificationHold): the
+ *     site no longer holds it itself;
+ *   - a site nobody owns hands over nobody, and its alert's created
+ *     notification goes to the project's owners as before;
+ *   - a failed read of its owners never loses the alert: it is raised
+ *     without them, and the site still tracks it.
  *
- * And the owners are read for the one site, in its project, as OneUptime.
+ * And the owners are read for the one site, in its project, as OneUptime,
+ * before the alert is created.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -87,13 +91,16 @@ async function siteGoesUnhealthy(site: NetworkSite): Promise<void> {
 }
 
 let createdWith: Array<CreateBy<Alert>> = [];
-let heldWhileCreating: Array<boolean> = [];
+// What happened, in order: "owners read" and "create".
+let events: Array<string> = [];
+let heldForTheSiteWhileCreating: Array<boolean> = [];
 let addOwnersCalls: Array<Array<unknown>> = [];
 let siteAlertWrites: Array<{ id: ObjectID; data: unknown }> = [];
 
 beforeEach(() => {
   createdWith = [];
-  heldWhileCreating = [];
+  events = [];
+  heldForTheSiteWhileCreating = [];
   addOwnersCalls = [];
   siteAlertWrites = [];
 
@@ -105,7 +112,8 @@ beforeEach(() => {
     createBy: CreateBy<Alert>,
   ): Promise<Alert> => {
     createdWith.push(createBy);
-    heldWhileCreating.push(
+    events.push("create");
+    heldForTheSiteWhileCreating.push(
       CreatedNotificationHold.isAddingOwners(createBy as never, [
         OwnersAddedBy.Caller,
       ]),
@@ -147,6 +155,7 @@ function ownedBy(data: { users: Array<ObjectID>; teams: Array<ObjectID> }): {
     .spyOn(NetworkSiteOwnerUserService, "findAllBy")
     .mockImplementation((async (findBy: { query: unknown; props: unknown }) => {
       userQueries.push(findBy);
+      events.push("owners read");
       return data.users.map((userId: ObjectID): NetworkSiteOwnerUser => {
         const row: NetworkSiteOwnerUser = new NetworkSiteOwnerUser();
         row.userId = userId;
@@ -158,6 +167,7 @@ function ownedBy(data: { users: Array<ObjectID>; teams: Array<ObjectID> }): {
     .spyOn(NetworkSiteOwnerTeamService, "findAllBy")
     .mockImplementation((async (findBy: { query: unknown; props: unknown }) => {
       teamQueries.push(findBy);
+      events.push("owners read");
       return data.teams.map((teamId: ObjectID): NetworkSiteOwnerTeam => {
         const row: NetworkSiteOwnerTeam = new NetworkSiteOwnerTeam();
         row.teamId = teamId;
@@ -168,8 +178,16 @@ function ownedBy(data: { users: Array<ObjectID>; teams: Array<ObjectID> }): {
   return { userQueries, teamQueries };
 }
 
+function ids(value: unknown): Array<string> {
+  return ((value as Array<ObjectID> | undefined) || []).map(
+    (id: ObjectID): string => {
+      return id.toString();
+    },
+  );
+}
+
 describe("a network site's owners own the alert it raises", () => {
-  test("its people and teams are made the alert's owners, told as any alert's are", async () => {
+  test("REGRESSION: its people and teams go with the alert's create, to be told as any alert's are - not added once it returns", async () => {
     ownedBy({ users: [ALICE, BOB], teams: [STORE_OPS] });
 
     await siteGoesUnhealthy(store());
@@ -178,32 +196,22 @@ describe("a network site's owners own the alert it raises", () => {
     expect(createdWith[0]!.data.title).toBe(
       "Network site Store 0660 is Offline",
     );
-    expect(addOwnersCalls).toHaveLength(1);
 
-    const [projectId, alertId, userIds, teamIds, notifyOwners, props] =
-      addOwnersCalls[0]! as [
-        ObjectID,
-        ObjectID,
-        Array<ObjectID>,
-        Array<ObjectID>,
-        boolean,
-        { isRoot: boolean },
-      ];
+    // Handed over with the create, for the alert's own first steps to add.
+    const miscDataProps: Record<string, unknown> =
+      createdWith[0]!.miscDataProps || {};
 
-    expect(projectId.toString()).toBe(PROJECT_ID.toString());
-    expect(alertId.toString()).toBe(ALERT_ID.toString());
-    expect(
-      userIds.map((id: ObjectID): string => {
-        return id.toString();
-      }),
-    ).toEqual([ALICE.toString(), BOB.toString()]);
-    expect(
-      teamIds.map((id: ObjectID): string => {
-        return id.toString();
-      }),
-    ).toEqual([STORE_OPS.toString()]);
-    expect(notifyOwners).toBe(true);
-    expect(props.isRoot).toBe(true);
+    expect(ids(miscDataProps["ownerUsers"])).toEqual([
+      ALICE.toString(),
+      BOB.toString(),
+    ]);
+    expect(ids(miscDataProps["ownerTeams"])).toEqual([STORE_OPS.toString()]);
+    expect(miscDataProps["notifyOwners"]).toBe(true);
+    // As OneUptime: only a root create's ask to tell them is honoured.
+    expect(createdWith[0]!.props.isRoot).toBe(true);
+
+    // Nothing is left for the site to add once the create returns.
+    expect(addOwnersCalls).toEqual([]);
 
     // The site tracks its open alert.
     expect(siteAlertWrites).toEqual([
@@ -211,7 +219,7 @@ describe("a network site's owners own the alert it raises", () => {
     ]);
   });
 
-  test("the owners are read for the one site, in its project, as OneUptime", async () => {
+  test("the owners are read for the one site, in its project, as OneUptime - before the alert is created", async () => {
     const reads: { userQueries: Array<unknown>; teamQueries: Array<unknown> } =
       ownedBy({ users: [ALICE], teams: [] });
 
@@ -226,16 +234,16 @@ describe("a network site's owners own the alert it raises", () => {
 
     expect(reads.userQueries).toHaveLength(1);
     expect(reads.teamQueries).toHaveLength(1);
+    expect(events).toEqual(["owners read", "owners read", "create"]);
   });
 
-  test("the alert's created notification waits for them, and is let go once they are in", async () => {
+  test("the site holds no Created notification itself: the alert's chain adds the owners it waits for", async () => {
     ownedBy({ users: [ALICE], teams: [STORE_OPS] });
 
     await siteGoesUnhealthy(store());
 
-    // Held while the alert was created: its owners were still to come...
-    expect(heldWhileCreating).toEqual([true]);
-    // ...and in once the site's alert is up.
+    // Not said to be adding owners once the create returns: there are none to add then.
+    expect(heldForTheSiteWhileCreating).toEqual([false]);
     expect(
       CreatedNotificationHold.isAddingOwners(createdWith[0]! as never, [
         OwnersAddedBy.Caller,
@@ -243,41 +251,35 @@ describe("a network site's owners own the alert it raises", () => {
     ).toBe(false);
   });
 
-  test("a site nobody owns adds nobody", async () => {
+  test("a site nobody owns hands over nobody", async () => {
     ownedBy({ users: [], teams: [] });
 
     await siteGoesUnhealthy(store());
 
     expect(createdWith).toHaveLength(1);
+    expect(createdWith[0]!.miscDataProps).toEqual({});
     expect(addOwnersCalls).toEqual([]);
-    expect(
-      CreatedNotificationHold.isAddingOwners(createdWith[0]! as never, [
-        OwnersAddedBy.Caller,
-      ]),
-    ).toBe(false);
   });
 
-  test("adding them failing never loses the alert, nor keeps its notification waiting", async () => {
+  test("a failed read of its owners never loses the alert: it is raised without them, and logged", async () => {
     jest
       .spyOn(NetworkSiteOwnerUserService, "getSiteOwners")
       .mockRejectedValue(new Error("connection reset") as never);
 
     await siteGoesUnhealthy(store());
 
+    expect(createdWith).toHaveLength(1);
+    expect(createdWith[0]!.miscDataProps).toEqual({});
     expect(addOwnersCalls).toEqual([]);
     expect(siteAlertWrites).toEqual([
       { id: SITE_ID, data: { currentActiveAlertId: ALERT_ID } },
     ]);
-    expect(
-      CreatedNotificationHold.isAddingOwners(createdWith[0]! as never, [
-        OwnersAddedBy.Caller,
-      ]),
-    ).toBe(false);
     expect(logger.error).toHaveBeenCalled();
   });
 
-  test("a site that does not alert raises nothing, so owns nothing", async () => {
-    ownedBy({ users: [ALICE], teams: [] });
+  test("a site that does not alert raises nothing, so reads no owners", async () => {
+    const reads: { userQueries: Array<unknown>; teamQueries: Array<unknown> } =
+      ownedBy({ users: [ALICE], teams: [] });
 
     const quiet: NetworkSite = store();
     quiet.shouldAlertWhenUnhealthy = false;
@@ -285,6 +287,8 @@ describe("a network site's owners own the alert it raises", () => {
     await siteGoesUnhealthy(quiet);
 
     expect(createdWith).toEqual([]);
+    expect(reads.userQueries).toEqual([]);
+    expect(reads.teamQueries).toEqual([]);
     expect(addOwnersCalls).toEqual([]);
   });
 });

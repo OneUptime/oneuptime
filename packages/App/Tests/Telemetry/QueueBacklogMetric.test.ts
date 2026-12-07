@@ -56,10 +56,11 @@ const BACKLOG_BY_QUEUE: Record<string, number> = {
   [QueueName.SessionReplay]: 400,
   [QueueName.Runbook]: 2,
   [QueueName.AIInvestigation]: 3,
+  [QueueName.RecordCreatedFollowUp]: 9,
 };
 
-// Monitoring + non-telemetry queues: 5 + 4 + 6 + 7 + 8 + 3 + 2 + 3 = 38.
-const NON_BULK_TOTAL: number = 38;
+// Monitoring + non-telemetry queues: 5 + 4 + 6 + 7 + 8 + 3 + 2 + 3 + 9 = 47.
+const NON_BULK_TOTAL: number = 47;
 // Bulk telemetry + session replay queues excluded when ClickHouse pushes back.
 const BULK_TOTAL: number = 700_400;
 
@@ -126,6 +127,7 @@ describe("AppQueueService.getQueueBacklogSize", () => {
         QueueName.SessionReplay,
         QueueName.Runbook,
         QueueName.AIInvestigation,
+        QueueName.RecordCreatedFollowUp,
       ].sort(),
     );
 
@@ -152,12 +154,16 @@ describe("WorkerQueueService.getQueueBacklogSize", () => {
   test("never consults the active-inclusive queue size", async () => {
     await WorkerQueueService.getQueueBacklogSize();
     expect(getQueueSizeMock).not.toHaveBeenCalled();
-    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(10);
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledTimes(11);
     expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
       QueueName.WorkerCritical,
     );
     expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
       QueueName.WorkerNotifications,
+    );
+    // New incidents' and alerts' follow-up jobs (#12323) scale the workers too.
+    expect(getQueueBacklogSizeMock).toHaveBeenCalledWith(
+      QueueName.RecordCreatedFollowUp,
     );
   });
 });

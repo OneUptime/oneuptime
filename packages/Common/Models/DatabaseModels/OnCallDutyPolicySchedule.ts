@@ -101,6 +101,18 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 @Index(["rosterRefreshDueAt"], {
   where: '"rosterRefreshDueAt" IS NOT NULL',
 })
+/*
+ * Deleting a user clears them from the rosters that name them (ON DELETE
+ * SET NULL), and the database finds those by these: without an index it
+ * read every schedule, inside the delete (#12212). Partial, so a schedule
+ * with no one on its roster costs no entry.
+ */
+@Index(["currentUserIdOnRoster"], {
+  where: '"currentUserIdOnRoster" IS NOT NULL',
+})
+@Index(["nextUserIdOnRoster"], {
+  where: '"nextUserIdOnRoster" IS NOT NULL',
+})
 @TableMetadata({
   tableName: "OnCallDutyPolicySchedule",
   singularName: "On-Call Schedule",
@@ -379,7 +391,6 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
   })
   public timezone?: Timezone = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -455,8 +466,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -625,6 +635,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ObjectID,
     title: "Next User ID On Roster",
     description: "Next ID who is currently on roster",
@@ -680,6 +691,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Roster Next Handoff At",
     description:
@@ -707,6 +719,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Roster Next Event Start At",
     description:

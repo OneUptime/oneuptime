@@ -557,6 +557,14 @@ interface CloudReadingReader {
 interface CloudHealthRule {
   // The readings it judges: kept by the read for the rule's types.
   readings: Array<string>;
+  /*
+   * The inventory properties it reads (CloudResource.cloudProperties): a
+   * database's allocated storage. Its reader answers no other, so a read
+   * loads a row's properties only for the types whose rules say so
+   * (getCloudHealthPropertyPaths, #12356) and still judges it as its page
+   * does.
+   */
+  properties?: Array<string> | undefined;
   evaluate: (reader: CloudReadingReader) => CloudHealthFinding | null;
 }
 
@@ -825,6 +833,7 @@ export function getCloudDatabaseStorageUsage(data: {
 function storageFromFreeBytes(key: string): CloudHealthRule {
   return {
     readings: [key],
+    properties: [RDS_ALLOCATED_STORAGE_PROPERTY],
     evaluate: (reader: CloudReadingReader): CloudHealthFinding | null => {
       const usage: StorageUsage | null = getCloudDatabaseStorageUsage({
         freeBytes: reader.value(key),
@@ -3228,6 +3237,26 @@ export function hasCloudHealthRules(provider: string, type: string): boolean {
   return (RULES_BY_TYPE.get(typeKey(provider, type)) || []).length > 0;
 }
 
+/*
+ * The inventory properties the type's rules read, each once: an RDS
+ * database's AllocatedStorage. Empty for every other type, whose row's
+ * properties a read that judges it need not load (#12356).
+ */
+export function getCloudHealthPropertyPaths(
+  provider: string,
+  type: string,
+): Array<string> {
+  const paths: Set<string> = new Set<string>();
+
+  for (const rule of RULES_BY_TYPE.get(typeKey(provider, type)) || []) {
+    for (const path of rule.properties || []) {
+      paths.add(path);
+    }
+  }
+
+  return Array.from(paths);
+}
+
 // What a resource's page leads with, in order: empty for most types.
 export function getCloudHeadlineReadings(
   provider: string,
@@ -3298,8 +3327,8 @@ export function findCloudHealthProblems(data: {
         ? reading.value
         : 0;
     },
-    property: (path: string): number | null => {
-      return readProperty(data.properties, path);
+    property: (): number | null => {
+      return null;
     },
   };
 
@@ -3315,7 +3344,20 @@ export function findCloudHealthProblems(data: {
       isChecked = true;
     }
 
-    const finding: CloudHealthFinding | null = rule.evaluate(reader);
+    // A rule reads the properties it declares, and no other.
+    const declared: Array<string> = rule.properties || [];
+    const finding: CloudHealthFinding | null = rule.evaluate(
+      declared.length === 0
+        ? reader
+        : {
+            ...reader,
+            property: (path: string): number | null => {
+              return declared.includes(path)
+                ? readProperty(data.properties, path)
+                : null;
+            },
+          },
+    );
 
     if (finding) {
       findings.push(finding);

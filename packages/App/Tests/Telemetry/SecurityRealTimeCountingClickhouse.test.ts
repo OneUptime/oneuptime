@@ -49,15 +49,24 @@ import {
  * correlation type - a rolling count across windows, a sequence, a first
  * seen value - fires on the write that makes it match, and only on it.
  *
- * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server:
+ * Every scenario runs on one table, and again through a Distributed table
+ * over two shards, as a sharded install reads (#12528).
+ *
+ * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server,
+ * and TEST_CLICKHOUSE_TWO_SHARD_CLUSTER at the cluster of two shards that
+ * Fixtures/ClickhouseTwoShardCluster.xml gives it (which also defines this
+ * suite's own cluster of two, security_real_time_two_shards). From
+ * packages/App:
  *
  *   docker run -d --rm -p 18124:8123 -e CLICKHOUSE_PASSWORD=test \
+ *     -v "$(pwd)/Tests/Telemetry/Fixtures/ClickhouseTwoShardCluster.xml:/etc/clickhouse-server/config.d/two-shards.xml" \
  *     clickhouse/clickhouse-server:26.7
  *   TEST_CLICKHOUSE_URL=http://default:test@localhost:18124 \
+ *   TEST_CLICKHOUSE_TWO_SHARD_CLUSTER=paged_find_bound_two_shards \
  *     npx jest Tests/Telemetry/SecurityRealTimeCountingClickhouse.test.ts
  *
- * The App Test workflow provides the server; the guard at the bottom fails
- * the run there if it ever goes missing.
+ * The App Test workflow provides both; the guard at the bottom fails the
+ * run there if either ever goes missing.
  * ------------------------------------------------------------------
  */
 
@@ -81,12 +90,29 @@ import { ClickHouseSettings } from "Common/Server/Services/AnalyticsDatabaseServ
 import CorrelationRuleMatcher, {
   CorrelationMatchResult,
 } from "Common/Server/Utils/SecurityEvent/Correlation/CorrelationRuleMatcher";
+import {
+  SecurityEventShards,
+  countShardEvents,
+  dropSecurityEventShards,
+  shardSecurityEvents,
+} from "./Helpers/SecurityEventShards";
 
 const endpoint: string | undefined = process.env["TEST_CLICKHOUSE_URL"];
+
+/*
+ * Set where Fixtures/ClickhouseTwoShardCluster.xml is installed, which
+ * defines this suite's own cluster of two, security_real_time_two_shards.
+ */
+const twoShardFixture: string | undefined =
+  process.env["TEST_CLICKHOUSE_TWO_SHARD_CLUSTER"];
+const TWO_SHARD_CLUSTER: string = "security_real_time_two_shards";
 
 jest.setTimeout(120000);
 
 const integration: typeof describe.skip = endpoint ? describe : describe.skip;
+const sharded: typeof describe.skip = twoShardFixture
+  ? describe
+  : describe.skip;
 
 const database: string = `security_real_time_test_${process.pid}_${Date.now()}`;
 
@@ -791,12 +817,114 @@ integration("Real-time rules that count, against ClickHouse", () => {
 
     scenarios();
   });
+
+  /*
+   * A sharded install (#12528): the same events through a Distributed
+   * table over two shards, every other arrival on each - so each group's
+   * events, and the write's, are on both. Each read narrows to the groups
+   * the write names with an IN of the table itself, which every shard
+   * would have read again from both: ClickHouse refused that (Code 288,
+   * distributed_product_mode = 'deny'), so every rule here failed on a
+   * sharded install. The reads now ask for 'global': the set is read once
+   * and handed to both shards, and every scenario reads as it does on one
+   * table, under either analyzer.
+   */
+  sharded("through two shards", () => {
+    let shards: SecurityEventShards | null = null;
+    const connections: Array<{
+      database: ClickhouseDatabase;
+      client: ClickhouseClient;
+    }> = [];
+
+    async function readThroughShards(
+      settings: ClickHouseSettings,
+    ): Promise<void> {
+      const options: ClickHouseClientConfigOptions = {
+        ...connectionOptions!,
+        database: shards!.readDatabase,
+        clickhouse_settings: settings,
+      };
+      const shardedDatabase: ClickhouseDatabase = new ClickhouseDatabase(
+        options,
+      );
+      const shardedClient: ClickhouseClient =
+        await shardedDatabase.connect(options);
+
+      connections.push({ database: shardedDatabase, client: shardedClient });
+      SecurityEventService.database = shardedDatabase;
+      SecurityEventService.databaseClient = shardedClient;
+    }
+
+    beforeAll(async (): Promise<void> => {
+      // Every other arrival on each shard: eventUid is `fixture-<arrival>`.
+      shards = await shardSecurityEvents({
+        client,
+        clickhouse,
+        cluster: TWO_SHARD_CLUSTER,
+        fromTable: `${database}.${new SecurityEvent().tableName}`,
+        shardOf: "toUInt32(substring(eventUid, 9)) % 2",
+      });
+    });
+
+    afterAll(async (): Promise<void> => {
+      SecurityEventService.database = clickhouse;
+      SecurityEventService.databaseClient = client;
+
+      for (const connection of connections) {
+        await connection.database.disconnect();
+      }
+
+      await dropSecurityEventShards({ client, shards });
+    });
+
+    test("each shard holds some of the project's events, and the reads name the Distributed table", async () => {
+      const counts: Array<number> = await countShardEvents({
+        client,
+        shards: shards!,
+        projectId: projectId.toString(),
+      });
+
+      expect(counts).toHaveLength(2);
+      expect(counts[0]!).toBeGreaterThan(0);
+      expect(counts[1]!).toBeGreaterThan(0);
+      expect(counts[0]! + counts[1]!).toBe(
+        FIXTURES.filter((fixture: EventFixture): boolean => {
+          return !fixture.project;
+        }).length,
+      );
+    });
+
+    describe("with the analyzer ClickHouse runs by default", () => {
+      beforeAll(async (): Promise<void> => {
+        await readThroughShards({});
+      });
+
+      scenarios();
+    });
+
+    describe("with the older analyzer", () => {
+      beforeAll(async (): Promise<void> => {
+        const found: { json: () => Promise<unknown> } = await client.query({
+          query:
+            "SELECT name FROM system.settings WHERE name IN ('enable_analyzer', 'allow_experimental_analyzer') ORDER BY name = 'enable_analyzer' DESC LIMIT 1",
+          format: "JSONEachRow",
+        });
+        const [setting] = (await found.json()) as Array<{ name: string }>;
+
+        expect(setting).toBeTruthy();
+        await readThroughShards({ [setting!.name]: 0 } as ClickHouseSettings);
+      });
+
+      scenarios();
+    });
+  });
 });
 
 describe("Real-time counting ClickHouse suite wiring", () => {
-  test("runs whenever the suite is under CI", () => {
+  test("runs whenever the suite is under CI, on one shard and on two", () => {
     if (process.env["GITHUB_ACTIONS"] === "true") {
       expect(endpoint).toBeTruthy();
+      expect(twoShardFixture).toBeTruthy();
     }
   });
 });

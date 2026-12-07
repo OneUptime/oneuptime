@@ -1,6 +1,8 @@
 import IO, { Socket } from "../../../../Server/Infrastructure/SocketIO";
 import Realtime from "../../../../Server/Utils/Realtime";
-import RealtimeAccessChanges from "../../../../Server/Utils/Realtime/RealtimeAccessChanges";
+import RealtimeAccessChanges, {
+  RealtimeAccessChangeKind,
+} from "../../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import RealtimeJoinAccess, {
   RealtimeJoinDecision,
   RealtimeJoinRefusal,
@@ -17,6 +19,7 @@ import RealtimeSessions, {
 } from "../../../../Server/Utils/Realtime/RealtimeSessions";
 import {
   PostmortemDocumentAccess,
+  PostmortemDocumentKnownState,
   PostmortemDocumentMembership,
   PostmortemDocumentOpening,
   PostmortemDocumentOutgoingEvent,
@@ -38,6 +41,7 @@ import {
   PostmortemDocumentUpdateAnswer,
 } from "../../../../Types/Realtime/PostmortemDocumentMessages";
 import UserType from "../../../../Types/UserType";
+import { base64ToBytes } from "../../../../Utils/CollaborativeDocument/DocumentYjs";
 import RealtimeUtil from "../../../../Utils/Realtime";
 import {
   afterEach,
@@ -49,6 +53,7 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import * as Y from "yjs";
 
 /*
  * THE POSTMORTEM DOCUMENT CHANNEL ON THE SERVER'S SOCKETS (#12071).
@@ -229,6 +234,12 @@ class FakeSocketServer {
   }
 }
 
+// What the server held of a document as a page joined: here, nothing.
+const KNOWN: PostmortemDocumentKnownState = {
+  stateVector: new Uint8Array([0]),
+  deleted: new Map<number, Array<number>>(),
+};
+
 // What Realtime asks of the postmortems written together, stood in for.
 class FakeDocuments implements PostmortemDocumentRealtimeHandler {
   public access: PostmortemDocumentAccess = { canRead: true, canEdit: true };
@@ -237,6 +248,7 @@ class FakeDocuments implements PostmortemDocumentRealtimeHandler {
     update: new Uint8Array([1, 2, 3]),
     stateVector: new Uint8Array([4, 5]),
     mergedUpdate: null,
+    known: KNOWN,
   };
   public readAccess: RealtimeReadAccess;
   public memberships: WeakMap<
@@ -273,6 +285,9 @@ class FakeDocuments implements PostmortemDocumentRealtimeHandler {
   public removed: Array<{ socketId: string; roomId: string }> = [];
   public onDecide: (() => void) | null = null;
   public decideFailure: unknown = null;
+  // Called as the document is read for a page: for what happens meanwhile.
+  public onOpen: (() => Promise<void>) | null = null;
+  public openFailure: unknown = null;
 
   public constructor(readAccess: RealtimeReadAccess) {
     this.readAccess = readAccess;
@@ -314,6 +329,15 @@ class FakeDocuments implements PostmortemDocumentRealtimeHandler {
     stateVector: Uint8Array;
   }): Promise<PostmortemDocumentOpening | null> {
     this.openings.push(data);
+
+    if (this.onOpen) {
+      await this.onOpen();
+    }
+
+    if (this.openFailure) {
+      throw this.openFailure;
+    }
+
     return this.opening;
   }
 
@@ -637,7 +661,10 @@ describe("joining a postmortem's document", () => {
     expect(documents.openings).toHaveLength(1);
     expect(Array.from(documents.openings[0]!.stateVector)).toEqual([1, 2]);
 
-    // Its place in the room, as the person it is.
+    /*
+     * Its place in the room, as the person it is, with what the server held
+     * as it joined: what its edits are told from no edit by (#12174).
+     */
     const membership: PostmortemDocumentMembership | null =
       documents.getMembership(socket, ROOM_ID);
     expect(membership).toEqual({
@@ -647,7 +674,9 @@ describe("joining a postmortem's document", () => {
       canEdit: true,
       person: ALICE_PERSON,
       awarenessClients: new Map<number, number>(),
+      known: KNOWN,
     });
+    expect(membership!.known).toBe(KNOWN);
 
     // Its session is the one it hears with from now on.
     expect(RealtimeSessions.getSession(socket)?.userId).toBe(ALICE);
@@ -671,6 +700,7 @@ describe("joining a postmortem's document", () => {
       update: new Uint8Array([1]),
       stateVector: new Uint8Array([2]),
       mergedUpdate: new Uint8Array([9, 9]),
+      known: KNOWN,
     };
     const socket: FakeServerSocket = new FakeServerSocket();
 
@@ -838,6 +868,157 @@ describe("joining a postmortem's document", () => {
       );
 
     expect(result.isJoined).toBe(true);
+  });
+});
+
+describe("a page joining while others type (#12169)", () => {
+  test("is in the room, and named to the other App servers as listening there, before the document is read", async () => {
+    const socket: FakeServerSocket = new FakeServerSocket();
+    server.sockets.push(socket);
+
+    let wasInRoomAsRead: boolean = false;
+    let namedToOthers: Array<{ id: string; rooms: Array<string> }> = [];
+
+    documents.onOpen = async (): Promise<void> => {
+      wasInRoomAsRead = socket.rooms.has(ROOM_ID);
+
+      // Another App server asks who listens in the room, as its delivery does.
+      await Realtime.answerListenersRequest(
+        { roomIds: [ROOM_ID] },
+        (listeners: Array<{ id: string; rooms: Array<string> }>): void => {
+          namedToOthers = listeners;
+        },
+      );
+    };
+
+    const { result } = await join(socket);
+
+    expect(result.isJoined).toBe(true);
+    expect(wasInRoomAsRead).toBe(true);
+    expect(
+      namedToOthers.map((listener: { id: string }): string => {
+        return listener.id;
+      }),
+    ).toEqual([socket.id]);
+    expect(namedToOthers[0]!.rooms).toEqual([ROOM_ID]);
+  });
+
+  test("an edit kept just after the document is read reaches the page, which then holds every edit without joining again", async () => {
+    // The postmortem as it is kept when the page's join reads it.
+    const writer: Y.Doc = new Y.Doc();
+    writer.clientID = 7;
+    writer.getText("t").insert(0, "Hello");
+    const kept: Uint8Array = Y.encodeStateAsUpdate(writer);
+    const keptVector: Uint8Array = Y.encodeStateVector(writer);
+
+    // Someone, on this App server or another, types on just after the read.
+    writer.getText("t").insert(5, ", world");
+    const typedOn: Uint8Array = Y.encodeStateAsUpdate(writer, keptVector);
+
+    documents.opening = {
+      update: kept,
+      stateVector: keptVector,
+      mergedUpdate: null,
+      known: KNOWN,
+    };
+
+    const socket: FakeServerSocket = new FakeServerSocket();
+    server.sockets.push(socket);
+
+    documents.onOpen = async (): Promise<void> => {
+      await Realtime.deliverPostmortemDocumentEvents({
+        tenantId: TENANT_ID,
+        incidentId: INCIDENT_ID,
+        roomId: ROOM_ID,
+        events: [
+          {
+            kind: PostmortemDocumentEventKind.Update,
+            update: typedOn,
+            exceptSocketId: null,
+          },
+        ],
+      });
+    };
+
+    const { result } = await join(socket);
+    expect(result.isJoined).toBe(true);
+
+    // The page heard the edit before its answer: it waits for what it builds on...
+    const page: Y.Doc = new Y.Doc();
+    const heard: Array<PostmortemDocumentEvent> = server.heardBy(socket);
+
+    expect(heard).toHaveLength(1);
+    Y.applyUpdate(page, base64ToBytes(heard[0]!.update));
+    expect(page.getText("t").toString()).toBe("");
+
+    // ...which the answer brings: every edit, with no join again.
+    Y.applyUpdate(
+      page,
+      base64ToBytes((result as unknown as { update: string }).update),
+    );
+    expect(page.getText("t").toString()).toBe("Hello, world");
+  });
+
+  test("a join that is not kept has left the room by the time it is answered", async () => {
+    documents.opening = null;
+    const socket: FakeServerSocket = new FakeServerSocket();
+    const inRoomWhenAnswered: Array<boolean> = [];
+
+    await Realtime.handleJoinPostmortemDocument(
+      socket.asSocket(),
+      JOIN,
+      (): void => {
+        inRoomWhenAnswered.push(socket.rooms.has(ROOM_ID));
+      },
+    );
+
+    expect(inRoomWhenAnswered).toEqual([false]);
+  });
+
+  test("a page already in the room keeps its place when joining again finds no document", async () => {
+    const socket: FakeServerSocket = await joined();
+    documents.opening = null;
+
+    const { result } = await join(socket);
+
+    expect(result).toEqual({
+      isJoined: false,
+      refusal: PostmortemDocumentRefusal.NotAuthorized,
+    });
+    // As the join found it: in the room it joined before.
+    expect(socket.rooms.has(ROOM_ID)).toBe(true);
+  });
+
+  test("a document that cannot be read is answered as a failure, so the page tries again, and the room is left", async () => {
+    documents.openFailure = new Error("The database went away.");
+    const socket: FakeServerSocket = new FakeServerSocket();
+
+    const { result, answers } = await join(socket);
+
+    expect(result).toEqual({
+      isJoined: false,
+      refusal: PostmortemDocumentRefusal.Failed,
+    });
+    expect(answers).toEqual([result]);
+    expect(socket.rooms.has(ROOM_ID)).toBe(false);
+    expect(documents.getMembership(socket, ROOM_ID)).toBeNull();
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a session that ends while the document is read is never kept, and leaves the room", async () => {
+    const socket: FakeServerSocket = new FakeServerSocket();
+    documents.onOpen = async (): Promise<void> => {
+      RealtimeSessions.end(socket);
+    };
+
+    const { result } = await join(socket);
+
+    expect(result).toEqual({
+      isJoined: false,
+      refusal: PostmortemDocumentRefusal.AuthenticationRequired,
+    });
+    expect(socket.rooms.has(ROOM_ID)).toBe(false);
+    expect(documents.getMembership(socket, ROOM_ID)).toBeNull();
   });
 });
 
@@ -1301,6 +1482,99 @@ describe("what leaves for a room", () => {
     await deliver([EDIT]);
 
     expect(reads.sort()).toEqual([ALICE, BOB].sort());
+  });
+
+  test("asks each person's read once while their reader lives, however often the room delivers (#12169)", async () => {
+    const reads: Array<string> = [];
+    const read: (
+      reader: RealtimeReader,
+      modelIds: Array<ObjectID>,
+    ) => Promise<Array<string>> =
+      incidentRead.getReadableIds.bind(incidentRead);
+    jest
+      .spyOn(incidentRead, "getReadableIds")
+      .mockImplementation(
+        async (
+          reader: RealtimeReader,
+          modelIds: Array<ObjectID>,
+        ): Promise<Array<string>> => {
+          reads.push(reader.props.userId!.toString());
+          return await read(reader, modelIds);
+        },
+      );
+
+    const alice: FakeServerSocket = listener(ALICE);
+    const bob: FakeServerSocket = listener(BOB);
+
+    // A second of typing: 25 deliveries.
+    for (let delivery: number = 0; delivery < 25; delivery++) {
+      await deliver([EDIT]);
+    }
+
+    expect(reads.sort()).toEqual([ALICE, BOB].sort());
+    expect(server.heardBy(alice)).toHaveLength(25);
+    expect(server.heardBy(bob)).toEqual([]);
+  });
+
+  test("someone whose read stops finding the incident hears no more of it once their reader is 30 seconds old", async () => {
+    const alice: FakeServerSocket = listener(ALICE);
+    await deliver([EDIT]);
+
+    // The incident is made private to a team Alice is not in.
+    incidentRead.readers.delete(ALICE);
+    await deliver([EDIT]);
+
+    // Her answer is kept for those 30 seconds.
+    expect(server.heardBy(alice)).toHaveLength(2);
+
+    const now: number = Date.now();
+    jest
+      .spyOn(Date, "now")
+      .mockReturnValue(now + RealtimeReaders.ENTRY_TTL_IN_MS + 1);
+    await deliver([EDIT]);
+
+    expect(server.heardBy(alice)).toHaveLength(2);
+  });
+
+  test("someone whose permissions change hears no more at once: their kept answer goes with their reader", async () => {
+    const alice: FakeServerSocket = listener(ALICE);
+    await deliver([EDIT]);
+
+    // Taken out of the team that reads the incident, as every App server is told.
+    incidentRead.readers.delete(ALICE);
+    RealtimeAccessChanges.apply({
+      kind: RealtimeAccessChangeKind.PermissionsChanged,
+      userId: ALICE,
+      projectId: TENANT_ID,
+    });
+    await deliver([EDIT]);
+
+    expect(server.heardBy(alice)).toHaveLength(1);
+  });
+
+  test("a read that fails is not kept: the next delivery asks again", async () => {
+    const alice: FakeServerSocket = listener(ALICE);
+    jest
+      .spyOn(incidentRead, "getReadableIds")
+      .mockRejectedValueOnce(new Error("The database went away.") as never);
+
+    await deliver([EDIT]);
+    expect(server.heardBy(alice)).toEqual([]);
+
+    await deliver([EDIT]);
+    expect(server.heardBy(alice)).toHaveLength(1);
+  });
+
+  test("a page that joins after the room's first delivery hears the next one", async () => {
+    listener(ALICE);
+    await deliver([EDIT]);
+
+    const later: FakeServerSocket = listener(ALICE);
+    await deliver([CURSOR]);
+
+    expect(server.heardBy(later)).toEqual([
+      { kind: PostmortemDocumentEventKind.Awareness, update: "BAUG" },
+    ]);
   });
 
   test("nothing to send, or nobody listening: nothing is sent and nobody's read asked", async () => {

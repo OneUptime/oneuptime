@@ -102,6 +102,11 @@ import crypto from "crypto";
  *    or sharing, by when they ARRIVED since `since`: the activity log
  *    reaches OneUptime minutes after the fact, and a change that arrives
  *    late is still read once. Nothing older than a day is read.
+ *  - A DynamoDB UpdateTable that says it changed none of the table's key,
+ *    deletion protection, replicas or stream (oneuptime.cloud.changes_posture
+ *    = false) is not read: DynamoDB auto scaling calls it all day to move a
+ *    table's throughput, and each call was written about a sensitive table
+ *    (#12597). One that does not say is read, as before.
  *  - A change is the store's when it names the store's Cloud Resource
  *    (oneuptime.resource.id), or the store's own id at the provider, whole
  *    or by its last segment, within the change's account (CloudResourceIndex,
@@ -247,6 +252,12 @@ export function buildPostureChangeStatement(data: {
     }}] IN ${{
       type: TableColumnType.ArrayText,
       value: getPostureChangeOperations(),
+    }} AND attributes[${{
+      type: TableColumnType.Text,
+      value: ChangeEventAttribute.CloudChangesPosture,
+    }}] != ${{
+      type: TableColumnType.Text,
+      value: "false",
     }} AND retentionDate >= now() ORDER BY createdAt ASC, time ASC LIMIT ${{
       type: TableColumnType.Number,
       value: MAX_POSTURE_CHANGES_PER_RUN,
@@ -655,6 +666,11 @@ export function buildDataStoreChangeEvent(data: {
 
   return {
     time: data.recordedAt,
+    /*
+     * A run that wrote this change before stamped it with when it wrote
+     * it, which was after the change happened.
+     */
+    storedTimeRange: { startTime: change.time, endTime: data.recordedAt },
     eventUid: getDataStoreChangeEventUid(change),
     categoryUid: category.categoryUid,
     categoryName: category.categoryName,
@@ -724,14 +740,16 @@ export async function storeDataSecurityEvents(data: {
     return [];
   }
 
+  /*
+   * Each change looked for from when it happened to now: a run that
+   * stored it before stamped it with when it did (buildDataStoreChangeEvent).
+   */
   const existing: Set<string> = await SecurityEventDedupe.findExistingEventUids(
     {
       projectId: data.projectId,
       vendorName: DATA_SECURITY_SIGNAL_VENDOR_NAME,
       productName: DATA_SECURITY_SIGNAL_PRODUCT_NAME,
-      ids: events.map((event: NormalizedSecurityEvent): string => {
-        return event.eventUid;
-      }),
+      ...SecurityEventDedupe.lookupOf(events),
     },
   );
 

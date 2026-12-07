@@ -362,6 +362,67 @@ export const labelValuesOf: (
   return Array.from(values).sort(comparePromQLText);
 };
 
+// What an instant query asks: its query, at one time (now by default).
+export interface PrometheusInstantQueryParameters {
+  query: string;
+  timeMs: number;
+}
+
+/*
+ * An instant query's parameters, as its answer is worked out from them:
+ * runPrometheusInstantQuery reads them here, and so does the key its
+ * answer is kept under (CompatibleQueryAnswerCache), so the two cannot
+ * read a request differently.
+ */
+export const readPrometheusInstantQuery: (
+  params: Record<string, unknown>,
+  nowMs: number,
+) => PrometheusInstantQueryParameters = (
+  params: Record<string, unknown>,
+  nowMs: number,
+): PrometheusInstantQueryParameters => {
+  return {
+    query: readRequiredString(params["query"], "query"),
+    timeMs: parsePrometheusTime(params["time"], "time", nowMs),
+  };
+};
+
+// What a range query asks: its query, at every step of a window.
+export interface PrometheusRangeQueryParameters {
+  query: string;
+  startMs: number;
+  endMs: number;
+  stepMs: number;
+}
+
+// A range query's parameters, read as readPrometheusInstantQuery reads an instant query's.
+export const readPrometheusRangeQuery: (
+  params: Record<string, unknown>,
+) => PrometheusRangeQueryParameters = (
+  params: Record<string, unknown>,
+): PrometheusRangeQueryParameters => {
+  const query: string = readRequiredString(params["query"], "query");
+
+  if (params["start"] === undefined || params["start"] === "") {
+    throw new PromQLError("The start parameter is required.");
+  }
+
+  if (params["end"] === undefined || params["end"] === "") {
+    throw new PromQLError("The end parameter is required.");
+  }
+
+  if (params["step"] === undefined || params["step"] === "") {
+    throw new PromQLError("The step parameter is required, such as 15s.");
+  }
+
+  return {
+    query,
+    startMs: parsePrometheusTime(params["start"], "start", 0),
+    endMs: parsePrometheusTime(params["end"], "end", 0),
+    stepMs: parsePrometheusDuration(params["step"], "step"),
+  };
+};
+
 // Runs an instant query and answers in the API's shape.
 export const runPrometheusInstantQuery: (data: {
   engine: PromQLEngine;
@@ -372,15 +433,13 @@ export const runPrometheusInstantQuery: (data: {
   params: Record<string, unknown>;
   nowMs: number;
 }): Promise<JSONObject> => {
-  const query: string = readRequiredString(data.params["query"], "query");
-  const timeMs: number = parsePrometheusTime(
-    data.params["time"],
-    "time",
+  const asked: PrometheusInstantQueryParameters = readPrometheusInstantQuery(
+    data.params,
     data.nowMs,
   );
   const result: PromQLQueryResult = await data.engine.instantQuery(
-    query,
-    timeMs,
+    asked.query,
+    asked.timeMs,
   );
 
   return prometheusSuccess(formatPrometheusQueryResult(result));
@@ -394,29 +453,14 @@ export const runPrometheusRangeQuery: (data: {
   engine: PromQLEngine;
   params: Record<string, unknown>;
 }): Promise<JSONObject> => {
-  const query: string = readRequiredString(data.params["query"], "query");
-
-  if (data.params["start"] === undefined || data.params["start"] === "") {
-    throw new PromQLError("The start parameter is required.");
-  }
-
-  if (data.params["end"] === undefined || data.params["end"] === "") {
-    throw new PromQLError("The end parameter is required.");
-  }
-
-  if (data.params["step"] === undefined || data.params["step"] === "") {
-    throw new PromQLError("The step parameter is required, such as 15s.");
-  }
-
-  const startMs: number = parsePrometheusTime(data.params["start"], "start", 0);
-  const endMs: number = parsePrometheusTime(data.params["end"], "end", 0);
-  const stepMs: number = parsePrometheusDuration(data.params["step"], "step");
-
+  const asked: PrometheusRangeQueryParameters = readPrometheusRangeQuery(
+    data.params,
+  );
   const result: PromQLQueryResult = await data.engine.rangeQuery(
-    query,
-    startMs,
-    endMs,
-    stepMs,
+    asked.query,
+    asked.startMs,
+    asked.endMs,
+    asked.stepMs,
   );
 
   return prometheusSuccess(formatPrometheusQueryResult(result));

@@ -45,6 +45,15 @@ toolbar. **Add owners**, beside the owners or beside "No owners yet."
 incident's owner row, the card names it at once and the list stays open;
 `fail=owner-add` says why in the list; the list is whole on a phone. The
 status moves from its pill, and the page fits a phone, dark mode and German.
+**Full Screen** (#12705) puts the postmortem alone over the window, under a
+bar that names the incident and keeps who is there, the saving, the comments
+and the **⋯**: what is typed full screen is saved for everyone; Esc typed in
+the postmortem brings it back to the page, the caret still in it, and an Esc
+that closes the `/` list or the **⋯** does only that; **Exit Full Screen**
+hands the focus back to **Full Screen**; the page behind is covered and
+inert; the comments stay beside the postmortem as it scrolls; the words
+being read stay where they were on the screen, going in and coming out; a
+viewer reads it full screen too; and it fits a phone and dark mode.
 On the settings page: the statuses in order
 with what each counts as, the built-in ones marked on their name's line, a
 status of the project's own and an archived one.
@@ -54,7 +63,9 @@ repository root: `list.png`, `list-not-started.png`, `row-status-menu.png`,
 `bulk-dialog.png`, `list-empty.png`, `list-phone.png`, `list-dark.png`,
 `list-german.png`, `tab-written.png`, `tab-live-collaboration.png`,
 `tab-selection-menu.png`, `tab-comment.png`, `tab-mention.png`,
-`tab-slash-menu.png`, `tab-history.png`,
+`tab-slash-menu.png`, `tab-history.png`, `tab-full-screen.png`,
+`tab-full-screen-slash-menu.png`, `tab-full-screen-scrolled.png`,
+`tab-full-screen-phone.png`, `tab-full-screen-dark.png`,
 `tab-empty.png`, `tab-phone.png`, `tab-dark.png`, `tab-german.png`,
 `tab-owners-add-list.png`,
 `tab-owners-added.png`, `tab-owners-add-list-phone.png`, `settings.png` and

@@ -13,6 +13,7 @@ import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
@@ -71,6 +72,7 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-time-log"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
+@TimeOrderedIds()
 @Entity({
   name: "OnCallDutyPolicyTimeLog",
 })
@@ -382,8 +384,7 @@ export default class OnCallDutyPolicyTimeLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -2,7 +2,9 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
 import logger from "Common/Server/Utils/Logger";
 import CloudResourceService from "Common/Server/Services/CloudResourceService";
-import CloudResourceInstanceService from "Common/Server/Services/CloudResourceInstanceService";
+import CloudResourceInstanceService, {
+  CloudResourceStaleCutoff,
+} from "Common/Server/Services/CloudResourceInstanceService";
 import CloudAppService from "Common/Server/Services/CloudAppService";
 import CloudAppRevisionService from "Common/Server/Services/CloudAppRevisionService";
 import OneUptimeDate from "Common/Types/Date";
@@ -35,9 +37,11 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
  *      threshold. Tasks churn on every deploy and scale event and
  *      nothing ever reports a task as gone — it just stops sending — so
  *      without this the Instances tab and the overview's "running
- *      tasks" count every task that ever existed. Threshold and delete
+ *      tasks" count every task that ever existed. One statement prunes a
+ *      whole page of up to 10,000 environments, each against its own
+ *      cutoff (#12362). Threshold and delete
  *      both live in CloudResourceInstanceService (getStaleThresholdDate /
- *      deleteStaleForResource — default 15 minutes = 3x the ingest
+ *      deleteStaleForResources — default 15 minutes = 3x the ingest
  *      fence; override with CLOUD_INSTANCE_STALE_MINUTES, minimum 10) so
  *      this cron carries no duplicate policy. The cutoff is anchored to
  *      each environment's own lastSeenAt rather than wall-clock now:
@@ -284,7 +288,6 @@ RunCron(
             },
             select: {
               _id: true,
-              projectId: true,
               lastSeenAt: true,
             },
             sort: {
@@ -301,33 +304,30 @@ RunCron(
 
         totalResources += connectedResources.length;
 
-        for (const resource of connectedResources) {
-          if (deadline.hasPassed()) {
-            break;
-          }
+        // One statement for the whole page, not one per environment (#12362).
+        const cutoffs: Array<CloudResourceStaleCutoff> = [];
 
+        for (const resource of connectedResources) {
           if (!resource._id) {
             continue;
           }
 
-          // Anchor the cutoff to this environment's lastSeenAt (see header).
-          const cutoff: Date =
-            CloudResourceInstanceService.getStaleThresholdDate(
+          cutoffs.push({
+            cloudResourceId: new ObjectID(resource._id.toString()),
+            // Anchored to this environment's lastSeenAt (see header).
+            olderThan: CloudResourceInstanceService.getStaleThresholdDate(
               resource.lastSeenAt || undefined,
-            );
+            ),
+          });
+        }
 
-          try {
-            const deleted: number =
-              await CloudResourceInstanceService.deleteStaleForResource({
-                cloudResourceId: new ObjectID(resource._id.toString()),
-                olderThan: cutoff,
-              });
-            totalDeleted += deleted;
-          } catch (err) {
-            logger.error(
-              `${JOB_NAME}: deleteStaleForResource failed for cloud environment ${resource._id.toString()} (project ${resource.projectId?.toString() || "unknown"}): ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
+        try {
+          totalDeleted +=
+            await CloudResourceInstanceService.deleteStaleForResources(cutoffs);
+        } catch (err) {
+          logger.error(
+            `${JOB_NAME}: deleteStaleForResources failed for ${cutoffs.length} cloud environment(s): ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
 
         const lastId: string | undefined =

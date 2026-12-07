@@ -6,7 +6,25 @@ enum WorkflowStatus {
   Error = "Error",
   Timeout = "Timeout",
   WorkflowCountExceeded = "Workflow Count Exceeded",
+  /*
+   * A scheduled workflow whose schedule could not be set when it was saved:
+   * its cron, or a variable it names, does not resolve to a valid one. The
+   * row's log says why. It is not a run, and it was written as an Error
+   * before #12482.
+   */
+  NotScheduled = "Not Scheduled",
 }
+
+/*
+ * The rows of a workflow's runs that are not runs: one refused because the
+ * plan's runs were used up or the subscription is unpaid, and a schedule
+ * that could not be set. Nothing was queued for either, so neither counts
+ * towards the runs a plan allows in 30 days (#12482). They used to count:
+ * a project at its limit whose webhooks kept firing added a row for each
+ * refusal, and stayed at its limit for as long as they kept firing.
+ */
+export const WORKFLOW_STATUSES_THAT_ARE_NOT_RUNS: ReadonlyArray<WorkflowStatus> =
+  [WorkflowStatus.WorkflowCountExceeded, WorkflowStatus.NotScheduled];
 
 /*
  * Marks an English text as a key of the Dashboard's locales - the same
@@ -37,6 +55,7 @@ const WORKFLOW_STATUS_LABELS: Record<WorkflowStatus, string> = {
   [WorkflowStatus.WorkflowCountExceeded]: translationKey(
     "Execution Exceeded Current Plan",
   ),
+  [WorkflowStatus.NotScheduled]: translationKey("Not Scheduled"),
 };
 
 export const UNKNOWN_WORKFLOW_STATUS_LABEL: string = translationKey("Unknown");

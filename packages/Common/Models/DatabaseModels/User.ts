@@ -142,7 +142,6 @@ class User extends UserModel {
   })
   public newUnverifiedTemporaryEmailExpires?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [],
@@ -1098,8 +1097,7 @@ class User extends UserModel {
       cascade: false,
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -232,7 +232,9 @@ describe("a status page shows every scheduled maintenance event in progress as o
       endDateForMonitorTimeline: new Date(),
     } as never);
 
-    jest.spyOn(api, "checkHasReadAccess").mockResolvedValue(undefined as never);
+    jest
+      .spyOn(api, "checkHasReadAccess")
+      .mockResolvedValue({ isOpenToEveryone: false });
 
     jest
       .spyOn(ScheduledMaintenanceService, "findBy")
@@ -488,11 +490,9 @@ describe("a status page shows every scheduled maintenance event in progress as o
         eventStartedDaysAgo("verifying", 30, "A month of verifying"),
       ];
 
-      const payload: JSONObject = await api.getScheduledMaintenanceEvents(
-        STATUS_PAGE_ID,
-        null,
-        request(),
-      );
+      const payload: JSONObject = (
+        await api.getScheduledMaintenanceEvents(STATUS_PAGE_ID, null, request())
+      ).response;
 
       expect(titlesOf(payload["scheduledMaintenanceEvents"])).toEqual([
         "A month of migrations",
@@ -503,11 +503,9 @@ describe("a status page shows every scheduled maintenance event in progress as o
     it("lists an event in progress inside the window once", async () => {
       events = [eventStartedDaysAgo("verifying", 2, "Network cutover")];
 
-      const payload: JSONObject = await api.getScheduledMaintenanceEvents(
-        STATUS_PAGE_ID,
-        null,
-        request(),
-      );
+      const payload: JSONObject = (
+        await api.getScheduledMaintenanceEvents(STATUS_PAGE_ID, null, request())
+      ).response;
 
       expect(titlesOf(payload["scheduledMaintenanceEvents"])).toEqual([
         "Network cutover",
@@ -522,11 +520,13 @@ describe("a status page shows every scheduled maintenance event in progress as o
           eventStartedDaysAgo(key, -5, "Next week"),
         ];
 
-        const payload: JSONObject = await api.getScheduledMaintenanceEvents(
-          STATUS_PAGE_ID,
-          null,
-          request(),
-        );
+        const payload: JSONObject = (
+          await api.getScheduledMaintenanceEvents(
+            STATUS_PAGE_ID,
+            null,
+            request(),
+          )
+        ).response;
 
         expect(titlesOf(payload["scheduledMaintenanceEvents"])).toEqual([
           "Next week",
@@ -545,11 +545,13 @@ describe("a status page shows every scheduled maintenance event in progress as o
       async (key: ProgressStateKey) => {
         events = [eventStartedDaysAgo(key, 30, "Old event")];
 
-        const payload: JSONObject = await api.getScheduledMaintenanceEvents(
-          STATUS_PAGE_ID,
-          null,
-          request(),
-        );
+        const payload: JSONObject = (
+          await api.getScheduledMaintenanceEvents(
+            STATUS_PAGE_ID,
+            null,
+            request(),
+          )
+        ).response;
 
         expect(titlesOf(payload["scheduledMaintenanceEvents"])).toEqual([]);
       },
@@ -564,11 +566,9 @@ describe("a status page shows every scheduled maintenance event in progress as o
       hidden.isVisibleOnStatusPage = false;
       events = [hidden];
 
-      const payload: JSONObject = await api.getScheduledMaintenanceEvents(
-        STATUS_PAGE_ID,
-        null,
-        request(),
-      );
+      const payload: JSONObject = (
+        await api.getScheduledMaintenanceEvents(STATUS_PAGE_ID, null, request())
+      ).response;
 
       expect(titlesOf(payload["scheduledMaintenanceEvents"])).toEqual([]);
 
@@ -588,11 +588,9 @@ describe("a status page shows every scheduled maintenance event in progress as o
         ),
       ];
 
-      const payload: JSONObject = await api.getScheduledMaintenanceEvents(
-        STATUS_PAGE_ID,
-        null,
-        request(),
-      );
+      const payload: JSONObject = (
+        await api.getScheduledMaintenanceEvents(STATUS_PAGE_ID, null, request())
+      ).response;
 
       expect(titlesOf(payload["scheduledMaintenanceEvents"])).toEqual([
         "Network upgrade",

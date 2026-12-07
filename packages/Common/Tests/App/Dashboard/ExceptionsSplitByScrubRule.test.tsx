@@ -68,6 +68,7 @@ jest.mock(
 
 const getListMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
+const countByGroupMock: MockFunction = getJestMockFunction();
 const postMock: MockFunction = getJestMockFunction();
 const analyticsGetListMock: MockFunction = getJestMockFunction();
 
@@ -80,6 +81,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       },
       count: (...args: Array<any>) => {
         return countMock(...args);
+      },
+      countByGroup: (...args: Array<any>) => {
+        return countByGroupMock(...args);
       },
       getCommonHeaders: () => {
         return {};
@@ -310,13 +314,19 @@ function lastListSplitCount(): Record<string, unknown> {
 }
 
 /*
- * The Error Class facet's counts: one per class, from the list's query, each
- * naming its class as a word (the list's own carries the lens's clause).
+ * The Error Class facet's count: one grouped read of the list's query by
+ * class (#12442), the lens's own clause on the class left out.
  */
 function errorClassCounts(): Array<Record<string, unknown>> {
-  return countQueries().filter((query: Record<string, unknown>): boolean => {
-    return typeof query["errorClass"] === "string";
-  });
+  return countByGroupMock.mock.calls
+    .filter((call: Array<unknown>): boolean => {
+      return (call[0] as { groupBy: Array<string> }).groupBy.includes(
+        "errorClass",
+      );
+    })
+    .map((call: Array<unknown>): Record<string, unknown> => {
+      return (call[0] as ReadArgs).query;
+    });
 }
 
 function postsTo(path: string): Array<Record<string, unknown>> {
@@ -484,6 +494,8 @@ beforeEach(() => {
 
   getListMock.mockReset();
   countMock.mockReset();
+  countByGroupMock.mockReset();
+  countByGroupMock.mockResolvedValue({ groups: [], hasMore: false });
   postMock.mockReset();
   analyticsGetListMock.mockReset();
 

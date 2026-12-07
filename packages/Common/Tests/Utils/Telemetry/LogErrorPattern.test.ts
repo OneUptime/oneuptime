@@ -3,10 +3,12 @@ import {
   LOG_ERROR_PATTERN_PLACEHOLDERS,
   LOG_ERROR_PATTERN_RULES,
   LogErrorPatternRule,
+  getErrorPatternLiteralRuns,
   getErrorPatternSearchText,
   normalizeLogBodyToErrorPattern,
   truncateErrorPattern,
 } from "../../../Utils/Telemetry/LogErrorPattern";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -388,6 +390,198 @@ describe("getErrorPatternSearchText — the needle must exist in the raw body", 
           expect(body).toContain(needle);
         }
       }
+    }
+  });
+});
+
+/*
+ * A read of one pattern asks a body for these runs before it normalizes it
+ * (#12267). A run missing from a body the pattern groups would leave that
+ * occurrence out of every panel, with nothing to say so: every run must be
+ * text of every body that normalizes to the pattern.
+ */
+describe("getErrorPatternLiteralRuns — text of every body the pattern groups", () => {
+  // Every run of the pattern of `body`, each checked against the body.
+  function expectRunsInBody(body: string): Array<string> {
+    const runs: Array<string> = getErrorPatternLiteralRuns(
+      normalizeLogBodyToErrorPattern(body),
+    );
+
+    for (const run of runs) {
+      if (!body.includes(run)) {
+        throw new Error(
+          `${JSON.stringify(run)} is not in ${JSON.stringify(body)}`,
+        );
+      }
+    }
+
+    return runs;
+  }
+
+  test("the runs between placeholders and spaces, the longest first, each once", () => {
+    expect(
+      getErrorPatternLiteralRuns(
+        "connection refused to <ip>:<num> after <num>ms (attempt <num>) to <ip>",
+      ),
+    ).toEqual([
+      "connection",
+      "(attempt",
+      "refused",
+      "after",
+      "to",
+      "ms",
+      ":",
+      ")",
+    ]);
+  });
+
+  test("a pattern of placeholders alone, or none, has no runs", () => {
+    expect(getErrorPatternLiteralRuns("<num> <ip>:<num>")).toEqual([":"]);
+    expect(getErrorPatternLiteralRuns("<num> <uuid>")).toEqual([]);
+    expect(getErrorPatternLiteralRuns("")).toEqual([]);
+    expect(getErrorPatternLiteralRuns(undefined)).toEqual([]);
+    expect(getErrorPatternLiteralRuns(null)).toEqual([]);
+  });
+
+  test("a stack trace's runs never span the line breaks the pattern collapsed", () => {
+    const runs: Array<string> = expectRunsInBody(
+      "NullPointerException: user is null\n\tat com.example.Service.process(Service.java:42)\n\tat com.example.Main.main(Main.java:7)",
+    );
+
+    expect(runs).toContain("com.example.Service.process(Service.java:");
+    expect(runs).not.toContain("null at");
+  });
+
+  test("placeholder-shaped text the body held itself only splits a run", () => {
+    const runs: Array<string> = expectRunsInBody(
+      "render failed: expected <num> got 5 in <b>bold</b> at x<ip>y",
+    );
+
+    expect(runs).toContain("bold</b>");
+    expect(runs).not.toContain("<b>bold</b>");
+  });
+
+  test("whitespace JavaScript splits on and RE2 keeps splits a run into pieces of the body", () => {
+    expectRunsInBody("payment\u00a0declined\u2028for\u000border 42");
+  });
+
+  test("a pattern cut inside a placeholder leaves its last run out", () => {
+    // Each offset lands the cut somewhere else in or around `<timestamp>`.
+    for (let length: number = 280; length <= 300; length++) {
+      const body: string = `${"z".repeat(length)}2026-08-20T10:00:00.123Z then more`;
+      const pattern: string = normalizeLogBodyToErrorPattern(body);
+
+      expect(pattern.length).toBeLessThanOrEqual(LOG_ERROR_PATTERN_MAX_LENGTH);
+      expectRunsInBody(body);
+    }
+
+    // `zzz...<timest`: no body holds that.
+    expect(getErrorPatternLiteralRuns(`${"z".repeat(293)}<timest`)).toEqual([]);
+    expect(
+      getErrorPatternLiteralRuns(`head ${"z".repeat(288)} <times`),
+    ).toEqual(["z".repeat(288), "head"]);
+  });
+
+  test("a pattern of the expression's length in code units but fewer code points is treated as cut", () => {
+    // 149 emoji are 298 code units; with `<n` the pattern is 300 of them.
+    const pattern: string = `${"😀".repeat(149)}<n`;
+
+    expect(Array.from(pattern).length).toBeLessThan(
+      LOG_ERROR_PATTERN_MAX_LENGTH,
+    );
+    expect(getErrorPatternLiteralRuns(pattern)).toEqual([]);
+  });
+
+  test("seeded: across thousands of generated bodies, every run is text of its body", () => {
+    // Seeded: the same bodies on every run, so a failure reproduces.
+    const random: SeededRandom = seededRandom(12267);
+    const pick: (choices: Array<string>) => string = (
+      choices: Array<string>,
+    ): string => {
+      return choices[random(choices.length)]!;
+    };
+
+    const words: Array<string> = [
+      "connection",
+      "refused",
+      "timeout",
+      "user",
+      "at",
+      "com.example.Service.process(Service.java:",
+      ")",
+      "ERROR",
+      "失败",
+      "接続エラー",
+      "😀",
+      "naïve",
+      "<num>",
+      "<b>",
+      "</b>",
+      "<",
+      ">",
+      "a<b>c",
+      "x<ip>y",
+      "<<",
+      "%",
+      "_",
+      "$1",
+      "$&",
+      "\\",
+      "'",
+      '"',
+      "{",
+      "}",
+      "=",
+      "id",
+      "cafe",
+      "deadbeef",
+    ];
+    const variables: Array<string> = [
+      "2026-08-20T10:00:00.123Z",
+      "2026-08-20 10:00:00",
+      "2026-08-20T10:00:00+02:00",
+      "123e4567-e89b-12d3-a456-426614174000",
+      "https://api.example.com/v1/orders?id=5",
+      "postgres://db:5432/app",
+      "ops.team@example.com",
+      "10.0.0.1",
+      "192.168.10.254",
+      "deadbeefdeadbeef00",
+      "4bf92f3577b34da6a3ce929d0e0e4736",
+      "42",
+      "3.14",
+      "007",
+      "8080",
+    ];
+    const separators: Array<string> = [
+      " ",
+      "  ",
+      "\t",
+      "\n",
+      "\n\tat ",
+      "\r\n",
+      "\u00a0",
+      "\u2028",
+      "\u000b",
+      "",
+      ":",
+      "=",
+      "/",
+      ",",
+      "-",
+      ".",
+    ];
+
+    for (let index: number = 0; index < 4000; index++) {
+      const parts: number = 1 + random(index % 10 === 0 ? 120 : 14);
+      let body: string = "";
+
+      for (let part: number = 0; part < parts; part++) {
+        body += random() < 0.4 ? pick(variables) : pick(words);
+        body += pick(separators);
+      }
+
+      expectRunsInBody(body);
     }
   });
 });

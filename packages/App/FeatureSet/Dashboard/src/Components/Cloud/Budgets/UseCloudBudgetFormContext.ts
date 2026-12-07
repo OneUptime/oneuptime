@@ -16,7 +16,9 @@ import { useEffect, useState } from "react";
  * WHAT A BUDGET'S FORM OFFERS (#11008): the project's accounts and cost
  * groups to count, and what a filter is written with - the cost groups'
  * rule editor's names and options. The currency a new budget starts in is
- * the one most of the accounts are billed in.
+ * the one Costs totals the accounts in (getCloudCostTotalsCurrency): the
+ * one most of them are billed in, or US dollars where their clouds convert
+ * enough of them (#12585).
  */
 
 export interface CloudBudgetFormContext {

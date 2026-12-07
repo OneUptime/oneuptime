@@ -149,6 +149,7 @@ import {
   SecurityCaseAiCopy,
   SecurityCaseTriageStatusView,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseAiTriage";
+import { RUN_POLL_INTERVAL_IN_MS } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityPlaybook/useSecurityPlaybookRuns";
 import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
 import SecurityCase from "../../../Models/DatabaseModels/SecurityCase";
 import SecurityPlaybook from "../../../Models/DatabaseModels/SecurityPlaybook";
@@ -168,6 +169,12 @@ import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "../../../UI/Utils/Project";
 import { SECURITY_CASE_TRIAGE_INJECTION_LEAD_PREFIX } from "../../../Utils/AI/InvestigationReport";
+import {
+  advance,
+  resetTabVisibility,
+  setTabVisibility,
+  tickOnTheInterval,
+} from "./SlowLoadHarness";
 
 const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
 const CASE_ID: string = "20000000-0000-4000-8000-000000000042";
@@ -1257,5 +1264,171 @@ describe("failed", () => {
     expect(
       screen.getByTestId("security-case-ai-who-can-triage"),
     ).toHaveTextContent(SecurityCaseAiCopy.whoCanTriage);
+  });
+});
+
+/*
+ * #12692: THE CARD READS AGAIN ONLY WHILE ITS TAB IS SHOWN. A triage on its
+ * way was read every 3 seconds, and the suggested playbook's run every 4
+ * while it went - waiting for an approval, for hours if nobody gave it -
+ * each on a setInterval of its own, on and on in a tab left hidden. Both
+ * run on useVisibilityAwareInterval now: nothing while the tab is hidden,
+ * once when it is shown again, and nothing more while a read outlasts its
+ * interval.
+ */
+describe("while its tab is hidden", () => {
+  const MINUTE: number = 60_000;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // Each read comes exactly on its interval: no spread either way.
+    tickOnTheInterval();
+  });
+
+  afterEach(() => {
+    resetTabVisibility();
+  });
+
+  function triageReads(): number {
+    return getAiTriageMock.mock.calls.length;
+  }
+
+  function suggestedRunReads(): number {
+    return getListMock.mock.calls.length;
+  }
+
+  async function drawCard(row: SecurityCase): Promise<void> {
+    await act(async () => {
+      draw(row);
+    });
+    await advance(0);
+  }
+
+  // From now on a read answers only when the test says, with this answer.
+  function holdReads(mock: MockFunction, answer: unknown): Array<() => void> {
+    const answers: Array<() => void> = [];
+
+    mock.mockImplementation(() => {
+      return new Promise((resolve: (value: unknown) => void) => {
+        answers.push((): void => {
+          resolve(answer);
+        });
+      });
+    });
+
+    return answers;
+  }
+
+  describe("a triage on its way", () => {
+    beforeEach(() => {
+      getAiTriageMock.mockResolvedValue(
+        status({ run: run(AIRunStatus.Running) }),
+      );
+    });
+
+    test("hidden for an hour it reads nothing; shown again, once at once, and again 3 seconds later", async () => {
+      await drawCard(securityCase());
+      expect(screen.getByTestId("security-case-ai-triaging")).toBeVisible();
+      const reads: number = triageReads();
+
+      await setTabVisibility("hidden");
+      await advance(60 * MINUTE);
+      expect(triageReads()).toBe(reads);
+
+      await setTabVisibility("visible");
+      expect(triageReads()).toBe(reads + 1);
+
+      await advance(SECURITY_CASE_AI_POLL_INTERVAL_MS - 1_000);
+      expect(triageReads()).toBe(reads + 1);
+      await advance(1_000);
+      expect(triageReads()).toBe(reads + 2);
+    });
+
+    test("a read that outlasts the 3 seconds is left to land: no read starts on top of it", async () => {
+      await drawCard(securityCase());
+      const reads: number = triageReads();
+      const answers: Array<() => void> = holdReads(
+        getAiTriageMock,
+        status({ run: run(AIRunStatus.Running) }),
+      );
+
+      await advance(SECURITY_CASE_AI_POLL_INTERVAL_MS);
+      expect(triageReads()).toBe(reads + 1);
+
+      // Fifteen seconds go by while it runs: not a read among them.
+      await advance(5 * SECURITY_CASE_AI_POLL_INTERVAL_MS);
+      expect(triageReads()).toBe(reads + 1);
+
+      await act(async () => {
+        answers.shift()!();
+      });
+      await advance(0);
+      expect(screen.getByTestId("security-case-ai-triaging")).toBeVisible();
+
+      // The next 3 seconds read once more, not the five it skipped.
+      await advance(SECURITY_CASE_AI_POLL_INTERVAL_MS);
+      expect(triageReads()).toBe(reads + 2);
+    });
+  });
+
+  describe("the suggested playbook's run, going on the case", () => {
+    beforeEach(() => {
+      getAiTriageMock.mockResolvedValue(
+        status({ run: run(AIRunStatus.Completed) }),
+      );
+      withPlaybookNamed("Contain Host");
+      getListMock.mockResolvedValue(
+        runsOnCase([SecurityPlaybookRunStatus.WaitingForApproval]),
+      );
+    });
+
+    test("hidden for an hour it reads nothing; shown again, once at once, and again 4 seconds later", async () => {
+      await drawCard(triagedCase());
+      expect(
+        screen.getByTestId("security-case-ai-suggested-playbook-run"),
+      ).toHaveTextContent("Waiting for Approval");
+      const reads: number = suggestedRunReads();
+
+      await setTabVisibility("hidden");
+      await advance(60 * MINUTE);
+      expect(suggestedRunReads()).toBe(reads);
+
+      await setTabVisibility("visible");
+      expect(suggestedRunReads()).toBe(reads + 1);
+
+      await advance(RUN_POLL_INTERVAL_IN_MS - 1_000);
+      expect(suggestedRunReads()).toBe(reads + 1);
+      await advance(1_000);
+      expect(suggestedRunReads()).toBe(reads + 2);
+    });
+
+    test("a read that outlasts the 4 seconds is left to land: no read starts on top of it", async () => {
+      await drawCard(triagedCase());
+      const reads: number = suggestedRunReads();
+      const answers: Array<() => void> = holdReads(
+        getListMock,
+        runsOnCase([SecurityPlaybookRunStatus.Running]),
+      );
+
+      await advance(RUN_POLL_INTERVAL_IN_MS);
+      expect(suggestedRunReads()).toBe(reads + 1);
+
+      // Twenty seconds go by while it runs: not a read among them.
+      await advance(5 * RUN_POLL_INTERVAL_IN_MS);
+      expect(suggestedRunReads()).toBe(reads + 1);
+
+      // It lands, and says where the run stands now.
+      await act(async () => {
+        answers.shift()!();
+      });
+      await advance(0);
+      expect(
+        screen.getByTestId("security-case-ai-suggested-playbook-run"),
+      ).toHaveTextContent("Running");
+
+      // The next 4 seconds read once more, not the five it skipped.
+      await advance(RUN_POLL_INTERVAL_IN_MS);
+      expect(suggestedRunReads()).toBe(reads + 2);
+    });
   });
 });

@@ -114,6 +114,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @CrudApiEndpoint(new Route("/incident"))
 @SlugifyColumn("title", "slug")
+/*
+ * The incidents whose owners are not yet told of their creation, by when
+ * they were created, as findCreatedNotificationsDue reads them: only those
+ * - the index stays a few pages however many incidents were told of before
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "Incident",
 })
@@ -468,7 +477,6 @@ export default class Incident extends BaseModel {
   })
   public firstPagedAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -536,8 +544,7 @@ export default class Incident extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })
@@ -2618,7 +2625,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -2658,6 +2664,30 @@ export default class Incident extends BaseModel {
   })
   @Column({ type: ColumnType.Date, nullable: true })
   public createdNotificationHeldAt?: Date = undefined;
+
+  /*
+   * When the incident's create started its on-call policies (#12323): set
+   * once, by the step that pages them, in the write that claims them, before
+   * any of them runs. A later run of its create's steps - the follow-up job
+   * taking over from a server that stopped part-way (RecordCreatedFollowUp)
+   * - finds it set, and pages only the policies no execution log for the
+   * incident names yet: none runs twice for it. Null until then, for incidents
+   * with no on-call policy to run, and for every incident from before it.
+   * Written by that step and nobody else - computed: no caller's create is
+   * refused for it.
+   */
+  @ColumnAccessControl({ create: [], read: [], update: [] })
+  @TableColumn({
+    required: false,
+    computed: true,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "On-Call Policies Started At",
+    description:
+      "Internal: when the incident's create started its on-call policies, so that no later run of its create's steps runs one of them again.",
+  })
+  @Column({ type: ColumnType.Date, nullable: true })
+  public onCallPoliciesStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -3164,6 +3194,41 @@ export default class Incident extends BaseModel {
     nullable: true,
   })
   public seriesLabels?: JSONObject = undefined;
+
+  /*
+   * The series this incident stands for, when it stands for many: those an
+   * evaluation found breaching past the incidents it opens for a criteria at
+   * once (MonitorSeriesRollup, #12327). Each of them counts as having this
+   * incident open, and the incident resolves once none of them breaches.
+   * Written by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    isDefaultValueColumn: false,
+    title: "Rolled Up Series Fingerprints",
+    description:
+      "When this incident stands for many series of a grouped monitor - those an evaluation found breaching past the incidents it opens for a criteria at once - the fingerprints of those series. It resolves once none of them breaches.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public rolledUpSeriesFingerprints?: Array<string> = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -3905,6 +3970,7 @@ export default class Incident extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3933,6 +3999,7 @@ export default class Incident extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     isDefaultValueColumn: false,

@@ -1,5 +1,12 @@
+import * as zlib from "zlib";
+import { promisify } from "util";
 import { AgentPosture } from "./Posture";
 import RetryAfter from "./Common/Utils/RetryAfter";
+
+const gzipAsync: (input: Buffer) => Promise<Buffer> = promisify(zlib.gzip);
+
+// A body this size or smaller is sent as it is: gzip would save little.
+export const GZIP_MIN_PAYLOAD_BYTES: number = 1024;
 
 /*
  * The agent's only way to talk to OneUptime: JSON POSTs to
@@ -301,6 +308,8 @@ export default class IngestClient {
     options: RequestOptions & {
       headers?: Record<string, string> | undefined;
       timeoutMs?: number | undefined;
+      // Gzip a body over GZIP_MIN_PAYLOAD_BYTES (Content-Encoding: gzip).
+      gzip?: boolean | undefined;
     } = {},
   ): Promise<IngestResponse> {
     const url: string = `${this.baseUrl}${path}`;
@@ -328,15 +337,24 @@ export default class IngestClient {
     }
 
     try {
+      const serialized: string = JSON.stringify(body);
+      const rawBytes: Buffer = Buffer.from(serialized, "utf8");
+      const shouldGzip: boolean =
+        options.gzip === true && rawBytes.length > GZIP_MIN_PAYLOAD_BYTES;
+      const wireBody: string | Uint8Array<ArrayBuffer> = shouldGzip
+        ? new Uint8Array(await gzipAsync(rawBytes))
+        : serialized;
+
       const response: Response = await fetch(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(shouldGzip ? { "Content-Encoding": "gzip" } : {}),
           Accept: "application/json",
           "User-Agent": this.userAgent,
           ...(options.headers || {}),
         },
-        body: JSON.stringify(body),
+        body: wireBody,
         signal: controller.signal,
         /*
          * A redirect is reported, not followed: fetch would turn the POST
@@ -414,11 +432,38 @@ export default class IngestClient {
     );
   }
 
-  public claimNextJob(credentials: AgentCredentials): Promise<IngestResponse> {
-    return this.post("/claim-next-job", {
-      agentId: credentials.agentId,
-      agentKey: credentials.agentKey,
-    });
+  /*
+   * The next job for this agent. With waitSeconds, OneUptime holds the claim
+   * until a job is enqueued for the agent or the wait is over, and then
+   * answers { job: null, pollAfterSeconds: 0 }; an older OneUptime ignores
+   * waitSeconds and answers at once, as it always has. Such a claim gets the
+   * usual timeout on top of its wait.
+   */
+  public claimNextJob(
+    credentials: AgentCredentials,
+    options: RequestOptions & { waitSeconds?: number | undefined } = {},
+  ): Promise<IngestResponse> {
+    const waitSeconds: number =
+      typeof options.waitSeconds === "number" &&
+      Number.isFinite(options.waitSeconds) &&
+      options.waitSeconds > 0
+        ? Math.floor(options.waitSeconds)
+        : 0;
+
+    return this.post(
+      "/claim-next-job",
+      {
+        agentId: credentials.agentId,
+        agentKey: credentials.agentKey,
+        ...(waitSeconds > 0 ? { waitSeconds } : {}),
+      },
+      {
+        signal: options.signal,
+        ...(waitSeconds > 0
+          ? { timeoutMs: this.timeoutMs + waitSeconds * 1000 }
+          : {}),
+      },
+    );
   }
 
   public jobHeartbeat(
@@ -433,12 +478,22 @@ export default class IngestClient {
     );
   }
 
-  public submitJobResult(
+  /*
+   * A job's result: up to a megabyte of command output, mostly JSON, which
+   * gzip cuts to a tenth or less - so one over GZIP_MIN_PAYLOAD_BYTES is
+   * sent gzipped (#12466). A OneUptime from before reads a gzipped body as
+   * no body at all, and refuses it: a 401 for the id and key it could not
+   * find in it, or a 400 or 415. Then the result is sent again as it was, so
+   * an agent newer than its server still reports every result. The
+   * credentials stay in the body alone: in headers, an older server would
+   * take them and record the job's result as empty.
+   */
+  public async submitJobResult(
     credentials: AgentCredentials,
     jobId: string,
     result: JobResultRequest,
   ): Promise<IngestResponse> {
-    return this.post(`/job/${encodeURIComponent(jobId)}/result`, {
+    const body: Record<string, unknown> = {
       agentId: credentials.agentId,
       agentKey: credentials.agentKey,
       success: result.success,
@@ -449,6 +504,30 @@ export default class IngestClient {
       ...(typeof result.errorMessage === "string"
         ? { errorMessage: result.errorMessage }
         : {}),
+    };
+    const isLarge: boolean =
+      Buffer.byteLength(JSON.stringify(body), "utf8") > GZIP_MIN_PAYLOAD_BYTES;
+    const response: IngestResponse = await this.postJobResult(
+      jobId,
+      body,
+      isLarge,
+    );
+
+    if (isLarge && refusedGzippedBody(response)) {
+      return this.postJobResult(jobId, body, false);
+    }
+
+    return response;
+  }
+
+  // The one call to the result route, gzipped or as it is.
+  private postJobResult(
+    jobId: string,
+    body: Record<string, unknown>,
+    gzip: boolean,
+  ): Promise<IngestResponse> {
+    return this.post(`/job/${encodeURIComponent(jobId)}/result`, body, {
+      gzip: gzip,
     });
   }
 
@@ -462,4 +541,17 @@ export default class IngestClient {
       { timeoutMs },
     );
   }
+}
+
+/*
+ * Whether an answer to a gzipped body is a OneUptime that could not read it:
+ * one from before it read gzipped results found no id and key in it (401),
+ * or refused the body (400, or a 415 for its encoding).
+ */
+export function refusedGzippedBody(response: IngestResponse): boolean {
+  return (
+    response.kind === "auth" ||
+    (response.kind === "other" &&
+      (response.status === 400 || response.status === 415))
+  );
 }

@@ -117,6 +117,18 @@ const columnAccess: {
 @Index(["activityType", "createdAt"], {
   where: '"isAssigneeNotified" = false',
 })
+/*
+ * Deleting an exception clears it from the merges that name it, and
+ * deleting a team from the assignments to it (ON DELETE SET NULL). Without
+ * an index the database reads the whole table to find them, inside the
+ * delete (#12206). Partial, so a row that names neither costs no entry.
+ */
+@Index(["relatedTelemetryExceptionId"], {
+  where: '"relatedTelemetryExceptionId" IS NOT NULL',
+})
+@Index(["assigneeTeamId"], {
+  where: '"assigneeTeamId" IS NOT NULL',
+})
 export default class TelemetryExceptionActivity extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @TableColumn({
@@ -229,8 +241,7 @@ export default class TelemetryExceptionActivity extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "userId" })
@@ -286,8 +297,7 @@ export default class TelemetryExceptionActivity extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "assigneeUserId" })
@@ -448,8 +458,7 @@ export default class TelemetryExceptionActivity extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "createdByUserId" })

@@ -452,7 +452,11 @@
       "schemaShowFewer": "نمایش ویژگی‌های کمتر",
       "aggregateFieldsHeading": "فیلدهای aggregateBy",
       "responseStatusLabel": "وضعیت پاسخ",
-      "codeLanguageSelectAria": "انتخاب زبان کد"
+      "codeLanguageSelectAria": "انتخاب زبان کد",
+      "countByGroupHeading": "شمارش بر پایه گروه",
+      "countByGroupIntro": "این نقطه پایانی {{title}} شما را بر پایه مقدارهای یک تا سه فیلد، در یک درخواست می‌شمارد: چند تا از آن‌هایی که پرس‌وجو با آن‌ها تطبیق می‌کند هر مقدار را دارند. بزرگ‌ترین گروه‌ها نخست می‌آیند، حداکثر ۱٬۰۰۰ تا از آن‌ها، و وقتی گروه‌های بیشتری بوده hasMore برابر true است. فیلدی که اجازه خواندنش را ندارید رد می‌شود، همان‌طور که فهرستی که آن را برگزیند رد می‌شد.",
+      "groupByDescription": "یک تا سه فیلد، هر کدام یک بار. این‌ها را می‌توان گروه‌بندی کرد: {{fields}}.",
+      "countByGroupRequestTitle": "درخواست شمارش بر پایه گروه"
     },
     "modelEndpoints": {
       "scheduleLayersReadHeading": "خواندن لایه‌ها",

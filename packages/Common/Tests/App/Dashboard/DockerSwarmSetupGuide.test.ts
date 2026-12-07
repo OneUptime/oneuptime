@@ -1024,6 +1024,8 @@ describe("the guide matches agents/DockerSwarmAgent", () => {
     ]);
     // Pinned with the collector image, not a setting.
     settings.delete("APP_VERSION");
+    // The Go runtime's, fixed at the memory limiter's limit (#12456).
+    settings.delete("GOMEMLIMIT");
     expect([...names].sort()).toEqual([...settings].sort());
   });
 

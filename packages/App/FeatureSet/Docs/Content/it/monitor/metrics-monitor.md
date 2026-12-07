@@ -195,6 +195,10 @@ Senza Group By, lo stesso monitor è un singolo scalare: la query riduce tutti g
 
 Ogni avviso per gruppo segue il proprio gruppo. Quando l'host A torna sotto la soglia, il suo avviso si risolve per conto proprio, e quello dell'host B resta aperto finché l'host B non si riprende. Il ripristino di un gruppo non chiude mai l'avviso di un altro.
 
+### Molti gruppi insieme
+
+Un controllo apre l'avviso di un criterio per 50 gruppi al massimo, e il suo incidente per 50 al massimo. Quando più gruppi superano la soglia insieme, come quando cade un nodo con tutti i suoi pod, i primi 50 ricevono il proprio, e per gli altri si apre un avviso (o un incidente) in più: il titolo dice per quanti gruppi vale e la descrizione li elenca. Finché è aperto, quei gruppi non aprono nulla di proprio, e si risolve quando nessuno di loro è più oltre la soglia. Un gruppo che supera la soglia più tardi riceve il proprio, come ogni gruppo.
+
 ### Ogni serie nella panoramica
 
 La **Panoramica** del monitor elenca in **Serie** ogni serie letta dal suo ultimo controllo: le etichette della serie, come le nominano i suoi avvisi, il suo ultimo valore, i criteri che soddisfa e il suo incidente o avviso aperto. Una serie che mantiene lo stato del monitor mostra **Mantiene lo stato**. Un monitor con molte serie ne elenca 50, prima quelle che mantengono lo stato o soddisfano un criterio, e dice quante sono.

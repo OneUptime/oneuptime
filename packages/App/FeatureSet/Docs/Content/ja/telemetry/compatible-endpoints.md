@@ -80,6 +80,8 @@ prometheus.scrape "app" {
 
 remote write 1.0 と 2.0 のどちらも受け付けます。どの送信元も送っているとおり、snappy で圧縮された形式です。各系列の型、単位、説明も送る 2.0 を使うには、`protobuf_message: io.prometheus.write.v2.Request`（Prometheus 3）または `protobuf_message = "io.prometheus.write.v2.Request"`（Alloy）を設定します。Prometheus は、エグザンプラーを保存するようにすると（`--enable-feature=exemplar-storage`）、`send_exemplars: true` でそれを送ります。Alloy は既定で送ります。
 
+プロジェクトが以前に送ったメトリクスを OneUptime がまだ保存している間、そのプロジェクトの remote write リクエストには本文を読み取る前に `Retry-After` 付きの `503` で応答し、Prometheus はそれを再送します。レートを超えたリクエストには `Retry-After` 付きの `429` で応答しますが、`queue_config` で `retry_on_http_429` を設定していない限り、Prometheus はそれを破棄します。
+
 ### 系列がどうなるか
 
 - **名前とラベルはそのまま残ります。** `http_requests_total{job="checkout", code="500"}` は、属性 `job` と `code` を持つメトリクス `http_requests_total` になるため、Grafana から移したクエリでも見つかります。

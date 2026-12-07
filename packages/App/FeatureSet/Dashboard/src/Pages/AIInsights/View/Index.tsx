@@ -116,6 +116,7 @@ import React, {
   useState,
 } from "react";
 import { useParams } from "react-router-dom";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   translatableTerm,
@@ -326,21 +327,20 @@ const AIInsightViewPage: FunctionComponent<
     triageRun?.status && !AIRunStatusHelper.isTerminalStatus(triageRun.status),
   );
 
-  useEffect(() => {
-    if (!isTriageActive) {
-      return;
-    }
-
-    const interval: ReturnType<typeof setInterval> = setInterval(() => {
-      fetchTriage().catch(() => {
+  /*
+   * Only while the tab is shown, a read at a time: a triage stuck short of
+   * its end (its worker gone) would otherwise be read every few seconds for
+   * as long as a forgotten tab stays open. Coming back to the tab reads it
+   * once at once.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> => {
+      return fetchTriage().catch(() => {
         // handled inside fetchTriage
       });
-    }, POLL_INTERVAL_MS);
-
-    return () => {
-      return clearInterval(interval);
-    };
-  }, [isTriageActive, fetchTriage]);
+    },
+    isTriageActive ? POLL_INTERVAL_MS : null,
+  );
 
   // The fix task's pull request verdict, read once per fix task.
   const fixAiRunId: string | undefined = insight?.fixAiRunId?.toString();

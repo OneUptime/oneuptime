@@ -59,8 +59,12 @@ export const UX_FOLDERS: Array<string> = [
 export const NOT_UX_GUARDS: Record<string, string> = {
   "packages/Common/Tests/UI/ButtonMarginTakeBackGuard.test.ts":
     "Styling mechanics: no box takes back a margin the shared Button does not have.",
+  "packages/Common/Tests/UI/ClassNameReadsGuard.test.ts":
+    "The build: no browser code reads a class's own name, so a production bundle can do without keepNames (#12419).",
   "packages/Common/Tests/UI/Components/CountModelSideMenuItemGuard.test.tsx":
     "Performance: a side menu's count badge does not fetch again on every render.",
+  "packages/Common/Tests/UI/Components/DragAndDrop/DragAndDropValueImportsGuard.test.ts":
+    "Performance: react-beautiful-dnd stays out of the first load of every page whose lists do not drag.",
   "packages/Common/Tests/UI/Components/EditionLabelLicenseWritesGuard.test.tsx":
     "Licensing: the Apache-2.0 edition dialog only reads the license.",
   "packages/Common/Tests/UI/Components/Forms/BasicFormTypeArgumentGuard.test.ts":
@@ -79,10 +83,14 @@ export const NOT_UX_GUARDS: Record<string, string> = {
     "Browser robustness: a stylesheet the app does not ship cannot hide the navigation.",
   "packages/Common/Tests/UI/HookOrderGuard.test.ts":
     "Code health: React hooks run in the same order on every render.",
+  "packages/Common/Tests/UI/ImagesInUseGuard.test.ts":
+    "The images: every file in Common/UI's Images and Fonts folders is one the product uses, so none ships in the App, Nginx, Runner and E2E images for nothing (#12422).",
   "packages/Common/Tests/UI/LazyLoadedLibrariesGuard.test.ts":
     "The build: libraries loaded with import() are ES modules.",
   "packages/Common/Tests/UI/SearchBoxesNeverUnsavedGuard.test.ts":
     "New-version mechanics: what a search box holds never delays a reload.",
+  "packages/Common/Tests/UI/TailwindRuntimeClassesGuard.test.ts":
+    "The build: every class code puts together while it runs is spelled out where the compiled stylesheet sees it.",
   "packages/Common/Tests/UI/Utils/BrowserStorageKeptPerProjectGuard.test.ts":
     "Browser storage: what each tab keeps, and under which project.",
   "packages/Common/Tests/UI/Utils/ForeignDomMutationGuard.test.tsx":

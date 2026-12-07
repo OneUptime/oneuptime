@@ -290,8 +290,20 @@ describe("findOrCreateMonitoredResource", () => {
           resource: vm("vm-2"),
         });
 
-      expect(first).toEqual({ cloudResource: null, created: false });
-      expect(second).toEqual({ cloudResource: null, created: false });
+      /*
+       * Refused for the budget, and saying so: a cloud read stops adding on
+       * isOverBudget and is read again on its interval (#12341).
+       */
+      expect(first).toEqual({
+        cloudResource: null,
+        created: false,
+        isOverBudget: true,
+      });
+      expect(second).toEqual({
+        cloudResource: null,
+        created: false,
+        isOverBudget: true,
+      });
       expect(create).not.toHaveBeenCalled();
 
       // One count per project per minute.
@@ -337,7 +349,12 @@ describe("findOrCreateMonitoredResource", () => {
         });
 
       expect(first.created).toBe(true);
-      expect(second).toEqual({ cloudResource: null, created: false });
+      expect(first.isOverBudget).toBeUndefined();
+      expect(second).toEqual({
+        cloudResource: null,
+        created: false,
+        isOverBudget: true,
+      });
       expect(create).toHaveBeenCalledTimes(1);
       expect(query).toHaveBeenCalledTimes(1);
     } finally {
@@ -356,7 +373,12 @@ describe("findOrCreateMonitoredResource", () => {
           projectId: PROJECT_ID,
           resource: vm(),
         });
-      expect(result.cloudResource).toBeNull();
+      // Nothing may be created, so nothing is counted: over budget at once.
+      expect(result).toEqual({
+        cloudResource: null,
+        created: false,
+        isOverBudget: true,
+      });
       expect(create).not.toHaveBeenCalled();
       expect(query).not.toHaveBeenCalled();
     } finally {

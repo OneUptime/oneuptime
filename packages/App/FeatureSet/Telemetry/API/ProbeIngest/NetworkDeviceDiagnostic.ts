@@ -60,6 +60,7 @@ import {
   SNMP_WALK_TIME_BUDGET_IN_MS,
 } from "Common/Types/NetworkDevice/NetworkDeviceSnmpWalk";
 import ObjectID from "Common/Types/ObjectID";
+import OneUptimeDate from "Common/Types/Date";
 import ProbeCapability, {
   ProbeCapabilityUtil,
 } from "Common/Types/Probe/ProbeCapability";
@@ -386,6 +387,12 @@ router.post(
 
       const limit: number = resolveClaimLimit(req.body["limit"]);
 
+      /*
+       * Before the claim reads anything: work marked pending since then is
+       * not cleared by what this poll does not find (#12300).
+       */
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const claimedIds: Array<ObjectID> =
         await NetworkDeviceDiagnosticService.claimPendingForProbe({
           probeId: probeId,
@@ -397,6 +404,7 @@ router.post(
           probeId,
           ProbePendingWorkFeature.NetworkDeviceDiagnostics,
           false,
+          { pollStartedAt },
         ).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, { diagnostics: [] });
       }
@@ -405,6 +413,7 @@ router.post(
         probeId,
         ProbePendingWorkFeature.NetworkDeviceDiagnostics,
         true,
+        { pollStartedAt },
       ).catch(() => {});
 
       const rows: Array<NetworkDeviceDiagnostic> =

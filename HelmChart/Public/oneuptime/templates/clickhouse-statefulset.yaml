@@ -116,6 +116,10 @@ spec:
               name: {{ .Release.Name }}-clickhouse
               key: admin-password
               {{- end }}
+        {{- with ((.Values.clickhouse).configInit).resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         volumeMounts:
         - name: clickhouse-config-template
           mountPath: /etc/clickhouse-server/config-template
@@ -289,5 +293,5 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "clickhouse" "Configured" .Values.clickhouse.persistence.size "StockDefault" "25Gi") }}
+          storage: {{ (include "oneuptime.persistence.state" (dict "Root" $ "Service" "clickhouse") | fromYaml).render }}
 {{- end }}

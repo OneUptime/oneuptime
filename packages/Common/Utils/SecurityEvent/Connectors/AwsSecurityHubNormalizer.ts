@@ -21,6 +21,7 @@ import {
   readString,
   readStringArray,
   readValue,
+  sourceTimeOrNow,
 } from "../NormalizerHelpers";
 
 /*
@@ -279,10 +280,16 @@ export default class AwsSecurityHubNormalizer {
      * Creation time is the poll basis, so it is also the row's time: the
      * finding's own observation window (FirstObservedAt) can be hours or
      * days earlier and is kept in attributes for anyone who needs it.
+     * UpdatedAt, read only when CreatedAt is missing, moves each time the
+     * finding changes, so it says nothing of when a copy was stored.
      */
+    const createdAt: Date | null = parseEventTime(readValue(raw, "CreatedAt"));
+    const updatedAt: Date | null = createdAt
+      ? null
+      : parseEventTime(readValue(raw, "UpdatedAt"));
     const time: Date | null =
-      parseEventTime(readValue(raw, "CreatedAt")) ||
-      parseEventTime(readValue(raw, "UpdatedAt")) ||
+      createdAt ||
+      updatedAt ||
       parseEventTime(readValue(raw, "FirstObservedAt"));
 
     // Id is stable across every GetFindings call, so it is the dedupe key.
@@ -362,7 +369,7 @@ export default class AwsSecurityHubNormalizer {
         : "AWS Security Hub finding");
 
     return {
-      time: time || new Date(),
+      ...sourceTimeOrNow(time, { moves: updatedAt !== null }),
       eventUid,
       categoryUid,
       categoryName,

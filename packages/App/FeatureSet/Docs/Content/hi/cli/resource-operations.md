@@ -1,6 +1,6 @@
 # संसाधन संचालन
 
-हर तरह का रिकॉर्ड अपनी अलग कमांड है, जैसे `incident`, `monitor` या `status-page`, उन संचालनों के साथ जो API उसके लिए लेता है: ज़्यादातर के लिए `list`, `get`, `create`, `update`, `delete` और `count`। यह पेज हर संचालन दिखाता है, फ़िल्टर, पेजिंग और उन फ़्लैग के साथ जिनसे रिकॉर्ड लिखा जाता है, और वे कमांड भी जो वही करती हैं जो डैशबोर्ड के बटन करते हैं।
+हर तरह का रिकॉर्ड अपनी अलग कमांड है, जैसे `incident`, `monitor` या `status-page`, उन संचालनों के साथ जो API उसके लिए लेता है: ज़्यादातर के लिए `list`, `get`, `create`, `update`, `delete`, `count` और `count-by-group`। यह पेज हर संचालन दिखाता है, फ़िल्टर, पेजिंग और उन फ़्लैग के साथ जिनसे रिकॉर्ड लिखा जाता है, और वे कमांड भी जो वही करती हैं जो डैशबोर्ड के बटन करते हैं।
 
 :::cards
 - [किसी रिकॉर्ड की कमांड ढूँढें](#किसी-रिकॉर्ड-की-कमांड-ढूँढें): oneuptime resources उन सभी को सूचीबद्ध करता है।
@@ -39,7 +39,7 @@ oneuptime resources
 
 एक प्रकार दिखाने के लिए `oneuptime resources --type database` या `--type analytics` उपयोग करें। [कमांड संदर्भ](/docs/cli/command-reference#संसाधन) हर कमांड सूचीबद्ध करता है।
 
-कोई संसाधन वे संचालन लेता है जो API उसके लिए लेता है। ज़्यादातर सभी छह लेते हैं; जिसे OneUptime खुद लिखता है, जैसे ईमेल लॉग, वह केवल पढ़ा जा सकता है। `oneuptime <resource> --help` किसी संसाधन की सबकमांड सूचीबद्ध करती है।
+कोई संसाधन वे संचालन लेता है जो API उसके लिए लेता है। ज़्यादातर सभी सात लेते हैं; जिसे OneUptime खुद लिखता है, जैसे ईमेल लॉग, वह केवल पढ़ा जा सकता है। `oneuptime <resource> --help` किसी संसाधन की सबकमांड सूचीबद्ध करती है।
 
 ## किसी संसाधन के फ़ील्ड देखें
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI एक संख्या प्रिंट करता है, टेबल और JSON में एक जैसी, ताकि स्क्रिप्ट उसे जैसी है वैसी ही पढ़ सके।
+
+## किसी फ़ील्ड के अनुसार रिकॉर्ड गिनें
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by` एक से तीन फ़ील्ड लेता है, कॉमा से अलग किए हुए, और `oneuptime <resource> count-by-group --help` वे फ़ील्ड सूचीबद्ध करती है जिनके अनुसार कोई संसाधन समूह बनाता है। CLI हर मान के लिए उसकी गिनती के साथ एक पंक्ति प्रिंट करता है, सबसे बड़े पहले; JSON OneUptime का जवाब प्रिंट करता है, उसके `groups` और `hasMore` के साथ। 1,000 से ज़्यादा समूह होने पर यह सबसे बड़े 1,000 प्रिंट करता है और बताता है कि और भी हैं। जिन रिकॉर्ड को कुंजी नहीं पढ़ सकती, वे नहीं गिने जाते।
 
 ## समस्या निवारण
 

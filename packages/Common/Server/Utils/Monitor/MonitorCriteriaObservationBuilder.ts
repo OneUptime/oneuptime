@@ -56,6 +56,11 @@ import NtpMonitorResponse from "../../../Types/Monitor/NtpMonitor/NtpMonitorResp
 import NtpMonitorUtil from "../../../Types/Monitor/NtpMonitor/NtpMonitorUtil";
 import MonitorCriteriaMessageFormatter from "./MonitorCriteriaMessageFormatter";
 import MonitorCriteriaDataExtractor from "./MonitorCriteriaDataExtractor";
+import ServerProcessWatch, {
+  FoundProcess,
+  ProcessFilterKind,
+  ProcessPresence,
+} from "../../../Utils/Monitor/ServerProcessWatch";
 import MonitorCriteriaExpectationBuilder from "./MonitorCriteriaExpectationBuilder";
 import ProbeNetworkFailureUtil from "../../../Utils/ProbeNetworkFailureUtil";
 import { collapseLineBreakRuns } from "../../../Utils/LineBreakRuns";
@@ -174,15 +179,9 @@ export default class MonitorCriteriaObservationBuilder {
           input,
         );
       case CheckOn.ServerProcessName:
-        return MonitorCriteriaObservationBuilder.describeServerProcessNameObservation(
-          input,
-        );
       case CheckOn.ServerProcessPID:
-        return MonitorCriteriaObservationBuilder.describeServerProcessPidObservation(
-          input,
-        );
       case CheckOn.ServerProcessCommand:
-        return MonitorCriteriaObservationBuilder.describeServerProcessCommandObservation(
+        return MonitorCriteriaObservationBuilder.describeServerProcessObservation(
           input,
         );
       case CheckOn.ExpiresInHours:
@@ -1128,7 +1127,12 @@ export default class MonitorCriteriaObservationBuilder {
     return `The agent's report had no process list, so whether ${subject} was running is not known.`;
   }
 
-  private static describeServerProcessNameObservation(input: {
+  /*
+   * What a process filter observed, judged as the filter judges it
+   * (ServerMonitorCriteria.findProcess): a process the agent was not told
+   * to look for, and did not report, is neither running nor stopped.
+   */
+  private static describeServerProcessObservation(input: {
     criteriaFilter: CriteriaFilter;
     dataToProcess: DataToProcess;
   }): string | null {
@@ -1137,160 +1141,60 @@ export default class MonitorCriteriaObservationBuilder {
         input.dataToProcess,
       );
 
-    if (!serverResponse) {
+    const kind: ProcessFilterKind | undefined = ServerProcessWatch.kindOf(
+      input.criteriaFilter.checkOn,
+    );
+
+    if (!serverResponse || !kind) {
       return null;
     }
 
-    const thresholdName: string = (input.criteriaFilter.value ?? "")
-      .toString()
-      .trim()
-      .toLowerCase();
+    const value: string | number = input.criteriaFilter.value ?? "";
+    const subject: string = ServerMonitorCriteria.describeProcessSubject(
+      kind,
+      value,
+    );
 
-    const processes: Array<ServerProcess> | undefined =
-      ServerMonitorCriteria.reportedProcesses(serverResponse);
+    const found: FoundProcess | undefined = ServerMonitorCriteria.findProcess({
+      serverResponse: serverResponse,
+      kind: kind,
+      value: value,
+    });
 
-    if (!processes) {
+    if (!found) {
+      // "process nginx", "the process with PID 1234".
+      const lowerSubject: string =
+        subject.charAt(0).toLowerCase() + subject.slice(1);
+
       return MonitorCriteriaObservationBuilder.describeMissingProcesses(
-        `process ${input.criteriaFilter.value}`,
+        kind === "names" ? lowerSubject : `the ${lowerSubject}`,
       );
     }
 
-    const matchingProcesses: Array<ServerProcess> = processes.filter(
-      (process: ServerProcess) => {
-        return (process.name || "").trim().toLowerCase() === thresholdName;
-      },
-    );
-
-    if (matchingProcesses.length > 0) {
-      const summary: string = matchingProcesses
+    if (found.presence === ProcessPresence.Running) {
+      const summary: string = found.matches
         .map((process: ServerProcess) => {
-          return `${process.name} (pid ${process.pid})`;
+          return `${kind === "commands" ? process.command : process.name} (pid ${process.pid})`;
         })
         .join(", ");
 
-      return `Process ${input.criteriaFilter.value} is running (${summary}).`;
+      return `${subject} is running (${summary}).`;
+    }
+
+    if (found.presence === ProcessPresence.Unknown) {
+      return `${subject} is not among the ${serverResponse.processes?.length ?? 0} processes the agent reported, and the agent had not yet been told to look for it among all of the server's processes, so whether it was running is not known.`;
     }
 
     const processSummary: string | null =
-      MonitorCriteriaMessageFormatter.describeProcesses(processes);
+      MonitorCriteriaMessageFormatter.describeProcesses(
+        ServerMonitorCriteria.reportedProcesses(serverResponse) || [],
+      );
 
     if (processSummary) {
-      return `Process ${input.criteriaFilter.value} was not running. Active processes: ${processSummary}.`;
+      return `${subject} was not running. Active processes: ${processSummary}.`;
     }
 
-    return `Process ${input.criteriaFilter.value} was not running.`;
-  }
-
-  private static describeServerProcessPidObservation(input: {
-    criteriaFilter: CriteriaFilter;
-    dataToProcess: DataToProcess;
-  }): string | null {
-    const serverResponse: ServerMonitorResponse | null =
-      MonitorCriteriaDataExtractor.getServerMonitorResponse(
-        input.dataToProcess,
-      );
-
-    if (!serverResponse) {
-      return null;
-    }
-
-    const thresholdPid: string = (input.criteriaFilter.value ?? "")
-      .toString()
-      .trim()
-      .toLowerCase();
-
-    const processes: Array<ServerProcess> | undefined =
-      ServerMonitorCriteria.reportedProcesses(serverResponse);
-
-    if (!processes) {
-      return MonitorCriteriaObservationBuilder.describeMissingProcesses(
-        `the process with PID ${input.criteriaFilter.value}`,
-      );
-    }
-
-    const matchingProcesses: Array<ServerProcess> = processes.filter(
-      (process: ServerProcess) => {
-        return (
-          String(process.pid ?? "")
-            .trim()
-            .toLowerCase() === thresholdPid
-        );
-      },
-    );
-
-    if (matchingProcesses.length > 0) {
-      const summary: string = matchingProcesses
-        .map((process: ServerProcess) => {
-          return `${process.name} (pid ${process.pid})`;
-        })
-        .join(", ");
-
-      return `Process with PID ${input.criteriaFilter.value} is running (${summary}).`;
-    }
-
-    const processSummary: string | null =
-      MonitorCriteriaMessageFormatter.describeProcesses(processes);
-
-    if (processSummary) {
-      return `Process with PID ${input.criteriaFilter.value} was not running. Active processes: ${processSummary}.`;
-    }
-
-    return `Process with PID ${input.criteriaFilter.value} was not running.`;
-  }
-
-  private static describeServerProcessCommandObservation(input: {
-    criteriaFilter: CriteriaFilter;
-    dataToProcess: DataToProcess;
-  }): string | null {
-    const serverResponse: ServerMonitorResponse | null =
-      MonitorCriteriaDataExtractor.getServerMonitorResponse(
-        input.dataToProcess,
-      );
-
-    if (!serverResponse) {
-      return null;
-    }
-
-    const thresholdCommand: string = (input.criteriaFilter.value ?? "")
-      .toString()
-      .trim()
-      .toLowerCase();
-
-    const processes: Array<ServerProcess> | undefined =
-      ServerMonitorCriteria.reportedProcesses(serverResponse);
-
-    if (!processes) {
-      return MonitorCriteriaObservationBuilder.describeMissingProcesses(
-        `the process with command ${input.criteriaFilter.value}`,
-      );
-    }
-
-    const matchingProcesses: Array<ServerProcess> = processes.filter(
-      (process: ServerProcess) => {
-        return (
-          (process.command || "").trim().toLowerCase() === thresholdCommand
-        );
-      },
-    );
-
-    if (matchingProcesses.length > 0) {
-      const summary: string = matchingProcesses
-        .map((process: ServerProcess) => {
-          return `${process.command} (pid ${process.pid})`;
-        })
-        .join(", ");
-
-      return `Process with command ${input.criteriaFilter.value} is running (${summary}).`;
-    }
-
-    const processSummary: string | null =
-      MonitorCriteriaMessageFormatter.describeProcesses(processes);
-
-    if (processSummary) {
-      return `Process with command ${input.criteriaFilter.value} was not running. Active processes: ${processSummary}.`;
-    }
-
-    return `Process with command ${input.criteriaFilter.value} was not running.`;
+    return `${subject} was not running.`;
   }
 
   private static describeCertificateExpiresInHoursObservation(input: {

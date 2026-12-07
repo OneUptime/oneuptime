@@ -11,7 +11,7 @@ En syntetisk monitor styrer webappen din i en ekte nettleser, etter en tidsplan,
 
 ## Slik fungerer det
 
-Ved hver kontroll kjører en sonde skriptet ditt én gang for hver nettleser og skjermstørrelse du har valgt, den ene etter den andre. Hver kjøring starter en fersk nettleser uten informasjonskapsler eller lagring fra tidligere kjøringer; skriptet styrer siden sin, tar skjermbilder og returnerer et resultat eller kaster en feil. Sonden rapporterer hver kjøring, og OneUptime evaluerer kriteriene dine mot dem.
+Ved hver kontroll kjører en sonde skriptet ditt én gang for hver nettleser og skjermstørrelse du har valgt, den ene etter den andre. Hver kjøring åpner en fersk nettleserkontekst uten informasjonskapsler eller lagring fra tidligere kjøringer; skriptet styrer siden sin, tar skjermbilder og returnerer et resultat eller kaster en feil. Sonden rapporterer hver kjøring, og OneUptime evaluerer kriteriene dine mot dem.
 
 ```mermaid title="Én kontroll av en syntetisk monitor"
 sequenceDiagram
@@ -158,6 +158,8 @@ En kjøring beholder opptil 20 skjermbilder, hvert på opptil 10 MB og 50 MB til
 
 Når en kjøring får tidsavbrudd, tar sonden også et skjermbilde av hver side skriptet fortsatt har åpen, slik at du kan se hvor det stoppet. Skjermbildet av den første siden heter `timed-out-page`, og de andres `timed-out-page-2`, `timed-out-page-3` og så videre, i den rekkefølgen sidene ble åpnet. Monitorens sammendrag viser dem som «Side da skriptet fikk tidsavbrudd» og «Side 2 da skriptet fikk tidsavbrudd», og beskrivelsen av en hendelse eller et varsel kan vise dem som et hvilket som helst annet skjermbilde. De teller med i grensene ovenfor, etter skriptets egne skjermbilder.
 
+En kontroll beholder høyst 8 MiB skjermbilder til sammen over alle kjøringene sine, slik at resultatet når frem til OneUptime: hver kjøring får en like stor andel av det kjøringene før den lot være igjen, og beholder de nyeste av skjermbildene sine som får plass. En kjøring som utelater skjermbilder, nevner dem i loggen sin.
+
 En kontrolls skjermbilder lagres i monitorens egne logger, ikke i loggene til en hendelse eller et varsel eller i en monitors statusendringer: de tar vare på resten av kontrollen, og hver kjøring der skjermbildene ble utelatt, sier det (`areScreenshotsOmitted`). Skjermbilder som allerede er lagret der, slettes etter oppgraderingen av en jobb som kjører hver time, litt om gangen, til det ikke er noen igjen.
 
 > [!NOTE]
@@ -276,10 +278,13 @@ Skriptet kjører i en nettleser-worker, ikke i Node.js, og kan ikke åpne egne n
 | Tidsavbrudd for skriptet | 60 sekunder. Workers som får tidsavbrudd, og alle nettleserens underprosesser avsluttes. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Minne for hele prosesstreet til en kjøring | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbar nettleserlagring | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Skjermbilder en kontroll beholder, på tvers av nettleserne og skjermstørrelsene sine | 8 MiB, høyst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Samtidige kjøringer på én sonde | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Sider per kjøring | 8 | — |
 
 Overskrides grensen for minne eller lagring, avsluttes den kjøringen, og den midlertidige profilen fjernes. Sondeinnstillingene gjelder for selvhostede sonder; Helm-chartet setter de samme verdiene per sonde (for eksempel `syntheticMonitorScriptTimeoutInMs`).
+
+På en sonde med en minnegrense, som en containers, tilpasser sonden minnet til en kjøring og de samtidige kjøringene til grensen, hver når innstillingen er tom: den beholder 384 MiB til seg selv, en kjøring kan bruke resten opptil 1,5 GiB, og det kjører så mange samtidig som det er plass til, opptil 4. En sonde med en grense på 2 GiB kjører én om gangen, og en med 7 GiB kjører fire. Sonden logger hva den valgte når den starter, og varsler når en kjøring får mindre enn 1 GiB, siden en nettleser som regel bruker 600 til 900 MiB, eller når verdiene du har satt, trenger mer minne enn grensen gir plass til.
 
 Nettleserne følger med i sondens Docker-bilde, så en selvhostet sonde får nyere nettlesere når du oppdaterer bildet.
 

@@ -35,7 +35,9 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import { FindOperator } from "typeorm";
 import PrivateRecordPermission from "../../../../../Server/Types/Database/Permissions/PrivateRecordPermission";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A write of an incident, an alert or an episode - or of a part of one - is
@@ -76,7 +78,9 @@ beforeEach(() => {
  *     (or the member) owns - an incident's note, an owner of an incident;
  *   - a column only those who may change a kind read (a Runner's key) is
  *     read on what the teams of those grants own;
- *   - the owner tables are asked about the granting teams only.
+ *   - the owner tables are asked about the granting teams only: the
+ *     subquery a query is narrowed by names them, and no owner row is read
+ *     to build it (#12191).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -223,6 +227,7 @@ beforeEach(() => {
       lookups.push(sortedIds(teamIds));
       return ownedBy(teamIds);
     }) as never);
+  readOwnedRecordsAsLists();
 });
 
 afterEach(() => {
@@ -999,81 +1004,135 @@ describe("a column only those who may change a kind read follows the teams of th
 });
 
 describe("the owner tables are asked about the granting teams only", () => {
-  let userQueries: Array<Dictionary<unknown>> = [];
-  let teamQueries: Array<Dictionary<unknown>> = [];
+  let findBys: Array<SpyInstance<(...args: never) => unknown>> = [];
 
   beforeEach(() => {
-    userQueries = [];
-    teamQueries = [];
-
-    // The real lookup this time: the owner tables are stood in for.
-    (
-      OwnedScopePermission as unknown as {
-        getAllowedResourceIds: SpyInstance<(...args: never) => never>;
-      }
-    ).getAllowedResourceIds.mockRestore();
+    /*
+     * The real narrowing this time: the owner tables read in the narrowed
+     * query's own statement (#12191), nothing read to build it.
+     */
+    for (const stub of ["getAllowedResourceIds", "getOwnedRecords"]) {
+      (
+        OwnedScopePermission as unknown as Record<
+          string,
+          SpyInstance<(...args: never) => never>
+        >
+      )[stub]!.mockRestore();
+    }
 
     const pair: OwnerTablePair = OwnerTableRegistry.get("Incident")!;
 
-    jest
-      .spyOn(pair.ownerUserService, "findBy")
-      .mockImplementation((async (data: {
-        query: Dictionary<unknown>;
-      }): Promise<Array<BaseModel>> => {
-        userQueries.push(data.query);
-        return [];
-      }) as never);
-
-    jest
-      .spyOn(pair.ownerTeamService, "findBy")
-      .mockImplementation((async (data: {
-        query: Dictionary<unknown>;
-      }): Promise<Array<BaseModel>> => {
-        teamQueries.push(data.query);
-        return [];
-      }) as never);
+    findBys = [
+      jest.spyOn(pair.ownerUserService, "findBy") as never,
+      jest.spyOn(pair.ownerTeamService, "findBy") as never,
+    ];
   });
 
-  // The team ids an owner-team lookup asked about.
-  function teamsAskedAbout(query: Dictionary<unknown>): Array<string> {
-    const condition: unknown = query["teamId"];
+  afterEach(() => {
+    for (const findBy of findBys) {
+      expect(findBy).not.toHaveBeenCalled();
+    }
+  });
 
-    return [EDITORS, VIEWERS, OTHERS]
-      .filter((teamId: ObjectID): boolean => {
-        return meetsCondition(condition, teamId.toString());
-      })
-      .map((teamId: ObjectID): string => {
-        return teamId.toString();
-      })
-      .sort();
+  // The incidents' owner tables, as the owned records' subquery reads them.
+  const OWNED_INCIDENTS: RegExp =
+    /SELECT "IncidentOwner(User|Team)"\."incidentId" FROM /;
+
+  /*
+   * Who each condition reaching the owned incidents asks about: the person
+   * (the people's table) and the teams (the teams' table), by the values
+   * bound to its subquery.
+   */
+  function ownersAskedAbout(
+    condition: unknown,
+  ): Array<{ userIds: Array<string>; teamIds: Array<string> }> {
+    const asked: Array<{ userIds: Array<string>; teamIds: Array<string> }> = [];
+
+    const visit: (each: unknown) => void = (each: unknown): void => {
+      if (!(each instanceof FindOperator)) {
+        return;
+      }
+
+      const operator: FindOperator<unknown> = each as FindOperator<unknown>;
+
+      if (operator.type === "and") {
+        for (const part of operator.value as unknown as Array<unknown>) {
+          visit(part);
+        }
+
+        return;
+      }
+
+      const sql: string =
+        operator.type === "raw" && operator.getSql
+          ? String(operator.getSql("_id"))
+          : "";
+
+      if (!OWNED_INCIDENTS.test(sql)) {
+        return;
+      }
+
+      const parameters: Dictionary<unknown> =
+        (operator.objectLiteralParameters || {}) as Dictionary<unknown>;
+
+      const boundTo: (pattern: RegExp) => Array<string> = (
+        pattern: RegExp,
+      ): Array<string> => {
+        const match: RegExpMatchArray | null = sql.match(pattern);
+
+        if (!match) {
+          return [];
+        }
+
+        const value: unknown = parameters[match[1]!];
+
+        return (Array.isArray(value) ? value : [value])
+          .map((id: unknown): string => {
+            return String(id);
+          })
+          .sort();
+      };
+
+      asked.push({
+        userIds: boundTo(/"IncidentOwnerUser"\."userId" = :(\w+)/),
+        teamIds: boundTo(/"IncidentOwnerTeam"\."teamId" IN \(:\.\.\.(\w+)\)/),
+      });
+    };
+
+    visit(condition);
+
+    return asked;
   }
 
   test("a change asks about the editors, never the viewers", async () => {
-    await scopeOf(
+    const query: Dictionary<unknown> = await scopeOf(
       Incident,
       memberWith(CUSTOMER_ROWS),
       DatabaseRequestType.Update,
     );
 
-    expect(userQueries).toHaveLength(1);
-    expect(String(userQueries[0]!["userId"])).toBe(MEMBER_ID.toString());
-    expect(teamQueries.map(teamsAskedAbout)).toEqual([sortedIds([EDITORS])]);
+    expect(ownersAskedAbout(query["_id"])).toEqual([
+      { userIds: [MEMBER_ID.toString()], teamIds: sortedIds([EDITORS]) },
+    ]);
   });
 
   test("a read asks about both teams", async () => {
-    await scopeOf(
+    const query: Dictionary<unknown> = await scopeOf(
       Incident,
       memberWith(CUSTOMER_ROWS),
       DatabaseRequestType.Read,
     );
 
-    expect(teamQueries.map(teamsAskedAbout)).toEqual([
-      sortedIds([EDITORS, VIEWERS]),
+    expect(ownersAskedAbout(query["_id"])).toEqual([
+      {
+        userIds: [MEMBER_ID.toString()],
+        teamIds: sortedIds([EDITORS, VIEWERS]),
+      },
     ]);
   });
 
   test("rows no team grants ask about what the member owns alone", async () => {
-    await scopeOf(
+    const query: Dictionary<unknown> = await scopeOf(
       Incident,
       memberWith([
         row(Permission.ProjectMember, { scope: PermissionScope.Owned }),
@@ -1081,7 +1140,8 @@ describe("the owner tables are asked about the granting teams only", () => {
       DatabaseRequestType.Update,
     );
 
-    expect(userQueries).toHaveLength(1);
-    expect(teamQueries).toHaveLength(0);
+    expect(ownersAskedAbout(query["_id"])).toEqual([
+      { userIds: [MEMBER_ID.toString()], teamIds: [] },
+    ]);
   });
 });

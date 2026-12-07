@@ -51,79 +51,80 @@ function shouldLogWebhookConfigError(): boolean {
   return true;
 }
 
+/*
+ * What /send does with the Telegram message it is posted. Where this process
+ * serves the route, Common's TelegramService hands it here without a request
+ * (InProcessNotificationApi, served from Notification/Index.ts, #12335).
+ */
+export const sendTelegramOfRequestBody: (
+  body: JSONObject,
+) => Promise<void> = async (body: JSONObject): Promise<void> => {
+  if (!body["to"]) {
+    throw new BadDataException("`to` chat id is required");
+  }
+
+  if (!body["body"]) {
+    throw new BadDataException("`body` is required");
+  }
+
+  const message: TelegramMessage = {
+    to: String(body["to"]),
+    body: String(body["body"]),
+    parseMode: body["parseMode"] as "MarkdownV2" | "HTML" | undefined,
+    disableWebPagePreview: body["disableWebPagePreview"] as boolean | undefined,
+  };
+
+  await TelegramService.sendTelegram(message, {
+    projectId: body["projectId"]
+      ? new ObjectID(body["projectId"] as string)
+      : undefined,
+    isSensitive: Boolean(body["isSensitive"]),
+    userOnCallLogTimelineId: body["userOnCallLogTimelineId"]
+      ? new ObjectID(body["userOnCallLogTimelineId"] as string)
+      : undefined,
+    incidentId: body["incidentId"]
+      ? new ObjectID(body["incidentId"] as string)
+      : undefined,
+    alertId: body["alertId"]
+      ? new ObjectID(body["alertId"] as string)
+      : undefined,
+    monitorId: body["monitorId"]
+      ? new ObjectID(body["monitorId"] as string)
+      : undefined,
+    scheduledMaintenanceId: body["scheduledMaintenanceId"]
+      ? new ObjectID(body["scheduledMaintenanceId"] as string)
+      : undefined,
+    statusPageId: body["statusPageId"]
+      ? new ObjectID(body["statusPageId"] as string)
+      : undefined,
+    statusPageAnnouncementId: body["statusPageAnnouncementId"]
+      ? new ObjectID(body["statusPageAnnouncementId"] as string)
+      : undefined,
+    userId: body["userId"] ? new ObjectID(body["userId"] as string) : undefined,
+    onCallPolicyId: body["onCallPolicyId"]
+      ? new ObjectID(body["onCallPolicyId"] as string)
+      : undefined,
+    onCallPolicyEscalationRuleId: body["onCallPolicyEscalationRuleId"]
+      ? new ObjectID(body["onCallPolicyEscalationRuleId"] as string)
+      : undefined,
+    onCallDutyPolicyExecutionLogTimelineId: body[
+      "onCallDutyPolicyExecutionLogTimelineId"
+    ]
+      ? new ObjectID(body["onCallDutyPolicyExecutionLogTimelineId"] as string)
+      : undefined,
+    onCallScheduleId: body["onCallScheduleId"]
+      ? new ObjectID(body["onCallScheduleId"] as string)
+      : undefined,
+    teamId: body["teamId"] ? new ObjectID(body["teamId"] as string) : undefined,
+  });
+};
+
 router.post(
   "/send",
   ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
   async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
     try {
-      const body: JSONObject = req.body as JSONObject;
-
-      if (!body["to"]) {
-        throw new BadDataException("`to` chat id is required");
-      }
-
-      if (!body["body"]) {
-        throw new BadDataException("`body` is required");
-      }
-
-      const message: TelegramMessage = {
-        to: String(body["to"]),
-        body: String(body["body"]),
-        parseMode: body["parseMode"] as "MarkdownV2" | "HTML" | undefined,
-        disableWebPagePreview: body["disableWebPagePreview"] as
-          | boolean
-          | undefined,
-      };
-
-      await TelegramService.sendTelegram(message, {
-        projectId: body["projectId"]
-          ? new ObjectID(body["projectId"] as string)
-          : undefined,
-        isSensitive: Boolean(body["isSensitive"]),
-        userOnCallLogTimelineId: body["userOnCallLogTimelineId"]
-          ? new ObjectID(body["userOnCallLogTimelineId"] as string)
-          : undefined,
-        incidentId: body["incidentId"]
-          ? new ObjectID(body["incidentId"] as string)
-          : undefined,
-        alertId: body["alertId"]
-          ? new ObjectID(body["alertId"] as string)
-          : undefined,
-        monitorId: body["monitorId"]
-          ? new ObjectID(body["monitorId"] as string)
-          : undefined,
-        scheduledMaintenanceId: body["scheduledMaintenanceId"]
-          ? new ObjectID(body["scheduledMaintenanceId"] as string)
-          : undefined,
-        statusPageId: body["statusPageId"]
-          ? new ObjectID(body["statusPageId"] as string)
-          : undefined,
-        statusPageAnnouncementId: body["statusPageAnnouncementId"]
-          ? new ObjectID(body["statusPageAnnouncementId"] as string)
-          : undefined,
-        userId: body["userId"]
-          ? new ObjectID(body["userId"] as string)
-          : undefined,
-        onCallPolicyId: body["onCallPolicyId"]
-          ? new ObjectID(body["onCallPolicyId"] as string)
-          : undefined,
-        onCallPolicyEscalationRuleId: body["onCallPolicyEscalationRuleId"]
-          ? new ObjectID(body["onCallPolicyEscalationRuleId"] as string)
-          : undefined,
-        onCallDutyPolicyExecutionLogTimelineId: body[
-          "onCallDutyPolicyExecutionLogTimelineId"
-        ]
-          ? new ObjectID(
-              body["onCallDutyPolicyExecutionLogTimelineId"] as string,
-            )
-          : undefined,
-        onCallScheduleId: body["onCallScheduleId"]
-          ? new ObjectID(body["onCallScheduleId"] as string)
-          : undefined,
-        teamId: body["teamId"]
-          ? new ObjectID(body["teamId"] as string)
-          : undefined,
-      });
+      await sendTelegramOfRequestBody(req.body);
 
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {

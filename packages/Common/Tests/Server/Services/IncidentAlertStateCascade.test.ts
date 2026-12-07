@@ -2,14 +2,21 @@ import AlertService from "../../../Server/Services/AlertService";
 import AlertStateService from "../../../Server/Services/AlertStateService";
 import IncidentAlertService, {
   chooseLinkedAlertTargetState,
+  LinkedAlertsMoved,
   getLinkedAlertStateTargets,
+  IncidentStateChangePosting,
   LinkedAlertStateTargets,
   LinkedAlertSwitches,
   readLinkedAlertSwitches,
 } from "../../../Server/Services/IncidentAlertService";
+import IncidentFeedService from "../../../Server/Services/IncidentFeedService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import IncidentStateService from "../../../Server/Services/IncidentStateService";
 import ProjectService from "../../../Server/Services/ProjectService";
+import AlertStatesChange, {
+  AlertMovedTogether,
+  AlertStatesChangeResult,
+} from "../../../Server/Utils/Alert/AlertStatesChange";
 import logger from "../../../Server/Utils/Logger";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
@@ -17,9 +24,12 @@ import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentAlert from "../../../Models/DatabaseModels/IncidentAlert";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import Project from "../../../Models/DatabaseModels/Project";
+import { IncidentFeedEventType } from "../../../Models/DatabaseModels/IncidentFeed";
+import URL from "../../../Types/API/URL";
+import Color from "../../../Types/Color";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { NotificationRuleUpdateKind } from "../../../Types/Workspace/NotificationRules/NotificationRuleUpdates";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { FindOperator } from "typeorm";
 
@@ -31,7 +41,13 @@ import { FindOperator } from "typeorm";
  * resolving it resolves them - except an alert another open incident is still
  * tracking. States are compared by order, custom states between Acknowledged
  * and Resolved included; an alert is never moved backwards, never moved to
- * where it already is, and one alert failing never stops the rest.
+ * where it already is, and one set of alerts failing never stops the rest.
+ *
+ * The alerts that go into one state are moved together (AlertStatesChange,
+ * #12329), as OneUptime, with a cause that names the incident: each move a
+ * row of the alert's timeline and an entry in its feed, told only in the
+ * alert's own channels. Once they have moved, the incident's feed gets one
+ * entry that counts them, posted where its state change is (#12682).
  *
  * The database is replaced by small in-memory tables. Every read the cascade
  * makes is answered from them, and every state change it asks for is recorded
@@ -138,20 +154,25 @@ let tables: Tables;
 interface StateChange {
   alertId: string;
   alertStateId: string;
-  rootCause: string | undefined;
-  notifyOwners: boolean;
-  stateChangeLog: JSONObject | undefined;
-  props: DatabaseCommonInteractionProps | undefined;
+  rootCause: string;
   projectId: string;
 }
 
 let changes: Array<StateChange>;
+// AlertStatesChange.change: one call for each set of alerts moved together.
 let changeAlertState: jest.SpyInstance;
+let sharedChannelsTold: jest.SpyInstance;
+// An alert moved on its own, as a person's change moves one.
+let changeOneAlertState: jest.SpyInstance;
 let incidentStateLookup: jest.SpyInstance;
 let alertStateLookup: jest.SpyInstance;
 let linkLookup: jest.SpyInstance;
 let alertLookup: jest.SpyInstance;
 let errorLog: jest.SpyInstance;
+// The incident's feed entries: the one that counts its linked alerts moved.
+let incidentFeedEntries: jest.SpyInstance;
+
+const INCIDENT_LINK: string = "https://oneuptime.test/incidents/inc-42";
 
 function freshTables(): Tables {
   return {
@@ -189,7 +210,7 @@ function link(alertId: string, incidentId: ObjectID = INCIDENT_ID): void {
 }
 
 // The ids a QueryHelper.any(...) filter matches, or the one plain value.
-function idsIn(value: unknown): Array<string> | null {
+function idsIn(value: unknown): Set<string> | null {
   if (value === undefined) {
     return null;
   }
@@ -198,16 +219,18 @@ function idsIn(value: unknown): Array<string> | null {
     const parameters: Array<unknown> = Object.values(
       value.objectLiteralParameters || {},
     );
-    return ((parameters[0] as Array<string>) || []).map((id: string) => {
-      return id.toLowerCase();
-    });
+    return new Set<string>(
+      ((parameters[0] as Array<string>) || []).map((id: string) => {
+        return id.toLowerCase();
+      }),
+    );
   }
 
-  return [String(value).toLowerCase()];
+  return new Set<string>([String(value).toLowerCase()]);
 }
 
-function matches(value: string, filter: Array<string> | null): boolean {
-  return filter === null || filter.includes(value.toLowerCase());
+function matches(value: string, filter: Set<string> | null): boolean {
+  return filter === null || filter.has(value.toLowerCase());
 }
 
 function incidentStateModel(row: StateRow): IncidentState {
@@ -277,11 +300,36 @@ beforeEach(() => {
       return tables.incidentStates.map(incidentStateModel);
     }) as never);
 
+  /*
+   * The project's list keeps no names or colours (getAllAlertStates'
+   * columns): what needs them reads them.
+   */
   alertStateLookup = jest
     .spyOn(AlertStateService, "getAllAlertStates")
     .mockImplementation((async (): Promise<Array<AlertState>> => {
-      return tables.alertStates.map(alertStateModel);
+      return tables.alertStates.map((row: StateRow): AlertState => {
+        const state: AlertState = alertStateModel(row);
+        delete (state as { name?: string }).name;
+        return state;
+      });
     }) as never);
+
+  jest.spyOn(AlertStateService, "findBy").mockImplementation((async (args: {
+    query: { _id?: unknown; projectId?: unknown };
+  }): Promise<Array<AlertState>> => {
+    expect(String(args.query.projectId)).toBe(PROJECT_ID.toString());
+    const filter: Set<string> | null = idsIn(args.query._id);
+
+    return tables.alertStates
+      .filter((row: StateRow): boolean => {
+        return matches(row.id, filter);
+      })
+      .map((row: StateRow): AlertState => {
+        const state: AlertState = alertStateModel(row);
+        state.color = new Color(row.order === 4 ? "#10b981" : "#f59e0b");
+        return state;
+      });
+  }) as never);
 
   linkLookup = jest
     .spyOn(IncidentAlertService, "findBy")
@@ -292,8 +340,8 @@ beforeEach(() => {
       expect(args.props).toEqual({ isRoot: true });
       expect(String(args.query.projectId)).toBe(PROJECT_ID.toString());
 
-      const incidentFilter: Array<string> | null = idsIn(args.query.incidentId);
-      const alertFilter: Array<string> | null = idsIn(args.query.alertId);
+      const incidentFilter: Set<string> | null = idsIn(args.query.incidentId);
+      const alertFilter: Set<string> | null = idsIn(args.query.alertId);
 
       return tables.links
         .filter((row: { incidentId: string; alertId: string }) => {
@@ -318,7 +366,7 @@ beforeEach(() => {
       props: DatabaseCommonInteractionProps;
     }): Promise<Array<Alert>> => {
       expect(args.props).toEqual({ isRoot: true });
-      const filter: Array<string> | null = idsIn(args.query._id);
+      const filter: Set<string> | null = idsIn(args.query._id);
 
       return Array.from(tables.alerts.entries())
         .filter(([id]: [string, string]) => {
@@ -335,7 +383,7 @@ beforeEach(() => {
   jest.spyOn(IncidentService, "findBy").mockImplementation((async (args: {
     query: { _id?: unknown };
   }): Promise<Array<Incident>> => {
-    const filter: Array<string> | null = idsIn(args.query._id);
+    const filter: Set<string> | null = idsIn(args.query._id);
 
     return Array.from(tables.incidents.keys())
       .filter((id: string) => {
@@ -353,30 +401,51 @@ beforeEach(() => {
   }) as never);
 
   changeAlertState = jest
-    .spyOn(AlertService, "changeAlertState")
+    .spyOn(AlertStatesChange, "change")
     .mockImplementation((async (data: {
       projectId: ObjectID;
-      alertId: ObjectID;
       alertStateId: ObjectID;
-      notifyOwners: boolean;
-      rootCause: string | undefined;
-      stateChangeLog: JSONObject | undefined;
-      props: DatabaseCommonInteractionProps | undefined;
-    }): Promise<void> => {
-      changes.push({
-        alertId: data.alertId.toString(),
-        alertStateId: data.alertStateId.toString(),
-        rootCause: data.rootCause,
-        notifyOwners: data.notifyOwners,
-        stateChangeLog: data.stateChangeLog,
-        props: data.props,
-        projectId: data.projectId.toString(),
-      });
+      alertIds: Array<ObjectID>;
+      rootCause: string;
+    }): Promise<AlertStatesChangeResult> => {
+      for (const alertId of data.alertIds) {
+        changes.push({
+          alertId: alertId.toString(),
+          alertStateId: data.alertStateId.toString(),
+          rootCause: data.rootCause,
+          projectId: data.projectId.toString(),
+        });
+      }
+
+      return {
+        movedAlertIds: data.alertIds,
+        movedAlerts: movedTogether(data.alertIds),
+        movedAloneAlertIds: [],
+        failedAlertIds: [],
+        followUp: Promise.resolve(),
+      };
     }) as never);
+
+  // The channels the alerts' rules name, told of those moved together (#12717).
+  sharedChannelsTold = jest
+    .spyOn(AlertStatesChange, "tellSharedChannels")
+    .mockResolvedValue(undefined as never);
+
+  changeOneAlertState = jest
+    .spyOn(AlertService, "changeAlertState")
+    .mockResolvedValue(undefined as never);
 
   errorLog = jest.spyOn(logger, "error").mockImplementation((() => {
     // quiet
   }) as never);
+
+  jest
+    .spyOn(IncidentService, "getIncidentLinkInDashboard")
+    .mockResolvedValue(URL.fromString(INCIDENT_LINK));
+
+  incidentFeedEntries = jest
+    .spyOn(IncidentFeedService, "createIncidentFeedItem")
+    .mockResolvedValue(undefined as never);
 });
 
 afterEach(() => {
@@ -390,13 +459,29 @@ function setSwitches(
   tables.switches = { acknowledge, resolve };
 }
 
-async function cascade(incidentState: StateRow): Promise<void> {
+// The alerts a move took together, as what is said of their move names them.
+function movedTogether(alertIds: Array<ObjectID>): Array<AlertMovedTogether> {
+  return alertIds.map((alertId: ObjectID): AlertMovedTogether => {
+    return {
+      alertId: alertId,
+      previousStateId: alertId,
+      numberDisplay: `#${alertId.toString().slice(-2)}`,
+      link: `https://oneuptime.test/alerts/${alertId.toString()}`,
+    };
+  });
+}
+
+async function cascade(
+  incidentState: StateRow,
+  stateChangePosting?: IncidentStateChangePosting,
+): Promise<void> {
   tables.incidents.set(INCIDENT_ID.toString(), incidentState.id);
 
   await IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
     projectId: PROJECT_ID,
     incidentId: INCIDENT_ID,
     incidentStateId: new ObjectID(incidentState.id),
+    ...(stateChangePosting ? { stateChangePosting: stateChangePosting } : {}),
   });
 }
 
@@ -781,7 +866,7 @@ describe("an alert linked to more than one incident", () => {
 });
 
 describe("how each alert is moved", () => {
-  test("as root, without notifying owners, with a cause that names the incident", async () => {
+  test("together, as OneUptime, with a cause that names the incident", async () => {
     setSwitches(true, true);
     link(CREATED_ALERT);
 
@@ -792,11 +877,53 @@ describe("how each alert is moved", () => {
         alertId: CREATED_ALERT,
         alertStateId: ALERT_RESOLVED.id,
         rootCause: "Resolved because linked Incident INC-42 was resolved.",
-        notifyOwners: false,
-        stateChangeLog: undefined,
-        props: { isRoot: true },
         projectId: PROJECT_ID.toString(),
       },
+    ]);
+    // Moved together, not each on its own as a person's change moves one.
+    expect(changeOneAlertState).not.toHaveBeenCalled();
+  });
+
+  test("the alerts going into one state are moved in one call, each state's with its own cause", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+    link(ACKNOWLEDGED_ALERT);
+    // Held open by another incident: only acknowledged.
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
+
+    await cascade(INCIDENT_RESOLVED);
+
+    expect(changeAlertState).toHaveBeenCalledTimes(2);
+    expect(
+      changeAlertState.mock.calls.map(
+        (
+          call: Array<{
+            alertStateId: ObjectID;
+            alertIds: Array<ObjectID>;
+            rootCause: string;
+          }>,
+        ) => {
+          return [
+            call[0]!.alertStateId.toString(),
+            call[0]!.alertIds.map((alertId: ObjectID): string => {
+              return alertId.toString();
+            }),
+            call[0]!.rootCause,
+          ];
+        },
+      ),
+    ).toEqual([
+      [
+        ALERT_RESOLVED.id,
+        [CREATED_ALERT, ACKNOWLEDGED_ALERT],
+        "Resolved because linked Incident INC-42 was resolved.",
+      ],
+      [
+        ALERT_ACKNOWLEDGED.id,
+        [SECOND_CREATED_ALERT],
+        "Acknowledged because linked Incident INC-42 was resolved.",
+      ],
     ]);
   });
 
@@ -818,29 +945,111 @@ describe("how each alert is moved", () => {
     );
   });
 
-  test("one alert failing does not stop the others", async () => {
-    setSwitches(true, false);
+  test("one set of alerts failing does not stop the other", async () => {
+    setSwitches(true, true);
     link(CREATED_ALERT);
     link(SECOND_CREATED_ALERT);
+    // Held open by another incident: acknowledged, in a set of its own.
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
 
-    const record: jest.SpyInstance = changeAlertState;
-    const recordChange: (data: never) => Promise<void> =
-      record.getMockImplementation() as (data: never) => Promise<void>;
+    const recordChange: (data: never) => Promise<AlertStatesChangeResult> =
+      changeAlertState.getMockImplementation() as (
+        data: never,
+      ) => Promise<AlertStatesChangeResult>;
 
     changeAlertState.mockImplementation((async (data: {
-      alertId: ObjectID;
-    }): Promise<void> => {
-      if (data.alertId.toString() === CREATED_ALERT) {
-        throw new Error("Alert state cannot be same as previous state.");
+      alertStateId: ObjectID;
+    }): Promise<AlertStatesChangeResult> => {
+      if (data.alertStateId.toString() === ALERT_RESOLVED.id) {
+        throw new Error("The database went away.");
       }
       return recordChange(data as never);
     }) as never);
 
-    await expect(cascade(INCIDENT_ACKNOWLEDGED)).resolves.toBeUndefined();
+    await expect(cascade(INCIDENT_RESOLVED)).resolves.toBeUndefined();
 
     expect(changeAlertState).toHaveBeenCalledTimes(2);
     expect(moved()).toEqual([[SECOND_CREATED_ALERT, "Acknowledged"]]);
     expect(errorLog).toHaveBeenCalled();
+  });
+
+  test("every linked alert is moved, a page of links at a time: not the first 10,000 only", async () => {
+    setSwitches(true, true);
+    tables.alerts = new Map<string, string>();
+
+    for (let index: number = 0; index < 10_001; index++) {
+      const alertId: string = ObjectID.generate().toString();
+      tables.alerts.set(alertId, ALERT_CREATED.id);
+      link(alertId);
+    }
+
+    /*
+     * The links as the database reads them a page at a time: in the order of
+     * their ids (each link's id is its alert's here), past the last one read.
+     */
+    const linkRows: Array<{ incidentId: string; alertId: string }> = [
+      ...tables.links,
+    ].sort((a: { alertId: string }, b: { alertId: string }) => {
+      return a.alertId.localeCompare(b.alertId);
+    });
+
+    linkLookup.mockImplementation((async (args: {
+      query: { _id?: unknown; incidentId?: unknown; alertId?: unknown };
+      limit?: number;
+    }): Promise<Array<IncidentAlert>> => {
+      const incidentFilter: Set<string> | null = idsIn(args.query.incidentId);
+      const alertFilter: Set<string> | null = idsIn(args.query.alertId);
+      const past: unknown = args.query._id;
+      const after: string | null =
+        past instanceof FindOperator
+          ? String(
+              Object.values(past.objectLiteralParameters || {})[0],
+            ).toLowerCase()
+          : null;
+
+      return linkRows
+        .filter((row: { incidentId: string; alertId: string }) => {
+          return (
+            matches(row.incidentId, incidentFilter) &&
+            matches(row.alertId, alertFilter) &&
+            (after === null || row.alertId > after)
+          );
+        })
+        .slice(0, args.limit ?? linkRows.length)
+        .map((row: { incidentId: string; alertId: string }) => {
+          const model: IncidentAlert = new IncidentAlert();
+          model._id = row.alertId;
+          model.incidentId = new ObjectID(row.incidentId);
+          model.alertId = new ObjectID(row.alertId);
+          model.projectId = PROJECT_ID;
+          return model;
+        });
+    }) as never);
+
+    await cascade(INCIDENT_RESOLVED, {
+      sendWorkspaceNotification: true,
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    });
+
+    expect(changes).toHaveLength(10_001);
+    expect(
+      changeAlertState.mock.calls.map(
+        (call: Array<{ alertIds: Array<ObjectID> }>) => {
+          return call[0]!.alertIds.length;
+        },
+      ),
+    ).toEqual([
+      ...Array.from({ length: 10 }, () => {
+        return 1000;
+      }),
+      1,
+    ]);
+
+    // Every page counted in the incident's one entry (#12682).
+    expect(incidentFeedEntries).toHaveBeenCalledTimes(1);
+    expect(incidentFeedEntries.mock.calls[0]![0].feedInfoInMarkdown).toContain(
+      "**10001 linked alerts** moved to **Resolved**",
+    );
   });
 
   test("an alert whose current state is unknown is skipped and logged", async () => {
@@ -862,6 +1071,433 @@ describe("how each alert is moved", () => {
 
     expect(alertLookup).not.toHaveBeenCalled();
     expect(changeAlertState).not.toHaveBeenCalled();
+    expect(incidentFeedEntries).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * THE INCIDENT SAYS HOW MANY LINKED ALERTS MOVED WITH IT (#12682).
+ *
+ * Each linked alert's move is told only in its own channels, so a channel
+ * that hears of every alert is not told once an alert (#12329). Nothing
+ * said how many moved: the incident's post said nothing of its alerts. Now,
+ * once they have moved, its feed gets one entry that counts them, posted
+ * where its state change is posted, as the same update.
+ */
+describe("the incident's entry that counts its linked alerts moved", () => {
+  const RESOLVE_POSTED: IncidentStateChangePosting = {
+    sendWorkspaceNotification: true,
+    updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+  };
+
+  interface CountEntry {
+    incidentId: ObjectID;
+    projectId: ObjectID;
+    incidentFeedEventType: IncidentFeedEventType;
+    displayColor: unknown;
+    feedInfoInMarkdown: string;
+    workspaceNotification: {
+      sendWorkspaceNotification: boolean;
+      updateKinds?: Array<NotificationRuleUpdateKind>;
+    };
+  }
+
+  function entries(): Array<CountEntry> {
+    return incidentFeedEntries.mock.calls.map(
+      (call: Array<unknown>): CountEntry => {
+        return call[0] as CountEntry;
+      },
+    );
+  }
+
+  test("REGRESSION: resolving the incident files one entry that counts the alerts it moved, posted where its state change is", async () => {
+    setSwitches(true, true);
+    linkEveryAlert();
+    link(SECOND_CREATED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    // Four were not resolved yet; the resolved one was left where it is.
+    expect(changes).toHaveLength(4);
+    expect(incidentFeedEntries).toHaveBeenCalledTimes(1);
+    expect(entries()[0]).toEqual({
+      incidentId: INCIDENT_ID,
+      projectId: PROJECT_ID,
+      incidentFeedEventType: IncidentFeedEventType.IncidentStateChanged,
+      // The colour of the state they moved into, read with its name.
+      displayColor: new Color("#10b981"),
+      feedInfoInMarkdown: `✅ **4 linked alerts** moved to **Resolved** with **[Incident INC-42](${INCIDENT_LINK})**.`,
+      workspaceNotification: {
+        sendWorkspaceNotification: true,
+        updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      },
+    });
+  });
+
+  test("acknowledging it counts the alerts it acknowledged, as a state change", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(ACKNOWLEDGED_ALERT);
+
+    await cascade(INCIDENT_ACKNOWLEDGED, {
+      sendWorkspaceNotification: true,
+      updateKinds: [NotificationRuleUpdateKind.StateChanges],
+    });
+
+    expect(entries()).toHaveLength(1);
+    expect(entries()[0]!.feedInfoInMarkdown).toBe(
+      `👀 **1 linked alert** moved to **Acknowledged** with **[Incident INC-42](${INCIDENT_LINK})**.`,
+    );
+    expect(entries()[0]!.workspaceNotification.updateKinds).toEqual([
+      NotificationRuleUpdateKind.StateChanges,
+    ]);
+  });
+
+  test("an alert another open incident holds is counted where it went: the resolve first, then the acknowledgement", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(ACKNOWLEDGED_ALERT);
+    link(SECOND_CREATED_ALERT);
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(entries()).toHaveLength(1);
+    expect(entries()[0]!.feedInfoInMarkdown).toBe(
+      `✅ **2 linked alerts** moved to **Resolved**, and **1** to **Acknowledged**, with **[Incident INC-42](${INCIDENT_LINK})**.`,
+    );
+  });
+
+  test("counts the alerts moved on their own too, and not those that failed", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+    link(ACKNOWLEDGED_ALERT);
+
+    changeAlertState.mockImplementation((async (data: {
+      alertIds: Array<ObjectID>;
+    }): Promise<AlertStatesChangeResult> => {
+      return {
+        movedAlertIds: [data.alertIds[0]!],
+        movedAlerts: movedTogether([data.alertIds[0]!]),
+        movedAloneAlertIds: [data.alertIds[1]!],
+        failedAlertIds: data.alertIds.slice(2),
+        followUp: Promise.resolve(),
+      };
+    }) as never);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(entries()[0]!.feedInfoInMarkdown).toContain(
+      "**2 linked alerts** moved to **Resolved**",
+    );
+  });
+
+  test("the states are named as the project names them, read once: its list of states keeps no names", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
+    tables.alertStates = tables.alertStates.map((row: StateRow): StateRow => {
+      return row.id === ALERT_RESOLVED.id ? { ...row, name: "Fixed" } : row;
+    });
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(AlertStateService.findBy).toHaveBeenCalledTimes(1);
+    expect(entries()[0]!.feedInfoInMarkdown).toBe(
+      `✅ **1 linked alert** moved to **Fixed**, and **1** to **Acknowledged**, with **[Incident INC-42](${INCIDENT_LINK})**.`,
+    );
+  });
+
+  test("no alert moved - each was there already - files nothing", async () => {
+    setSwitches(true, true);
+    link(RESOLVED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(changeAlertState).not.toHaveBeenCalled();
+    expect(incidentFeedEntries).not.toHaveBeenCalled();
+  });
+
+  test("a state change that is not posted - the incident's first state - files the entry without posting it", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, {
+      sendWorkspaceNotification: false,
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    });
+
+    expect(entries()).toHaveLength(1);
+    expect(entries()[0]!.workspaceNotification.sendWorkspaceNotification).toBe(
+      false,
+    );
+  });
+
+  test("told nothing of how the change is posted, the entry is only filed", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED);
+
+    expect(entries()).toHaveLength(1);
+    expect(entries()[0]!.workspaceNotification).toEqual({
+      sendWorkspaceNotification: false,
+    });
+  });
+
+  test("an entry that cannot be filed is logged, never thrown, and the alerts stay moved", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    incidentFeedEntries.mockRejectedValue(new Error("The database went away."));
+
+    await expect(
+      cascade(INCIDENT_RESOLVED, RESOLVE_POSTED),
+    ).resolves.toBeUndefined();
+
+    expect(moved()).toEqual([[CREATED_ALERT, "Resolved"]]);
+    expect(errorLog).toHaveBeenCalled();
+  });
+
+  test("linking an alert to an incident that has moved on files no count: the incident's Alert Linked entry is its post", async () => {
+    setSwitches(true, true);
+    tables.incidents.set(INCIDENT_ID.toString(), INCIDENT_RESOLVED.id);
+
+    await IncidentAlertService.syncAlertWithLinkedIncidentState({
+      projectId: PROJECT_ID,
+      incidentId: INCIDENT_ID,
+      alertId: new ObjectID(CREATED_ALERT),
+    });
+
+    expect(moved()).toEqual([[CREATED_ALERT, "Resolved"]]);
+    expect(incidentFeedEntries).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A CHANNEL THAT HEARS OF THE ALERTS BUT NOT OF THE INCIDENT (#12717): an
+ * alert rule's #alerts, with no incident rule naming it, heard nothing when
+ * the incident moved its alerts - not one message an alert, nor the
+ * incident's entry counting them. Now it is told once of the alerts each
+ * state took, once every link has moved.
+ */
+describe("the channels that hear of the linked alerts, but not of the incident", () => {
+  const RESOLVE_POSTED: IncidentStateChangePosting = {
+    sendWorkspaceNotification: true,
+    updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+  };
+
+  interface Told {
+    projectId: ObjectID;
+    alertStateId: ObjectID;
+    alerts: Array<AlertMovedTogether>;
+    movedWith: {
+      notificationFor: { incidentId?: ObjectID };
+      displayName: string;
+      link: string;
+      postedAs: { updateKinds: Array<NotificationRuleUpdateKind> } | null;
+    };
+  }
+
+  function told(): Array<Told> {
+    return sharedChannelsTold.mock.calls.map((call: Array<unknown>): Told => {
+      return call[0] as Told;
+    });
+  }
+
+  function alertIdsOf(entry: Told): Array<string> {
+    return entry.alerts.map((alert: AlertMovedTogether): string => {
+      return alert.alertId.toString();
+    });
+  }
+
+  test("REGRESSION: resolving the incident tells them once of the alerts it moved, except where the incident's entry goes", async () => {
+    setSwitches(true, true);
+    linkEveryAlert();
+    link(SECOND_CREATED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(told()).toHaveLength(1);
+    expect(told()[0]!.projectId).toEqual(PROJECT_ID);
+    expect(told()[0]!.alertStateId.toString()).toBe(ALERT_RESOLVED.id);
+    expect([...alertIdsOf(told()[0]!)].sort()).toEqual(
+      changes
+        .map((change: StateChange): string => {
+          return change.alertId;
+        })
+        .sort(),
+    );
+    expect(told()[0]!.movedWith).toEqual({
+      notificationFor: { incidentId: INCIDENT_ID },
+      displayName: "Incident INC-42",
+      link: INCIDENT_LINK,
+      // A channel that hears the incident's entry counting them is left out.
+      postedAs: {
+        updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      },
+    });
+  });
+
+  test("the alerts each state took are told apart: the resolved ones, then those another open incident holds", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+    link(SECOND_CREATED_ALERT, OPEN_INCIDENT_ID);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(
+      told().map((entry: Told): string => {
+        return entry.alertStateId.toString();
+      }),
+    ).toEqual([ALERT_RESOLVED.id, ALERT_ACKNOWLEDGED.id]);
+    expect(alertIdsOf(told()[0]!)).toEqual([CREATED_ALERT.toString()]);
+    expect(alertIdsOf(told()[1]!)).toEqual([SECOND_CREATED_ALERT.toString()]);
+  });
+
+  test("a state change that is not posted - the incident's first state - leaves no channel out", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, {
+      sendWorkspaceNotification: false,
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+    });
+
+    expect(told()).toHaveLength(1);
+    expect(told()[0]!.movedWith.postedAs).toBeNull();
+  });
+
+  test("an incident its episode moved with others tells none: each incident's alerts would be told apart", async () => {
+    setSwitches(true, true);
+    linkEveryAlert();
+
+    await cascade(INCIDENT_RESOLVED, {
+      sendWorkspaceNotification: false,
+      updateKinds: [NotificationRuleUpdateKind.ResolvedAndReopened],
+      tellAlertsSharedChannels: false,
+    });
+
+    // The alerts still move, and the count entry is still filed.
+    expect(changes.length).toBeGreaterThan(0);
+    expect(incidentFeedEntries).toHaveBeenCalledTimes(1);
+    expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("alerts moved on their own told their channels themselves: only those moved together are told here", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+
+    changeAlertState.mockImplementation((async (data: {
+      alertIds: Array<ObjectID>;
+    }): Promise<AlertStatesChangeResult> => {
+      return {
+        movedAlertIds: [],
+        movedAlerts: [],
+        movedAloneAlertIds: data.alertIds,
+        failedAlertIds: [],
+        followUp: Promise.resolve(),
+      };
+    }) as never);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("no alert moved - each was there already - tells nothing", async () => {
+    setSwitches(true, true);
+    link(RESOLVED_ALERT);
+
+    await cascade(INCIDENT_RESOLVED, RESOLVE_POSTED);
+
+    expect(sharedChannelsTold).not.toHaveBeenCalled();
+  });
+
+  test("hands back what it moved, into each state, whether it tells them or leaves that to the episode (#12738)", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    link(SECOND_CREATED_ALERT);
+
+    for (const tellAlertsSharedChannels of [undefined, false]) {
+      sharedChannelsTold.mockClear();
+      changes.length = 0;
+      tables.incidents.set(INCIDENT_ID.toString(), INCIDENT_RESOLVED.id);
+
+      const moved: Array<LinkedAlertsMoved> =
+        await IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+          projectId: PROJECT_ID,
+          incidentId: INCIDENT_ID,
+          incidentStateId: new ObjectID(INCIDENT_RESOLVED.id),
+          stateChangePosting: {
+            ...RESOLVE_POSTED,
+            ...(tellAlertsSharedChannels === false
+              ? { tellAlertsSharedChannels: false }
+              : {}),
+          },
+        });
+
+      expect(moved).toHaveLength(1);
+      expect(moved[0]!.alertState._id?.toString()).toBe(ALERT_RESOLVED.id);
+      expect(
+        moved[0]!.together
+          .map((alert: AlertMovedTogether): string => {
+            return alert.alertId.toString();
+          })
+          .sort(),
+      ).toEqual(
+        [CREATED_ALERT.toString(), SECOND_CREATED_ALERT.toString()].sort(),
+      );
+      expect(sharedChannelsTold).toHaveBeenCalledTimes(
+        tellAlertsSharedChannels === false ? 0 : 1,
+      );
+    }
+  });
+
+  test("hands back none when the switches move nothing, or the cascade cannot run", async () => {
+    setSwitches(false, false);
+    link(CREATED_ALERT);
+    tables.incidents.set(INCIDENT_ID.toString(), INCIDENT_RESOLVED.id);
+
+    await expect(
+      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        incidentStateId: new ObjectID(INCIDENT_RESOLVED.id),
+        stateChangePosting: RESOLVE_POSTED,
+      }),
+    ).resolves.toEqual([]);
+
+    setSwitches(true, true);
+    jest
+      .spyOn(IncidentAlertService, "forEachBatchByKeyset")
+      .mockRejectedValue(new Error("The database went away.") as never);
+
+    await expect(
+      IncidentAlertService.cascadeIncidentStateToLinkedAlerts({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        incidentStateId: new ObjectID(INCIDENT_RESOLVED.id),
+        stateChangePosting: RESOLVE_POSTED,
+      }),
+    ).resolves.toEqual([]);
+    expect(errorLog).toHaveBeenCalled();
+  });
+
+  test("telling them fails: logged, never thrown, and the count entry is still filed", async () => {
+    setSwitches(true, true);
+    link(CREATED_ALERT);
+    sharedChannelsTold.mockRejectedValue(new Error("Slack is down") as never);
+
+    await expect(
+      cascade(INCIDENT_RESOLVED, RESOLVE_POSTED),
+    ).resolves.toBeUndefined();
+
+    expect(incidentFeedEntries).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalled();
   });
 });
 
@@ -960,8 +1596,8 @@ describe("link-time sync: linking an alert to an incident that has moved on", ()
     expect(changes[0]!.rootCause).toBe(
       "Acknowledged because linked Incident INC-42 was acknowledged.",
     );
-    expect(changes[0]!.notifyOwners).toBe(false);
-    expect(changes[0]!.props).toEqual({ isRoot: true });
+    // As the incident's own cascade moves them: together, as OneUptime.
+    expect(changeOneAlertState).not.toHaveBeenCalled();
   });
 
   test("an alert linked to a resolved incident is resolved", async () => {

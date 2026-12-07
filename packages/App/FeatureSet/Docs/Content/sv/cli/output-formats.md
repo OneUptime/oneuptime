@@ -149,6 +149,7 @@ Poster och antal går till standard ut, och fel och varningar till standard fel,
 | En `list` som inte hittar något | `No results found.` | `[]` |
 | En `get` eller en `create` | En rad per fält | Posten |
 | En `count` | Talet | Talet |
+| En `count-by-group` | En rad per grupp, med dess antal | `groups` och `hasMore` |
 | En `update` | En tom rad | `{}` |
 | En `delete` | `Monitor <id> deleted successfully.` | Postens `_id` och `"deleted": true` |
 | En `acknowledge`, `resolve`, `start` eller `end` | `Incident <id> acknowledged: it is in Acknowledged now.` | Postens `_id`, `action`, om den ändrades (`changed`), och dess `state` |

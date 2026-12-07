@@ -63,7 +63,7 @@ import useTranslateValue from "Common/UI/Utils/Translation";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useId } from "react";
-import { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
+import type { DraggableProvidedDragHandleProps } from "react-beautiful-dnd";
 
 /*
  * One question on the form builder's canvas. Unselected, it reads like the

@@ -5,7 +5,8 @@ import Model from "../../Models/DatabaseModels/Runbook";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import HeldPermissionsUtil from "../../Types/HeldPermissions";
 import ObjectID from "../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../Types/Permission";
+import Permission from "../../Types/Permission";
+import { PermissionHelper } from "../../Types/PermissionHelper";
 import {
   getStepsThatRunRefusal,
   holdsStepThatRuns,

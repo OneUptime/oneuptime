@@ -31,6 +31,7 @@ import VercelMarketplaceResources, {
   DELETED_FROM_VERCEL_REASON,
   ProvisionedVercelResource,
 } from "../../../../Server/CloudMarketplace/Vercel/VercelMarketplaceResources";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
@@ -785,6 +786,50 @@ describe("VercelMarketplaceResources.onPlanChanged", () => {
     });
 
     expect(api.sendResourceUpdated).not.toHaveBeenCalled();
+  });
+});
+
+describe("VercelMarketplaceResources.deleteProjectsOfEndedResources", () => {
+  const ended: () => Array<MarketplaceSubscription> =
+    (): Array<MarketplaceSubscription> => {
+      return [
+        purchase({
+          externalSubscriptionId: "res_1",
+          status: MarketplaceSubscriptionStatus.Cancelled,
+          projectId: ObjectID.generate(),
+        }),
+        purchase({
+          externalSubscriptionId: "res_2",
+          status: MarketplaceSubscriptionStatus.Cancelled,
+          projectId: ObjectID.generate(),
+        }),
+      ];
+    };
+
+  beforeEach(() => {
+    mocked(MarketplaceSubscriptionService.findBy).mockResolvedValue(ended());
+    mocked(ProjectService.findOneById).mockResolvedValue(
+      Object.assign(new Project(), { _id: PROJECT_ID.toString() }),
+    );
+  });
+
+  it("deletes the project of every ended resource", async () => {
+    await VercelMarketplaceResources.deleteProjectsOfEndedResources();
+
+    expect(ProjectService.deleteOneById).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts no deletion once the hourly run's deadline has passed: the next run deletes the rest (#12556)", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    mocked(ProjectService.deleteOneById).mockImplementation(
+      async (): Promise<void> => {
+        deadline.end();
+      },
+    );
+
+    await VercelMarketplaceResources.deleteProjectsOfEndedResources(deadline);
+
+    expect(ProjectService.deleteOneById).toHaveBeenCalledTimes(1);
   });
 });
 

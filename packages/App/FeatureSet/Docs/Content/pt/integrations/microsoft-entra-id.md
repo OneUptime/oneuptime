@@ -5,7 +5,7 @@ Importe os logins, as mudanças de diretório e as detecções de risco do [Micr
 :::cards
 - [Configurar a conexão](#configurar-a-conexão): Um registro de aplicativo, as permissões dele e o formulário da conexão.
 - [O que é importado](#o-que-é-importado): Quais registros, e como cada um vira um evento de segurança.
-- [Como a consulta funciona](#como-a-consulta-funciona): A janela que cada consulta lê, e por que ela se sobrepõe 30 minutos à anterior.
+- [Como a consulta funciona](#como-a-consulta-funciona): A janela que cada consulta lê, e por que ela se sobrepõe 10 minutos à anterior.
 - [Solução de problemas](#solução-de-problemas): O que cada erro significa e o que mudar.
 :::
 
@@ -105,7 +105,7 @@ Os mesmos logins, mudanças de diretório e detecções de risco também podem c
 
 - **Os registros são lidos pelo momento em que o Entra ID os registrou**, `activityDateTime` para uma mudança, `createdDateTime` para um login e `detectedDateTime` para uma detecção de risco.
 - **A primeira consulta olha 24 horas para trás**, para que uma nova conexão mostre logo os registros recentes dela.
-- **Cada consulta seguinte começa 30 minutos antes do cursor salvo.** A Microsoft documenta que os dois logs chegam com minutos de atraso, então a sobreposição lê um registro atrasado na consulta seguinte, e as duplicatas são descartadas pelo ID do registro dentro do projeto.
+- **Cada consulta seguinte começa 10 minutos antes do cursor salvo.** A Microsoft documenta que os dois logs chegam com minutos de atraso, então a sobreposição lê um registro atrasado na consulta seguinte, e as duplicatas são descartadas pelo ID do registro dentro do projeto. Uma vez por hora, uma consulta também relê as 3 horas antes do cursor, e a verificação **Read late records** dela diz o que encontrou, então um registro que a Microsoft torna legível com até 2 horas de atraso é lido em cerca de uma hora.
 - **Uma consulta lê no máximo 24 horas além do cursor.** Uma conexão cujo cursor ficou para trás se atualiza em uma série de janelas de 24 horas.
 - **Um locatário sem Microsoft Entra ID P1 ou P2** importa as mudanças de diretório dele, e a verificação **Read sign-ins** de cada execução avisa que os logins não foram lidos.
 - **Uma execução que falha não muda nada.** Depois de um erro de rede, ou de um status de erro do Graph, o cursor e o tamanho da janela ficam como estavam, e a consulta seguinte relê a mesma janela. A única exceção é uma requisição que expirou: o cursor fica, mas a janela seguinte tem a metade do tamanho, porque uma janela pesada demais para ser respondida a tempo expiraria a cada tentativa.

@@ -1,9 +1,9 @@
 import { ResourceAiAgentExpressRequest } from "../Types/Request";
+import InflatedJsonBody from "./InflatedJsonBody";
 import ResourceAiAgent from "Common/Models/DatabaseModels/ResourceAiAgent";
 import ResourceAiAgentService from "Common/Server/Services/ResourceAiAgentService";
 import { ExpressResponse, NextFunction } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
-import BadDataException from "Common/Types/Exception/BadDataException";
 import NotAuthenticatedException from "Common/Types/Exception/NotAuthenticatedException";
 import { JSONObject } from "Common/Types/JSON";
 
@@ -30,30 +30,9 @@ export default class ResourceAiAgentAuthorization {
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> {
-    if (Buffer.isBuffer(req.body)) {
-      /*
-       * GzipRequestBodyMiddleware inflates Content-Encoding: gzip requests
-       * into a Buffer on req.body (used by DataObservabilityCollector for
-       * large catalog reports). Parse it back into a JSON object here so
-       * credential extraction and downstream handlers work uniformly.
-       */
-      try {
-        const parsed: unknown = JSON.parse(req.body.toString("utf8"));
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return Response.sendErrorResponse(
-            req,
-            res,
-            new BadDataException("Request body must be a JSON object."),
-          );
-        }
-        req.body = parsed;
-      } catch {
-        return Response.sendErrorResponse(
-          req,
-          res,
-          new BadDataException("Invalid JSON payload."),
-        );
-      }
+    // A gzipped body - a catalog report, a large job result - read first.
+    if (!InflatedJsonBody.read(req, res)) {
+      return;
     }
 
     const body: JSONObject = (req.body as JSONObject) || {};

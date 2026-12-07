@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, test } from "@jest/globals";
+import path from "path";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import TooManyRequestsException from "Common/Types/Exception/TooManyRequestsException";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -12,7 +14,9 @@ import {
  * CLI's symbol tables as JSON, or the dSYMs themselves as multipart file
  * parts - stored one row per binary, a UUID uploaded again replacing its
  * rows. The router is captured as in SourceMapIngestAPI.test.ts; the dSYM
- * readers run for real, on Mach-O files and zips built byte by byte.
+ * readers run for real, on Mach-O files and zips built byte by byte, in the
+ * upload's own thread as the App runs them (#12289), which hands back each
+ * binary's table as it is stored.
  */
 const registeredPostHandlers: Record<string, Array<unknown>> = {};
 
@@ -160,7 +164,12 @@ import TelemetryDsym from "Common/Models/DatabaseModels/TelemetryDsym";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  AppleSymbol,
   AppleSymbolFile,
+  AppleSymbolTable,
+  StoredAppleSymbolFile,
+  countStoredAppleSymbols,
+  decodeAppleSymbols,
   encodeAppleSymbols,
 } from "Common/Utils/Telemetry/AppleSymbols";
 import DsymIngestService, {
@@ -168,6 +177,7 @@ import DsymIngestService, {
   MAX_DSYM_FILES_PER_REQUEST,
   PINNED_KEY_DSYM_REFUSAL,
 } from "../../FeatureSet/Telemetry/Services/DsymIngestService";
+import DsymUploadThread from "../../FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread";
 import NotAuthorizedException from "Common/Types/Exception/NotAuthorizedException";
 import {
   APP_SYMBOLS,
@@ -264,19 +274,48 @@ function cliFile(overrides: Partial<JSONObject> = {}): JSONObject {
   };
 }
 
-function storedFiles(): Array<AppleSymbolFile> {
+// Each binary as it was handed to be stored: its table, as the upload's thread wrote it.
+function storedTables(): Array<StoredAppleSymbolFile> {
   return replaceSymbolFileMock.mock.calls.map((call: Array<unknown>) => {
-    return (call[0] as { file: AppleSymbolFile }).file;
+    return (call[0] as { file: StoredAppleSymbolFile }).file;
   });
+}
+
+/*
+ * A binary as stored, read back as the readers read it: its table decoded,
+ * and counted as it says.
+ */
+function asRead(file: StoredAppleSymbolFile): AppleSymbolFile {
+  const table: AppleSymbolTable | null = decodeAppleSymbols(file.symbols);
+
+  expect(table).not.toBeNull();
+  expect(file.symbolCount).toBe(table!.offsets.length);
+
+  return {
+    debugId: file.debugId,
+    architecture: file.architecture,
+    binaryName: file.binaryName,
+    symbols: table!.offsets.map(
+      (offset: number, index: number): AppleSymbol => {
+        return { offset: offset, name: table!.names[index]! };
+      },
+    ),
+    textEndOffset: table!.textEndOffset,
+  };
+}
+
+function storedFiles(): Array<AppleSymbolFile> {
+  return storedTables().map(asRead);
 }
 
 beforeEach(() => {
   jest.clearAllMocks();
   replaceSymbolFileMock.mockImplementation(
-    async (data: { file: AppleSymbolFile }) => {
+    async (data: { file: StoredAppleSymbolFile }) => {
       const dsym: TelemetryDsym = new TelemetryDsym();
       dsym._id = ObjectID.generate().toString();
-      dsym.symbolCount = data.file.symbols.length;
+      // As the row counts its table (TelemetryDsymService's onBeforeCreate).
+      dsym.symbolCount = countStoredAppleSymbols(data.file.symbols);
       return dsym;
     },
   );
@@ -599,5 +638,131 @@ describe("dSYMs sent as they are", () => {
         { fieldname: "dsym", originalname: "Tiny", buffer: stripped },
       ])[0]!.symbols,
     ).toEqual([{ offset: 0x1000, name: "main" }]);
+  });
+});
+
+/*
+ * #12289: an upload is read in a thread of its own, one at a time, and
+ * what comes back is stored as it is. Past the uploads that may wait, one
+ * more is refused 429, with when to send it again.
+ */
+describe("read in the upload's own thread", () => {
+  afterEach(() => {
+    DsymUploadThread.configure({});
+  });
+
+  test("each binary is stored as the table encodeAppleSymbols writes of what was read, byte for byte", async () => {
+    const archive: Buffer = buildZip([
+      ...dsymBundleEntries({
+        bundle: "MyApp.app.dSYM",
+        binary: "MyApp",
+        dwarf: buildAppMachO({ uuid: APP_UUID }),
+      }),
+      ...dsymBundleEntries({
+        bundle: "CartKit.framework.dSYM",
+        binary: "CartKit",
+        dwarf: buildAppMachO({ uuid: FRAMEWORK_UUID }),
+      }),
+    ]);
+    const read: Array<AppleSymbolFile> = DsymIngestService.normalizeSymbolFiles(
+      DsymIngestService.readSymbolFilesFromParts([
+        {
+          fieldname: "dsym",
+          originalname: "dSYMs.zip",
+          buffer: Buffer.from(archive),
+        },
+      ]),
+    );
+
+    const { next, sent } = await upload({
+      files: [
+        { fieldname: "dsym", originalname: "dSYMs.zip", buffer: archive },
+      ],
+    });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(storedTables()).toEqual(
+      read.map((file: AppleSymbolFile): StoredAppleSymbolFile => {
+        return {
+          debugId: file.debugId,
+          architecture: file.architecture,
+          binaryName: file.binaryName,
+          symbols: encodeAppleSymbols({
+            symbols: file.symbols,
+            textEndOffset: file.textEndOffset,
+          }),
+          symbolCount: file.symbols.length,
+        };
+      }),
+    );
+    expect(
+      (sent!["dsyms"] as Array<JSONObject>).map((dsym: JSONObject) => {
+        return dsym["symbolCount"];
+      }),
+    ).toEqual([APP_SYMBOLS.length, APP_SYMBOLS.length]);
+  });
+
+  test("while one is read, one more than may wait is refused 429 with Retry-After, and nothing of it is stored", async () => {
+    DsymUploadThread.configure({
+      // A thread that is busy for as long as its part's name says.
+      workerPath: path.join(
+        __dirname,
+        "Dsym",
+        "Fixtures",
+        "DsymThreadFake.cjs",
+      ),
+      maxWaitingUploads: 0,
+    });
+
+    const reading: Promise<{ next: jest.Mock; sent: JSONObject | null }> =
+      upload({
+        files: [
+          {
+            fieldname: "dsym",
+            originalname: "slow:300",
+            buffer: Buffer.alloc(16, 1),
+          },
+        ],
+      });
+
+    const { req, next } = request({
+      files: [
+        {
+          fieldname: "dsym",
+          originalname: "MyApp",
+          buffer: buildAppMachO({ uuid: APP_UUID }),
+        },
+      ],
+    });
+    const setHeader: jest.Mock = jest.fn();
+
+    await DsymIngestService.uploadDsyms(
+      req,
+      { setHeader: setHeader } as unknown as ExpressResponse,
+      next as NextFunction,
+    );
+
+    expect(next).toHaveBeenCalledTimes(1);
+
+    const busy: TooManyRequestsException = next.mock
+      .calls[0]![0] as TooManyRequestsException;
+
+    expect(busy).toBeInstanceOf(TooManyRequestsException);
+    expect(busy.code).toBe(429);
+    expect(busy.message).toBe(
+      "OneUptime is reading other dSYM uploads. Send this one again in 10 seconds.",
+    );
+    expect(setHeader).toHaveBeenCalledWith("Retry-After", "10");
+    expect(replaceSymbolFileMock).not.toHaveBeenCalled();
+
+    // The upload being read is stored, and answered.
+    const first: { next: jest.Mock; sent: JSONObject | null } = await reading;
+
+    expect(first.next).not.toHaveBeenCalled();
+    expect(
+      storedTables().map((file: StoredAppleSymbolFile) => {
+        return file.binaryName;
+      }),
+    ).toEqual(["slow:300"]);
   });
 });

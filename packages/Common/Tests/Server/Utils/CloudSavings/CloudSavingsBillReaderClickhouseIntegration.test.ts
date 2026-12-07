@@ -9,6 +9,7 @@ import {
 } from "@jest/globals";
 import AnalyticsBaseModel from "../../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import CloudCost from "../../../../Models/AnalyticsModels/CloudCost";
+import CloudResource from "../../../../Models/DatabaseModels/CloudResource";
 import CloudSavingsAction from "../../../../Models/DatabaseModels/CloudSavingsAction";
 import { ClickHouseClientConfigOptions } from "../../../../Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
@@ -17,27 +18,54 @@ import ClickhouseDatabase, {
 import CloudCostService from "../../../../Server/Services/CloudCostService";
 import CloudResourceService from "../../../../Server/Services/CloudResourceService";
 import CloudSavingsActionService from "../../../../Server/Services/CloudSavingsActionService";
-import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import { getQuerySettings } from "../../../../Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
+import {
+  SQL,
+  Statement,
+} from "../../../../Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "../../../../Server/Utils/AnalyticsDatabase/StatementGenerator";
 import UpdateByID from "../../../../Server/Types/Database/UpdateByID";
-import CloudSavingsBillReader from "../../../../Server/Utils/CloudSavings/CloudSavingsBillReader";
+import CloudSavingsBillReader, {
+  CLOUD_SAVINGS_MEASURED_PER_RUN,
+} from "../../../../Server/Utils/CloudSavings/CloudSavingsBillReader";
+import {
+  ClickhouseExecuteOptions,
+  Results,
+} from "../../../../Server/Services/AnalyticsDatabaseService";
+import Includes from "../../../../Types/BaseDatabase/Includes";
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import TableColumnType from "../../../../Types/AnalyticsDatabase/TableColumnType";
+import { addUtcDays } from "../../../../Types/Cloud/CloudCost";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
 import {
   CloudSavingsActionStatus,
   CloudSavingsMeasurement,
   CloudSavingsTargetType,
 } from "../../../../Types/Cloud/CloudSavingsAction";
+import {
+  CloudSavingsCostRead,
+  CloudSavingsJudgement,
+  CloudSavingsMeasureWindows,
+  getCloudSavingsMeasureWindows,
+  judgeCloudSavings,
+} from "../../../../Types/Cloud/CloudSavingsMeasure";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
+import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import timers from "timers";
 
 /*
- * PROVED BY THE BILL, AGAINST CLICKHOUSE (#11010): the bill reader's one
- * statement, as ClickHouse runs it over the cloud cost table the cost lane
- * writes - what a resource was billed the week before its change and on
- * the settled days after, under every id its cloud's bill may name it by,
- * and whether the account's costs were read through to the end.
+ * PROVED BY THE BILL, AGAINST CLICKHOUSE (#11010): the bill reader's
+ * statements, as ClickHouse runs them over the cloud cost table the cost
+ * lane writes - what a resource was billed the week before its change and
+ * on the settled days after, under every id its cloud's bill may name it
+ * by, and whether the account's costs were read through to the end.
+ *
+ * One account's changes are read together, in two statements (#12272).
+ * The statement each change sent before is kept here (costStatementBefore)
+ * and run beside them: every change is judged as it judged it, and a
+ * hundred changes in one busy account read a fraction of the rows.
  *
  * Opt in with TEST_CLICKHOUSE_URL, a local, disposable server, e.g.
  *
@@ -142,6 +170,91 @@ function bill(data: {
   return rows;
 }
 
+/*
+ * The statement each change sent before #12272, as it was: all of its
+ * account's rows from the start of its before-window, its ids looked for
+ * in each sum.
+ */
+function costStatementBefore(data: {
+  projectId: ObjectID;
+  cloudAccountId: ObjectID;
+  keys: Array<string>;
+  windows: CloudSavingsMeasureWindows;
+}): Statement {
+  const lastDay: Date = addUtcDays(data.windows.afterEnd, -1);
+  const statement: Statement = SQL`SELECT sumIf(cost, resourceId IN ${{
+    type: TableColumnType.Text,
+    value: new Includes(data.keys),
+  }} AND day >= ${{
+    type: TableColumnType.Date,
+    value: data.windows.beforeStart,
+  }} AND day < ${{
+    type: TableColumnType.Date,
+    value: data.windows.beforeEnd,
+  }}) AS beforeTotal, uniqExactIf(toDate(day, 'UTC'), resourceId IN ${{
+    type: TableColumnType.Text,
+    value: new Includes(data.keys),
+  }} AND day >= ${{
+    type: TableColumnType.Date,
+    value: data.windows.beforeStart,
+  }} AND day < ${{
+    type: TableColumnType.Date,
+    value: data.windows.beforeEnd,
+  }} AND cost != 0) AS beforeDays, sumIf(cost, resourceId IN ${{
+    type: TableColumnType.Text,
+    value: new Includes(data.keys),
+  }} AND day >= ${{
+    type: TableColumnType.Date,
+    value: data.windows.afterStart,
+  }} AND day < ${{
+    type: TableColumnType.Date,
+    value: data.windows.afterEnd,
+  }}) AS afterTotal, countIf(day >= ${{
+    type: TableColumnType.Date,
+    value: lastDay,
+  }} AND day < ${{
+    type: TableColumnType.Date,
+    value: data.windows.afterEnd,
+  }}) AS lastDayRows FROM ${AnalyticsTableName.CloudCost} WHERE projectId = ${{
+    type: TableColumnType.ObjectID,
+    value: data.projectId,
+  }} AND cloudAccountId = ${{
+    type: TableColumnType.ObjectID,
+    value: data.cloudAccountId,
+  }} AND day >= ${{
+    type: TableColumnType.Date,
+    value: data.windows.beforeStart,
+  }}`;
+
+  statement.append(
+    getQuerySettings({
+      maxExecutionTimeInSeconds: 60,
+      timeoutOverflowMode: "throw",
+    }),
+  );
+
+  return statement;
+}
+
+// readCostRow as it was.
+function readCostRowBefore(
+  row: JSONObject | undefined,
+  windows: CloudSavingsMeasureWindows,
+): CloudSavingsCostRead {
+  const number: (value: unknown) => number = (value: unknown): number => {
+    const parsed: number = Number(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  return {
+    beforeTotal: number(row?.["beforeTotal"]),
+    beforeDays: Math.round(number(row?.["beforeDays"])),
+    afterTotal: number(row?.["afterTotal"]),
+    isAccountReadThrough:
+      windows.afterDays > 0 && number(row?.["lastDayRows"]) > 0,
+  };
+}
+
 function action(
   overrides: Partial<Record<keyof CloudSavingsAction, unknown>> = {},
 ): CloudSavingsAction {
@@ -173,6 +286,8 @@ integration("the bill reader, against ClickHouse", () => {
     | { database: ClickhouseDatabase; databaseClient: ClickhouseClient | null }
     | undefined;
   const written: Array<JSONObject> = [];
+  // The same, by the change written to.
+  const writtenById: Map<string, JSONObject> = new Map();
   const jsdomTimers: {
     setTimeout: typeof globalThis.setTimeout;
     clearTimeout: typeof globalThis.clearTimeout;
@@ -190,6 +305,146 @@ integration("the bill reader, against ClickHouse", () => {
       values: rows,
       format: "JSONEachRow",
     });
+  }
+
+  // What each statement the reader sends cost, by the query id it is sent under.
+  interface Sent {
+    queryIds: Array<string>;
+  }
+
+  function recordStatements(prefix: string): Sent {
+    const sent: Sent = { queryIds: [] };
+    const executeQuery: typeof CloudCostService.executeQuery =
+      CloudCostService.executeQuery.bind(CloudCostService);
+
+    jest
+      .spyOn(CloudCostService, "executeQuery")
+      .mockImplementation(
+        async (
+          statement: Statement | string,
+          options?: ClickhouseExecuteOptions,
+        ): Promise<Results> => {
+          const queryId: string = `${prefix}_${sent.queryIds.length}`;
+
+          sent.queryIds.push(queryId);
+          return await executeQuery(statement, {
+            ...(options || {}),
+            queryId,
+          });
+        },
+      );
+
+    return sent;
+  }
+
+  interface Cost {
+    statements: number;
+    readRows: number;
+    readBytes: number;
+    durationMs: number;
+  }
+
+  async function costOf(sent: Sent): Promise<Cost> {
+    await client.command({ query: "SYSTEM FLUSH LOGS" });
+
+    const result: { json: () => Promise<unknown> } = await client.query({
+      query: `SELECT count() AS statements, sum(read_rows) AS readRows, sum(read_bytes) AS readBytes, sum(query_duration_ms) AS durationMs FROM system.query_log WHERE type = 'QueryFinish' AND query_id IN {ids:Array(String)}`,
+      query_params: { ids: sent.queryIds },
+      format: "JSON",
+    });
+    const row: JSONObject =
+      ((await result.json()) as { data: Array<JSONObject> }).data[0] || {};
+
+    return {
+      statements: Number(row["statements"]),
+      readRows: Number(row["readRows"]),
+      readBytes: Number(row["readBytes"]),
+      durationMs: Number(row["durationMs"]),
+    };
+  }
+
+  // What measuring each change writes back, as its own statement judged it before #12272.
+  async function updatesBefore(
+    changes: Array<CloudSavingsAction>,
+    now: Date,
+  ): Promise<Map<string, JSONObject>> {
+    const updates: Map<string, JSONObject> = new Map();
+
+    for (const change of changes) {
+      const appliedAt: Date = new Date(change.appliedAt!);
+      const windows: CloudSavingsMeasureWindows = getCloudSavingsMeasureWindows(
+        {
+          appliedAt,
+          now,
+          undoneAt: change.undoneAt,
+        },
+      );
+      const keys: Array<string> = CloudSavingsBillReader.getCostKeys({
+        action: change,
+      });
+      let row: JSONObject | undefined = undefined;
+
+      if (keys.length > 0) {
+        const result: Results = await CloudCostService.executeQuery(
+          costStatementBefore({
+            projectId: change.projectId!,
+            cloudAccountId: change.cloudAccountId!,
+            keys,
+            windows,
+          }),
+        );
+
+        row = ((await result.json()) as unknown as { data: Array<JSONObject> })
+          .data[0];
+      }
+
+      const judgement: CloudSavingsJudgement = judgeCloudSavings({
+        windows,
+        costs: readCostRowBefore(row, windows),
+        promisedMonthly: Number(change.monthlySavings) || 0,
+        appliedAt,
+        now,
+      });
+
+      updates.set(change.id!.toString(), {
+        measurement: judgement.measurement,
+        measuredAt: now,
+        ...(judgement.costBeforeDaily !== undefined
+          ? { costBeforeDaily: judgement.costBeforeDaily }
+          : {}),
+        ...(judgement.costAfterDaily !== undefined
+          ? { costAfterDaily: judgement.costAfterDaily }
+          : {}),
+        ...(judgement.realisedMonthlySavings !== undefined
+          ? { realisedMonthlySavings: judgement.realisedMonthlySavings }
+          : {}),
+      } as unknown as JSONObject);
+    }
+
+    return updates;
+  }
+
+  // What measuring the changes as a project's run writes back, by change.
+  async function updatesAfter(
+    changes: Array<CloudSavingsAction>,
+    now: Date,
+  ): Promise<Map<string, JSONObject>> {
+    writtenById.clear();
+
+    const findBy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(CloudSavingsActionService, "findBy")
+      .mockResolvedValue(changes as never);
+
+    try {
+      await CloudSavingsBillReader.measureProject({
+        projectId: PROJECT_ID,
+        now,
+      });
+    } finally {
+      findBy.mockRestore();
+    }
+
+    return new Map(writtenById);
   }
 
   async function measure(
@@ -258,10 +513,17 @@ integration("the bill reader, against ClickHouse", () => {
       .mockImplementation(
         async (data: UpdateByID<CloudSavingsAction>): Promise<number> => {
           written.push(data.data as unknown as JSONObject);
+          writtenById.set(
+            data.id.toString(),
+            data.data as unknown as JSONObject,
+          );
           return 1;
         },
       );
-    jest.spyOn(CloudResourceService, "findOneById").mockResolvedValue(null);
+    // No change here is made to a resource OneUptime holds.
+    jest
+      .spyOn(CloudResourceService, "findBy")
+      .mockResolvedValue([] as Array<CloudResource>);
   });
 
   afterEach(() => {
@@ -404,5 +666,211 @@ integration("the bill reader, against ClickHouse", () => {
         )
       ).update,
     ).toMatchObject({ measurement: CloudSavingsMeasurement.CannotMeasure });
+  });
+
+  test.each([1, 2, 3])(
+    "an account's changes, read together, are each judged as its own statement judged it (seed %i)",
+    async (seed: number) => {
+      // Seeded (Tests/Helpers/SeededRandom), so a failure is the same failure again.
+      const random: SeededRandom = seededRandom(seed);
+      const pick: <T>(values: Array<T>) => T = <T>(values: Array<T>): T => {
+        return values[Math.floor(random() * values.length)]!;
+      };
+      const now: Date = new Date("2026-11-30T09:00:00Z");
+      const accounts: Array<ObjectID> = [ACCOUNT_ID, ObjectID.generate()];
+      const ids: Array<string> = ["vol-1", "vol-2", "vol-3", "i-0web", "disk"];
+      const keyOf: (id: string, form: number) => string = (
+        id: string,
+        form: number,
+      ): string => {
+        return form === 0
+          ? `arn:aws:ec2:eu-west-1:123456789012:volume/${id}`
+          : id;
+      };
+      const rows: Array<JSONObject> = [];
+
+      // 45 days of costs; an account's last days may not be read yet; some credits cancel a day out.
+      for (const accountId of accounts) {
+        const lastDay: Date = utcDay("2026-11-29", -Math.floor(random() * 4));
+
+        for (
+          let day: Date = utcDay("2026-10-15");
+          day.getTime() <= lastDay.getTime();
+          day = OneUptimeDate.addRemoveDays(day, 1)
+        ) {
+          rows.push({
+            ...row({ resourceId: "", day, cost: 1 }),
+            cloudAccountId: accountId.toString(),
+          });
+
+          for (const id of ids) {
+            for (let form: number = 0; form < 2; form++) {
+              if (random() < 0.35) {
+                continue;
+              }
+
+              const cost: number = pick([0, 0, 0.25, 0.5, 1, 2.5, 10, -0.5]);
+
+              rows.push({
+                ...row({
+                  resourceId: keyOf(id, form),
+                  day,
+                  cost,
+                  ...(random() < 0.2 ? { projectId: OTHER_PROJECT_ID } : {}),
+                }),
+                cloudAccountId: accountId.toString(),
+              });
+
+              if (random() < 0.1) {
+                rows.push({
+                  ...row({ resourceId: keyOf(id, form), day, cost: -cost }),
+                  cloudAccountId: accountId.toString(),
+                  service: "Credits",
+                });
+              }
+            }
+          }
+        }
+      }
+
+      await load(rows);
+
+      const changes: Array<CloudSavingsAction> = [];
+      const count: number = 10 + Math.floor(random() * 30);
+
+      for (let index: number = 0; index < count; index++) {
+        const id: string = pick(ids);
+        const appliedAt: Date = new Date(
+          utcDay("2026-11-01").getTime() + random() * 29 * 86400000,
+        );
+
+        changes.push(
+          action({
+            cloudAccountId: pick(accounts),
+            resourceId: random() < 0.8 ? keyOf(id, 0) : "",
+            target:
+              random() < 0.7
+                ? {
+                    provider: CloudProvider.AWS,
+                    type: CloudSavingsTargetType.Volume,
+                    id,
+                    location: "eu-west-1",
+                    account: "123456789012",
+                  }
+                : undefined,
+            appliedAt,
+            ...(random() < 0.25
+              ? {
+                  status: CloudSavingsActionStatus.Undone,
+                  undoneAt: new Date(
+                    appliedAt.getTime() +
+                      random() * (now.getTime() - appliedAt.getTime()),
+                  ),
+                }
+              : {}),
+            monthlySavings: pick([0, 3, 30, 300, 3000]),
+          }),
+        );
+      }
+
+      const before: Map<string, JSONObject> = await updatesBefore(changes, now);
+      const sent: Sent = recordStatements(`savings_${seed}_${Date.now()}`);
+      let after: Map<string, JSONObject>;
+
+      try {
+        after = await updatesAfter(changes, now);
+      } finally {
+        jest.mocked(CloudCostService.executeQuery).mockRestore();
+      }
+
+      expect(after).toEqual(before);
+      expect(after.size).toBe(count);
+      expect(sent.queryIds.length).toBeLessThanOrEqual(2 * accounts.length);
+    },
+  );
+
+  test("a hundred changes in a busy account: two statements, a fraction of the rows", async () => {
+    const now: Date = new Date("2026-11-30T09:00:00Z");
+    const resources: number = 4000;
+    const rows: Array<JSONObject> = [];
+
+    // 30 days of a busy account's bill, a row a resource a day.
+    for (
+      let day: Date = utcDay("2026-10-31");
+      day.getTime() <= utcDay("2026-11-29").getTime();
+      day = OneUptimeDate.addRemoveDays(day, 1)
+    ) {
+      for (let index: number = 0; index < resources; index++) {
+        rows.push(
+          row({
+            resourceId: `vol-${String(index).padStart(17, "0")}`,
+            day,
+            cost: index % 2 === 0 ? 1 : 0.5,
+          }),
+        );
+      }
+    }
+
+    await load(rows);
+
+    // A change a day from the 1st to the 25th, each to a resource of its own.
+    const changes: Array<CloudSavingsAction> = [];
+
+    for (
+      let index: number = 0;
+      index < CLOUD_SAVINGS_MEASURED_PER_RUN;
+      index++
+    ) {
+      const id: string = `vol-${String(index * 37).padStart(17, "0")}`;
+
+      changes.push(
+        action({
+          resourceId: `arn:aws:ec2:eu-west-1:123456789012:volume/${id}`,
+          target: {
+            provider: CloudProvider.AWS,
+            type: CloudSavingsTargetType.Volume,
+            id,
+            location: "eu-west-1",
+            account: "123456789012",
+          },
+          appliedAt: new Date(
+            utcDay("2026-11-01", index % 25).getTime() + 10 * 3600000,
+          ),
+        }),
+      );
+    }
+
+    const stamp: number = Date.now();
+    const sentBefore: Sent = recordStatements(`savings_busy_before_${stamp}`);
+    let before: Map<string, JSONObject>;
+
+    try {
+      before = await updatesBefore(changes, now);
+    } finally {
+      jest.mocked(CloudCostService.executeQuery).mockRestore();
+    }
+
+    const sentAfter: Sent = recordStatements(`savings_busy_after_${stamp}`);
+    let after: Map<string, JSONObject>;
+
+    try {
+      after = await updatesAfter(changes, now);
+    } finally {
+      jest.mocked(CloudCostService.executeQuery).mockRestore();
+    }
+
+    expect(after).toEqual(before);
+
+    const costBefore: Cost = await costOf(sentBefore);
+    const costAfter: Cost = await costOf(sentAfter);
+
+    // eslint-disable-next-line no-console
+    console.log(
+      `${CLOUD_SAVINGS_MEASURED_PER_RUN} changes in an account of ${rows.length} rows: a statement each ${JSON.stringify(costBefore)}, together ${JSON.stringify(costAfter)}`,
+    );
+
+    expect(costBefore.statements).toBe(CLOUD_SAVINGS_MEASURED_PER_RUN);
+    expect(costAfter.statements).toBe(2);
+    expect(costAfter.readRows * 20).toBeLessThan(costBefore.readRows);
   });
 });

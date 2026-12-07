@@ -125,6 +125,12 @@ router.post(
         }
       }
 
+      /*
+       * Before the claim reads anything: work marked pending since then is
+       * not cleared by what this poll does not find (#12300).
+       */
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const scans: Array<NetworkDeviceDiscoveryScan> =
         await NetworkDeviceDiscoveryScanService.findBy({
           query: {
@@ -205,12 +211,14 @@ router.post(
           probeId,
           ProbePendingWorkFeature.DiscoveryScans,
           true,
+          { pollStartedAt },
         ).catch(() => {});
       } else if (excludedIds.length === 0) {
         ProbePendingWorkHints.recordPollOutcome(
           probeId,
           ProbePendingWorkFeature.DiscoveryScans,
           false,
+          { pollStartedAt },
         ).catch(() => {});
       }
 
@@ -579,21 +587,28 @@ router.post(
          * Results ONLY. The run state — status, completedAt, the recurrence
          * schedule — belongs to the run and is written once, by the final
          * result. A partial that touched any of it would end the run early.
-         *
-         * autoImportProcessedAt is cleared for the same reason the final write
-         * clears it: a NULL marker is the auto-import worker's "the results now
-         * on this row have not been processed" signal
-         * (Workers/Jobs/NetworkDeviceDiscovery/ProcessAutoImportRules.ts). That
-         * is what makes each batch of partial results importable within a
-         * minute of arriving instead of after the whole sweep (issue #3599).
          */
-        const partial: JSONObject = {
-          autoImportProcessedAt: null,
-        };
+        const partial: JSONObject = {};
 
         if (hasHostReport) {
           partial["discoveredDevices"] = discoveredDevices;
           partial["respondedHostCount"] = respondedHostCount;
+          /*
+           * Cleared for the same reason the final write clears it: a NULL
+           * marker is the auto-import worker's "the results now on this row
+           * have not been processed" signal
+           * (Workers/Jobs/NetworkDeviceDiscovery/ProcessAutoImportRules.ts).
+           * That is what makes each batch of partial results importable
+           * within a minute of arriving instead of after the whole sweep
+           * (issue #3599).
+           *
+           * Only with hosts (issue #12375). A report of progress alone
+           * changes no result, and a probe sends one whenever the sweep has
+           * found nothing new since its last list. Clearing the marker for it
+           * sent the scan back to auto import every 30 seconds, to read and
+           * evaluate every host again.
+           */
+          partial["autoImportProcessedAt"] = null;
         }
 
         if (req.body["statusMessage"]) {
@@ -631,6 +646,15 @@ router.post(
           expectedData: {
             status: "In Progress",
           } as unknown as QueryDeepPartialEntity<NetworkDeviceDiscoveryScan>,
+          /*
+           * New hosts move the row's version on, and a report of progress
+           * alone does not. The auto-import pass holds its "processed"
+           * stamp to the version it read (stampScan in the rule engine), so
+           * hosts landing while it evaluates the ones before make the stamp
+           * miss, and the next tick takes them. A report of progress alone
+           * landing meanwhile leaves the stamp standing (issue #12375).
+           */
+          moveVersionOn: hasHostReport,
         });
 
         logger.debug(

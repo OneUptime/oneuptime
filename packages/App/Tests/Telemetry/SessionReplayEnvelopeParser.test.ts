@@ -1,5 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import SessionReplayEnvelopeParser, {
+  MAX_SESSION_REPLAY_CHUNK_OFFSET_MS,
+  MAX_SESSION_REPLAY_ENVELOPE_COUNT,
   ParsedSessionReplayFrame,
   SessionReplayEnvelopeError,
   SessionReplayParseResult,
@@ -7,12 +9,15 @@ import SessionReplayEnvelopeParser, {
 import {
   MAX_SESSION_REPLAY_CHUNKS_PER_SESSION,
   MAX_SESSION_REPLAY_CHUNK_BYTES,
+  SESSION_REPLAY_MAX_OFFLINE_DELAY_MS,
+  SESSION_REPLAY_MAX_SESSION_MS,
   SESSION_REPLAY_MAX_TAG_KEY_LENGTH,
   SESSION_REPLAY_MAX_TAG_VALUE_LENGTH,
   SESSION_REPLAY_MAX_TRAIT_KEYS,
   SESSION_REPLAY_MOBILE_RECORDER_CAPABILITIES,
   SESSION_REPLAY_RECORDER_CAPABILITIES,
   SESSION_REPLAY_WIRE_VERSION,
+  SessionReplayChunkEnvelope,
 } from "Common/Types/Rum/SessionReplay";
 import SessionReplayTriggerReason from "Common/Types/Rum/SessionReplayTriggerReason";
 import SessionReplayMaskingMode from "Common/Types/Rum/SessionReplayMaskingMode";
@@ -1296,5 +1301,395 @@ describe("SessionReplayEnvelopeParser.parse — the firewall-safe frame encoding
     expect(
       parseError(Buffer.concat([tooLarge, Buffer.from("x".repeat(64))])),
     ).toBe(SessionReplayEnvelopeError.EnvelopeTooLarge);
+  });
+});
+
+/*
+ * A chunk placed past where any session reaches (#12594). Offsets are
+ * measured from the session's start, and a session runs at most 4 hours.
+ * Past MAX_SESSION_REPLAY_CHUNK_OFFSET_MS no row can say what a frame
+ * claims: an Int32 offset column wraps, a DateTime64(9) chunk time
+ * overflows and fails the insert that carries it, and the start offset
+ * drags the session's start back with it. The frame is left out, alone.
+ */
+describe("SessionReplayEnvelopeParser.parse — a chunk past where any session reaches", () => {
+  const BOUND: number = MAX_SESSION_REPLAY_CHUNK_OFFSET_MS;
+
+  // The last whole second a DateTime64(9) holds: 2262-04-11 23:47:16 UTC.
+  const DATE_TIME64_9_LAST_SECOND_UNIX_MS: number = Date.UTC(
+    2262,
+    3,
+    11,
+    23,
+    47,
+    16,
+  );
+
+  const OFFSET_FIELDS: Array<string> = [
+    "chunkStartOffsetMs",
+    "chunkEndOffsetMs",
+  ];
+
+  // A healthy frame of the session, and one with an offset of `value`.
+  function chunk(chunkIndex: number, offsets: JSONObject = {}): Frame {
+    return {
+      envelope: baseEnvelope({
+        chunkIndex: chunkIndex,
+        chunkStartOffsetMs: chunkIndex * 15_000,
+        chunkEndOffsetMs: chunkIndex * 15_000 + 15_000,
+        ...offsets,
+      }),
+      payload: `payload-${chunkIndex}`,
+    };
+  }
+
+  function chunkIndexesOf(
+    frames: Array<ParsedSessionReplayFrame>,
+  ): Array<number> {
+    return frames.map((frame: ParsedSessionReplayFrame): number => {
+      return frame.envelope.chunkIndex;
+    });
+  }
+
+  test("the bound is the longest a session runs plus the offline-queue bound: 3 days 4 hours", () => {
+    expect(BOUND).toBe(
+      SESSION_REPLAY_MAX_SESSION_MS + SESSION_REPLAY_MAX_OFFLINE_DELAY_MS,
+    );
+    expect(BOUND).toBe(273_600_000);
+  });
+
+  test("everything the bound lets through fits the columns it lands in", () => {
+    // The offset columns are Int32.
+    expect(BOUND).toBeLessThan(2 ** 31 - 1);
+
+    /*
+     * Ingest clamps a session's start to no later than it received the
+     * chunk, so the latest a kept chunk can be dated is now plus the bound:
+     * centuries inside DateTime64(9).
+     */
+    expect(Date.now() + BOUND).toBeLessThan(DATE_TIME64_9_LAST_SECOND_UNIX_MS);
+  });
+
+  test("an offset at the bound is kept, as the start and as the end", () => {
+    const result: Extract<SessionReplayParseResult, { isValid: true }> =
+      parseValid(
+        concatFrames([
+          chunk(0, { chunkStartOffsetMs: BOUND, chunkEndOffsetMs: BOUND }),
+          chunk(1, { chunkStartOffsetMs: 0, chunkEndOffsetMs: BOUND }),
+        ]),
+      );
+
+    expect(chunkIndexesOf(result.frames)).toEqual([0, 1]);
+    expect(result.refusedFrames).toEqual([]);
+    expect(result.frames[0]!.envelope.chunkStartOffsetMs).toBe(BOUND);
+    expect(result.frames[0]!.envelope.chunkEndOffsetMs).toBe(BOUND);
+  });
+
+  const PAST_THE_BOUND: Array<[string, number]> = [
+    ["one millisecond past the bound", BOUND + 1],
+    ["half a millisecond past it", BOUND + 0.5],
+    ["2^31, which an Int32 column wraps to -2147483648", 2 ** 31],
+    [
+      "one that dates a chunk of a session started now past what DateTime64(9) holds",
+      DATE_TIME64_9_LAST_SECOND_UNIX_MS - Date.now() + 1000,
+    ],
+    ["7,430,000,000,000, stored as -293422080", 7_430_000_000_000],
+    ["Number.MAX_SAFE_INTEGER", Number.MAX_SAFE_INTEGER],
+    ["1e21, which JSON writes with an exponent", 1e21],
+    ["8.64e15, past which a Date is Invalid", 8.64e15 + 1],
+    ["1e300", 1e300],
+  ];
+
+  test.each(PAST_THE_BOUND)(
+    "%s: the frame alone is left out, as the start or as the end",
+    (_label: string, value: number) => {
+      for (const field of OFFSET_FIELDS) {
+        const result: Extract<SessionReplayParseResult, { isValid: true }> =
+          parseValid(
+            concatFrames([chunk(0), chunk(1, { [field]: value }), chunk(2)]),
+          );
+
+        expect(chunkIndexesOf(result.frames)).toEqual([0, 2]);
+        expect(result.refusedFrames).toEqual([
+          {
+            reason: SessionReplayEnvelopeError.ChunkOffsetOutOfBounds,
+            sessionId: "session-1",
+            tabId: "tab-1",
+            chunkIndex: 1,
+          },
+        ]);
+      }
+    },
+  );
+
+  test("Infinity, what JSON reads 1e400 as, is past the bound too", () => {
+    for (const field of OFFSET_FIELDS) {
+      // JSON.stringify writes Infinity as null, so the literal goes in by hand.
+      const line: string = JSON.stringify(
+        baseEnvelope({ chunkIndex: 1, payloadBytes: 1, [field]: 7 }),
+      ).replace(`"${field}":7`, `"${field}":1e400`);
+
+      expect(line).toContain("1e400");
+
+      const result: Extract<SessionReplayParseResult, { isValid: true }> =
+        parseValid(
+          Buffer.concat([
+            frameBuffer(chunk(0)),
+            Buffer.from(`${line}\nx`, "utf-8"),
+          ]),
+        );
+
+      expect(chunkIndexesOf(result.frames)).toEqual([0]);
+      expect(result.refusedFrames).toHaveLength(1);
+      expect(result.refusedFrames[0]!.chunkIndex).toBe(1);
+    }
+  });
+
+  test("the frames kept keep their own bytes and order, and only their payload is counted", () => {
+    const kept: Array<Frame> = [chunk(0), chunk(2), chunk(3)];
+    const refused: Frame = chunk(1, { chunkEndOffsetMs: 2 ** 31 });
+
+    const result: Extract<SessionReplayParseResult, { isValid: true }> =
+      parseValid(concatFrames([kept[0]!, refused, kept[1]!, kept[2]!]));
+
+    /*
+     * What the route stages for a request with a frame refused: the kept
+     * frames' bytes, back to back, which parse again to exactly them.
+     */
+    const restaged: Buffer = Buffer.concat(
+      result.frames.map((frame: ParsedSessionReplayFrame): Uint8Array => {
+        return new Uint8Array(frame.raw);
+      }),
+    );
+
+    expect(restaged.equals(concatFrames(kept))).toBe(true);
+    expect(chunkIndexesOf(parseValid(restaged).frames)).toEqual([0, 2, 3]);
+    expect(parseValid(restaged).refusedFrames).toEqual([]);
+
+    expect(result.totalPayloadBytes).toBe(
+      "payload-0".length + "payload-2".length + "payload-3".length,
+    );
+  });
+
+  test("a refused frame is reported by its own session, tab and index", () => {
+    const result: Extract<SessionReplayParseResult, { isValid: true }> =
+      parseValid(
+        concatFrames([
+          chunk(4),
+          {
+            envelope: baseEnvelope({
+              sessionId: "session-2",
+              tabId: "tab-9",
+              chunkIndex: 7,
+              chunkStartOffsetMs: BOUND + 1,
+            }),
+            payload: "x",
+          },
+        ]),
+      );
+
+    expect(result.refusedFrames).toEqual([
+      {
+        reason: SessionReplayEnvelopeError.ChunkOffsetOutOfBounds,
+        sessionId: "session-2",
+        tabId: "tab-9",
+        chunkIndex: 7,
+      },
+    ]);
+  });
+
+  test("a body whose every frame is past the bound is refused as ChunkOffsetOutOfBounds", () => {
+    expect(
+      parseError(
+        concatFrames([
+          chunk(0, { chunkEndOffsetMs: BOUND + 1 }),
+          chunk(1, { chunkStartOffsetMs: 7_430_000_000_000 }),
+        ]),
+      ),
+    ).toBe(SessionReplayEnvelopeError.ChunkOffsetOutOfBounds);
+
+    const single: SessionReplayParseResult = SessionReplayEnvelopeParser.parse(
+      frameBuffer(chunk(0, { chunkEndOffsetMs: Number.MAX_SAFE_INTEGER })),
+      APP_ID,
+    );
+
+    expect(single.isValid).toBe(false);
+
+    if (!single.isValid) {
+      expect(single.error).toBe(
+        SessionReplayEnvelopeError.ChunkOffsetOutOfBounds,
+      );
+      expect(single.message).toContain(String(BOUND));
+    }
+  });
+
+  test("a refused frame counts toward the frames a request may carry", () => {
+    // 8 frames are allowed; the 9th is one too many whatever became of the 8.
+    const frames: Array<Frame> = [];
+
+    for (let i: number = 0; i < 8; i++) {
+      frames.push(chunk(i, { chunkEndOffsetMs: BOUND + 1 }));
+    }
+
+    frames.push(chunk(8));
+
+    expect(parseError(concatFrames(frames))).toBe(
+      SessionReplayEnvelopeError.TooManyFrames,
+    );
+  });
+
+  test("a chunk that ends before it starts is kept: a clock stepped back mid-chunk sends one", () => {
+    const result: Extract<SessionReplayParseResult, { isValid: true }> =
+      parseValid(
+        frameBuffer(
+          chunk(0, { chunkStartOffsetMs: 90_000, chunkEndOffsetMs: 60_000 }),
+        ),
+      );
+
+    expect(result.refusedFrames).toEqual([]);
+    expect(result.frames[0]!.envelope.chunkStartOffsetMs).toBe(90_000);
+    expect(result.frames[0]!.envelope.chunkEndOffsetMs).toBe(60_000);
+  });
+
+  test("an offset that is not a usable number still reads as 0, and the frame is kept", () => {
+    for (const unusable of [-5, -1e300, 2.5, "100", null, true]) {
+      const result: Extract<SessionReplayParseResult, { isValid: true }> =
+        parseValid(
+          frameBuffer(
+            chunk(0, {
+              chunkStartOffsetMs: unusable as JSONValue,
+              chunkEndOffsetMs: unusable as JSONValue,
+            }),
+          ),
+        );
+
+      expect(result.refusedFrames).toEqual([]);
+      expect(result.frames[0]!.envelope.chunkStartOffsetMs).toBe(0);
+      expect(result.frames[0]!.envelope.chunkEndOffsetMs).toBe(0);
+    }
+
+    // baseEnvelope sends no offsets at all.
+    expect(
+      parseValid(frameBuffer({ envelope: baseEnvelope(), payload: "x" }))
+        .frames[0]!.envelope.chunkEndOffsetMs,
+    ).toBe(0);
+  });
+
+  test("a body with a frame for another application is refused whole, offsets or not", () => {
+    expect(
+      parseError(
+        concatFrames([
+          chunk(0, { chunkEndOffsetMs: BOUND + 1 }),
+          {
+            envelope: baseEnvelope({
+              chunkIndex: 1,
+              appIdentifier: "some-other-app",
+            }),
+            payload: "x",
+          },
+        ]),
+      ),
+    ).toBe(SessionReplayEnvelopeError.AppIdentifierMismatch);
+  });
+
+  test("a malformed frame is still refused as malformed before its offsets are read", () => {
+    expect(
+      parseError(frameBuffer(chunk(-1, { chunkEndOffsetMs: BOUND + 1 }))),
+    ).toBe(SessionReplayEnvelopeError.ChunkIndexMalformed);
+  });
+});
+
+/*
+ * A count no column holds (#12594). Every count the envelope carries lands
+ * in an Int32 column: past 2^31 - 1 it wrapped, and from 1e21 up JSON
+ * wrote it as "1e+21", which ClickHouse refuses to read as an integer, so
+ * the insert carrying the row failed. A count past the bound is held at it,
+ * as the per-chunk caps hold theirs.
+ */
+describe("SessionReplayEnvelopeParser.parse — a count no column holds", () => {
+  const LARGEST: number = MAX_SESSION_REPLAY_ENVELOPE_COUNT;
+
+  function countsOf(count: number): JSONObject {
+    return baseEnvelope({
+      eventCount: count,
+      schemaVersion: count,
+      droppedEvents: count,
+      flushFailures: count,
+      signals: {
+        errorCount: count,
+        rageClickCount: count,
+        deadClickCount: count,
+        errorClickCount: count,
+        refreshRageCount: count,
+        routeCount: count,
+        clickCount: count,
+        customEventCount: count,
+      },
+      meta: { viewportWidth: count, viewportHeight: count },
+      snapshotPart: { index: 0, total: count },
+    });
+  }
+
+  function expectEveryCount(
+    envelope: SessionReplayChunkEnvelope,
+    count: number,
+  ): void {
+    expect(envelope.eventCount).toBe(count);
+    expect(envelope.schemaVersion).toBe(count);
+    expect(envelope.droppedEvents).toBe(count);
+    expect(envelope.flushFailures).toBe(count);
+    expect(envelope.signals.errorCount).toBe(count);
+    expect(envelope.signals.rageClickCount).toBe(count);
+    expect(envelope.signals.deadClickCount).toBe(count);
+    expect(envelope.signals.errorClickCount).toBe(count);
+    expect(envelope.signals.refreshRageCount).toBe(count);
+    expect(envelope.signals.routeCount).toBe(count);
+    expect(envelope.signals.clickCount).toBe(count);
+    expect(envelope.signals.customEventCount).toBe(count);
+    expect(envelope.meta?.viewportWidth).toBe(count);
+    expect(envelope.meta?.viewportHeight).toBe(count);
+    expect(envelope.snapshotPart).toEqual({ index: 0, total: count });
+  }
+
+  test("the bound is the largest an Int32 holds", () => {
+    expect(LARGEST).toBe(2 ** 31 - 1);
+  });
+
+  test("a count at the bound is kept as sent", () => {
+    expectEveryCount(
+      parseValid(frameBuffer({ envelope: countsOf(LARGEST), payload: "x" }))
+        .frames[0]!.envelope,
+      LARGEST,
+    );
+  });
+
+  test.each([
+    ["2^31", 2 ** 31],
+    ["7,430,000,000,000", 7_430_000_000_000],
+    ["Number.MAX_SAFE_INTEGER", Number.MAX_SAFE_INTEGER],
+    ["1e21", 1e21],
+    ["1e300", 1e300],
+  ])(
+    "%s is held at the bound, and the frame kept",
+    (_label: string, count: number) => {
+      const result: Extract<SessionReplayParseResult, { isValid: true }> =
+        parseValid(frameBuffer({ envelope: countsOf(count), payload: "x" }));
+
+      expect(result.refusedFrames).toEqual([]);
+      expectEveryCount(result.frames[0]!.envelope, LARGEST);
+    },
+  );
+
+  test("a garbled count still reads as 0, or as absent where absence is a value", () => {
+    const envelope: SessionReplayChunkEnvelope = parseValid(
+      frameBuffer({ envelope: countsOf(-1), payload: "x" }),
+    ).frames[0]!.envelope;
+
+    expect(envelope.eventCount).toBe(0);
+    expect(envelope.signals.errorCount).toBe(0);
+    expect(envelope.meta?.viewportWidth).toBe(0);
+    expect("clickCount" in envelope.signals).toBe(false);
+    expect("customEventCount" in envelope.signals).toBe(false);
+    expect(envelope.snapshotPart).toBeUndefined();
   });
 });

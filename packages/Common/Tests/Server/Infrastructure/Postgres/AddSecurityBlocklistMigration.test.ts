@@ -162,6 +162,12 @@ function declaredIndexes(model: unknown): Array<{
         return AUTOMATIC_RESPONSE_COLUMNS.includes(column);
       });
     })
+    .filter((index: IndexMetadataArgs): boolean => {
+      // The delete of a playbook run finds its blocks by it later (AddTwoFactorAndForeignKeyIndexes, #12206).
+      return !(index.columns as Array<string>).includes(
+        "securityPlaybookRunId",
+      );
+    })
     .map((index: IndexMetadataArgs) => {
       return {
         columns: index.columns as Array<string>,

@@ -91,7 +91,7 @@ Mantenete le **Sonde** selezionate o sceglietene altre. Un monitor senza sonde n
 
 ### Scegliere la frequenza dei controlli
 
-Scegliete un **Intervallo di monitoraggio**, da **Ogni minuto** a **Ogni settimana**. Ai monitor Monitor sintetico, Codice JavaScript personalizzato e Certificato SSL vengono offerti intervalli di 5 minuti o più.
+Scegliete un **Intervallo di monitoraggio**, da **Ogni minuto** a **Ogni settimana**. Ai monitor Monitor sintetico, Codice JavaScript personalizzato e Certificato SSL vengono offerti intervalli di 5 minuti o più. Una sonda concede a ogni controllo il 90% dell'intervallo: un tentativo fallito viene ripetuto solo se resta il tempo per un altro altrettanto lungo, e un tentativo di un controllo Sito web, API, Ping, IP, Porta o Certificato SSL riceve solo il tempo rimasto quando il suo timeout è più lungo. Una sonda non controlla mai un monitor due volte contemporaneamente: quando un controllo va oltre l'intervallo, il successivo parte appena finisce.
 
 ### Creare il monitor
 

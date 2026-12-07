@@ -29,6 +29,7 @@ import OwnersCell from "../ResourceOwners/OwnersCell";
 import useResourceOwners from "../ResourceOwners/useResourceOwners";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import IncidentStateUtil from "../../Utils/IncidentState";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -46,8 +47,6 @@ import Route from "Common/Types/API/Route";
 import { INCIDENT_EPISODES_DOCS_PATH } from "../EpisodeView/EpisodeDocsLinks";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import Navigation from "Common/UI/Utils/Navigation";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import API from "Common/UI/Utils/API/API";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
@@ -162,34 +161,21 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
     },
   });
 
-  // Fetch incident states on mount
+  /*
+   * The project's incident states, as an incident's page draws them, through the
+   * cache (#12706): going from the list to an incident and back reads them once
+   * a minute, one entry shared with the incident's page. The Incident States
+   * settings page drops them when it changes one.
+   */
   useEffect(() => {
     const fetchIncidentStates: () => Promise<void> =
       async (): Promise<void> => {
         try {
-          const result: ListResult<IncidentState> =
-            await ModelAPI.getList<IncidentState>({
-              modelType: IncidentState,
-              query: {
-                projectId: ProjectUtil.getCurrentProjectId()!,
-              },
-              limit: 99,
-              skip: 0,
-              select: {
-                _id: true,
-                name: true,
-                color: true,
-                order: true,
-                isArchived: true,
-                isResolvedState: true,
-                isAcknowledgedState: true,
-                isCreatedState: true,
-              },
-              sort: {
-                order: SortOrder.Ascending,
-              },
-            });
-          setIncidentStates(result.data);
+          setIncidentStates(
+            await IncidentStateUtil.getIncidentStatesToDraw(
+              ProjectUtil.getCurrentProjectId(),
+            ),
+          );
         } catch (err) {
           setErrorWhatFailed(
             translationKey("The incident states could not be loaded."),

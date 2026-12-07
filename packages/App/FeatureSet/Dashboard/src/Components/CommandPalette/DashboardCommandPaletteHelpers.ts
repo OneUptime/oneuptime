@@ -7,7 +7,7 @@ import {
   PageSearchPermission,
   PageSearchSection,
   PageSearchSetting,
-} from "./PageSearchIndex";
+} from "./PageSearchTypes";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";

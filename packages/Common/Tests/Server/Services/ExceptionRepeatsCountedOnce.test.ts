@@ -209,6 +209,51 @@ describe("every way the service reads the table", () => {
     expect(inline(captured[0]!)).toContain(ORIGINALS_ONLY);
   });
 
+  test("the exceptions an Exceptions monitor's incident or alert names, counted per fingerprint (#12517)", async () => {
+    const captured: Array<Statement> = captureStatements([]);
+
+    await ExceptionInstanceService.countPerFingerprint({
+      query: pastDay(),
+      limit: 25,
+      props: ROOT,
+    });
+
+    expect(inline(captured[0]!)).toContain(ORIGINALS_ONLY);
+  });
+
+  // #12264: the reads an Exceptions monitor adds its counts up from.
+  test("the window's occurrences per fingerprint, and a count per window and fingerprint", async () => {
+    const streamed: Array<Statement> = [];
+
+    jest
+      .spyOn(ExceptionInstanceService, "readRowsAsTheyArrive")
+      .mockImplementation((async (data: { statement: Statement }) => {
+        streamed.push(data.statement);
+        return { columns: [], rowCount: 0 };
+      }) as never);
+
+    await ExceptionInstanceService.countByFingerprint({
+      query: pastDay(),
+      props: ROOT,
+    });
+    await ExceptionInstanceService.countPerWindowAndValue({
+      query: pastDay(),
+      timeColumnName: "time",
+      valueColumnName: "fingerprint",
+      windowInSeconds: 600,
+      props: ROOT,
+      onRow: (): void => {
+        return undefined;
+      },
+    });
+
+    expect(streamed).toHaveLength(2);
+
+    for (const statement of streamed) {
+      expect(inline(statement)).toContain(ORIGINALS_ONLY);
+    }
+  });
+
   test("a read that asks for an occurrence's repeats reads them", async () => {
     const captured: Array<Statement> = captureStatements([]);
 

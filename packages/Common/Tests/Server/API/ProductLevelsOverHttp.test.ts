@@ -58,7 +58,8 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
-import Permission, { PermissionHelper } from "../../../Types/Permission";
+import Permission from "../../../Types/Permission";
+import { PermissionHelper } from "../../../Types/PermissionHelper";
 import ProductKey from "../../../Types/Product/ProductKey";
 import {
   getLevelsOfProduct,

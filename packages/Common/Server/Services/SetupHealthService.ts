@@ -14,6 +14,7 @@ import ServerProducts from "../Utils/ServerProducts/ServerProducts";
 import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import AlertEpisodeOnCallRuleService from "./AlertEpisodeOnCallRuleService";
+import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertOnCallRuleService from "./AlertOnCallRuleService";
 import AlertOwnerRuleService from "./AlertOwnerRuleService";
 import CloudConnectionService from "./CloudConnectionService";
@@ -21,6 +22,7 @@ import DataBiConnectionService from "./DataBiConnectionService";
 import DockerHostService from "./DockerHostService";
 import HostService from "./HostService";
 import IncidentEpisodeOnCallRuleService from "./IncidentEpisodeOnCallRuleService";
+import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
 import IncidentOwnerRuleService from "./IncidentOwnerRuleService";
 import KubernetesClusterService from "./KubernetesClusterService";
@@ -57,6 +59,7 @@ import WhoIsToldService, {
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService";
 import AlertEpisodeOnCallRule from "../../Models/DatabaseModels/AlertEpisodeOnCallRule";
+import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
 import AlertOwnerRule from "../../Models/DatabaseModels/AlertOwnerRule";
 import CloudConnection from "../../Models/DatabaseModels/CloudConnection";
@@ -64,6 +67,7 @@ import DataBiConnection from "../../Models/DatabaseModels/DataBiConnection";
 import DockerHost from "../../Models/DatabaseModels/DockerHost";
 import Host from "../../Models/DatabaseModels/Host";
 import IncidentEpisodeOnCallRule from "../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
+import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
 import IncidentOnCallRule from "../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentOwnerRule from "../../Models/DatabaseModels/IncidentOwnerRule";
 import KubernetesCluster from "../../Models/DatabaseModels/KubernetesCluster";
@@ -96,7 +100,10 @@ import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import OneUptimeDate from "../../Types/Date";
 import { HOST_COLLECTOR_PINNED_VERSION } from "../../Types/HostCollector/HostCollector";
 import { WhoIsToldEvent, WhoIsToldResult } from "../../Types/Monitor/WhoIsTold";
-import { MonitorTypeHelper } from "../../Types/Monitor/MonitorType";
+import { INFRA_FLEET_STEP_META } from "../../Types/Monitor/FleetMonitorScope";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
 import ScheduleShiftUtil, {
   OnCallShift,
@@ -118,6 +125,7 @@ import {
   SETUP_HEALTH_CACHE_TTL_IN_MS,
   SetupHealthAnswer,
   SetupHealthBalanceFact,
+  SetupHealthCollectorRecordKind,
   SetupHealthCollectorResourceFact,
   SetupHealthConnectionFact,
   SetupHealthDismissal,
@@ -128,6 +136,7 @@ import {
   SetupHealthFleetFacts,
   SetupHealthIngestionKeyFact,
   SetupHealthMonitorFact,
+  SetupHealthMonitorWatch,
   SetupHealthOwnersFact,
   SetupHealthProbeFact,
   SetupHealthReadable,
@@ -268,6 +277,66 @@ export function getScheduleReason(data: {
       };
     }
   }
+}
+
+// The kind of resource each infrastructure monitor watches (#12553).
+const WATCHED_KINDS: Readonly<
+  Partial<Record<MonitorType, SetupHealthCollectorRecordKind>>
+> = {
+  [MonitorType.Host]: SetupHealthRecordKind.Host,
+  [MonitorType.Kubernetes]: SetupHealthRecordKind.KubernetesCluster,
+  [MonitorType.Docker]: SetupHealthRecordKind.DockerHost,
+};
+
+/*
+ * WHAT A HOST, KUBERNETES OR DOCKER MONITOR WATCHES, a step at a time
+ * (#12553): each step's resource, by the id its write bound it to
+ * (InfrastructureResourceBinding) and by the value it names it with. A
+ * step that names neither watches every resource of its kind, as a fleet
+ * monitor does (#11672). Nothing for any other monitor.
+ */
+export function getMonitorWatches(
+  monitor: Pick<Monitor, "monitorType" | "monitorSteps">,
+): Array<SetupHealthMonitorWatch> {
+  const kind: SetupHealthCollectorRecordKind | undefined = monitor.monitorType
+    ? WATCHED_KINDS[monitor.monitorType]
+    : undefined;
+  const meta: { stepKey: string; identifierField: string } | undefined =
+    monitor.monitorType
+      ? INFRA_FLEET_STEP_META[monitor.monitorType]
+      : undefined;
+
+  if (!kind || !meta) {
+    return [];
+  }
+
+  const watches: Array<SetupHealthMonitorWatch> = [];
+
+  for (const step of monitor.monitorSteps?.data?.monitorStepsInstanceArray ||
+    []) {
+    const config: unknown = (
+      step?.data as unknown as Record<string, unknown> | undefined
+    )?.[meta.stepKey];
+
+    if (!config || typeof config !== "object") {
+      continue;
+    }
+
+    const identifier: unknown = (config as Record<string, unknown>)[
+      meta.identifierField
+    ];
+    const resourceId: unknown = (config as Record<string, unknown>)[
+      "resourceId"
+    ];
+
+    watches.push({
+      kind: kind,
+      resourceId: typeof resourceId === "string" ? resourceId.trim() : "",
+      identifier: typeof identifier === "string" ? identifier : "",
+    });
+  }
+
+  return watches;
 }
 
 // A responder as Readiness sees them, as a fact.
@@ -752,6 +821,7 @@ export default class SetupHealthService {
       isTelemetryMonitor: monitor.monitorType
         ? MonitorTypeHelper.isTelemetryMonitor(monitor.monitorType)
         : false,
+      watches: getMonitorWatches(monitor),
     };
   }
 
@@ -776,7 +846,8 @@ export default class SetupHealthService {
 
   /*
    * The policies an enabled on-call rule of any kind runs: incidents',
-   * alerts', and their episodes'.
+   * alerts', and their episodes' - and those an enabled grouping rule runs
+   * for each episode it opens (#12124).
    */
   public static async readPolicyIdsRunByRules(
     projectId: ObjectID,
@@ -795,11 +866,15 @@ export default class SetupHealthService {
       alertRules,
       incidentEpisodeRules,
       alertEpisodeRules,
+      incidentGroupingRules,
+      alertGroupingRules,
     ]: [
       Array<IncidentOnCallRule>,
       Array<AlertOnCallRule>,
       Array<IncidentEpisodeOnCallRule>,
       Array<AlertEpisodeOnCallRule>,
+      Array<IncidentGroupingRule>,
+      Array<AlertGroupingRule>,
     ] = await Promise.all([
       IncidentOnCallRuleService.findBy({
         query: query,
@@ -829,6 +904,20 @@ export default class SetupHealthService {
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
       }),
+      IncidentGroupingRuleService.findBy({
+        query: query,
+        select: select,
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      }),
+      AlertGroupingRuleService.findBy({
+        query: query,
+        select: select,
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      }),
     ]);
 
     const policyIds: Set<string> = new Set<string>();
@@ -838,6 +927,8 @@ export default class SetupHealthService {
       ...alertRules,
       ...incidentEpisodeRules,
       ...alertEpisodeRules,
+      ...incidentGroupingRules,
+      ...alertGroupingRules,
     ] as Array<{ onCallDutyPolicies?: Array<OnCallDutyPolicy> }>) {
       for (const policy of rule.onCallDutyPolicies || []) {
         const id: string = idText(policy?.id);
@@ -1329,6 +1420,7 @@ export default class SetupHealthService {
                 select: {
                   _id: true,
                   name: true,
+                  hostIdentifier: true,
                   otelCollectorStatus: true,
                   agentVersion: true,
                   isArchived: true,
@@ -1349,6 +1441,7 @@ export default class SetupHealthService {
                     kind: SetupHealthRecordKind.Host,
                     isDisconnected: row.otelCollectorStatus === "disconnected",
                     agentVersion: row.agentVersion || null,
+                    identifier: row.hostIdentifier || null,
                   };
                 });
             },
@@ -1365,6 +1458,7 @@ export default class SetupHealthService {
                   select: {
                     _id: true,
                     name: true,
+                    clusterIdentifier: true,
                     otelCollectorStatus: true,
                     agentVersion: true,
                     isArchived: true,
@@ -1389,6 +1483,7 @@ export default class SetupHealthService {
                       isDisconnected:
                         row.otelCollectorStatus === "disconnected",
                       agentVersion: row.agentVersion || null,
+                      identifier: row.clusterIdentifier || null,
                     };
                   },
                 );
@@ -1405,6 +1500,7 @@ export default class SetupHealthService {
                 select: {
                   _id: true,
                   name: true,
+                  hostIdentifier: true,
                   otelCollectorStatus: true,
                   agentVersion: true,
                   isArchived: true,
@@ -1425,6 +1521,7 @@ export default class SetupHealthService {
                     kind: SetupHealthRecordKind.DockerHost,
                     isDisconnected: row.otelCollectorStatus === "disconnected",
                     agentVersion: row.agentVersion || null,
+                    identifier: row.hostIdentifier || null,
                   };
                 });
             },

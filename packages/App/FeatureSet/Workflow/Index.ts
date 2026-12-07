@@ -6,8 +6,9 @@ import ModelSchemaAPI from "./API/ModelSchema";
 import RunRecordsAPI from "./API/RunRecords";
 import StepSamplesAPI from "./API/StepSamples";
 import WorkflowAPI from "./API/Workflow";
-import RunWorkflow from "./Services/RunWorkflow";
+import RunWorkflowJob from "./Services/RunWorkflowJob";
 import QueueWorkflow from "./Services/QueueWorkflow";
+import WorkflowScheduleReconciler from "./Services/WorkflowScheduleReconciler";
 import { getRunPropsFromJobData } from "./Utils/WorkflowRunJob";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowService from "Common/Server/Services/WorkflowService";
@@ -124,8 +125,11 @@ const WorkflowFeatureSet: FeatureSet = {
         QueueWorker.getWorker(
           QueueName.Workflow,
           async (job: QueueJob) => {
-            // What QueueWorkflow wrote (Utils/WorkflowRunJob).
-            await new RunWorkflow().runWorkflow(
+            /*
+             * What QueueWorkflow wrote (Utils/WorkflowRunJob), run; and the
+             * values kept for it in Valkey deleted once it has run (#12155).
+             */
+            await RunWorkflowJob.run(
               getRunPropsFromJobData(
                 (job.data as JSONObject) || {},
                 effectiveTimeoutMs,
@@ -137,6 +141,13 @@ const WorkflowFeatureSet: FeatureSet = {
             lockDuration: effectiveTimeoutMs + 30_000,
           },
         );
+
+        /*
+         * A process that works the queue also keeps its schedules in step
+         * with the Workflow rows - one such process at a time, and only
+         * when it is due (WorkflowScheduleReconciler).
+         */
+        WorkflowScheduleReconciler.start();
       }
     } catch (err) {
       logger.error("App Init Failed:", { service: "workflow" });

@@ -5,7 +5,7 @@ Importera [Okta System Log](https://developer.okta.com/docs/reference/system-log
 :::cards
 - [Konfigurera anslutningen](#konfigurera-anslutningen): En API-token och anslutningens formulär.
 - [Vad som importeras](#vad-som-importeras): Vilka händelser, och hur var och en blir en säkerhetshändelse.
-- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 15 minuter.
+- [Så fungerar avsökningen](#så-fungerar-avsökningen): Det fönster som varje avsökning läser, och varför det överlappar det föregående med 5 minuter.
 - [Felsökning](#felsökning): Vad varje fel betyder och vad du ska ändra.
 :::
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **Publiceringstiden är markören.** En System Log-händelse är själva aktiviteten, så `published` är både när den inträffade och det som avsökningen läser.
 - **Den första avsökningen ser 24 timmar bakåt**, så att en ny anslutning direkt visar sina senaste händelser.
-- **Varje senare avsökning börjar 15 minuter före den sparade markören.** Okta varnar för att en begäran med en sluttid kan utelämna fördröjda händelser, vilket Okta kallar ovanligt. Överlappningen läser dem vid nästa avsökning. En händelse som är fördröjd mer än 15 minuter kan hamna bakom markören: importera dess tidsintervall för att hämta den.
+- **Varje senare avsökning börjar 5 minuter före den sparade markören.** Okta varnar för att en begäran med en sluttid kan utelämna fördröjda händelser, vilket Okta kallar ovanligt. Överlappningen läser dem vid nästa avsökning. En händelse som är fördröjd mer än 5 minuter kan hamna bakom markören: importera dess tidsintervall för att hämta den.
 - **En avsökning läser högst 24 timmar förbi markören.** En anslutning vars markör har hamnat efter kommer ikapp i en serie fönster på 24 timmar, och dess **Hälsa** visar **Kommer ikapp**.
 - **Dubbletter tas bort efter `uuid`** inom projektet, så att överlappningen, ett upprepat fönster och en import aldrig sparar en händelse två gånger.
 
@@ -129,9 +129,9 @@ En avsökning läser högst 10 000 händelser, i högst 20 begäranden. När ett
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Händelser läses de äldsta först, så OneUptime flyttar markören till publiceringstiden för den senast lästa händelsen, och nästa avsökning börjar där, utan överlappningen på 15 minuter, med samma fönsterlängd. En upptagen organisation kommer ikapp 10 000 händelser per avsökning i stället för att läsa samma händelser igen. Överlappningen kommer tillbaka när markören har flyttats 15 minuter förbi den punkten.
+Händelser läses de äldsta först, så OneUptime flyttar markören till publiceringstiden för den senast lästa händelsen, och nästa avsökning börjar där, utan överlappningen på 5 minuter, med samma fönsterlängd. En upptagen organisation kommer ikapp 10 000 händelser per avsökning i stället för att läsa samma händelser igen. Överlappningen kommer tillbaka när markören har flyttats 5 minuter förbi den punkten.
 
-När en körning inte alls kommer förbi den sparade markören, till exempel för att de 15 minuterna av överlappning ensamma innehåller mer än 10 000 händelser, gör OneUptime i stället fönstret kortare:
+När en körning inte alls kommer förbi den sparade markören, till exempel för att de 5 minuterna av överlappning ensamma innehåller mer än 10 000 händelser, gör OneUptime i stället fönstret kortare:
 
 1. **Smalna av.** Nästa avsökning läser ett fönster som är hälften så långt, från samma startpunkt, och fortsätter att halvera tills ett fönster läses helt, ner till en minut. Körningens varning säger det: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Växa igen.** När ett fönster har lästs helt är nästa dubbelt så långt igen, upp till 24 timmar.

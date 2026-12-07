@@ -50,6 +50,7 @@ const {
   readNginxConf,
   readTemplate,
 } = require("./NginxConfigParser");
+const { defaultConfInPrefix } = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 
 const template = readTemplate();
@@ -323,6 +324,7 @@ function renderModelled(host, listens, overrides = {}) {
     INGEST_PORT:
       overrides.INGEST_PORT || overrides.APP_PORT || containerEnv.APP_PORT,
     BACKEND_APP_TARGET: "$backend_app",
+    BACKEND_APP_REALTIME_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
     BACKEND_INGEST_TARGET: "$backend_ingest",
     BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
@@ -789,8 +791,7 @@ function nginxTest(defaultConf) {
     fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
     fs.writeFileSync(
       path.join(prefix, "conf.d", "default.conf"),
-      // The template's own access_log lines name the image's log folder too.
-      defaultConf.replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`),
+      defaultConfInPrefix(defaultConf, prefix),
     );
 
     const result = spawnSync(
@@ -1063,21 +1064,22 @@ async function expectSignUpPaths(host, cases) {
     const [httpPort, tlsPort] = await reservePorts(2);
 
     // Rendered by the real script, then moved onto free loopback ports.
-    const rendered = runScript(
-      template,
-      containerEnvironment({
-        HOST: host,
-        SERVER_APP_HOSTNAME: "127.0.0.1",
-        APP_PORT: String(app.port),
-        SERVER_HOME_HOSTNAME: "127.0.0.1",
-        HOME_PORT: String(app.port),
-        NGINX_RESOLVER: "127.0.0.1",
-      }),
-    )
-      .replace(/^(\s*listen\s+)7849\b/gm, `$1127.0.0.1:${httpPort}`)
-      .replace(/^(\s*listen\s+)7850\b/gm, `$1127.0.0.1:${tlsPort}`)
-      // The template's own access_log lines name the image's log folder too.
-      .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`);
+    const rendered = defaultConfInPrefix(
+      runScript(
+        template,
+        containerEnvironment({
+          HOST: host,
+          SERVER_APP_HOSTNAME: "127.0.0.1",
+          APP_PORT: String(app.port),
+          SERVER_HOME_HOSTNAME: "127.0.0.1",
+          HOME_PORT: String(app.port),
+          NGINX_RESOLVER: "127.0.0.1",
+        }),
+      )
+        .replace(/^(\s*listen\s+)7849\b/gm, `$1127.0.0.1:${httpPort}`)
+        .replace(/^(\s*listen\s+)7850\b/gm, `$1127.0.0.1:${tlsPort}`),
+      prefix,
+    );
 
     fs.writeFileSync(path.join(prefix, "conf.d", "default.conf"), rendered);
 

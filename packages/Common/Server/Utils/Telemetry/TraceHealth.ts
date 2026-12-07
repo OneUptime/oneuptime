@@ -336,7 +336,7 @@ function appendTraceSpansWhere(
 }
 
 /*
- * The service's span count in the window, from the proj_hist_by_minute
+ * The service's span count in the window, from the proj_hist_by_minute_v2
  * aggregate projection (primaryEntityId is one of its keys, and the window
  * is filtered on its toStartOfMinute key): a few pre-aggregated rows, read
  * only to pick the sample percent. The minute edges make it a little wider

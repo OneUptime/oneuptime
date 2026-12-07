@@ -1,4 +1,6 @@
 import { IsBillingEnabled } from "../EnvironmentConfig";
+import { LogRetentionKind } from "../../Types/Retention/LogRetention";
+import { ServerLogRetentionOfTable } from "./DatabaseService";
 import ProjectReferencesService from "./ProjectReferencesService";
 import Model from "../../Models/DatabaseModels/WorkspaceNotificationLog";
 import WorkspaceNotificationStatus from "../../Types/Workspace/WorkspaceNotificationStatus";
@@ -44,11 +46,22 @@ export interface WorkspaceLogData {
 }
 
 export class Service extends ProjectReferencesService<Model> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 3);
     }
+  }
+
+  // A self-hosted server keeps them as long as its admin sets for notification logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.NotificationLogs,
+      columnName: "createdAt",
+    };
   }
 
   /*

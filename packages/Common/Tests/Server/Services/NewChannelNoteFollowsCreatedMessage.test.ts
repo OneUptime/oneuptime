@@ -160,6 +160,22 @@ async function waitFor(ended: Promise<void>): Promise<void> {
   ]);
 }
 
+/*
+ * The note under the Created message is the last step an episode's chain
+ * stands in - its pages come before its channels (#12324) - so it ends it.
+ */
+function noteEnds(end: () => void): void {
+  jest
+    .spyOn(ChannelMembersNotAddedNotice, "noteMembersNotAdded")
+    .mockImplementation(
+      async (data: Record<string, unknown> | never): Promise<void> => {
+        steps.push("note");
+        noted.push(data as Record<string, unknown>);
+        end();
+      },
+    );
+}
+
 function expectNoteRightAfter(created: string): void {
   expect(steps).toContain("workspace");
   expect(steps).toContain(created);
@@ -266,8 +282,8 @@ describe("an incident's new channel", () => {
     await waitFor(ended);
 
     expectNoteRightAfter("Incident Created");
-    // And before the rest of the incident's setup: paging comes after it.
-    expect(steps.indexOf("note")).toBeLessThan(steps.indexOf("on-call"));
+    // Its pages come before its channels: they never wait for them (#12324).
+    expect(steps.indexOf("on-call")).toBeLessThan(steps.indexOf("workspace"));
   });
 
   test("an 'Incident Created' that could not be posted still lets the channel be told", async () => {
@@ -345,7 +361,7 @@ describe("an alert's new channel", () => {
     await waitFor(ended);
 
     expectNoteRightAfter("Alert Created");
-    expect(steps.indexOf("note")).toBeLessThan(steps.indexOf("on-call"));
+    expect(steps.indexOf("on-call")).toBeLessThan(steps.indexOf("workspace"));
   });
 });
 
@@ -385,8 +401,8 @@ describe("an episode's new channel", () => {
       IncidentEpisodeService,
       "executeEpisodeOnCallDutyPoliciesAsync",
       "paging",
-      { done: end },
     );
+    noteEnds(end);
 
     const episode: IncidentEpisode = new IncidentEpisode();
     episode.id = RECORD_ID;
@@ -403,7 +419,8 @@ describe("an episode's new channel", () => {
     await waitFor(ended);
 
     expectNoteRightAfter("Episode Created");
-    expect(steps.indexOf("note")).toBeLessThan(steps.indexOf("paging"));
+    // Its pages come before its channels: they never wait for them (#12324).
+    expect(steps.indexOf("paging")).toBeLessThan(steps.indexOf("workspace"));
   });
 
   test("REGRESSION: an alert episode - the note comes right after the episode's created message", async () => {
@@ -429,8 +446,8 @@ describe("an episode's new channel", () => {
       AlertEpisodeService,
       "executeEpisodeOnCallDutyPoliciesAsync",
       "paging",
-      { done: end },
     );
+    noteEnds(end);
 
     const episode: AlertEpisode = new AlertEpisode();
     episode.id = RECORD_ID;

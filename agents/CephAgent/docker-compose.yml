@@ -2,10 +2,14 @@ services:
   oneuptime-ceph-agent:
     # Upstream collector, pinned. There is no oneuptime/ceph-agent image —
     # the agent is entirely defined by otel-collector-config.yaml, which
-    # install.sh downloads next to this file, and that config reports this
-    # pin as the agent's version (oneuptime.agent.version). Bump the two
-    # together; Tests/Ops/validate-collector-configs.sh validates the config
-    # against this version.
+    # install.sh downloads next to this file, and that config reports the
+    # agent's version (oneuptime.agent.version): this pin, its last number
+    # raised each time the agent's files change on it - this file too - or
+    # an installed agent is never told to upgrade
+    # (packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
+    # until the version moves with the files). A new pin starts again at its
+    # own version; Tests/Ops/validate-collector-configs.sh validates the
+    # config against it.
     image: otel/opentelemetry-collector-contrib:0.165.0
     # The container's name, from .env: a second cluster's agent on this
     # machine, in a directory of its own, has names of its own, which
@@ -28,6 +32,15 @@ services:
       #   CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
       # Scrape every mgr (active + standbys) so metrics survive failover.
       - CEPH_MGR_ENDPOINTS=${CEPH_MGR_ENDPOINTS}
+      # The Go runtime's soft memory limit, the memory limiter's limit_mib:
+      # the collector collects garbage harder as it nears it (mem_limit).
+      - GOMEMLIMIT=256MiB
+    # A quarter above the memory limiter's limit_mib (256) in
+    # otel-collector-config.yaml, as the Kubernetes agent's chart sizes its
+    # collectors: the limiter sheds load first, and this stops a collector
+    # that cannot keep up before it takes the host's memory. GOMEMLIMIT is the
+    # limiter's. Raise the three together.
+    mem_limit: 320m
     restart: unless-stopped
     logging:
       driver: json-file

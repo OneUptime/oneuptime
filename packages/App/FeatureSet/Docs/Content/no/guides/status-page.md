@@ -75,7 +75,7 @@ La **DNS-oppsett** være åpen, og klikk på **Sjekk nå**. Under hver post stå
 - På **Egendefinerte domener** står det **Sertifikat utstedt, fornyes automatisk.** under domenets **Status**. Det kan stå **Utsteder et gratis sertifikat, vanligvis innen 15 minutter.** en stund, selv om siden allerede åpnes.
 - På **Hjem** merker sjekklisten **Publiser en statusside** som ferdig: det skjer så snart en statusside viser en monitor. Var det det siste steget, er sjekklisten borte.
 
-Mer trengs ikke: OneUptime fornyer sertifikatet selv. Så snart domenet står i listen, sjekker OneUptime CNAME-posten hvert 15. minutt og verifiserer domenet når posten er aktiv, selv om du lukker **DNS-oppsett**.
+Mer trengs ikke: OneUptime fornyer sertifikatet selv. Så snart domenet står i listen, sjekker OneUptime CNAME-posten hvert 15. minutt, deretter sjeldnere, og verifiserer domenet når posten er aktiv, selv om du lukker **DNS-oppsett**.
 
 ## Hva som kan gå galt
 

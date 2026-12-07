@@ -270,7 +270,8 @@ describe("the Agent's APM intake: /api/v0.2/traces", () => {
     expect(jobs[0]!.ingestBytes).toBe(agentPayload.length);
     expect(jobs[0]!.budgetCharge).toBe("absent");
     expect(jobs[0]!.contentType).toBe("application/json");
-    expect(jobs[0]!.contentEncoding).toBeUndefined();
+    // The request's gzip is gone: the OTLP JSON is queued zstd-coded.
+    expect(jobs[0]!.contentEncoding).toBe("zstd");
     expect(TelemetryIngestionBudget.admit as jest.Mock).not.toHaveBeenCalled();
     expect(spansOf(jobs[0]!)).toHaveLength(3);
   });

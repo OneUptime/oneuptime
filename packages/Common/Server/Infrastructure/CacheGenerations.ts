@@ -1,6 +1,7 @@
 import GlobalCache from "./GlobalCache";
 import InMemoryTTLCache from "./InMemoryTTLCache";
 import Redis, { ClientType } from "./Redis";
+import ValkeySubscriptions, { ChannelHandler } from "./ValkeySubscriptions";
 import logger from "../Utils/Logger";
 import { randomBytes } from "crypto";
 
@@ -152,11 +153,23 @@ export default class CacheGenerations {
     Set<InstanceRef<CacheGenerations>>
   > = new Map();
 
-  // Single shared Pub/Sub subscriber connection per process.
-  private static subscriberClient: ClientType | null = null;
+  /*
+   * How long a subscription Valkey did not take waits before it is asked
+   * for again: until then, the shared parts are polled.
+   */
+  public static readonly PUBSUB_SUBSCRIBE_RETRY_MS: number = 30_000;
+
+  /*
+   * Bumps are heard on PUBSUB_CHANNEL, on the connection every channel of
+   * this process is heard on (ValkeySubscriptions, #12177). The app's
+   * connection the subscription was made for: when it closes or is
+   * replaced, the subscription is made again.
+   */
   private static subscribedPrimaryClient: ClientType | null = null;
   private static pubSubSubscribed: boolean = false;
   private static pubSubSubscribing: boolean = false;
+  private static pubSubRetryAt: number = 0;
+  private static stopHearingSubscriptions: Array<() => void> = [];
   private static readonly watchedPrimaryClients: WeakSet<ClientType> =
     new WeakSet<ClientType>();
 
@@ -239,22 +252,33 @@ export default class CacheGenerations {
     return CacheGenerations.pubSubSubscribed;
   }
 
+  // Stops hearing bumps; the next shared read subscribes again.
   public static disconnectPubSub(): void {
     CacheGenerations.pubSubSubscribed = false;
     CacheGenerations.pubSubSubscribing = false;
     CacheGenerations.subscribedPrimaryClient = null;
+    CacheGenerations.pubSubRetryAt = 0;
 
-    const subscriber: ClientType | null = CacheGenerations.subscriberClient;
-    CacheGenerations.subscriberClient = null;
-
-    if (subscriber) {
-      try {
-        subscriber.disconnect();
-      } catch {
-        // Best-effort teardown.
-      }
+    for (const stop of CacheGenerations.stopHearingSubscriptions.splice(0)) {
+      stop();
     }
+
+    ValkeySubscriptions.unsubscribe(
+      [CacheGenerations.PUBSUB_CHANNEL],
+      CacheGenerations.onPubSubMessage,
+    ).catch((err: unknown): void => {
+      logger.debug(
+        `CacheGenerations: Pub/Sub unsubscribe failed: ${String(err)}`,
+      );
+    });
   }
+
+  private static readonly onPubSubMessage: ChannelHandler = (
+    channel: string,
+    message: string,
+  ): void => {
+    CacheGenerations.handlePubSubMessage(channel, message);
+  };
 
   private static registerInstance(instance: CacheGenerations): void {
     let refs: Set<InstanceRef<CacheGenerations>> | undefined =
@@ -343,18 +367,22 @@ export default class CacheGenerations {
 
     if (
       CacheGenerations.subscribedPrimaryClient === primary &&
-      (CacheGenerations.subscriberClient !== null ||
-        CacheGenerations.pubSubSubscribed ||
-        CacheGenerations.pubSubSubscribing)
+      (CacheGenerations.pubSubSubscribed || CacheGenerations.pubSubSubscribing)
     ) {
       return;
     }
 
+    // A client that cannot make the subscriber connection.
     if (typeof primary.duplicate !== "function") {
       return;
     }
 
-    // If the primary Redis client was replaced (e.g. reconnect), clean up old sub.
+    // Valkey did not take the last subscription: polled for a while.
+    if (Date.now() < CacheGenerations.pubSubRetryAt) {
+      return;
+    }
+
+    // The app's connection was replaced: the subscription is made again.
     if (
       CacheGenerations.subscribedPrimaryClient &&
       CacheGenerations.subscribedPrimaryClient !== primary
@@ -382,110 +410,68 @@ export default class CacheGenerations {
       primary.on("end", onPrimaryDisconnect);
     }
 
-    try {
-      const subscriber: ClientType = primary.duplicate();
-      CacheGenerations.subscriberClient = subscriber;
-
-      const subscribeChannel: () => void = (): void => {
-        if (CacheGenerations.subscriberClient !== subscriber) {
-          return;
-        }
-
-        if (typeof subscriber.subscribe !== "function") {
-          CacheGenerations.pubSubSubscribing = false;
-          return;
-        }
-
-        Promise.resolve(subscriber.subscribe(CacheGenerations.PUBSUB_CHANNEL))
-          .then((): void => {
-            if (CacheGenerations.subscriberClient !== subscriber) {
-              return;
-            }
-            /*
-             * Clear any pre-subscribe shared reads once so nothing that
-             * landed before the subscription became active sits cached for
-             * the longer Pub/Sub TTL.
-             */
-            CacheGenerations.clearSharedOnAllInstances();
-            CacheGenerations.pubSubSubscribed = true;
-            CacheGenerations.pubSubSubscribing = false;
-          })
-          .catch((err: unknown): void => {
-            if (CacheGenerations.subscriberClient === subscriber) {
-              CacheGenerations.pubSubSubscribed = false;
-              CacheGenerations.pubSubSubscribing = false;
-            }
-            logger.debug(
-              `CacheGenerations: Pub/Sub subscribe failed, falling back to polling: ${String(err)}`,
-            );
-          });
-      };
-
-      if (typeof subscriber.on === "function") {
-        subscriber.on("message", (channel: string, message: string): void => {
-          CacheGenerations.handlePubSubMessage(channel, message);
-        });
-
-        const onSubscriberDrop: () => void = (): void => {
-          if (CacheGenerations.subscriberClient === subscriber) {
-            CacheGenerations.pubSubSubscribed = false;
-            CacheGenerations.clearSharedOnAllInstances();
+    if (CacheGenerations.stopHearingSubscriptions.length === 0) {
+      CacheGenerations.stopHearingSubscriptions.push(
+        // The connection dropped: bumps may be missed, so polled again.
+        ValkeySubscriptions.onDown((): void => {
+          if (!CacheGenerations.subscribedPrimaryClient) {
+            return;
           }
-        };
 
-        subscriber.on("error", (err: unknown): void => {
-          onSubscriberDrop();
-          logger.debug(
-            `CacheGenerations: Pub/Sub connection error, falling back to polling: ${String(err)}`,
-          );
-        });
-        subscriber.on("close", onSubscriberDrop);
-        subscriber.on("reconnecting", onSubscriberDrop);
-        subscriber.on("end", (): void => {
-          onSubscriberDrop();
-          if (CacheGenerations.subscriberClient === subscriber) {
-            CacheGenerations.subscriberClient = null;
-            CacheGenerations.subscribedPrimaryClient = null;
-            CacheGenerations.pubSubSubscribing = false;
-          }
-        });
-        subscriber.on("ready", (): void => {
-          subscribeChannel();
-        });
-      }
-
-      if (subscriber.status === "ready") {
-        subscribeChannel();
-      } else if (
-        typeof subscriber.connect === "function" &&
-        subscriber.status === "wait"
-      ) {
-        Promise.resolve(subscriber.connect())
-          .then((): void => {
-            if (
-              CacheGenerations.subscriberClient === subscriber &&
-              !CacheGenerations.pubSubSubscribed
-            ) {
-              subscribeChannel();
-            }
-          })
-          .catch((err: unknown): void => {
-            if (CacheGenerations.subscriberClient === subscriber) {
-              CacheGenerations.pubSubSubscribed = false;
-              CacheGenerations.pubSubSubscribing = false;
-            }
-            logger.debug(
-              `CacheGenerations: Pub/Sub connect failed, falling back to polling: ${String(err)}`,
-            );
-          });
-      }
-    } catch (err) {
-      CacheGenerations.pubSubSubscribed = false;
-      CacheGenerations.pubSubSubscribing = false;
-      logger.debug(
-        `CacheGenerations: Pub/Sub initialization failed, falling back to polling: ${String(err)}`,
+          CacheGenerations.pubSubSubscribed = false;
+          CacheGenerations.clearSharedOnAllInstances();
+        }),
+        ValkeySubscriptions.onListeningAgain((): void => {
+          CacheGenerations.heardAgain();
+        }),
       );
     }
+
+    ValkeySubscriptions.subscribe(
+      [CacheGenerations.PUBSUB_CHANNEL],
+      CacheGenerations.onPubSubMessage,
+    )
+      .then((): void => {
+        if (CacheGenerations.subscribedPrimaryClient !== primary) {
+          return;
+        }
+
+        CacheGenerations.pubSubSubscribing = false;
+
+        // Down meanwhile: heardAgain says when bumps are heard again.
+        CacheGenerations.heardAgain();
+      })
+      .catch((err: unknown): void => {
+        if (CacheGenerations.subscribedPrimaryClient === primary) {
+          CacheGenerations.pubSubSubscribed = false;
+          CacheGenerations.pubSubSubscribing = false;
+          CacheGenerations.pubSubRetryAt =
+            Date.now() + CacheGenerations.PUBSUB_SUBSCRIBE_RETRY_MS;
+        }
+
+        logger.debug(
+          `CacheGenerations: Pub/Sub subscribe failed, falling back to polling: ${String(err)}`,
+        );
+      });
+  }
+
+  /*
+   * Bumps are heard (again): shared parts read before are forgotten once,
+   * so none read while a bump could be missed is kept for the longer
+   * Pub/Sub TTL.
+   */
+  private static heardAgain(): void {
+    if (
+      !CacheGenerations.subscribedPrimaryClient ||
+      CacheGenerations.pubSubSubscribed ||
+      !ValkeySubscriptions.isListening([CacheGenerations.PUBSUB_CHANNEL])
+    ) {
+      return;
+    }
+
+    CacheGenerations.clearSharedOnAllInstances();
+    CacheGenerations.pubSubSubscribed = true;
+    CacheGenerations.pubSubSubscribing = false;
   }
 
   private static publishBumpNotification(
@@ -575,6 +561,16 @@ export default class CacheGenerations {
         },
       ),
     );
+  }
+
+  /*
+   * Whether a change made here to a key is one Redis did not take: it
+   * counts in this process only, until a get() of the key while Redis
+   * answers writes it. A process that may never read the key again reads
+   * it on its own while this holds (TelemetryConfigVersions).
+   */
+  public hasUnsentChange(key: string): boolean {
+    return this.own.get(key)?.isUnsent === true;
   }
 
   // Drops everything this process keeps. For tests.

@@ -32,6 +32,7 @@ import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
 import LazyPlatformResourceBreakdownLoader from "Common/Server/Utils/Monitor/LazyPlatformResourceBreakdownLoader";
+import ExceptionMonitorTemplateExceptions from "Common/Server/Utils/Monitor/ExceptionMonitorTemplateExceptions";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import MonitorEvaluationClock from "Common/Server/Utils/Monitor/MonitorEvaluationClock";
 import GroupedSeriesGone from "Common/Server/Utils/Monitor/GroupedSeriesGone";
@@ -166,10 +167,12 @@ import MonitorStepExceptionMonitor, {
 } from "Common/Types/Monitor/MonitorStepExceptionMonitor";
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
 import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
-import TelemetryExceptionService from "Common/Server/Services/TelemetryExceptionService";
 import ExceptionMonitorMeasureReader, {
   ExceptionMonitorMeasures,
 } from "Common/Server/Utils/Monitor/ExceptionMonitorMeasures";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "Common/Server/Utils/Monitor/ExceptionMonitorExclusion";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
 import KubernetesFinishedPods, {
@@ -3202,41 +3205,35 @@ export const monitorException: MonitorExceptionFunction = async (data: {
    * must not count toward the threshold — resolving an exception should
    * close (or never open) the incident. Group state lives in Postgres
    * (TelemetryException); occurrences live in ClickHouse — fingerprints
-   * are the join key, so the count query excludes the resolved/archived
-   * ones. Ingestion un-resolves a group on any new occurrence, so a
-   * recurring exception is counted again automatically. (If that
+   * are the join key. Ingestion un-resolves a group on any new occurrence,
+   * so a recurring exception is counted again automatically. (If that
    * best-effort ingest upsert fails, a recurring-but-still-flagged group
    * stays excluded until the next successful occurrence upsert — accepted:
    * ingest failures are logged loudly and the next occurrence heals it.)
+   *
+   * They are left out in-process, never sent to ClickHouse (#12264): the
+   * window is read once, per fingerprint, and the count adds up the
+   * fingerprints the monitor does not leave out. The same read gives the
+   * measures the fingerprints an entity filter's new and regressed
+   * exceptions are counted among (ExceptionMonitorExclusion). A read the
+   * time limit stops fails the check, which then changes nothing.
    */
-  const countQuery: Query<ExceptionInstance> = { ...analyticsQuery };
+  const excluded: ExcludedExceptions = await ExceptionMonitorExclusion.read({
+    projectId: data.projectId,
+    config: exceptionMonitorConfig,
+  });
 
-  const excludeResolved: boolean = !exceptionMonitorConfig.includeResolved;
-  const excludeArchived: boolean = !exceptionMonitorConfig.includeArchived;
-
-  if (excludeResolved || excludeArchived) {
-    const excludedFingerprints: Array<string> =
-      await TelemetryExceptionService.getResolvedOrArchivedFingerprints({
-        projectId: data.projectId,
-        telemetryServiceIds: exceptionMonitorConfig.telemetryServiceIds,
-        resolved: excludeResolved,
-        archived: excludeArchived,
-      });
-
-    if (excludedFingerprints.length > 0) {
-      countQuery.fingerprint = new IncludesNone(excludedFingerprints);
-    }
-  }
-
-  const exceptionCount: PositiveNumber = await ExceptionInstanceService.countBy(
-    {
-      query: countQuery,
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
+  const windowCounts: Map<string, number> =
+    await ExceptionInstanceService.countByFingerprint({
+      query: analyticsQuery,
       props: {
         isRoot: true,
       },
-    },
+    });
+
+  const exceptionCount: number = ExceptionMonitorExclusion.countKept(
+    windowCounts,
+    excluded,
   );
 
   /*
@@ -3249,26 +3246,47 @@ export const monitorException: MonitorExceptionFunction = async (data: {
       projectId: data.projectId,
       monitorStep: data.monitorStep,
       config: exceptionMonitorConfig,
-      countQuery,
-      exceptionCount: exceptionCount.toNumber(),
+      countQuery: analyticsQuery,
+      excluded,
+      windowCounts,
+      exceptionCount: exceptionCount,
       evaluateUntil: evaluateUntil,
     });
 
   /*
-   * exceptionQuery intentionally stays the base query (no fingerprint
-   * exclusion list) — it is persisted with the status timeline for the
-   * "view exceptions" link, and a NOT IN list of thousands of hashes
-   * would bloat every timeline entry.
+   * exceptionQuery is the base query (no fingerprint exclusion list) — it
+   * is persisted with the status timeline for the "view exceptions" link.
    */
-  return {
+  const response: ExceptionMonitorResponse = {
     projectId: data.projectId,
-    exceptionCount: exceptionCount.toNumber(),
+    exceptionCount: exceptionCount,
     exceptionQuery: JSONFunctions.anyObjectToJSONObject(
       analyticsQuery,
     ) as Query<ExceptionInstance>,
     monitorId: data.monitorId,
     ...measures,
   };
+
+  /*
+   * What an incident or alert this check opens can say of its exceptions
+   * ({{exceptions}}, #12517): read only when one is really opened and its
+   * templates name them, with the very query counted here - beside the
+   * answer, never in it, as the monitor's logs keep the answer.
+   */
+  ExceptionMonitorTemplateExceptions.register(response, {
+    projectId: data.projectId,
+    config: exceptionMonitorConfig,
+    countQuery: ExceptionMonitorExclusion.withExcludedOf(
+      analyticsQuery,
+      windowCounts,
+      excluded,
+    ),
+    excluded,
+    windowCounts,
+    evaluateUntil,
+  });
+
+  return response;
 };
 
 type MonitorProfileFunction = (data: {

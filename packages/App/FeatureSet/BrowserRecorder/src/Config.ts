@@ -548,9 +548,16 @@ export default class Config {
    * error, timeout, non-2xx, unparseable body, or a body missing required
    * fields. Failing closed is the point; a recorder that guesses its
    * masking policy is a data breach with extra steps.
+   *
+   * The browser may answer from its own cache: the server lets it keep a
+   * policy for a minute when the page names no visitor. `revalidate` asks
+   * the server past that copy (If-None-Match), and replaces it, for the
+   * loader's one retry after the artifact a kept policy named would not
+   * load.
    */
   public static async fetchConfig(
     options: RecorderInitOptions,
+    revalidate?: boolean,
   ): Promise<LoaderConfig | null> {
     const controller: AbortController = new AbortController();
 
@@ -605,6 +612,7 @@ export default class Config {
          */
         credentials: "omit",
         mode: "cors",
+        cache: revalidate ? "no-cache" : "default",
       });
 
       if (!response.ok) {

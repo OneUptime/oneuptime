@@ -26,6 +26,7 @@ import CalendarFeedToken, {
   CalendarFeedRotation,
 } from "../../../Server/Utils/OnCall/CalendarFeedToken";
 import { getSessionReplayRetentionDate } from "../../../Server/Utils/SessionReplay/SessionReplayRetention";
+import { getCutoff as getFullCheckCutoff } from "../../../Server/Utils/Retention/AgedStoredChecks";
 import {
   IngestionStamp,
   getRetentionDateDb,
@@ -44,6 +45,7 @@ import {
 import DataSecurityIssueStatus from "../../../Types/DataSecurity/DataSecurityIssueStatus";
 import { JSONObject } from "../../../Types/JSON";
 import { PREVIOUS_TOKEN_GRACE_DAYS } from "../../../Types/OnCallDutyPolicy/CalendarFeedWindow";
+import { FULL_CHECK_RETENTION } from "../../../Types/Retention/StoredCheckRetention";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
@@ -543,14 +545,19 @@ export default function describeDaysAsLengthsOfTime(data: ZoneUnderTest): void {
         jest
           .spyOn(DataObservabilityAPI, "getStoreSummaries")
           .mockResolvedValue([]);
+        /*
+         * The Overview reads its late tables alone (#12739), and counts the
+         * rest without reading them (#12987).
+         */
         jest
-          .spyOn(
-            DataObservabilityAPI as unknown as {
-              readAssets: () => Promise<Array<unknown>>;
-            },
-            "readAssets",
-          )
+          .spyOn(DataObservabilityAttentionReader, "readLateTables")
           .mockResolvedValue([]);
+        jest.spyOn(DataObservabilityAPI, "countTables").mockResolvedValue({
+          assetCount: 0,
+          droppedAssetCount: 0,
+          unusedAssetCount: 0,
+          unusedSizeInBytes: 0,
+        });
         const counted: jest.SpyInstance = jest
           .spyOn(DataAssetFeedService, "countBy")
           .mockResolvedValue(new PositiveNumber(0) as never);
@@ -773,6 +780,20 @@ export default function describeDaysAsLengthsOfTime(data: ZoneUnderTest): void {
         expect(rotation.previousTokenExpiresAt!.getTime() - now.getTime()).toBe(
           PREVIOUS_TOKEN_GRACE_DAYS * DAY_MS,
         );
+      },
+    );
+
+    // An incident's, an alert's or a status change's check is kept whole that long (#12203).
+    test.each(moments.map(windowLabel))(
+      "from %s, a check kept whole N days is trimmed once it is N x 24 hours old",
+      (iso: string) => {
+        const now: Date = new Date(iso);
+
+        for (const days of FULL_CHECK_RETENTION.choicesInDays) {
+          expect(now.getTime() - getFullCheckCutoff(now, days).getTime()).toBe(
+            days * DAY_MS,
+          );
+        }
       },
     );
 

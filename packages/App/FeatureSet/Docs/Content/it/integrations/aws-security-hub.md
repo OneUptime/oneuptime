@@ -5,7 +5,7 @@ Importa i finding di [AWS Security Hub](https://aws.amazon.com/security-hub/) ne
 :::cards
 - [Configurare la connessione](#configurare-la-connessione): Una policy IAM, una chiave di accesso e il modulo della connessione.
 - [Cosa viene importato](#cosa-viene-importato): Come ogni finding diventa un evento di sicurezza.
-- [Come funziona il polling](#come-funziona-il-polling): La finestra che legge ogni interrogazione, e perché si sovrappone di 30 minuti alla precedente.
+- [Come funziona il polling](#come-funziona-il-polling): La finestra che legge ogni interrogazione, e perché si sovrappone di 10 minuti alla precedente.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Cosa significa ogni errore e cosa cambiare.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **L'ora di creazione è il cursore.** I finding vengono elencati per `CreatedAt`, mai per `FirstObservedAt`. GuardDuty crea un finding quando ha visto abbastanza attività, e un controllo quando Security Hub verifica la risorsa per la prima volta, ore o giorni dopo l'inizio dell'attività. Un cursore sull'ora di osservazione li salterebbe.
 - **La prima interrogazione guarda indietro di 24 ore**, così una nuova connessione mostra subito i suoi finding recenti.
-- **Ogni interrogazione successiva parte 30 minuti prima del cursore salvato.** `CreatedAt` è impostato dal servizio che ha trovato il problema, e il finding raggiunge Security Hub più tardi: GuardDuty invia i nuovi finding entro cinque minuti, e una consegna fallita tramite EventBridge viene ritentata per un massimo di 24 ore. La sovrapposizione legge questi finding all'interrogazione successiva. Uno che arriva più di 30 minuti dopo il suo `CreatedAt` può finire dietro il cursore: importa il suo intervallo di tempo per recuperarlo.
+- **Ogni interrogazione successiva parte 10 minuti prima del cursore salvato.** `CreatedAt` è impostato dal servizio che ha trovato il problema, e il finding raggiunge Security Hub più tardi: GuardDuty invia i nuovi finding entro cinque minuti, e una consegna fallita tramite EventBridge viene ritentata per un massimo di 24 ore. La sovrapposizione legge questi finding all'interrogazione successiva. Una volta all'ora, un'interrogazione rilegge anche le 3 ore prima del cursore, e il suo controllo **Read late records** dice cosa ha trovato, così un finding che raggiunge Security Hub fino a 2 ore in ritardo viene letto entro circa un'ora. Uno che arriva più di 2 ore dopo il suo `CreatedAt` può finire dietro il cursore: importa il suo intervallo di tempo per recuperarlo.
 - **Un'interrogazione legge al massimo 24 ore oltre il cursore.** Una connessione il cui cursore è rimasto indietro recupera in una serie di finestre di 24 ore, e la sua **Integrità** indica **Recupero in corso**.
 - **I duplicati vengono scartati in base all'`Id` del finding** all'interno del progetto, così la sovrapposizione, una finestra ripetuta e un'importazione non salvano mai un finding due volte.
 
@@ -125,9 +125,9 @@ Un'interrogazione invia al massimo 20 richieste da 100 finding: 2.000 finding. Q
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-I finding vengono letti dal più vecchio, quindi OneUptime sposta il cursore all'ora di creazione dell'ultimo finding letto, e l'interrogazione successiva parte da lì, senza la sovrapposizione di 30 minuti, con la stessa lunghezza di finestra. Un account molto attivo recupera circa 2.000 finding per interrogazione, invece di rileggere gli stessi. La sovrapposizione torna quando il cursore è avanzato di 30 minuti oltre quel punto.
+I finding vengono letti dal più vecchio, quindi OneUptime sposta il cursore all'ora di creazione dell'ultimo finding letto, e l'interrogazione successiva parte da lì, senza la sovrapposizione di 10 minuti, con la stessa lunghezza di finestra. Un account molto attivo recupera circa 2.000 finding per interrogazione, invece di rileggere gli stessi. La sovrapposizione torna quando il cursore è avanzato di 10 minuti oltre quel punto.
 
-Quando un'esecuzione non riesce affatto a superare il cursore salvato, per esempio perché i soli 30 minuti di sovrapposizione contengono più di 2.000 finding, OneUptime accorcia invece la finestra:
+Quando un'esecuzione non riesce affatto a superare il cursore salvato, per esempio perché i soli 10 minuti di sovrapposizione contengono più di 2.000 finding, OneUptime accorcia invece la finestra:
 
 1. **Restringere.** L'interrogazione successiva legge una finestra lunga la metà, dallo stesso punto di partenza, e continua a dimezzarla finché una finestra non viene letta per intero, fino a un minuto. L'avviso dell'esecuzione lo dice: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Tornare a crescere.** Dopo che una finestra è stata letta per intero, la successiva è di nuovo lunga il doppio, fino a 24 ore.
@@ -201,7 +201,7 @@ Leggi **Findings available to import** nel rapporto del test. `0` negli ultimi 7
 :::
 
 :::details Un finding della console di Security Hub non è mai arrivato
-Confronta il suo `CreatedAt` con il suo `ProcessedAt`, quando Security Hub l'ha ricevuto. Un finding arrivato più di 30 minuti dopo il suo `CreatedAt` può finire dietro il cursore: importa il suo `CreatedAt` con **Importa questo intervallo di tempo**.
+Confronta il suo `CreatedAt` con il suo `ProcessedAt`, quando Security Hub l'ha ricevuto. Un finding arrivato più di 2 ore dopo il suo `CreatedAt` può finire dietro il cursore: importa il suo `CreatedAt` con **Importa questo intervallo di tempo**.
 :::
 
 ## Cosa ottieni

@@ -410,6 +410,7 @@ export default class SecurityBlocklistFeed extends BaseModel {
 
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     serverOwned: ServerOwned.Always,
@@ -424,6 +425,7 @@ export default class SecurityBlocklistFeed extends BaseModel {
 
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     serverOwned: ServerOwned.Always,
@@ -439,6 +441,7 @@ export default class SecurityBlocklistFeed extends BaseModel {
 
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.LongText,
     computed: true,
     serverOwned: ServerOwned.Always,
@@ -506,6 +509,7 @@ export default class SecurityBlocklistFeed extends BaseModel {
 
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     computed: true,
     serverOwned: ServerOwned.Always,

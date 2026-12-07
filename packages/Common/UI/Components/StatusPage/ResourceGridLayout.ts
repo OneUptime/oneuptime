@@ -99,12 +99,62 @@ export const getResourceGridMatrixWidthInRem: ColumnCountFunction<number> = (
   );
 };
 
-// The stack: the grid's box is no wider than its matrix needs.
+/*
+ * The widest box a grid's queries are written for (#12407): 240rem, 3,840px
+ * - wider than any screen's Resources card or status page. The stylesheet
+ * the page links is built with every query a grid can name (declared
+ * below), so the queries count a grid's columns up to as many as fit in
+ * it: 18 of the editor's, 26 of the public page's. A grid of more is a
+ * stack in any box up to that, as it always was, and a matrix beyond it,
+ * as one that fits there. Tailwind's runtime, which the page loaded
+ * before, wrote the query of whatever count a grid had.
+ */
+export const RESOURCE_GRID_WIDEST_QUERY_IN_REM: number = 240;
+
+// The most columns a grid's queries count: as many as fit in the widest.
+export const getResourceGridMostQueriedColumns: (
+  sizes?: ResourceGridSizes,
+) => number = (sizes: ResourceGridSizes = RESOURCE_GRID_SIZES): number => {
+  return Math.max(
+    1,
+    Math.floor(
+      (RESOURCE_GRID_WIDEST_QUERY_IN_REM - sizes.rowHeadingWidthInRem) /
+        sizes.columnWidthInRem,
+    ),
+  );
+};
+
+/*
+ * The width a grid's queries name: what its matrix needs, of no more
+ * columns than they count.
+ */
+export const getResourceGridQueryWidthInRem: ColumnCountFunction<number> = (
+  columnCount: number,
+  sizes: ResourceGridSizes = RESOURCE_GRID_SIZES,
+): number => {
+  return getResourceGridMatrixWidthInRem(
+    Math.min(columnCount, getResourceGridMostQueriedColumns(sizes)),
+    sizes,
+  );
+};
+
+/*
+ * The stack: the grid's box is no wider than its matrix needs.
+ *
+ * Its classes, and the matrix's below, are put together from the count of
+ * columns, so the stylesheet is built with each the editor's grid can name
+ * (Common/UI/esbuild-tailwind.js; Common/Tests/UI/
+ * TailwindRuntimeClassesGuard.test.ts holds them to it):
+ *
+ * tailwind-runtime-classes: [@container(max-width:{19..240..13}rem)]:{block,hidden,flex,flex-col,gap-3,grid,grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))],overflow-hidden,rounded-lg,border}
+ * tailwind-runtime-classes: [@container(max-width:{19..240..13}rem)]:{static,col-span-full,rounded-t-lg,border-b-0,border-r-0,py-2,-ms-px,border-t,border-s}
+ * tailwind-runtime-classes: [@container_not_(max-width:{19..240..13}rem)]:hidden
+ */
 export const getResourceGridStackVariant: ColumnCountFunction<string> = (
   columnCount: number,
   sizes: ResourceGridSizes = RESOURCE_GRID_SIZES,
 ): string => {
-  return `[@container(max-width:${getResourceGridMatrixWidthInRem(columnCount, sizes)}rem)]:`;
+  return `[@container(max-width:${getResourceGridQueryWidthInRem(columnCount, sizes)}rem)]:`;
 };
 
 /*
@@ -118,7 +168,7 @@ export const getResourceGridMatrixVariant: ColumnCountFunction<string> = (
   columnCount: number,
   sizes: ResourceGridSizes = RESOURCE_GRID_SIZES,
 ): string => {
-  return `[@container_not_(max-width:${getResourceGridMatrixWidthInRem(columnCount, sizes)}rem)]:`;
+  return `[@container_not_(max-width:${getResourceGridQueryWidthInRem(columnCount, sizes)}rem)]:`;
 };
 
 /*

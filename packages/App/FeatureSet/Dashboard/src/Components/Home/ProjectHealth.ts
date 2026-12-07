@@ -14,6 +14,15 @@ import {
  * Pure, so every combination of counts can be tested without a renderer.
  * The copy is English, looked up where it is drawn (ProjectHealthCard), so a
  * language switch re-renders it.
+ *
+ * Filtered by owner (#12701), the counts are what the Owner chip matches,
+ * and the line says what is open among them as it says what is open in the
+ * project. Only the verdict that nothing is open is worded apart: "All
+ * systems operational" over one team's records would speak for every other
+ * team's too, and "Nothing is being monitored yet" with a button to create
+ * the first monitor would answer a filter with a setup. The words name the
+ * filter, never "the owners you picked": the chip also matches what they do
+ * not own, what has no owner and what has any.
  */
 
 export enum ProjectHealthKind {
@@ -27,6 +36,8 @@ export enum ProjectHealthKind {
   Operational = "operational",
   // Nothing is monitored yet, and nothing is open.
   NotSetUp = "not-set-up",
+  // Filtered by owner, and nothing the owner filter matches is open (#12701).
+  OwnersClear = "owners-clear",
 }
 
 export enum ProjectHealthTone {
@@ -105,6 +116,28 @@ export const NOT_SET_UP_SUMMARY: string = translationKey(
   "Create a monitor and OneUptime will check your website, API or server around the clock, and tell you the moment something goes wrong.",
 );
 
+export const OWNERS_CLEAR_HEADLINE: string = translationKey(
+  "Nothing open matches the owner filter",
+);
+
+export const OWNERS_CLEAR_SUMMARY: string = translationKey(
+  "Clear the filter to see the whole project.",
+);
+
+// Under every other verdict while Home is filtered by owner.
+export const OWNERS_SCOPE_NOTE: string = translationKey(
+  "Counting only what matches the owner filter.",
+);
+
+// What Home is narrowed to, if anything.
+export interface ProjectHealthOptions {
+  /*
+   * The counts are what the Owner chip matches, not the whole project's
+   * (#12701).
+   */
+  isFilteredByOwner?: boolean | undefined;
+}
+
 /*
  * Alerts, monitors that are not operational, SLOs whose budget is burning,
  * and open work from active products (security cases, playbook approvals,
@@ -127,8 +160,12 @@ export const getIssuesNeedingAttentionCount: (counts: HomeCounts) => number = (
   );
 };
 
-export const getProjectHealth: (counts: HomeCounts) => ProjectHealth = (
+export const getProjectHealth: (
   counts: HomeCounts,
+  options?: ProjectHealthOptions,
+) => ProjectHealth = (
+  counts: HomeCounts,
+  options?: ProjectHealthOptions,
 ): ProjectHealth => {
   const activeIncidents: number = Math.max(0, counts.activeIncidents);
 
@@ -163,6 +200,20 @@ export const getProjectHealth: (counts: HomeCounts) => ProjectHealth = (
       icon: IconProp.Clock,
       headline: { plural: MAINTENANCE_HEADLINE, count: ongoingMaintenance },
       summary: { text: MAINTENANCE_SUMMARY },
+    };
+  }
+
+  /*
+   * Nothing the owner filter matches is open. Whether the project has
+   * monitors, or uses other products, is the project's to say, unfiltered.
+   */
+  if (options?.isFilteredByOwner) {
+    return {
+      kind: ProjectHealthKind.OwnersClear,
+      tone: ProjectHealthTone.Success,
+      icon: IconProp.CheckCircle,
+      headline: { text: OWNERS_CLEAR_HEADLINE },
+      summary: { text: OWNERS_CLEAR_SUMMARY },
     };
   }
 

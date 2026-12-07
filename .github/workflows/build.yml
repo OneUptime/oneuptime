@@ -277,6 +277,29 @@ jobs:
           image: oneuptime-probe:ci
           name: probe
 
+      # The image is pruned to the packages the probe reaches
+      # (Scripts/Docker/PruneUnreachablePackages.js) and never has the build
+      # toolchain, so a package the walk missed, or a library only the build
+      # stage had, would be gone from it and fail only when the code that
+      # needs it runs. Start the image as Docker Compose runs a probe,
+      # against a stand-in for the OneUptime server, and have it run a
+      # synthetic check in Chromium and in Firefox, a custom-code check, the
+      # SQL Server driver and its monitors' tools
+      # (Tests/Ops/ProbeImageRuntime.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image and have it run monitors
+        run: cd Tests/Ops && RUN_PROBE_IMAGE_RUNTIME_TESTS=1 PROBE_IMAGE=oneuptime-probe:ci npx jest --config ./jest.config.json ProbeImageRuntime
+
   docker-build-runner:
     runs-on: ubuntu-latest
     env:
@@ -621,6 +644,26 @@ jobs:
         with:
           image: oneuptime-nginx:ci
           name: nginx
+
+      # docker-compose.low-ram.yml held the ingress to 256m, which it could
+      # not start in: the kernel killed it within seconds, and nothing had run
+      # the image under the limit (#12494). Start the image as the overlay
+      # starts it, under its memory limit, and check it stays up with the two
+      # nginx workers the overlay holds it to
+      # (Tests/Ops/IngressLowRamRuntime.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image under the low-RAM overlay's memory limit
+        run: cd Tests/Ops && RUN_INGRESS_IMAGE_RUNTIME_TESTS=1 INGRESS_IMAGE=oneuptime-nginx:ci npx jest --config ./jest.config.json IngressLowRamRuntime
 
   # The Docker agent image (agents/DockerAgent): the OpenTelemetry Collector's
   # image and a config file. Built for the Vulnerability gate alone, as the

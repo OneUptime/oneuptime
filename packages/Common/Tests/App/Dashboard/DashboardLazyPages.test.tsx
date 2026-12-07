@@ -37,6 +37,13 @@ const dashboardSource: string = "../../../../App/FeatureSet/Dashboard/src";
 const project: Project = { _id: "project-one", name: "Project One" } as Project;
 const homePath: string = "/dashboard/project-one/home/";
 const loadedPages: Array<string> = [];
+// Each route bundle, as its code ran: when App.tsx fetched it.
+const loadedRouteBundles: Array<string> = [];
+/*
+ * What waits for the page to settle (whenShellSettled): run when a test
+ * says the page has settled, not after the delay.
+ */
+const settledCallbacks: Array<() => void> = [];
 const eagerPages: Array<string> = [];
 const pageProps: Map<
   string,
@@ -241,7 +248,8 @@ interface ProductRouteBundleCase {
 }
 
 const productRouteBundles: Array<ProductRouteBundleCase> = [
-  { page: PageMap.MONITORS, module: "MonitorsRoutes" },
+  // The list is a page of its own (#12722): its routes open a new monitor.
+  { page: PageMap.MONITOR_CREATE, module: "MonitorsRoutes" },
   { page: PageMap.STATUS_PAGES, module: "StatusPagesRoutes" },
   { page: PageMap.ON_CALL_DUTY, module: "OnCallDutyRoutes" },
 ];
@@ -295,6 +303,8 @@ const secondaryPages: Array<PageCase> = [
     module: "Global/ActiveIncidentEpisodes",
   },
   { page: PageMap.MY_ON_CALL_POLICIES, module: "Global/MyOnCallPolicies" },
+  // The monitors list, an area of its own, not the monitors routes (#12722).
+  { page: PageMap.MONITORS, module: "Monitor/Monitors" },
 ];
 
 jest.mock("../../../UI/Config", () => {
@@ -432,7 +442,7 @@ const appRouteWiringCases: Array<AppRouteWiringCase> = [
   {
     family: "monitor",
     initialPage: PageMap.MONITORS,
-    initialContent: "Routes/MonitorsRoutes",
+    initialContent: "Monitor/Monitors",
     targetPage: PageMap.MONITOR_GROUPS,
     targetModule: "Routes/MonitorGroupRoutes",
   },
@@ -478,6 +488,8 @@ function mockRouteBundle(module: string): void {
   const moduleName: string = `Routes/${module}`;
 
   jest.doMock(`${dashboardSource}/Routes/${module}`, () => {
+    loadedRouteBundles.push(moduleName);
+
     return {
       __esModule: true,
       default: (): React.ReactElement => {
@@ -544,6 +556,8 @@ beforeEach(() => {
   jest.resetModules();
   jest.clearAllMocks();
   loadedPages.length = 0;
+  loadedRouteBundles.length = 0;
+  settledCallbacks.length = 0;
   eagerPages.length = 0;
   pageProps.clear();
   failingModule = undefined;
@@ -563,6 +577,24 @@ beforeEach(() => {
     return Router;
   });
   mockPersistentRouteLayouts();
+  jest.doMock(`${dashboardSource}/Components/Shell/ShellSurface`, () => {
+    return {
+      ...(jest.requireActual(
+        `${dashboardSource}/Components/Shell/ShellSurface`,
+      ) as Record<string, unknown>),
+      whenShellSettled: (callback: () => void): (() => void) => {
+        settledCallbacks.push(callback);
+
+        return () => {
+          const index: number = settledCallbacks.indexOf(callback);
+
+          if (index >= 0) {
+            settledCallbacks.splice(index, 1);
+          }
+        };
+      },
+    };
+  });
 
   for (const module of new Set(
     secondaryPages.map((page: PageCase): string => {
@@ -850,7 +882,7 @@ describe("dashboard secondary page loading", () => {
     suspendedModule = "Routes/StatusPagesRoutes";
     pageSuspensionGate = statusPagesGate;
 
-    renderApp(pathFor(PageMap.MONITORS));
+    renderApp(pathFor(PageMap.MONITOR_CREATE));
     expect(
       await screen.findByText("Routes/MonitorsRoutes"),
     ).toBeInTheDocument();
@@ -1077,6 +1109,72 @@ describe("dashboard secondary page loading", () => {
     },
     coldAppTestTimeout,
   );
+
+  test(
+    "the monitors' list loads alone, not with the monitors' routes, and fetches them once it has settled (#12722)",
+    async () => {
+      renderApp(pathFor(PageMap.MONITORS));
+
+      expect(
+        await screen.findByTestId(
+          "secondary-page",
+          {},
+          { timeout: lazyLeafFindTimeout },
+        ),
+      ).toHaveTextContent("Monitor/Monitors");
+      // Inside the monitors' side menu, as every monitor page is.
+      expect(screen.getByTestId("monitor-app-route-content")).toContainElement(
+        screen.getByTestId("secondary-page"),
+      );
+      expect(loadedPages).toEqual(["Monitor/Monitors"]);
+      expect(loadedRouteBundles).not.toContain("Routes/MonitorsRoutes");
+
+      // Once the list has settled, the routes are fetched, unasked.
+      await waitFor(() => {
+        expect(settledCallbacks.length).toBeGreaterThan(0);
+      });
+      await act(async () => {
+        for (const callback of [...settledCallbacks]) {
+          callback();
+        }
+      });
+      await waitFor(() => {
+        expect(loadedRouteBundles).toContain("Routes/MonitorsRoutes");
+      });
+      // The list stays; nothing else drew.
+      expect(screen.getByTestId("secondary-page")).toHaveTextContent(
+        "Monitor/Monitors",
+      );
+      expect(screen.queryByText("Routes/MonitorsRoutes")).toBeNull();
+
+      // A new monitor then opens on the routes already there.
+      await act(async () => {
+        navigateHook(pathFor(PageMap.MONITOR_CREATE));
+      });
+      expect(
+        await screen.findByText("Routes/MonitorsRoutes"),
+      ).toBeInTheDocument();
+      expect(
+        loadedRouteBundles.filter((bundle: string): boolean => {
+          return bundle === "Routes/MonitorsRoutes";
+        }),
+      ).toHaveLength(1);
+    },
+    coldAppTestTimeout,
+  );
+
+  test("a new monitor's page opens on the monitors' routes without the list's code (#12722)", async () => {
+    renderApp(pathFor(PageMap.MONITOR_CREATE));
+
+    expect(
+      await screen.findByText(
+        "Routes/MonitorsRoutes",
+        {},
+        { timeout: lazyLeafFindTimeout },
+      ),
+    ).toBeInTheDocument();
+    expect(loadedPages).not.toContain("Monitor/Monitors");
+  });
 
   test("contains a failed page import and recovers when navigating Home", async () => {
     failingModule = "Global/UserProfile/Index";

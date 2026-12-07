@@ -242,7 +242,7 @@ In OneUptime Cloud hebben workflows het abonnement Growth of hoger nodig, en elk
 | Scale      | 2.000                               |
 | Enterprise | Geen praktische limiet              |
 
-Het venster schuift mee: elke uitvoering die het project vastlegt, handmatig of door een trigger, telt 30 dagen mee. Bij de abonnementen Growth en Scale toont de pagina **Workflows** een kaart **Workflow-uitvoeringen** met hoeveel het project er heeft gebruikt. Is de limiet bereikt, dan worden nieuwe uitvoeringen vastgelegd met de status **Uitvoering overschrijdt huidig abonnement** en niet uitgevoerd, en hetzelfde gebeurt zolang het abonnement niet is betaald. Zelf gehoste installaties zonder facturering hebben geen limiet. Bij een abonnement dat geen workflows uitvoert, zeggen de **Bouwer** en de pagina **Workflows** dat, met een link om te upgraden.
+Het venster schuift mee: elke uitvoering die het project vastlegt, handmatig of door een trigger, telt 30 dagen mee. Bij de abonnementen Growth en Scale toont de pagina **Workflows** een kaart **Workflow-uitvoeringen** met hoeveel het project er heeft gebruikt. Is de limiet bereikt, dan worden nieuwe uitvoeringen vastgelegd met de status **Uitvoering overschrijdt huidig abonnement** en niet uitgevoerd, en hetzelfde gebeurt zolang het abonnement niet is betaald. Een geplande workflow houdt zijn schema: elke uitvoering die aan de beurt is, wordt op dezelfde manier vastgelegd, en hij draait weer zodra het project weer onder zijn limiet zit of het abonnement is betaald. Zelf gehoste installaties zonder facturering hebben geen limiet. Bij een abonnement dat geen workflows uitvoert, zeggen de **Bouwer** en de pagina **Workflows** dat, met een link om te upgraden.
 
 ## Hoe lang een run mag duren
 

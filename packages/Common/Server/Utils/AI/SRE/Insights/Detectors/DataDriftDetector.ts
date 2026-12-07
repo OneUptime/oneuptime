@@ -25,6 +25,7 @@ import { SQL, Statement } from "../../../../AnalyticsDatabase/Statement";
 import {
   InsightCandidate,
   InsightDetector,
+  InsightLookSchedule,
   InsightScanContext,
 } from "../Types";
 
@@ -54,8 +55,17 @@ const WEEK_IN_DAYS: number = 7;
 const MAX_ROWS: number = 5000;
 
 // When in the day it runs, UTC: the scan runs far more often than this needs to.
-const SCAN_HOUR: number = 6;
-const SCAN_TICK_IN_MINUTES: number = 15;
+export const DATA_DRIFT_SCAN_HOUR_IN_UTC: number = 6;
+
+/*
+ * Once a day, on the project's first scan from DATA_DRIFT_SCAN_HOUR_IN_UTC:
+ * wherever the project sits in a long scan, it gets one look a day
+ * (InsightScanner, InsightScanSchedule).
+ */
+export const DATA_DRIFT_LOOK: InsightLookSchedule = {
+  everyMinutes: 24 * 60,
+  offsetMinutes: DATA_DRIFT_SCAN_HOUR_IN_UTC * 60,
+};
 
 export interface DataDriftRow {
   name: string;
@@ -147,6 +157,9 @@ export function buildDataDriftStatement(data: {
 export default class DataDriftDetector implements InsightDetector {
   public insightType: AIInsightType = AIInsightType.DataDrift;
 
+  // A day's worth of rows: read once a day, not on every scan.
+  public look: InsightLookSchedule = DATA_DRIFT_LOOK;
+
   // Pure decision: enough samples in both weeks, and moved far enough. Biggest movers first.
   public static evaluateDrift(
     rows: ReadonlyArray<DataDriftRow>,
@@ -231,14 +244,6 @@ export default class DataDriftDetector implements InsightDetector {
   public async detect(
     context: InsightScanContext,
   ): Promise<Array<InsightCandidate>> {
-    // The scan ticks every fifteen minutes, and this one read is a day's worth.
-    if (
-      context.now.getUTCHours() !== SCAN_HOUR ||
-      context.now.getUTCMinutes() >= SCAN_TICK_IN_MINUTES
-    ) {
-      return [];
-    }
-
     const result: Results = await MetricService.executeQuery(
       buildDataDriftStatement({
         projectId: context.projectId,

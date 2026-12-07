@@ -207,7 +207,11 @@ describe("RumProductAnalyticsSavedView", () => {
   test("goes with its project and its application, and outlives who saved it", () => {
     expect(findRelation("project")?.options.onDelete).toBe("CASCADE");
     expect(findRelation("rumApplication")?.options.onDelete).toBe("CASCADE");
-    expect(findRelation("createdByUser")?.options.onDelete).toBe("SET NULL");
+    // No key: it keeps naming who saved it when their account goes (#12212).
+    expect(
+      findRelation("createdByUser")?.options.createForeignKeyConstraints,
+    ).toBe(false);
+    expect(findRelation("createdByUser")?.options.onDelete).toBeUndefined();
   });
 
   test("is listed by application and kind, as the pages and the widget settings read it", () => {

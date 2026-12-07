@@ -40,3 +40,26 @@ export const AI_INVESTIGATION_CONCURRENCY: number = parseConcurrency(
   "AI_INVESTIGATION_CONCURRENCY",
   10,
 );
+
+/*
+ * How many new incidents' and alerts' follow-up jobs (RecordCreatedFollowUp,
+ * #12323) one worker process runs at once: their channels, "Created"
+ * messages, SLAs, reminders, AI and remediation. Mostly waiting on Slack and
+ * Microsoft Teams, so a storm's records queue here instead of all talking to
+ * them at once, and their database work stays within the queue jobs' share
+ * of the pool.
+ */
+export const RECORD_CREATED_FOLLOW_UP_CONCURRENCY: number = parseConcurrency(
+  "RECORD_CREATED_FOLLOW_UP_CONCURRENCY",
+  20,
+);
+
+/*
+ * How many audit log jobs (AuditLogWrite, #12230) one worker process stores
+ * at once. Each is one insert of up to 100 entries, waiting a moment for
+ * ClickHouse to store it, so many at once share ClickHouse's writes.
+ */
+export const AUDIT_LOG_WRITE_CONCURRENCY: number = parseConcurrency(
+  "AUDIT_LOG_WRITE_CONCURRENCY",
+  50,
+);

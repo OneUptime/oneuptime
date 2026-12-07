@@ -66,7 +66,6 @@ export default class EnterpriseLicenseInstance extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

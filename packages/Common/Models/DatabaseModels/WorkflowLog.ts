@@ -14,8 +14,8 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -56,6 +56,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/workflow-log"))
 @OwnedThrough("workflowId", Workflow)
+@TimeOrderedIds()
 @Entity({
   name: "WorkflowLog",
 })
@@ -69,12 +70,12 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Index(["workflowStatus", "createdAt"]) // Worker sweep for scheduled/timed-out runs
 @Index(["projectId", "createdAt"]) // Per-project workflow logs list, newest first (#11747)
 /*
- * BRIN("createdAt") for cross-project retention purges (OlderRowsPurge, #11747).
- * Built online by 1809188131748-AddShortRetentionLogBrinIndexes; TypeORM cannot
- * express USING BRIN, so UNSYNCHRONIZED_INDEX keeps the schema builder from
- * dropping it.
+ * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
+ * every project's rows written before its cutoff. A B-tree, not BRIN: once
+ * purged pages are written again, a BRIN range keeps its oldest minimum and
+ * the read visits it anyway (#12736).
  */
-@Index("IDX_WORKFLOWLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
+@Index(["createdAt"])
 export default class WorkflowLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -125,7 +126,6 @@ export default class WorkflowLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -442,7 +442,9 @@ export default class WorkflowLog extends BaseModel {
    * The step trace is no substitute: it is cut short and has secrets taken out.
    * Text rather than jsonb, so the payload comes back as it was sent, its keys
    * in their order. A payload can hold anything, so it is encrypted at rest and
-   * read by nobody but the route that starts the new run.
+   * read by nobody but the route that starts the new run, and the runner of a
+   * run whose queue job was too large to carry it (App:
+   * Workflow/Utils/WorkflowRunArguments).
    */
   @ColumnAccessControl({
     create: [],
@@ -532,8 +534,7 @@ export default class WorkflowLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "startedByUserId" })
@@ -672,8 +673,7 @@ export default class WorkflowLog extends BaseModel {
     {
       eager: false,
       nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
+      createForeignKeyConstraints: false,
     },
   )
   @JoinColumn({ name: "runAsGivenByUserId" })

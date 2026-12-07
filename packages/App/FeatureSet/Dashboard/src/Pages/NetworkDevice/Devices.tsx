@@ -94,6 +94,7 @@ import useBulkCreateDeviceMonitors from "../../Components/NetworkDevice/DeviceMo
 import useBulkSwitchToProbePolling from "../../Components/NetworkDevice/useBulkSwitchToProbePolling";
 import useBulkSnmpCredentialProfileActions from "../../Components/NetworkDevice/useBulkSnmpCredentialProfileActions";
 import useBulkShortenDeviceNames from "../../Components/NetworkDevice/useBulkShortenDeviceNames";
+import { RoleNameWithIcon } from "../../Components/NetworkDevice/RoleIcon";
 import useBulkApplyNamingRules from "../../Components/NetworkDevice/Naming/useBulkApplyNamingRules";
 import useBulkSiteActions from "../../Components/NetworkDevice/useBulkSiteActions";
 import useBulkDeviceRoleActions from "../../Components/NetworkDevice/useBulkDeviceRoleActions";
@@ -128,6 +129,7 @@ import { NETWORK_DEVICE_METRIC_DESCRIPTIONS } from "../../Components/MetricDescr
 import DeviceStatusUtil, {
   BOUND_MONITOR_PENDING_TOOLTIP,
   DEVICE_BOUND_MONITOR_SELECT,
+  DEVICE_PROBE_WAIT_SELECT,
   DEVICE_STATUS_SELECT,
   DeviceReachabilityResult,
   NEVER_POLLED_PENDING_TOOLTIP,
@@ -140,7 +142,7 @@ import DeviceStatusUtil, {
   SNMP_FAILING_QUALIFIER,
   UNBOUND_MONITOR_BACKED_PENDING_TOOLTIP,
   getBoundMonitorNotCheckedQualifier,
-  getStaleTooltip,
+  getStaleQualifierTooltip,
   hasNoSnmpInventory,
   isSnmpFailing,
   isUnboundMonitorBackedDevice,
@@ -1670,7 +1672,10 @@ const NetworkDevices: FunctionComponent<
                     text="Stale"
                     color={Yellow500}
                     size={PillSize.Small}
-                    tooltip={getStaleTooltip(reachability.staleWindowInMinutes)}
+                    tooltip={getStaleQualifierTooltip(
+                      item,
+                      reachability.staleWindowInMinutes,
+                    )}
                   />,
                 );
               }
@@ -1844,6 +1849,7 @@ const NetworkDevices: FunctionComponent<
             field: {
               networkDeviceRole: {
                 name: true,
+                topologyIcon: true,
               },
             },
             title: "Role",
@@ -1876,10 +1882,12 @@ const NetworkDevices: FunctionComponent<
                 );
               }
 
+              // With the icon the map draws the role with (#12555).
               return (
-                <span className="text-sm text-gray-900">
-                  {item.networkDeviceRole.name}
-                </span>
+                <RoleNameWithIcon
+                  name={item.networkDeviceRole.name}
+                  icon={item.networkDeviceRole.topologyIcon}
+                />
               );
             },
           },
@@ -2136,6 +2144,12 @@ const NetworkDevices: FunctionComponent<
           monitorId: true,
           // For the "Monitoring off" and "Monitor archived" qualifiers.
           ...DEVICE_BOUND_MONITOR_SELECT,
+          /*
+           * For the Stale pill: whether the device waits its turn on a
+           * probe that is behind, and which (#12619). Added to what the
+           * Probe column reads of the probe, not in place of it.
+           */
+          ...DEVICE_PROBE_WAIT_SELECT,
           interfacesDown: true,
           sysName: true,
           /*

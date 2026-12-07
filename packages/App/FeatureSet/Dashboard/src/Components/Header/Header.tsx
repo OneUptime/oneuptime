@@ -13,6 +13,10 @@ import ProjectPicker from "./ProjectPicker";
 import Upgrade from "./Upgrade";
 import UserProfile from "./UserProfile";
 import { listenToHeaderCountChanges } from "./HeaderLiveCounts";
+import {
+  ActiveIncidentsView,
+  getActiveIncidentsRoute,
+} from "../Incident/ActiveIncidentsView";
 import SubscriptionPlan from "Common/Types/Billing/SubscriptionPlan";
 import OneUptimeDate from "Common/Types/Date";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
@@ -1180,8 +1184,12 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
   ): void => {
     switch (item.id) {
       case "incidents":
+        /*
+         * Active Incidents lists every incident not resolved yet (#12604):
+         * the bell opens it on the ones it counts, nobody acknowledged yet.
+         */
         Navigation.navigate(
-          RouteUtil.populateRouteParams(RouteMap[PageMap.ACTIVE_INCIDENTS]!),
+          getActiveIncidentsRoute(ActiveIncidentsView.NotAcknowledged),
         );
         break;
       case "alerts":

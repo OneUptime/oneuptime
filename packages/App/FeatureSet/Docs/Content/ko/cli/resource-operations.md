@@ -1,6 +1,6 @@
 # 리소스 작업
 
-레코드 종류마다 `incident`, `monitor`, `status-page` 같은 자체 명령이 있으며, API가 그 종류에 받는 작업을 가집니다. 대부분은 `list`, `get`, `create`, `update`, `delete`, `count`입니다. 이 페이지에서는 필터, 페이지 넘기기, 레코드를 쓰는 플래그와 함께 각 작업을 설명하고, 대시보드 버튼과 같은 일을 하는 명령도 소개합니다.
+레코드 종류마다 `incident`, `monitor`, `status-page` 같은 자체 명령이 있으며, API가 그 종류에 받는 작업을 가집니다. 대부분은 `list`, `get`, `create`, `update`, `delete`, `count`, `count-by-group`입니다. 이 페이지에서는 필터, 페이지 넘기기, 레코드를 쓰는 플래그와 함께 각 작업을 설명하고, 대시보드 버튼과 같은 일을 하는 명령도 소개합니다.
 
 :::cards
 - [레코드의 명령 찾기](#레코드의-명령-찾기): oneuptime resources로 모두 나열합니다.
@@ -39,7 +39,7 @@ oneuptime resources
 
 `oneuptime resources --type database` 또는 `--type analytics`로 한 유형만 볼 수 있습니다. [명령 참조](/docs/cli/command-reference#리소스)에 모든 명령이 있습니다.
 
-리소스는 API가 그 리소스에 받는 작업을 받습니다. 대부분은 여섯 가지를 모두 받지만, 이메일 로그처럼 OneUptime이 직접 쓰는 리소스는 읽기 전용입니다. `oneuptime <resource> --help`는 리소스의 하위 명령을 나열합니다.
+리소스는 API가 그 리소스에 받는 작업을 받습니다. 대부분은 일곱 가지를 모두 받지만, 이메일 로그처럼 OneUptime이 직접 쓰는 리소스는 읽기 전용입니다. `oneuptime <resource> --help`는 리소스의 하위 명령을 나열합니다.
 
 ## 리소스의 필드 보기
 
@@ -236,6 +236,22 @@ oneuptime incident count --query '{"currentIncidentState":{"isResolvedState":fal
 ```
 
 CLI는 숫자 하나를 출력하며, 표에서도 JSON에서도 같으므로 스크립트가 그대로 읽을 수 있습니다.
+
+## 필드별로 레코드 개수 세기
+
+```bash
+oneuptime <resource> count-by-group --group-by <fields> [--query <json>]
+```
+
+```bash
+# How many incidents are in each state
+oneuptime incident count-by-group --group-by currentIncidentStateId
+
+# Monitors by status and type, archived ones left out
+oneuptime monitor count-by-group --group-by currentMonitorStatusId,monitorType --query '{"isArchived":false}'
+```
+
+`--group-by`는 쉼표로 구분한 필드를 하나에서 세 개까지 받으며, 리소스를 묶을 수 있는 필드는 `oneuptime <resource> count-by-group --help`가 나열합니다. CLI는 값마다 개수를 한 줄씩 많은 순서대로 출력하고, JSON은 OneUptime의 응답을 `groups`, `hasMore`와 함께 출력합니다. 그룹이 1,000개를 넘으면 가장 많은 1,000개를 출력하고 더 있다고 알려 줍니다. 키가 읽을 수 없는 레코드는 세지 않습니다.
 
 ## 문제 해결
 

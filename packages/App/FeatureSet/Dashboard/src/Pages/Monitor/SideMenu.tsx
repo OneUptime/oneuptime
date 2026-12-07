@@ -18,6 +18,24 @@ export interface ComponentProps {
   project?: Project | undefined;
 }
 
+/*
+ * How close together each of the menu's four counts may come while monitors
+ * change (#12671). In an outage monitors change every few seconds, and at
+ * the live rows' pace (LIVE_ROWS_MIN_INTERVAL_IN_MS, 5 s) the four counts
+ * asked 48 times a minute on every open Monitors page; at the status strip's
+ * pace over the list (MONITOR_STATUS_SUMMARY_MIN_INTERVAL_IN_MS), 8. A
+ * change made from a list still counts them at once (SideMenuCountRefresh).
+ *
+ * They stay four counts rather than one grouped count (countByGroup): each
+ * reads only an index that holds what it counts - Disabled, Probes
+ * Disconnected and No Probe Enabled their partial indexes, Not Operational
+ * the monitors in the project's statuses that are not operational
+ * (Models/DatabaseModels/Monitor, NotOperationalMonitorQuery). A count
+ * grouped by all four columns would read every unarchived monitor of the
+ * project instead, every time.
+ */
+export const MONITORS_MENU_COUNT_MIN_INTERVAL_IN_MS: number = 30 * 1000;
+
 const DashboardSideMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -76,6 +94,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           icon: IconProp.Pause,
           badgeType: BadgeType.PAUSED,
           modelType: Monitor,
+          countMinIntervalInMs: MONITORS_MENU_COUNT_MIN_INTERVAL_IN_MS,
           countQuery: {
             projectId: props.project?._id,
             isArchived: false,
@@ -97,6 +116,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           icon: IconProp.Alert,
           badgeType: BadgeType.DANGER,
           modelType: Monitor,
+          countMinIntervalInMs: MONITORS_MENU_COUNT_MIN_INTERVAL_IN_MS,
           // What the list shows: monitors with monitoring off are Disabled.
           countQuery: {
             projectId: props.project?._id,
@@ -113,6 +133,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           icon: IconProp.NoSignal,
           badgeType: BadgeType.DANGER,
           modelType: Monitor,
+          countMinIntervalInMs: MONITORS_MENU_COUNT_MIN_INTERVAL_IN_MS,
           countQuery: {
             projectId: props.project?._id,
             isArchived: false,
@@ -135,6 +156,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           icon: IconProp.EyeSlash,
           badgeType: BadgeType.DANGER,
           modelType: Monitor,
+          countMinIntervalInMs: MONITORS_MENU_COUNT_MIN_INTERVAL_IN_MS,
           countQuery: {
             projectId: props.project?._id,
             isArchived: false,

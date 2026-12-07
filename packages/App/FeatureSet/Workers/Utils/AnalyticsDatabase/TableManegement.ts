@@ -16,10 +16,15 @@ import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementG
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import {
   applyClusterToMaterializedViewQuery,
+  getClickhouseClusterName,
+  getClusterHostsQuery,
   getDistributedEngine,
+  getNamesOnEveryHostQuery,
   getStorageTableName,
   onClusterClause,
+  toStringLiteral,
 } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
+import ClickHouseMigrationUtil from "../../DataMigrations/ClickHouseMigrationUtil";
 
 /**
  * A column as it physically exists in ClickHouse (read from
@@ -29,6 +34,13 @@ type ExistingColumn = {
   type: string;
   codec: string;
 };
+
+/*
+ * The table setting that lets a lightweight DELETE run on a table with
+ * projections (reconcileLightweightDeleteProjectionMode, #12235).
+ */
+const LIGHTWEIGHT_DELETE_PROJECTION_MODE: string =
+  "lightweight_mutation_projection_mode";
 
 export default class AnalyticsTableManagement {
   /*
@@ -48,13 +60,50 @@ export default class AnalyticsTableManagement {
     return hasMigrationClient ? MigrationExecuteOptions : undefined;
   }
 
-  public static async createTables(): Promise<void> {
-    for (const service of AnalyticsServices) {
-      // create a table if it does not exist
-      await service.execute(
-        service.statementGenerator.toTableCreateStatement(),
-        MigrationExecuteOptions,
+  public static async createTables(
+    services: Array<
+      AnalyticsDatabaseService<AnalyticsBaseModel>
+    > = AnalyticsServices,
+  ): Promise<void> {
+    // Read once per database, before anything is issued (#12138).
+    const tablesOnEveryHost: Map<string, Set<string> | null> = new Map<
+      string,
+      Set<string> | null
+    >();
+
+    for (const service of services) {
+      const databaseName: string =
+        service.database.getDatasourceOptions().database || "";
+
+      if (!tablesOnEveryHost.has(databaseName)) {
+        tablesOnEveryHost.set(
+          databaseName,
+          await this.getTablesOnEveryHost(service),
+        );
+      }
+
+      const storageTableName: string = getStorageTableName(
+        service.model.tableName,
       );
+      const onEveryHost: Set<string> | null =
+        tablesOnEveryHost.get(databaseName) ?? null;
+
+      if (onEveryHost?.has(storageTableName)) {
+        /*
+         * Every host has it, so CREATE TABLE IF NOT EXISTS would do nothing
+         * on any of them: leave it out (see getTablesOnEveryHost). What the
+         * model added since is still reconciled below.
+         */
+        logger.debug(
+          `${storageTableName} exists on every host of the cluster - not issuing its CREATE TABLE IF NOT EXISTS.`,
+        );
+      } else {
+        // create a table if it does not exist
+        await service.execute(
+          service.statementGenerator.toTableCreateStatement(),
+          MigrationExecuteOptions,
+        );
+      }
 
       /*
        * Self-heal column drift. `CREATE TABLE IF NOT EXISTS` above is a
@@ -96,8 +145,228 @@ export default class AnalyticsTableManagement {
        * table's columns / indexes / projections so the Distributed layout
        * matches.
        */
-      await this.reconcileDistributedTable(service);
+      await this.reconcileDistributedTable(service, onEveryHost);
     }
+
+    await this.reconcileLightweightDeleteProjectionMode(services);
+  }
+
+  /*
+   * A LIGHTWEIGHT DELETE ON A TABLE WITH PROJECTIONS, ON EVERY HOST (#12235).
+   *
+   * ClickHouse 26.7 takes a lightweight DELETE on a table with projections
+   * only when the table's lightweight_mutation_projection_mode says what to
+   * do with them, and refuses it otherwise. RowDeletion then deletes the
+   * rows with the mutation that rewrites every part they are in. The data
+   * migration LetLightweightDeletesRebuildProjections set 'rebuild' once,
+   * on the tables there were. Two kinds of table never got it:
+   *   - a host's, added to the cluster later: boot creates its tables from
+   *     the models;
+   *   - an install's that ran the migration on ClickHouse 24.8, which has no
+   *     such setting (the migration then set nothing and was done), and
+   *     moved to 26.7 since.
+   * So every boot gives it to each table of a model with projections that
+   * some host's copy lacks, where this server has the setting. The models
+   * cannot declare it: 24.8 would refuse their CREATE.
+   *
+   * One read of every host's definitions, and an ALTER only for a table
+   * some host lacks it on, so a boot that finds it everywhere sends no DDL
+   * (#12138). A mode already set, to anything, is left as it is. A failure
+   * is only logged: the mutation still deletes the rows.
+   */
+  private static async reconcileLightweightDeleteProjectionMode(
+    services: Array<AnalyticsDatabaseService<AnalyticsBaseModel>>,
+  ): Promise<void> {
+    const projected: Array<AnalyticsDatabaseService<AnalyticsBaseModel>> =
+      services.filter(
+        (service: AnalyticsDatabaseService<AnalyticsBaseModel>): boolean => {
+          return (service.model.projections || []).length > 0;
+        },
+      );
+    const first: AnalyticsDatabaseService<AnalyticsBaseModel> | undefined =
+      projected[0];
+
+    if (!first) {
+      return;
+    }
+
+    try {
+      const setting: Array<JSONObject> = await this.selectRows(
+        first,
+        `SELECT count() AS found FROM system.merge_tree_settings WHERE name = ${toStringLiteral(LIGHTWEIGHT_DELETE_PROJECTION_MODE)}`,
+      );
+
+      // ClickHouse 24.8: no such setting, and no lightweight DELETE on these tables.
+      if (Number(setting[0]?.["found"] ?? 0) === 0) {
+        return;
+      }
+
+      const hostRows: Array<JSONObject> = await this.selectRows(
+        first,
+        getClusterHostsQuery(),
+      );
+      const hosts: number = Number(hostRows[0]?.["hosts"] ?? 0);
+
+      // Not a cluster this server knows: an ALTER ON CLUSTER could not go out.
+      if (!Number.isInteger(hosts) || hosts < 1) {
+        return;
+      }
+
+      const definitions: string =
+        hosts === 1 && Number(hostRows[0]?.["isLocal"] ?? 0) === 1
+          ? "system.tables"
+          : `clusterAllReplicas(${toStringLiteral(getClickhouseClusterName())}, system.tables)`;
+
+      const byDatabase: Map<
+        string,
+        Array<AnalyticsDatabaseService<AnalyticsBaseModel>>
+      > = new Map<
+        string,
+        Array<AnalyticsDatabaseService<AnalyticsBaseModel>>
+      >();
+
+      for (const service of projected) {
+        const databaseName: string =
+          service.database.getDatasourceOptions().database || "";
+
+        if (databaseName) {
+          byDatabase.set(databaseName, [
+            ...(byDatabase.get(databaseName) || []),
+            service,
+          ]);
+        }
+      }
+
+      for (const [databaseName, inDatabase] of byDatabase) {
+        const localNames: Array<string> = inDatabase.map(
+          (service: AnalyticsDatabaseService<AnalyticsBaseModel>): string => {
+            return getStorageTableName(service.model.tableName);
+          },
+        );
+
+        const lacking: Array<JSONObject> = await this.selectRows(
+          first,
+          `SELECT DISTINCT name FROM ${definitions} WHERE database = ${toStringLiteral(databaseName)} AND name IN (${localNames.map(toStringLiteral).join(", ")}) AND position(create_table_query, ${toStringLiteral(LIGHTWEIGHT_DELETE_PROJECTION_MODE)}) = 0 ORDER BY name`,
+        );
+
+        for (const row of lacking) {
+          const localName: string = String(row["name"]);
+          const service: AnalyticsDatabaseService<AnalyticsBaseModel> =
+            inDatabase[localNames.indexOf(localName)] || first;
+
+          try {
+            await service.execute(
+              `ALTER TABLE ${this.escapeIdentifier(databaseName)}.${this.escapeIdentifier(localName)}${onClusterClause()} MODIFY SETTING ${LIGHTWEIGHT_DELETE_PROJECTION_MODE} = 'rebuild'`,
+              MigrationExecuteOptions,
+            );
+
+            logger.info(
+              `${localName} had no ${LIGHTWEIGHT_DELETE_PROJECTION_MODE} on some host: set it to 'rebuild' on every host, so a lightweight DELETE rebuilds its projections.`,
+            );
+          } catch (error) {
+            logger.warn({
+              message: `Could not set ${LIGHTWEIGHT_DELETE_PROJECTION_MODE} on ${localName}: its rows are deleted by the mutation, which rewrites their parts.`,
+              error: (error as Error).message,
+            });
+          }
+        }
+      }
+    } catch (error) {
+      logger.warn({
+        message: `Could not read which tables lack ${LIGHTWEIGHT_DELETE_PROJECTION_MODE}: tables without it delete rows by the mutation, which rewrites their parts.`,
+        error: (error as Error).message,
+      });
+    }
+  }
+
+  /**
+   * The tables of a service's database that every host of the cluster has,
+   * read in one query before createTables() issues anything, or null when
+   * that cannot be known.
+   *
+   * createTables() leaves out the CREATE TABLE IF NOT EXISTS ... ON CLUSTER
+   * of a table in this set. It would do nothing on any host, yet it still
+   * goes through the Keeper DDL queue and waits for every host's DDLWorker:
+   * on a compose install of 18.3.0, the 34 of them took 5.5 of the 6.9
+   * seconds the schema sync added to every restart (#12138). A table that a
+   * host lacks (a host new to the cluster, or one whose disk was replaced)
+   * is not in the set, so its CREATE still goes out and makes it there, as
+   * HelmChart/Docs/IncreaseClickhouseShards.md relies on. The rest of the
+   * sync only reads, and issues DDL only for what it finds missing.
+   *
+   * The same set tells reconcileDistributedTable(), and a second read tells
+   * createMaterializedViews(), which Distributed tables and views some host
+   * lacks while this one has them (#12657): system.tables lists those too.
+   *
+   * A cluster of one host, this server: its own system.tables. More hosts:
+   * every host's, through clusterAllReplicas, a table counting once for each
+   * host that has it (ClusterConfig.getNamesOnEveryHostQuery). null, and so
+   * every CREATE goes out as before, when the cluster is not defined on this
+   * server, or the read fails (a host that cannot be reached, a user without
+   * the REMOTE grant). The warning then says what the caller does instead:
+   * ifUnknown.
+   */
+  public static async getTablesOnEveryHost(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    ifUnknown: string = "issuing CREATE TABLE IF NOT EXISTS ... ON CLUSTER for every analytics table, as on a first start",
+  ): Promise<Set<string> | null> {
+    const databaseName: string | undefined =
+      service.database.getDatasourceOptions().database;
+
+    if (!databaseName) {
+      return null;
+    }
+
+    try {
+      const hostRows: Array<JSONObject> = await this.selectRows(
+        service,
+        getClusterHostsQuery(),
+      );
+      const hosts: number = Number(hostRows[0]?.["hosts"] ?? 0);
+
+      if (!Number.isInteger(hosts) || hosts < 1) {
+        // Not a cluster this server knows: the CREATE reports that, as before.
+        return null;
+      }
+
+      const tableRows: Array<JSONObject> = await this.selectRows(
+        service,
+        getNamesOnEveryHostQuery({
+          hosts,
+          isLocal: Number(hostRows[0]?.["isLocal"] ?? 0) === 1,
+          systemTable: "tables",
+          condition: `database = ${toStringLiteral(databaseName)}`,
+        }),
+      );
+
+      return new Set<string>(
+        tableRows.map((row: JSONObject): string => {
+          return String(row["name"]);
+        }),
+      );
+    } catch (error) {
+      logger.warn({
+        message: `Could not read which tables every host of ClickHouse cluster ${getClickhouseClusterName()} has - ${ifUnknown}.`,
+        error: (error as Error).message,
+      });
+      return null;
+    }
+  }
+
+  // The rows a schema metadata query returns.
+  private static async selectRows(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    statement: string,
+  ): Promise<Array<JSONObject>> {
+    const result: Results = await service.executeQuery(
+      statement,
+      this.getSchemaMetadataQueryOptions(service),
+    );
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return (response.data || []) as Array<JSONObject>;
   }
 
   /**
@@ -178,9 +447,15 @@ export default class AnalyticsTableManagement {
    *
    * The `_preclustered` suffix MUST match ConvertAnalyticsTablesToCluster's
    * PRECLUSTER_SUFFIX.
+   *
+   * tablesOnEveryHost: the tables every host of the cluster has, as
+   * getTablesOnEveryHost() read them, or null when that is not known. It is
+   * how a host that lacks the Distributed table gets it while this host has
+   * it (#12657).
    */
   private static async reconcileDistributedTable(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    tablesOnEveryHost: Set<string> | null = null,
   ): Promise<void> {
     const tableName: string = service.model.tableName;
     const preclustered: string = `${tableName}_preclustered`;
@@ -250,6 +525,26 @@ export default class AnalyticsTableManagement {
      */
     if (existingEngine && existingEngine.startsWith("Distributed")) {
       if (await this.isDistributedTableUpToDate(service)) {
+        if (tablesOnEveryHost && !tablesOnEveryHost.has(tableName)) {
+          /*
+           * Right on this host, but some host of the cluster lacks it: a
+           * host new to the cluster, or one that lost it (#12657). A read or
+           * insert sent to that host by this name fails with UNKNOWN_TABLE.
+           * CREATE TABLE IF NOT EXISTS ... ON CLUSTER makes it there (each
+           * host runs the cluster's DDL in order, so after any CREATE of the
+           * local table above), and leaves the other hosts' copies, and
+           * their UUIDs, as they are.
+           */
+          logger.info(
+            `Distributed table ${tableName} is missing on some host of the cluster - creating it there.`,
+          );
+          await service.execute(
+            service.statementGenerator.toDistributedTableCreateStatement({
+              ifNotExists: true,
+            }),
+            MigrationExecuteOptions,
+          );
+        }
         return;
       }
       logger.info(
@@ -584,7 +879,7 @@ export default class AnalyticsTableManagement {
   ): Promise<void> {
     const indexedColumns: Array<AnalyticsTableColumn> =
       service.model.tableColumns.filter((column: AnalyticsTableColumn) => {
-        return Boolean(column.skipIndex);
+        return column.getSkipIndexes().length > 0;
       });
 
     if (indexedColumns.length === 0) {
@@ -604,29 +899,32 @@ export default class AnalyticsTableManagement {
     }
 
     for (const column of indexedColumns) {
-      const indexName: string = column.skipIndex!.name;
+      // Each index of the column, so a second one is added like the first.
+      for (const index of column.getSkipIndexes()) {
+        const indexName: string = index.name;
 
-      if (existingIndexNames.has(indexName)) {
-        continue;
-      }
+        if (existingIndexNames.has(indexName)) {
+          continue;
+        }
 
-      const indexStatement: Statement | null =
-        service.statementGenerator.toAddSkipIndexStatement(column);
+        const indexStatement: Statement | null =
+          service.statementGenerator.toAddSkipIndexStatement(column, index);
 
-      if (!indexStatement) {
-        continue;
-      }
+        if (!indexStatement) {
+          continue;
+        }
 
-      try {
-        logger.info(
-          `Skip index ${indexName} is missing on ${service.model.tableName} - adding it.`,
-        );
-        await service.execute(indexStatement, MigrationExecuteOptions);
-      } catch (error) {
-        logger.error({
-          message: `Failed to add missing skip index ${indexName} on ${service.model.tableName}`,
-          error: (error as Error).message,
-        });
+        try {
+          logger.info(
+            `Skip index ${indexName} is missing on ${service.model.tableName} - adding it.`,
+          );
+          await service.execute(indexStatement, MigrationExecuteOptions);
+        } catch (error) {
+          logger.error({
+            message: `Failed to add missing skip index ${indexName} on ${service.model.tableName}`,
+            error: (error as Error).message,
+          });
+        }
       }
     }
   }
@@ -873,9 +1171,28 @@ export default class AnalyticsTableManagement {
    * A single failing view is logged and skipped rather than aborting
    * startup — the read path falls back to the base table, so a missing
    * MV degrades dashboard performance but does not take the worker down.
+   *
+   * Whether a view exists, and whether it has drifted, is read on this
+   * host. A view this host has as the model defines it is then looked for
+   * on every host of the cluster (#12657): a host that lacks it - a host
+   * new to the cluster, or one that lost it - gets the model's CREATE
+   * MATERIALIZED VIEW IF NOT EXISTS ... ON CLUSTER, which does nothing on
+   * the hosts that have it. Without the view, rows inserted on that host
+   * never reach the table it fills. Which tables every host has is read
+   * once per database, the first time such a view needs it; when that
+   * cannot be read, the view is left as it is.
    */
-  public static async createMaterializedViews(): Promise<void> {
-    for (const service of AnalyticsServices) {
+  public static async createMaterializedViews(
+    services: Array<
+      AnalyticsDatabaseService<AnalyticsBaseModel>
+    > = AnalyticsServices,
+  ): Promise<void> {
+    const tablesOnEveryHost: Map<string, Set<string> | null> = new Map<
+      string,
+      Set<string> | null
+    >();
+
+    for (const service of services) {
       const materializedViews: Array<MaterializedView> =
         service.model.materializedViews || [];
 
@@ -893,9 +1210,33 @@ export default class AnalyticsTableManagement {
             );
 
             if (!drifted) {
-              logger.debug(
-                `Materialized view ${materializedView.name} already exists and matches the model - skipping create.`,
+              const databaseName: string =
+                service.database.getDatasourceOptions().database || "";
+
+              if (!tablesOnEveryHost.has(databaseName)) {
+                tablesOnEveryHost.set(
+                  databaseName,
+                  await this.getTablesOnEveryHost(
+                    service,
+                    "creating only the materialized views this host lacks",
+                  ),
+                );
+              }
+
+              const onEveryHost: Set<string> | null =
+                tablesOnEveryHost.get(databaseName) ?? null;
+
+              if (!onEveryHost || onEveryHost.has(materializedView.name)) {
+                logger.debug(
+                  `Materialized view ${materializedView.name} already exists and matches the model - skipping create.`,
+                );
+                continue;
+              }
+
+              logger.info(
+                `Materialized view ${materializedView.name} is missing on some host of the cluster - creating it there.`,
               );
+              await this.createMaterializedView(service, materializedView);
               continue;
             }
 
@@ -1193,20 +1534,22 @@ export default class AnalyticsTableManagement {
    * EXISTS` — idempotent and race-safe across replicas), then MATERIALIZE it
    * over existing parts asynchronously (mutations_sync=0) so it also covers
    * historical rows without blocking boot. A fresh table already has the
-   * projection inline, so doesProjectionExist short-circuits there.
+   * projection inline, so it is found there and left alone. The table's
+   * projections are read once, in one query, whatever the model declares.
    *
    * Purely additive, like reconcileColumns: a projection REMOVED from a model
    * is left in place (dropping is destructive and owned by a DataMigration).
-   * One failing projection is logged and skipped, never aborting startup.
+   * It is reported, though, on every table, one the model declares no
+   * projection on included: ClickHouse builds a projection on every insert
+   * and merge for as long as it is there, so one that a release renamed and
+   * no migration dropped costs every insert from then on (#12223, where the
+   * _v2 histograms left the old ones beside them). One failing projection is
+   * logged and skipped, never aborting startup.
    */
   private static async reconcileProjections(
     service: AnalyticsDatabaseService<AnalyticsBaseModel>,
   ): Promise<void> {
     const projections: Array<Projection> = service.model.projections || [];
-
-    if (projections.length === 0) {
-      return;
-    }
 
     const databaseName: string | undefined =
       service.database.getDatasourceOptions().database;
@@ -1215,6 +1558,21 @@ export default class AnalyticsTableManagement {
       logger.warn(
         `Cannot reconcile projections on ${service.model.tableName} because database name is undefined`,
       );
+      return;
+    }
+
+    let existingProjectionNames: Set<string>;
+
+    try {
+      existingProjectionNames = await this.getExistingProjectionNames(
+        service,
+        databaseName,
+      );
+    } catch (error) {
+      logger.error({
+        message: `Failed to read the projections of ${service.model.tableName} - skipping projection reconciliation.`,
+        error: (error as Error).message,
+      });
       return;
     }
 
@@ -1228,19 +1586,7 @@ export default class AnalyticsTableManagement {
     );
 
     for (const projection of projections) {
-      let exists: boolean;
-
-      try {
-        exists = await this.doesProjectionExist(service, projection.name);
-      } catch (error) {
-        logger.error({
-          message: `Failed to check projection ${projection.name} on ${service.model.tableName} - skipping it.`,
-          error: (error as Error).message,
-        });
-        continue;
-      }
-
-      if (exists) {
+      if (existingProjectionNames.has(projection.name)) {
         continue;
       }
 
@@ -1274,6 +1620,123 @@ export default class AnalyticsTableManagement {
         });
       }
     }
+
+    this.reportUndeclaredProjections({
+      service,
+      existingProjectionNames,
+      dropTarget: `${escapedDatabase}.${escapedTable}${onClusterClause()}`,
+    });
+  }
+
+  /*
+   * Warns about each projection the table has that its model does not
+   * declare, at every boot until it is gone, with the statement that drops
+   * it. On the first boot of an upgrade it can name one a data migration of
+   * that same run is about to drop: boot reconciles the schema first.
+   */
+  private static reportUndeclaredProjections(data: {
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>;
+    existingProjectionNames: Set<string>;
+    // The escaped `<database>.<table>`, with its ON CLUSTER clause.
+    dropTarget: string;
+  }): void {
+    const declared: Set<string> = new Set<string>(
+      (data.service.model.projections || []).map(
+        (projection: Projection): string => {
+          return projection.name;
+        },
+      ),
+    );
+
+    const undeclared: Array<string> = Array.from(data.existingProjectionNames)
+      .filter((name: string): boolean => {
+        return !declared.has(name);
+      })
+      .sort();
+
+    for (const name of undeclared) {
+      logger.warn(
+        `Projection ${name} on ${getStorageTableName(data.service.model.tableName)} is not declared by the model of ${data.service.model.tableName}, yet ClickHouse still builds it on every insert and merge. If no data migration drops it, drop it with: ALTER TABLE ${data.dropTarget} DROP PROJECTION ${this.escapeIdentifier(name)}`,
+      );
+    }
+  }
+
+  /*
+   * The names of the projections the model's storage table has: from
+   * system.projections where the server has it, and from the table's
+   * definition where it has not. ClickHouse 24.8 has no system.projections,
+   * and asking it failed on every boot, so boot never added a projection a
+   * release declares there, nor named one a model no longer declares
+   * (#12666). The definition names each projection the table has; the data
+   * migrations read it the same way there
+   * (ClickHouseMigrationUtil.getProjectionNames).
+   */
+  private static async getExistingProjectionNames(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    databaseName: string,
+  ): Promise<Set<string>> {
+    const escapedDatabaseName: string = this.escapeForQuery(databaseName);
+    const escapedTableName: string = this.escapeForQuery(
+      getStorageTableName(service.model.tableName),
+    );
+
+    if (!(await this.serverListsProjections(service))) {
+      const definitions: Results = await service.executeQuery(
+        `SELECT create_table_query FROM system.tables WHERE database = '${escapedDatabaseName}' AND name = '${escapedTableName}'`,
+        this.getSchemaMetadataQueryOptions(service),
+      );
+
+      const definitionResponse: DbJSONResponse = await definitions.json<{
+        data?: Array<JSONObject>;
+      }>();
+      const table: JSONObject | undefined = definitionResponse.data?.[0] as
+        | JSONObject
+        | undefined;
+
+      return new Set<string>(
+        table?.["create_table_query"] === undefined
+          ? []
+          : ClickHouseMigrationUtil.getProjectionNamesOfDefinition(
+              String(table["create_table_query"]),
+            ),
+      );
+    }
+
+    const result: Results = await service.executeQuery(
+      `SELECT name FROM system.projections WHERE database = '${escapedDatabaseName}' AND table = '${escapedTableName}'`,
+      this.getSchemaMetadataQueryOptions(service),
+    );
+
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    const names: Set<string> = new Set<string>();
+
+    for (const row of response.data || []) {
+      names.add(String((row as JSONObject)["name"]));
+    }
+
+    return names;
+  }
+
+  // Whether the server has system.projections: ClickHouse 24.8 has not.
+  private static async serverListsProjections(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+  ): Promise<boolean> {
+    const result: Results = await service.executeQuery(
+      "SELECT count() AS found FROM system.tables WHERE database = 'system' AND name = 'projections'",
+      this.getSchemaMetadataQueryOptions(service),
+    );
+
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const row: JSONObject | undefined = response.data?.[0] as
+      | JSONObject
+      | undefined;
+
+    return Number(row?.["found"] ?? 0) > 0;
   }
 
   public static async doesProjectionExist(
@@ -1287,20 +1750,9 @@ export default class AnalyticsTableManagement {
       return false;
     }
 
-    const escapedDatabaseName: string = this.escapeForQuery(databaseName);
-    const escapedTableName: string = this.escapeForQuery(
-      getStorageTableName(service.model.tableName),
-    );
-    const escapedProjectionName: string = this.escapeForQuery(projectionName);
-
-    const statement: string = `SELECT name FROM system.projections WHERE database = '${escapedDatabaseName}' AND table = '${escapedTableName}' AND name = '${escapedProjectionName}' LIMIT 1`;
-
-    let result: Results;
-
     try {
-      result = await service.executeQuery(
-        statement,
-        this.getSchemaMetadataQueryOptions(service),
+      return (await this.getExistingProjectionNames(service, databaseName)).has(
+        projectionName,
       );
     } catch (error) {
       logger.error({
@@ -1309,12 +1761,6 @@ export default class AnalyticsTableManagement {
       });
       throw error;
     }
-
-    const response: DbJSONResponse = await result.json<{
-      data?: Array<JSONObject>;
-    }>();
-
-    return Boolean(response.data && response.data.length > 0);
   }
 
   public static async materializeProjection(
