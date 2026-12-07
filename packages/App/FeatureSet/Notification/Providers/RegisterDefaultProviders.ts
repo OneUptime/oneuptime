@@ -10,6 +10,9 @@ import AmazonSnsSmsProvider from "./Aws/AmazonSnsSmsProvider";
 import TelnyxSmsProvider from "./Telnyx/TelnyxSmsProvider";
 import TelnyxOutboundCallProvider from "./Telnyx/TelnyxOutboundCallProvider";
 import TelnyxCallProvider from "./Telnyx/TelnyxCallProvider";
+import VonageSmsProvider from "./Vonage/VonageSmsProvider";
+import VonageOutboundCallProvider from "./Vonage/VonageOutboundCallProvider";
+import VonageCallProvider from "./Vonage/VonageCallProvider";
 import CallProviderFactory, {
   IncomingCallProviderBuilder,
 } from "./CallProviderFactory";
@@ -58,16 +61,24 @@ export function ensureDefaultCallAndSmsProvidersRegistered(): void {
   registerSmsIfMissing(AwsEndUserMessagingSmsProvider);
   registerSmsIfMissing(AmazonSnsSmsProvider);
   registerSmsIfMissing(TelnyxSmsProvider);
+  registerSmsIfMissing(VonageSmsProvider);
 
   registerCallIfMissing(GatewayOutboundCallProvider);
   registerCallIfMissing(HttpTemplateCallProvider);
   registerCallIfMissing(AwsEndUserMessagingCallProvider);
   registerCallIfMissing(TelnyxOutboundCallProvider);
+  registerCallIfMissing(VonageOutboundCallProvider);
 
   registerIncomingIfMissing(
     CallAndSmsProviderType.Telnyx,
     (config: ResolvedCallAndSmsProviderConfig): ICallProvider => {
       return new TelnyxCallProvider(config);
+    },
+  );
+  registerIncomingIfMissing(
+    CallAndSmsProviderType.Vonage,
+    (config: ResolvedCallAndSmsProviderConfig): ICallProvider => {
+      return new VonageCallProvider(config);
     },
   );
 }
