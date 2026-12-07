@@ -168,6 +168,8 @@ beforeAll(async (): Promise<void> => {
             "Noch keine Verbindungen für Sicherheitsereignisse",
           "Pick a product to connect": "Wählen Sie ein Produkt",
           "Supported products": "Unterstützte Produkte",
+          "Filter by category": "Nach Kategorie filtern",
+          All: "Alle",
           "What you'll need": "Was Sie brauchen",
           "A read-only credential": "Ein schreibgeschützter Zugang",
           "Add connection": "Verbindung hinzufügen",
@@ -340,7 +342,7 @@ describe("SecurityEventConnectionsEmptyState", () => {
       expect(title.tagName).toBe("H3");
       expect(hero()).toContainElement(title);
       expect(screen.getByTestId(`${ID}-description`)).toHaveTextContent(
-        "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as an OCSF security event.",
+        "Connect a SIEM, EDR / XDR, cloud security, network security or identity product, and OneUptime imports each new alert, finding or log event as a security event.",
       );
       expect(hero()).toContainElement(screen.getByTestId(`${ID}-description`));
     });
@@ -560,11 +562,12 @@ describe("SecurityEventConnectionsEmptyState", () => {
         ).not.toBeInTheDocument();
         expect(root().querySelectorAll("svg")).toHaveLength(
           /*
-           * Badge, Add icon, 13 external-link icons, 2 requirements, and the
-           * 13 products' marks: each drawn inline, in one colour, as an icon
-           * is (the brands that allow no logo here by an icon of OneUptime's).
+           * Badge, Add icon, 13 delivery-mode icons, 13 external-link icons,
+           * 2 requirements, and the 13 products' marks: each drawn inline, in
+           * one colour, as an icon is (the brands that allow no logo here by
+           * an icon of OneUptime's).
            */
-          1 + 1 + 13 + 2 + 13,
+          1 + 1 + 13 + 13 + 2 + 13,
         );
         expect(root().querySelectorAll("img")).toHaveLength(0);
         expect(root().querySelectorAll("[data-provider-logo]")).toHaveLength(
@@ -625,12 +628,12 @@ describe("SecurityEventConnectionsEmptyState", () => {
     /*
      * Beside the Security Events side menu the card is narrower than the
      * viewport by a different amount at each size, so the columns come from
-     * the card's own width: at most four, each at least a quarter of the row
-     * and as wide as a tile needs (17rem for the row it is below lg, 11.5rem
-     * for the upright card it is from lg). The browser suite measures them
-     * (E2E/SecurityEventsEmptyStates).
+     * the card's own width: at most three, each at least a third of the row
+     * and at least 15.5rem wide so every product title stays on one line and
+     * each card holds its description and footer. The browser suite measures
+     * them (E2E/SecurityEventsEmptyStates).
      */
-    test("the product grid takes its columns from the card's width, at most four", () => {
+    test("the product grid takes its columns from the card's width, at most three", () => {
       renderEmptyState();
 
       const list: HTMLElement = screen.getByRole("list", {
@@ -638,10 +641,10 @@ describe("SecurityEventConnectionsEmptyState", () => {
       });
       expect(list).toHaveClass(
         "grid",
-        "gap-3",
-        "grid-cols-[repeat(auto-fill,minmax(min(100%,max(17rem,calc((100%_-_2.25rem)/4))),1fr))]",
-        "lg:grid-cols-[repeat(auto-fill,minmax(min(100%,max(11.5rem,calc((100%_-_2.25rem)/4))),1fr))]",
+        "gap-3.5",
+        "grid-cols-[repeat(auto-fill,minmax(min(100%,max(15.5rem,calc((100%_-_1.75rem)/3))),1fr))]",
       );
+      expect(list.className).not.toMatch(WINDOW_GRID_COLUMNS);
     });
   });
 
@@ -832,8 +835,9 @@ describe("SecurityEventConnectionsEmptyState", () => {
       );
       expect(new Set(signatures).size).toBe(1);
       for (const tile of tiles()) {
-        // Badge, text, plus.
-        expect(tile.children).toHaveLength(3);
+        // Top row (badge + plus), header (title + category), description, footer.
+        expect(tile.children).toHaveLength(4);
+        expect(tile.querySelector("[data-provider-plus]")).not.toBeNull();
       }
     });
 
@@ -841,7 +845,8 @@ describe("SecurityEventConnectionsEmptyState", () => {
       renderBlocked();
 
       for (const tile of tiles()) {
-        expect(tile.children).toHaveLength(2);
+        expect(tile.children).toHaveLength(4);
+        expect(tile.querySelector("[data-provider-plus]")).toBeNull();
         expect(tile).not.toHaveClass("group");
       }
     });
@@ -851,13 +856,80 @@ describe("SecurityEventConnectionsEmptyState", () => {
 
       const logos: Array<string> = SecurityEventConnectorCatalog.map(
         (definition: SecurityEventConnectorDefinition): string => {
-          const badge: Element = tileFor(definition.provider).children[0]!;
+          const badge: Element = tileFor(definition.provider).querySelector(
+            "[data-provider-logo]",
+          )!;
           expect(badge).toHaveAttribute("aria-hidden", "true");
           expect(badge).toHaveAttribute("data-provider-logo", definition.logo);
           return definition.logo;
         },
       );
       expect(new Set(logos).size).toBe(logos.length);
+    });
+
+    test("category filters narrow the catalog and toggle back to All", () => {
+      renderEmptyState();
+
+      const filterGroup: HTMLElement = screen.getByRole("group", {
+        name: "Filter by category",
+      });
+      const allButton: HTMLElement = screen.getByTestId(`${ID}-category-all`);
+      const siemButton: HTMLElement = screen.getByTestId(`${ID}-category-siem`);
+      const networkButton: HTMLElement = screen.getByTestId(
+        `${ID}-category-network-security`,
+      );
+
+      expect(filterGroup).toContainElement(allButton);
+      expect(allButton).toHaveAttribute("aria-pressed", "true");
+      expect(allButton).toHaveTextContent("All13");
+      expect(siemButton).toHaveAttribute("aria-pressed", "false");
+      expect(siemButton).toHaveTextContent("SIEM4");
+
+      fireEvent.click(siemButton);
+      expect(siemButton).toHaveAttribute("aria-pressed", "true");
+      expect(allButton).toHaveAttribute("aria-pressed", "false");
+      expect(tiles()).toHaveLength(4);
+      expect(
+        tiles().map((tile: HTMLElement): string | null => {
+          return tile.getAttribute("data-testid");
+        }),
+      ).toEqual([
+        `${ID}-provider-${SecurityEventConnectorProvider.MicrosoftSentinel}`,
+        `${ID}-provider-${SecurityEventConnectorProvider.SplunkEnterpriseSecurity}`,
+        `${ID}-provider-${SecurityEventConnectorProvider.ElasticSecurity}`,
+        `${ID}-provider-${SecurityEventConnectorProvider.GoogleSecOps}`,
+      ]);
+
+      // Clicking the active category toggles back to All.
+      fireEvent.click(siemButton);
+      expect(allButton).toHaveAttribute("aria-pressed", "true");
+      expect(tiles()).toHaveLength(SecurityEventConnectorCatalog.length);
+
+      // Switching directly to Network security shows CrowdSec alone, and All resets it.
+      fireEvent.click(networkButton);
+      expect(tiles()).toHaveLength(1);
+      expect(tiles()[0]).toBe(tileFor(SecurityEventConnectorProvider.CrowdSec));
+      fireEvent.click(allButton);
+      expect(tiles()).toHaveLength(SecurityEventConnectorCatalog.length);
+    });
+
+    test("category filters still let a viewer browse supported products by category", () => {
+      renderBlocked();
+
+      const identityButton: HTMLElement = screen.getByTestId(
+        `${ID}-category-identity`,
+      );
+      fireEvent.click(identityButton);
+      expect(tiles()).toHaveLength(3);
+      expect(
+        tiles().map((tile: HTMLElement): string | null => {
+          return tile.getAttribute("data-testid");
+        }),
+      ).toEqual([
+        `${ID}-provider-${SecurityEventConnectorProvider.OktaSystemLog}`,
+        `${ID}-provider-${SecurityEventConnectorProvider.MicrosoftEntraId}`,
+        `${ID}-provider-${SecurityEventConnectorProvider.GoogleWorkspace}`,
+      ]);
     });
 
     test("tiles use the empty state's id as their prefix", () => {
@@ -971,18 +1043,37 @@ describe("SecurityEventConnectionsEmptyState", () => {
   });
 
   describe("accessibility", () => {
-    test("has the Add button and one connect button per product, and nothing else", () => {
+    test("has the Add button, category filter buttons, and one connect button per product, and nothing else", () => {
       renderEmptyState();
+
+      const filterButtons: Array<HTMLElement> = within(
+        screen.getByTestId(`${ID}-category-filters`),
+      ).getAllByRole("button");
+      expect(filterButtons).toHaveLength(6);
 
       const names: Array<string> = screen
         .getAllByRole("button")
         .map((button: HTMLElement): string => {
-          return button.getAttribute("data-testid") === `${ID}-add-connection`
-            ? "Add connection"
-            : `tile:${button.getAttribute("data-provider-tile")}`;
+          const testId: string | null = button.getAttribute("data-testid");
+
+          if (testId === `${ID}-add-connection`) {
+            return "Add connection";
+          }
+
+          if (testId?.startsWith(`${ID}-category-`)) {
+            return `filter:${testId.slice(`${ID}-category-`.length)}`;
+          }
+
+          return `tile:${button.getAttribute("data-provider-tile")}`;
         });
       expect(names).toEqual([
         "Add connection",
+        "filter:all",
+        "filter:siem",
+        "filter:edr-xdr",
+        "filter:cloud-security",
+        "filter:network-security",
+        "filter:identity",
         ...EXPECTED_PRODUCTS.map(
           (expected: { provider: SecurityEventConnectorProvider }): string => {
             return `tile:${expected.provider}`;
@@ -990,17 +1081,18 @@ describe("SecurityEventConnectionsEmptyState", () => {
         ),
       ]);
       expect(screen.getAllByRole("button")).toHaveLength(
-        1 + SecurityEventConnectorCatalog.length,
+        1 + 6 + SecurityEventConnectorCatalog.length,
       );
     });
 
-    test("a blocked member sees only the disabled Add button", () => {
+    test("a blocked member sees only the disabled Add button and the read-only category filters", () => {
       renderBlocked();
 
       const buttons: Array<HTMLElement> = screen.getAllByRole("button");
-      expect(buttons).toHaveLength(1);
+      expect(buttons).toHaveLength(7);
       expect(buttons[0]).toBe(addButton());
       expect(buttons[0]).toBeDisabled();
+      expect(root().querySelectorAll("[data-provider-tile]")).toHaveLength(0);
     });
 
     test.each([true, false])(
@@ -1081,16 +1173,20 @@ describe("SecurityEventConnectionsEmptyState", () => {
       },
     );
 
-    test("tabs through Add connection, then each tile's button and guide, in catalog order", async (): Promise<void> => {
+    test("tabs through Add connection, category filters, then each tile's button and guide, in catalog order", async (): Promise<void> => {
       renderEmptyState();
       const user: UserEvent = userEvent.setup({ delay: null });
 
+      const filterButtons: Array<HTMLElement> = within(
+        screen.getByTestId(`${ID}-category-filters`),
+      ).getAllByRole("button");
+
       const stops: Array<Element | null> = await tabStops(
         user,
-        1 + 2 * SecurityEventConnectorCatalog.length,
+        1 + filterButtons.length + 2 * SecurityEventConnectorCatalog.length,
       );
 
-      const expected: Array<HTMLElement> = [addButton()];
+      const expected: Array<HTMLElement> = [addButton(), ...filterButtons];
       for (const definition of SecurityEventConnectorCatalog) {
         expected.push(connectButton(definition.title));
         expected.push(guideLinkFor(definition.title));
@@ -1098,17 +1194,22 @@ describe("SecurityEventConnectionsEmptyState", () => {
       expectSameElements(stops, expected);
     });
 
-    test("a blocked member tabs to the reason's wrapper, then the guides only", async (): Promise<void> => {
+    test("a blocked member tabs to the reason's wrapper, category filters, then the guides only", async (): Promise<void> => {
       renderBlocked();
       const user: UserEvent = userEvent.setup({ delay: null });
 
+      const filterButtons: Array<HTMLElement> = within(
+        screen.getByTestId(`${ID}-category-filters`),
+      ).getAllByRole("button");
+
       const stops: Array<Element | null> = await tabStops(
         user,
-        1 + SecurityEventConnectorCatalog.length,
+        1 + filterButtons.length + SecurityEventConnectorCatalog.length,
       );
 
       expectSameElements(stops, [
         screen.getByTestId(`${ID}-add-connection-disabled-wrapper`),
+        ...filterButtons,
         ...SecurityEventConnectorCatalog.map(
           (definition: SecurityEventConnectorDefinition): HTMLElement => {
             return guideLinkFor(definition.title);
@@ -1122,8 +1223,8 @@ describe("SecurityEventConnectionsEmptyState", () => {
       renderEmptyState({ onAddConnection });
       const user: UserEvent = userEvent.setup({ delay: null });
 
-      // Add connection, then Sentinel's button and guide, then Defender's button.
-      await tabStops(user, 4);
+      // Add connection, 6 category filters, Sentinel's button and guide, then Defender's button.
+      await tabStops(user, 10);
       expect(connectButton("Microsoft Defender XDR")).toHaveFocus();
       await user.keyboard("{Enter}");
 
@@ -1252,10 +1353,12 @@ describe("SecurityEventConnectionsEmptyState", () => {
       const shield: string = iconMarkup(IconProp.ShieldCheck);
       const shielded: Array<string> = tiles()
         .filter((tile: HTMLElement): boolean => {
-          return svgMarkup(tile.children[0]!) === shield;
+          const badge: Element = tile.querySelector("[data-provider-logo]")!;
+          return svgMarkup(badge) === shield;
         })
         .map((tile: HTMLElement): string => {
-          return tile.children[0]!.getAttribute("data-provider-logo") || "";
+          const badge: Element = tile.querySelector("[data-provider-logo]")!;
+          return badge.getAttribute("data-provider-logo") || "";
         });
       expect(shielded).toEqual(["aws-security-hub"]);
 
@@ -1264,7 +1367,9 @@ describe("SecurityEventConnectionsEmptyState", () => {
         SecurityEventConnectorProvider.ElasticSecurity,
         SecurityEventConnectorProvider.GoogleSecOps,
       ]) {
-        const badge: Element = tileFor(provider).children[0]!;
+        const badge: Element = tileFor(provider).querySelector(
+          "[data-provider-logo]",
+        )!;
         const logo: string = badge.getAttribute("data-provider-logo") || "";
 
         expect(getDrawnPathData(getDrawnMark(badge))).toEqual(
@@ -1272,13 +1377,19 @@ describe("SecurityEventConnectionsEmptyState", () => {
         );
       }
       expect(
-        tileFor(SecurityEventConnectorProvider.MicrosoftSentinel).children[0],
+        tileFor(SecurityEventConnectorProvider.MicrosoftSentinel).querySelector(
+          "[data-provider-logo]",
+        ),
       ).toHaveAttribute("data-provider-logo", "microsoft-sentinel");
       expect(
-        tileFor(SecurityEventConnectorProvider.ElasticSecurity).children[0],
+        tileFor(SecurityEventConnectorProvider.ElasticSecurity).querySelector(
+          "[data-provider-logo]",
+        ),
       ).toHaveAttribute("data-provider-logo", "elastic");
       expect(
-        tileFor(SecurityEventConnectorProvider.GoogleSecOps).children[0],
+        tileFor(SecurityEventConnectorProvider.GoogleSecOps).querySelector(
+          "[data-provider-logo]",
+        ),
       ).toHaveAttribute("data-provider-logo", "google-security-operations");
     });
   });

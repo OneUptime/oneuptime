@@ -276,10 +276,7 @@ describe("ProjectService.addDefaultSecuritySources", () => {
 
   test("ProjectService.onCreateSuccess wires addDefaultSecuritySources alongside security case defaults", () => {
     const source: string = fs.readFileSync(
-      path.join(
-        __dirname,
-        "../../../../Server/Services/ProjectService.ts",
-      ),
+      path.join(__dirname, "../../../../Server/Services/ProjectService.ts"),
       "utf8",
     );
 
