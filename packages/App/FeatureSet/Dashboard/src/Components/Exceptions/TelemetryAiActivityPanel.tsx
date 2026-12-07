@@ -452,10 +452,12 @@ const TelemetryAiActivityPanel: FunctionComponent<
             <Icon icon={IconProp.Sparkles} className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              {renderInvestigationStatusIndicator("live")}
+            <div className="flex items-start gap-2">
+              <span className="mt-1.5 flex flex-shrink-0">
+                {renderInvestigationStatusIndicator("live")}
+              </span>
               <p
-                className="truncate text-sm font-semibold text-gray-900"
+                className="break-words text-sm font-semibold leading-5 text-gray-900"
                 data-testid="telemetry-ai-activity-headline"
               >
                 {headline}
@@ -496,7 +498,7 @@ const TelemetryAiActivityPanel: FunctionComponent<
             <Button
               title="Cancel"
               buttonStyle={ButtonStyleType.OUTLINE}
-              buttonSize={ButtonSize.ExtraSmall}
+              buttonSize={ButtonSize.Small}
               dataTestId="telemetry-ai-activity-cancel"
               onClick={props.onCancel}
             />

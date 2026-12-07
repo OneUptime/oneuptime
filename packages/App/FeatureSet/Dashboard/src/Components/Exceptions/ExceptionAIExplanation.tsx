@@ -111,7 +111,7 @@ const CATEGORY_LABELS: Record<ExceptionExplanationCategory, string> = {
 
 const INSPECTED_SIGNALS: ReadonlyArray<{ icon: IconProp; label: string }> = [
   { icon: IconProp.Code, label: translationKey("Stack trace") },
-  { icon: IconProp.Activity, label: translationKey("Linked trace") },
+  { icon: IconProp.FlowDiagram, label: translationKey("Linked trace") },
   { icon: IconProp.Logs, label: translationKey("Surrounding logs") },
   { icon: IconProp.Clock, label: translationKey("Recent deploys") },
 ];
@@ -575,7 +575,7 @@ const ExceptionAIExplanation: FunctionComponent<ComponentProps> = (
                               icon={IconProp.Code}
                               className="h-3.5 w-3.5 flex-shrink-0 text-gray-500"
                             />
-                            <span className="min-w-0 break-all">
+                            <span className="min-w-0 [overflow-wrap:anywhere]">
                               {formatSuspectFrame(frame)}
                             </span>
                           </li>
