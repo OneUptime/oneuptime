@@ -1530,7 +1530,9 @@ check_migrate_job() {
       reason=$(printf '%s\n' ";$conditions" | sed -n -e 's/.*;Failed=\([^;]*\);.*/\1/p' -e 's/.*;FailureTarget=\([^;]*\);.*/\1/p' | head -n 1)
       crit "The migrate Job $job failed${reason:+ ($reason)}: the upgrade stopped at its migrations"
       migrate_job_log "$job"
-      local fix="Fix what the migration's error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job."
+      # A refusal to skip a major version is kept as well (#13116); an
+      # error the Job could not write to PostgreSQL is in its log alone.
+      local fix="Fix what the error names: its log, above, says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job, unless the Job could not reach PostgreSQL."
       if [ "$reason" = "DeadlineExceeded" ]; then
         fix="It ran longer than migrate.activeDeadlineSeconds lets it: raise that, or take it out of your values."
       fi

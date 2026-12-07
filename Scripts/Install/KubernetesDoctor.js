@@ -1044,10 +1044,12 @@ const migrateJobFindings = (given) => {
     const stopped = hook
       ? `so helm stopped the upgrade at its migrations (a ${hook} hook, migrate.hook: true), before the new release's pods rolled out`
       : "so the upgrade stopped: the new release's pods wait for its migrations while the old ones keep serving";
+    // A refusal to skip a major version is kept as well (#13116); an error
+    // the Job could not write to PostgreSQL is in its log alone.
     const fix =
       reason === "DeadlineExceeded"
         ? "It ran longer than migrate.activeDeadlineSeconds lets it: raise that, or take it out of your values."
-        : "Fix what the migration's error names: its log says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job.";
+        : "Fix what the error names: its log says it, and OneUptime Health > Migrations keeps it once Kubernetes deletes the Job, unless the Job could not reach PostgreSQL.";
 
     return [
       finding(
