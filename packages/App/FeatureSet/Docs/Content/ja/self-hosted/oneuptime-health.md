@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | このサーバーに届かない Twilio のコールバック | [プライベートなデプロイからコールバックを公開する](/docs/self-hosted/twilio-integration#プライベートなデプロイからコールバックを公開する) |
 | Kubernetes での Helm チャート | [チャートの警告](/docs/installation/kubernetes#チャートの警告) |
 | テレメトリの書き込み | [既定値が変わった設定](/docs/installation/upgrading#既定値が変わった設定) |
-| バージョン、進行中のアップグレード、新しいバージョンがマイグレーションしたデータベース | [アップグレード](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#クイックスタートをアップデートする) |
 | データストアのバージョン: OneUptime が動作するものより古い、サポート終了を迎えた、または OneUptime がテストしたものより新しい | [データストアのバージョン](/docs/installation/upgrading#データストアのバージョン) |

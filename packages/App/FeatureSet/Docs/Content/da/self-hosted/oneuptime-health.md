@@ -1412,5 +1412,5 @@ Disse fund linker til den vejledning, der dækker dem, til Docker Compose og Kub
 | Twilio-callbacks, der ikke når denne server | [Udgiv callbacks fra en privat installation](/docs/self-hosted/twilio-integration#udgiv-callbacks-fra-en-privat-installation) |
 | Helm-chart på Kubernetes | [Hvad chartet advarer om](/docs/installation/kubernetes#hvad-chartet-advarer-om) |
 | Skrivning af telemetri | [Indstillinger, hvis standardværdi er ændret](/docs/installation/upgrading#indstillinger-hvis-standardværdi-er-ændret) |
-| Version, en opgradering i gang og en database, som en nyere version har migreret | [Opgradering](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#opdatér-hurtigstarten) |
 | Datalagrenes versioner: ældre end dem, OneUptime kører på, ved deres supportophør eller nyere end dem, OneUptime er testet på | [Datalagrenes versioner](/docs/installation/upgrading#datalagrenes-versioner) |

@@ -1412,5 +1412,5 @@ De här fynden länkar till guiden som täcker dem, för Docker Compose och Kube
 | Återanrop från Twilio som inte når den här servern | [Publicera återanrop från en privat installation](/docs/self-hosted/twilio-integration#publicera-återanrop-från-en-privat-installation) |
 | Helm-chartet, på Kubernetes | [Vad diagrammet varnar för](/docs/installation/kubernetes#vad-diagrammet-varnar-för) |
 | Skrivningar av telemetri | [Inställningar vars standardvärde har ändrats](/docs/installation/upgrading#inställningar-vars-standard-ändrades) |
-| Version, en pågående uppgradering, och en databas som en nyare version har migrerat | [Uppgradering](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#uppdatera-snabbstarten) |
 | Versioner av datalager: äldre än OneUptime kan köras på, vid slutet av sin livslängd, eller nyare än OneUptime är testad på | [Versioner av datalager](/docs/installation/upgrading#datalagrens-versioner) |

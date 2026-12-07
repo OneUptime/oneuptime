@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | callbackهای Twilio که به این سرور نمی‌رسند | [انتشار فراخوان‌های بازگشتی از یک استقرار خصوصی](/docs/self-hosted/twilio-integration#انتشار-فراخوانهای-بازگشتی-از-یک-استقرار-خصوصی) |
 | چارت Helm، روی Kubernetes | [آنچه چارت دربارهٔ آن هشدار می‌دهد](/docs/installation/kubernetes#آنچه-چارت-دربارهٔ-آن-هشدار-میدهد) |
 | نوشتن تله‌متری | [تنظیماتی که پیش‌فرضشان تغییر کرد](/docs/installation/upgrading#تنظیماتی-که-پیشفرضشان-تغییر-کرد) |
-| نسخه، ارتقای در حال انجام، و پایگاه داده‌ای که نسخهٔ جدیدتری آن را مهاجرت داده است | [ارتقا](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#بهروزرسانی-شروع-سریع) |
 | Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#نسخههای-پایگاه-داده) |

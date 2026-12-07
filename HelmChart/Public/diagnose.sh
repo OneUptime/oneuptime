@@ -3741,7 +3741,7 @@ const quickstartWordsOf = (given) => {
     return {
         answerSeconds: (given && given.answerSeconds) || 20,
         notAnsweringFix: `Read the app\x27s log: ${appLog}, then run ${doctor} again.`,
-        tooOldFix: `Update OneUptime with ${compose} pull, then ${compose} up -d.`,
+        tooOldFix: `Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run ${compose} pull and ${compose} up -d.`,
         keyRefused: "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.",
         keyRefusedFix: `Run ${withTheKey}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.`,
         keyPlaceholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",

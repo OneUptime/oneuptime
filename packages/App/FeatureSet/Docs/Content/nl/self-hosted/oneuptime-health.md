@@ -1412,5 +1412,5 @@ Deze bevindingen linken naar de handleiding die ze behandelt, voor Docker Compos
 | Twilio-callbacks die deze server niet bereiken | [Callbacks publiceren vanuit een privé-installatie](/docs/self-hosted/twilio-integration#callbacks-publiceren-vanuit-een-privé-installatie) |
 | Helm-chart, op Kubernetes | [Waarvoor de chart waarschuwt](/docs/installation/kubernetes#waarvoor-de-chart-waarschuwt) |
 | Schrijfacties van telemetrie | [Instellingen waarvan de standaardwaarde is gewijzigd](/docs/installation/upgrading#instellingen-waarvan-de-standaardwaarde-is-gewijzigd) |
-| Versie, een upgrade die bezig is, en een database die een nieuwere versie migreerde | [Upgraden](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#de-snelstart-bijwerken) |
 | Versies van datastores: ouder dan waarop OneUptime draait, aan het einde van hun levensduur, of nieuwer dan waarop OneUptime is getest | [Versies van de datastores](/docs/installation/upgrading#versies-van-de-datastores) |

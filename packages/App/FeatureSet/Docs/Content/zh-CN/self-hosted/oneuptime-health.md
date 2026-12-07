@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | 无法到达这台服务器的 Twilio 回调 | [从私有部署发布回调](/docs/self-hosted/twilio-integration#从私有部署发布回调) |
 | Kubernetes 上的 Helm chart | [chart 发出的警告](/docs/installation/kubernetes#chart-发出的警告) |
 | 遥测写入 | [默认值已更改的设置](/docs/installation/upgrading#默认值已更改的设置) |
-| 版本、正在进行的升级，以及已被更新版本迁移过的数据库 | [升级](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#更新快速开始) |
 | 数据存储的版本：低于 OneUptime 能运行的版本、已到生命周期终点，或高于 OneUptime 测试过的版本 | [数据存储的版本](/docs/installation/upgrading#数据存储的版本) |

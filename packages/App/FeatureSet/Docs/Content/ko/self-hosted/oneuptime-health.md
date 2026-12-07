@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | 이 서버에 도달하지 않는 Twilio 콜백 | [프라이빗 배포에서 콜백 공개하기](/docs/self-hosted/twilio-integration#프라이빗-배포에서-콜백-공개하기) |
 | Kubernetes의 Helm 차트 | [차트가 경고하는 것](/docs/installation/kubernetes#차트가-경고하는-것) |
 | 텔레메트리 쓰기 | [기본값이 바뀐 설정](/docs/installation/upgrading#기본값이-바뀐-설정) |
-| 버전, 진행 중인 업그레이드, 더 새로운 버전이 마이그레이션한 데이터베이스 | [업그레이드](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#빠른-시작-업데이트) |
 | 데이터 저장소 버전: OneUptime이 실행되는 버전보다 오래되었거나, 지원이 종료되었거나, OneUptime이 테스트된 버전보다 새로운 경우 | [데이터 저장소 버전](/docs/installation/upgrading#데이터-저장소-버전) |

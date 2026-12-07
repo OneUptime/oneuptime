@@ -92,7 +92,10 @@ const quickstartWordsOf = (given) => {
   return {
     answerSeconds: (given && given.answerSeconds) || 20,
     notAnsweringFix: `Read the app's log: ${appLog}, then run ${doctor} again.`,
-    tooOldFix: `Update OneUptime with ${compose} pull, then ${compose} up -d.`,
+    // As the Docker Compose guide's "Update the quickstart" says: the file
+    // carries each release's settings and their defaults, which the new
+    // images need, so it is downloaded again first.
+    tooOldFix: `Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run ${compose} pull and ${compose} up -d.`,
     keyRefused:
       "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.",
     keyRefusedFix: `Run ${withTheKey}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.`,

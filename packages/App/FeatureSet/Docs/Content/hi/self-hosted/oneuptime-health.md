@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | Twilio कॉलबैक जो इस सर्वर तक नहीं पहुँचते | [निजी डिप्लॉयमेंट से कॉलबैक प्रकाशित करें](/docs/self-hosted/twilio-integration#निजी-डिप्लॉयमेंट-से-कॉलबैक-प्रकाशित-करें) |
 | Helm चार्ट, Kubernetes पर | [चार्ट किस बारे में चेतावनी देता है](/docs/installation/kubernetes#चार्ट-किन-बातों-की-चेतावनी-देता-है) |
 | टेलीमेट्री लेखन | [वे सेटिंग्स जिनका डिफ़ॉल्ट बदल गया](/docs/installation/upgrading#सेटिंग्स-जिनका-डिफ़ॉल्ट-बदला) |
-| संस्करण, चल रहा अपग्रेड, और ऐसा डेटाबेस जिसे किसी नए संस्करण ने माइग्रेट किया | [अपग्रेड करना](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#त्वरित-शुरुआत-अपडेट-करें) |
 | डेटास्टोर संस्करण: OneUptime जिन संस्करणों पर चलता है उनसे पुराने, जिनका जीवनकाल समाप्त हो चुका है, या OneUptime जिन पर परखा गया है उनसे नए | [डेटास्टोर संस्करण](/docs/installation/upgrading#डेटास्टोर-संस्करण) |

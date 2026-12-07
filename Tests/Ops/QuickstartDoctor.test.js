@@ -1060,6 +1060,10 @@ describe("what it says (QuickstartDoctor.js)", () => {
     expect(words.notAnsweringFix).toContain(
       `then run ${quickstartDoctor.DOCTOR_COMMAND} again`,
     );
+    // The update the Docker Compose guide's "Update the quickstart" gives: the files again first.
+    expect(words.tooOldFix).toBe(
+      `Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run ${quickstartDoctor.COMPOSE} pull and ${quickstartDoctor.COMPOSE} up -d.`,
+    );
     expect(words.productsSetBy).toBe("set by SERVER_PRODUCTS in .env");
     expect(words.ingestionUnneededFix).toContain(
       "DISABLE_TELEMETRY_INGESTION=true in .env",

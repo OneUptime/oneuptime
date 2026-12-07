@@ -1170,6 +1170,7 @@ export const INSTALLATION_HEALTH_GUIDES: {
   probeBehind: string;
   globalRunners: string;
   upgrading: string;
+  updateTheQuickstart: string;
   datastoreVersions: string;
   tlsCertificates: string;
   clickhouseRetention: string;
@@ -1201,6 +1202,12 @@ export const INSTALLATION_HEALTH_GUIDES: {
   globalRunners:
     "/docs/runbooks/agents#when-a-global-runner-stops-heartbeating",
   upgrading: "/docs/installation/upgrading",
+  /*
+   * The standalone quickstart's update, which the upgrading guide does not
+   * cover: download the file again, pull, up -d.
+   */
+  updateTheQuickstart:
+    "/docs/installation/docker-compose#update-the-quickstart",
   // The versions OneUptime runs its datastores on, and moving them (#12893).
   datastoreVersions: "/docs/installation/upgrading#datastore-versions",
   // HTTPS, by Let's Encrypt or at a proxy of one's own (#12970).
@@ -2940,6 +2947,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
   [InstallationHealthFindingId.UpdateAvailable]: {
     title: translationKey("Version"),
     guide: INSTALLATION_HEALTH_GUIDES.upgrading,
+    /*
+     * The standalone quickstart updates as its own section says, which the
+     * upgrading guide does not cover.
+     */
+    guideOn: {
+      [ServerInstallKind.DockerCompose]: INSTALLATION_HEALTH_GUIDES.upgrading,
+      [ServerInstallKind.Kubernetes]: INSTALLATION_HEALTH_GUIDES.upgrading,
+      [ServerInstallKind.DockerComposeQuickstart]:
+        INSTALLATION_HEALTH_GUIDES.updateTheQuickstart,
+    },
     words: translationKey(
       "This server runs OneUptime {{current}}. {{latest}} is out.",
     ),
@@ -9969,7 +9986,10 @@ export default class InstallationHealthUtil {
             ? { time: update.newerSince }
             : undefined,
         details: UpdateAvailableHealthUtil.getDetails(update),
-        guidePath: INSTALLATION_HEALTH_GUIDES.upgrading,
+        guidePath: InstallationHealthUtil.getGuide(
+          InstallationHealthFindingId.UpdateAvailable,
+          facts.installKind,
+        ),
       }),
     ];
   }

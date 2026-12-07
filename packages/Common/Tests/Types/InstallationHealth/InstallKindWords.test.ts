@@ -595,6 +595,44 @@ describe("OneUptime Health's fixes", () => {
     ).toBe(words.fix);
   });
 
+  test("on the standalone quickstart, the update links the quickstart's own update section, which the upgrading guide does not cover", () => {
+    expect(
+      InstallationHealthUtil.getGuide(
+        InstallationHealthFindingId.UpdateAvailable,
+        ServerInstallKind.DockerComposeQuickstart,
+      ),
+    ).toBe("/docs/installation/docker-compose#update-the-quickstart");
+
+    // The full install, Kubernetes and a server that cannot tell read the upgrading guide, as before.
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.Unknown,
+    ]) {
+      expect({
+        installKind,
+        guide: InstallationHealthUtil.getGuide(
+          InstallationHealthFindingId.UpdateAvailable,
+          installKind,
+        ),
+      }).toEqual({ installKind, guide: "/docs/installation/upgrading" });
+    }
+
+    // The section is there, under that heading, and names the quickstart's file.
+    const guide: string = fs.readFileSync(
+      path.join(
+        REPOSITORY_ROOT,
+        "packages/App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+      ),
+      "utf8",
+    );
+
+    expect(guide).toContain("\n### Update the quickstart\n");
+    expect(
+      guide.split("\n### Update the quickstart\n")[1]?.split("\n### ")[0],
+    ).toContain("compose.quickstart.yml");
+  });
+
   test("the answer says which install its fixes are worded for, and reads back", () => {
     const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer({
       facts: facts({ installKind: ServerInstallKind.Kubernetes }),

@@ -1412,5 +1412,5 @@ kubectl logs deploy/my-oneuptime-app --tail=500 | grep AdminHealth
 | Обратные вызовы Twilio, которые не доходят до этого сервера | [Публикация обратных вызовов из частной установки](/docs/self-hosted/twilio-integration#публикация-обратных-вызовов-из-частной-установки) |
 | Helm-чарт в Kubernetes | [О чём предупреждает чарт](/docs/installation/kubernetes#о-чём-предупреждает-чарт) |
 | Запись телеметрии | [Настройки, у которых изменилось значение по умолчанию](/docs/installation/upgrading#настройки-у-которых-изменилось-значение-по-умолчанию) |
-| Версия, выполняющееся обновление и база данных, которую мигрировала более новая версия | [Обновление](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#обновление-быстрого-старта) |
 | Версии хранилищ данных: старше, чем нужно OneUptime, с истёкшим сроком поддержки или новее, чем те, на которых OneUptime проверяется | [Версии хранилищ данных](/docs/installation/upgrading#версии-хранилищ-данных) |

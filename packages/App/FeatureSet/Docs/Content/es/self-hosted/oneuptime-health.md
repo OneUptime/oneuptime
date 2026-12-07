@@ -1412,5 +1412,5 @@ Estos hallazgos enlazan con la guía que los trata, para Docker Compose y Kubern
 | Callbacks de Twilio que no llegan a este servidor | [Publicar callbacks desde un despliegue privado](/docs/self-hosted/twilio-integration#publicar-callbacks-desde-un-despliegue-privado) |
 | Chart de Helm, en Kubernetes | [Sobre qué avisa el chart](/docs/installation/kubernetes#de-qué-avisa-el-chart) |
 | Escrituras de telemetría | [Ajustes cuyo valor predeterminado cambió](/docs/installation/upgrading#ajustes-cuyo-valor-predeterminado-cambió) |
-| Versión, una actualización en curso y una base de datos que migró una versión más reciente | [Actualización](/docs/installation/upgrading) |
+| Version, an upgrade in progress, and a database a newer version migrated | [Upgrading](/docs/installation/upgrading), on the standalone quickstart [Update the quickstart](/docs/installation/docker-compose#actualizar-el-inicio-rápido) |
 | Datastore versions: older than OneUptime runs on, at their end of life, or newer than OneUptime is tested on | [Datastore versions](/docs/installation/upgrading#versiones-de-los-almacenes-de-datos) |
