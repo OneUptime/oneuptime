@@ -13,6 +13,7 @@ import { parseBooleanEnvVar } from "Common/Server/Utils/EnvParse";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
+import CronRunReport from "./CronRunReport";
 import RunLockUnavailableError from "./RunLockUnavailableError";
 
 export const MONITOR_SWEEP_BATCH_SIZE: number = 100;
@@ -32,9 +33,24 @@ export function shouldDispatchSweepToQueue(): boolean {
 }
 
 /*
+ * What a sweep hands each page's handler: whether it still holds the
+ * sweep's lock, and its run's report, which the monitors that failed are
+ * told to (#13052).
+ */
+export interface MonitorSweepPageContext {
+  isAcquired: () => boolean;
+  report: CronRunReport;
+}
+
+/*
  * Bounded per-monitor parallel execution helper shared by `runMonitorSweep`
  * and page-level sweep handlers (e.g. inline fallback when Redis queue
  * dispatch is unavailable).
+ *
+ * The monitors whose evaluation failed are told to the run's report once
+ * the page is done, and the run ends as failed (#13052): a sweep whose every
+ * evaluation fails, run after run, is not a sweep that runs fine. A monitor
+ * refused because it stopped being monitored mid-check is not a failure.
  */
 export async function runPageMonitorsWithConcurrency(data: {
   jobName: string;
@@ -42,6 +58,7 @@ export async function runPageMonitorsWithConcurrency(data: {
   concurrency?: number | undefined;
   isAcquired: () => boolean;
   processMonitor: (monitor: Monitor) => Promise<void>;
+  report: CronRunReport;
 }): Promise<void> {
   if (data.monitors.length === 0) {
     return;
@@ -52,6 +69,9 @@ export async function runPageMonitorsWithConcurrency(data: {
     data.concurrency ?? MONITOR_SWEEP_CONCURRENCY,
   );
   let nextIndex: number = 0;
+  let started: number = 0;
+  let failed: number = 0;
+  let firstError: unknown = undefined;
 
   await Promise.all(
     Array.from(
@@ -59,6 +79,7 @@ export async function runPageMonitorsWithConcurrency(data: {
       async (): Promise<void> => {
         while (nextIndex < data.monitors.length && data.isAcquired()) {
           const monitor: Monitor = data.monitors[nextIndex++]!;
+          started++;
           /*
            * A monitor paused, archived or disabled since this page
            * was read is refused by MonitorResource, as expected:
@@ -68,15 +89,30 @@ export async function runPageMonitorsWithConcurrency(data: {
           try {
             await data.processMonitor(monitor);
           } catch (error) {
-            logMonitorEvaluationError({
+            const isRefused: boolean = logMonitorEvaluationError({
               error: error,
               message: `${data.jobName}: error processing monitor ${monitor.id}`,
             });
+
+            if (!isRefused) {
+              if (failed === 0) {
+                firstError = error;
+              }
+
+              failed++;
+            }
           }
         }
       },
     ),
   );
+
+  data.report.partial({
+    failed: failed,
+    done: started - failed,
+    what: "monitors",
+    error: firstError,
+  });
 }
 
 /*
@@ -98,10 +134,12 @@ export default async function runMonitorSweep(data: {
   onPage?:
     | ((
         monitors: Array<Monitor>,
-        context: { isAcquired: () => boolean },
+        context: MonitorSweepPageContext,
       ) => Promise<void>)
     | undefined;
   concurrency?: number | undefined;
+  // The run's report, as RunCron hands it to the run function (#13052).
+  report: CronRunReport;
 }): Promise<void> {
   let mutex: SemaphoreMutex;
 
@@ -165,6 +203,7 @@ export default async function runMonitorSweep(data: {
             isAcquired: (): boolean => {
               return mutex.isAcquired;
             },
+            report: data.report,
           });
         } else if (data.processMonitor) {
           await runPageMonitorsWithConcurrency({
@@ -175,6 +214,7 @@ export default async function runMonitorSweep(data: {
               return mutex.isAcquired;
             },
             processMonitor: data.processMonitor,
+            report: data.report,
           });
         }
 

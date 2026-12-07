@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runEpisodeInactivityResolve, {
   EpisodeInactivityResolveKind,
   EpisodeInactivityResolveResult,
@@ -49,12 +50,20 @@ RunCron(
     schedule: EVERY_FIVE_MINUTE,
     runOnStartup: false,
   },
-  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+  async (
+    deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
+      /*
+       * An episode whose resolve failed is told to the report, and the run
+       * ends as failed once every other episode was worked on (#13052).
+       */
       const result: EpisodeInactivityResolveResult =
         await runEpisodeInactivityResolve({
           kind: ALERT_EPISODE_RESOLVE_INACTIVE,
           deadline: deadline,
+          report: report,
         });
 
       logger.debug(

@@ -17,6 +17,7 @@ import runMonitorSweep, {
   MONITOR_SWEEP_CONCURRENCY,
 } from "../../../FeatureSet/Workers/Utils/MonitorSweep";
 import RunLockUnavailableError from "../../../FeatureSet/Workers/Utils/RunLockUnavailableError";
+import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
 
 jest.mock("Common/Server/Services/MonitorService", () => {
   return { __esModule: true, default: { findBy: jest.fn() } };
@@ -36,6 +37,8 @@ const findBy: jest.Mock = MonitorService.findBy as jest.Mock;
 const lock: jest.Mock = Semaphore.lock as jest.Mock;
 const release: jest.Mock = Semaphore.release as jest.Mock;
 let mutex: { isAcquired: boolean };
+// The run's report, as RunCron hands it to the run function.
+let report: CronRunReport;
 
 function monitors(count: number, offset: number = 0): Array<Monitor> {
   return Array.from({ length: count }, (_: unknown, index: number) => {
@@ -59,12 +62,14 @@ function run(
     queries: [{ disableActiveMonitoring: false }],
     select: { monitorSteps: true },
     processMonitor,
+    report: report,
   });
 }
 
 beforeEach(() => {
   jest.resetAllMocks();
   mutex = { isAcquired: true };
+  report = new CronRunReport();
   lock.mockResolvedValue(mutex);
   release.mockResolvedValue(undefined);
   findBy.mockResolvedValue([]);
@@ -291,6 +296,35 @@ describe("bounded monitor sweeps", () => {
     expect(process).toHaveBeenCalledTimes(rows.length);
     expect(logger.error).toHaveBeenCalledTimes(4);
     expect(release).toHaveBeenCalledTimes(1);
+    /*
+     * The sweep went on past them, and its run ends as failed, saying how
+     * many of the monitors it checked failed, over both pages (#13052).
+     */
+    expect(report.getFailure()?.message).toBe(
+      `2 of ${rows.length} monitors failed, the first: sync failure`,
+    );
+  });
+
+  test("a sweep whose every monitor was checked has nothing to report", async () => {
+    findBy.mockResolvedValueOnce(monitors(3));
+    await run(jest.fn().mockResolvedValue(undefined));
+    expect(report.hasFailed()).toBe(false);
+    expect(report.getFailure()).toBeNull();
+  });
+
+  test("a page handler is handed the run's report, to tell the monitors that failed to (#13052)", async () => {
+    findBy.mockResolvedValueOnce(monitors(2));
+    const onPage: jest.Mock = jest.fn().mockResolvedValue(undefined);
+    await runMonitorSweep({
+      jobName: "test-sweep",
+      queries: [{ disableActiveMonitoring: false }],
+      select: { monitorSteps: true },
+      onPage: onPage,
+      report: report,
+    });
+    expect(onPage).toHaveBeenCalledTimes(1);
+    expect(onPage.mock.calls[0]![1].report).toBe(report);
+    expect(onPage.mock.calls[0]![1].isAcquired()).toBe(true);
   });
 
   /*
@@ -315,6 +349,8 @@ describe("bounded monitor sweeps", () => {
 
     expect(process).toHaveBeenCalledTimes(3);
     expect(logger.error).not.toHaveBeenCalled();
+    // Nor is it a failure of the run (#13052).
+    expect(report.hasFailed()).toBe(false);
     expect(
       (logger.debug as jest.Mock).mock.calls.filter((call: Array<unknown>) => {
         return (
@@ -401,6 +437,7 @@ describe("bounded monitor sweeps", () => {
         processed.push(row.id!.toString());
         row.incomingRequestMonitorHeartbeatCheckedAt = startedAt;
       },
+      report: report,
     });
     expect(processed).toHaveLength(rows.length);
     expect(new Set(processed).size).toBe(rows.length);

@@ -19,6 +19,7 @@ import runEpisodeInactivityResolve, {
   InactiveEpisodesRead,
   getInactiveEpisodesSql,
 } from "../../../FeatureSet/Workers/Utils/EpisodeInactivityResolve";
+import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
 
 /*
  * THE QUIET-EPISODE QUERY, ON POSTGRES.
@@ -406,6 +407,7 @@ describePostgres("the quiet-episode query", () => {
     const readIds: Set<string> = new Set();
     let inFlight: number = 0;
     let mostInFlight: number = 0;
+    const report: CronRunReport = new CronRunReport();
 
     const result: EpisodeInactivityResolveResult =
       await runEpisodeInactivityResolve({
@@ -440,9 +442,11 @@ describePostgres("the quiet-episode query", () => {
             }
           },
         },
+        report,
       });
 
     expect(result.episodesFound).toBe(5000);
+    expect(report.hasFailed()).toBe(false);
     expect(result.episodesResolved).toBe(5000);
     expect(result.episodesNoLongerDue).toBe(0);
     expect(result.stoppedAtDeadline).toBe(false);

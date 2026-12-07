@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import { buildSessionDeleteStatement } from "./ProcessSessionErasureRequests";
 import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
 import RumSessionPinService from "Common/Server/Services/RumSessionPinService";
@@ -12,6 +13,7 @@ import {
 import { isSessionErased } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import RumSessionPin from "Common/Models/DatabaseModels/RumSessionPin";
 import RumSession from "Common/Models/AnalyticsModels/RumSession";
@@ -705,7 +707,14 @@ export interface MaterializeRunSummary {
   failed: number;
 }
 
-export async function materializePinnedSessions(): Promise<MaterializeRunSummary> {
+/*
+ * A pin that could not be materialized stays unmaterialized, is tried again
+ * next run, and is told to the run's report: the run ends as failed once
+ * every other pin was worked on (#13052).
+ */
+export async function materializePinnedSessions(
+  report: CronRunReport = new CronRunReport(),
+): Promise<MaterializeRunSummary> {
   const databaseName: string = getDatabaseName();
 
   const pins: Array<RumSessionPin> =
@@ -936,6 +945,12 @@ export async function materializePinnedSessions(): Promise<MaterializeRunSummary
     );
   }
 
+  report.partial({
+    failed: summary.failed,
+    done: pins.length - summary.failed,
+    what: "pins",
+  });
+
   return summary;
 }
 
@@ -990,12 +1005,13 @@ async function revertAndRemovePin(data: {
  * Pins whose expiresAt has passed. Their copies carry expiresAt as their
  * retentionDate, so the ClickHouse enumeration below no longer sees
  * them — Postgres is the only place a lapsed pin is still visible.
+ * Returns how many lapsed pins it worked on, the failed ones among them.
  */
 async function reconcileLapsedPins(data: {
   databaseName: string;
   now: Date;
   summary: ReconcileRunSummary;
-}): Promise<void> {
+}): Promise<number> {
   const lapsedPins: Array<RumSessionPin> = await RumSessionPinService.findBy({
     query: {
       expiresAt: QueryHelper.lessThanEqualTo(data.now),
@@ -1029,9 +1045,18 @@ async function reconcileLapsedPins(data: {
       );
     }
   }
+
+  return lapsedPins.length;
 }
 
-export async function reconcilePinnedCopies(): Promise<ReconcileRunSummary> {
+/*
+ * A pinned session that could not be reconciled is tried again next hour,
+ * and is told to the run's report: the run ends as failed once every other
+ * was worked on (#13052).
+ */
+export async function reconcilePinnedCopies(
+  report: CronRunReport = new CronRunReport(),
+): Promise<ReconcileRunSummary> {
   const databaseName: string = getDatabaseName();
   const now: Date = OneUptimeDate.getCurrentDate();
 
@@ -1043,7 +1068,7 @@ export async function reconcilePinnedCopies(): Promise<ReconcileRunSummary> {
     failed: 0,
   };
 
-  await reconcileLapsedPins({
+  const lapsedPinsWorkedOn: number = await reconcileLapsedPins({
     databaseName: databaseName,
     now: now,
     summary: summary,
@@ -1233,6 +1258,12 @@ export async function reconcilePinnedCopies(): Promise<ReconcileRunSummary> {
     );
   }
 
+  report.partial({
+    failed: summary.failed,
+    done: lapsedPinsWorkedOn + pinnedRows.length - summary.failed,
+    what: "pinned sessions",
+  });
+
   return summary;
 }
 
@@ -1243,9 +1274,12 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(10),
   },
-  async (): Promise<void> => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
-      await materializePinnedSessions();
+      await materializePinnedSessions(report);
     } catch (error) {
       logger.error(`${JOB_NAME}: ${getErrorMessage(error)}`);
       throw error;
@@ -1267,9 +1301,12 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(30),
   },
-  async (): Promise<void> => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     try {
-      await reconcilePinnedCopies();
+      await reconcilePinnedCopies(report);
     } catch (error) {
       logger.error(`${RECONCILE_JOB_NAME}: ${getErrorMessage(error)}`);
       throw error;
