@@ -170,26 +170,90 @@ describe("how the install scripts write config.env (#13029)", () => {
     }
   });
 
-  test("the shell scripts beside them never write config.env over itself", () => {
-    const shellScripts = fs.readdirSync(INSTALL_DIRECTORY).filter((name) => {
-      return name.endsWith(".sh");
-    });
-    // A redirect into it, sed -i, or a copy, move or tee onto it.
-    const overwrites =
-      /(>>?\s*["']?(\.\/)?config\.env\b|sed\s+-i[^|;&]*config\.env\b|\b(cp|mv|install)\s[^|;&]*\sconfig\.env\b|\btee\s[^|;&]*config\.env\b)/;
+  // A redirect into config.env, sed -i, or a copy, move or tee onto it.
+  const OVERWRITES =
+    /(>>?\s*["']?(\.\/)?config\.env\b|sed\s+-i[^|;&]*config\.env\b|\b(cp|mv|install)\s[^|;&]*\sconfig\.env\b|\btee\s[^|;&]*config\.env\b)/;
 
-    expect(shellScripts.length).toBeGreaterThan(0);
+  /*
+   * The one-line installer, `curl -fsSL https://oneuptime.com/install.sh |
+   * bash`, which writes config.env as these scripts do (#13235).
+   */
+  const HOME_INSTALLER = path.join(
+    REPO_ROOT,
+    "packages",
+    "Home",
+    "Scripts",
+    "Install.sh",
+  );
 
-    for (const name of shellScripts) {
-      const lines = fs
-        .readFileSync(path.join(INSTALL_DIRECTORY, name), "utf8")
-        .split("\n")
-        .filter((line) => {
-          return !line.trim().startsWith("#") && overwrites.test(line);
-        });
+  // A script's lines but its comments.
+  const codeOf = (file) => {
+    return fs
+      .readFileSync(file, "utf8")
+      .split("\n")
+      .filter((line) => {
+        return !line.trim().startsWith("#");
+      });
+  };
+
+  test("the shell scripts beside them, and the one-line installer, never write config.env over itself", () => {
+    const shellScripts = fs
+      .readdirSync(INSTALL_DIRECTORY)
+      .filter((name) => {
+        return name.endsWith(".sh");
+      })
+      .map((name) => {
+        return path.join(INSTALL_DIRECTORY, name);
+      })
+      .concat([HOME_INSTALLER]);
+
+    expect(shellScripts.length).toBeGreaterThan(1);
+
+    for (const file of shellScripts) {
+      const name = path.relative(REPO_ROOT, file);
+      const lines = codeOf(file).filter((line) => {
+        return OVERWRITES.test(line);
+      });
 
       expect({ name: name, lines: lines }).toEqual({ name: name, lines: [] });
     }
+  });
+
+  test("the one-line installer puts config.env's new text in its place in one way: a draft beside it, renamed over it (#13235)", () => {
+    const code = codeOf(HOME_INSTALLER);
+
+    expect(
+      code.filter((line) => {
+        return /\bmv\s/.test(line);
+      }),
+    ).toEqual([
+      '    mv -f "$1" "$(config_env_file)" || config_env_not_written "$1"',
+    ]);
+    // Its drafts are named as WriteConfig.js's are, which .gitignore keeps out of git.
+    expect(
+      code.filter((line) => {
+        return /\bmktemp\b/.test(line);
+      }),
+    ).toEqual([
+      expect.stringContaining(
+        'draft=$(mktemp "$(dirname "$file")/config.env.tmp-XXXXXX")',
+      ),
+    ]);
+    expect(
+      fs.readFileSync(path.join(REPO_ROOT, ".gitignore"), "utf8").split("\n"),
+    ).toContain("config.env.tmp-*");
+  });
+
+  test("the guard finds the one-line installer's old writes of config.env", () => {
+    expect(OVERWRITES.test('    cat "$temporary" > config.env')).toBe(true);
+    expect(OVERWRITES.test("        cp config.example.env config.env")).toBe(
+      true,
+    );
+    expect(
+      OVERWRITES.test(
+        '    mv -f "$1" "$(config_env_file)" || config_env_not_written "$1"',
+      ),
+    ).toBe(false);
   });
 
   test("the guard finds a write of config.env made another way", () => {
