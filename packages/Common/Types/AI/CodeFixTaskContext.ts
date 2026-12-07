@@ -341,6 +341,11 @@ export interface ProductionReviewTaskContext {
   suggestedLeakKeys?: Array<string> | undefined;
   // Attempts at the latest request that failed (a GitHub or database blip).
   failedAttempts?: number | undefined;
+  /*
+   * Optional per-PR opt-in for SLO error-budget deploy-freeze check escalation
+   * (P4.6). Unset / false leaves the check non-breaking (neutral).
+   */
+  enforceSloDeployFreeze?: boolean | "action_required" | "failure" | undefined;
 }
 
 /*

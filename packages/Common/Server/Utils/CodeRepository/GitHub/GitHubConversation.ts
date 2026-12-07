@@ -81,6 +81,7 @@ export interface GitHubPullRequestDetails {
   changedFilesCount: number;
   additions: number;
   deletions: number;
+  labels?: Array<string> | undefined;
 }
 
 export interface GitHubPullRequestFile {
@@ -544,6 +545,10 @@ export default class GitHubConversation {
     const head: JSONObject = (pullRequest["head"] as JSONObject) || {};
     const base: JSONObject = (pullRequest["base"] as JSONObject) || {};
 
+    const labels: Array<string> = GitHubConversation.toLabelNames(
+      pullRequest["labels"] as JSONArray,
+    );
+
     return {
       pullRequestNumber:
         (pullRequest["number"] as number) || data.pullRequestNumber,
@@ -563,6 +568,7 @@ export default class GitHubConversation {
       changedFilesCount: (pullRequest["changed_files"] as number) || 0,
       additions: (pullRequest["additions"] as number) || 0,
       deletions: (pullRequest["deletions"] as number) || 0,
+      ...(labels.length > 0 ? { labels } : {}),
     };
   }
 

@@ -51,6 +51,7 @@ import {
   PRODUCTION_REVIEW_WINDOWS,
   ProductionReviewDeployJSON,
   ProductionReviewExceptionJSON,
+  ProductionReviewFrozenSloJSON,
   ProductionReviewHotFunctionJSON,
   ProductionReviewIncidentJSON,
   ProductionReviewIncidentsJSON,
@@ -58,8 +59,16 @@ import {
   ProductionReviewOperationMatch,
   ProductionReviewSection,
   ProductionReviewServiceJSON,
+  ProductionReviewSloBudgetJSON,
+  ProductionReviewSloFreezeCheckEnforcement,
   ProductionReviewWhere,
 } from "../../../../Types/CodeRepository/ProductionReview";
+import SloBudgetPolicyCheck, {
+  EvaluatedSloSummary,
+  PullRequestClassificationResult,
+  SloErrorBudgetCheckResult,
+  classifyPullRequest,
+} from "../../Policy/SloBudgetPolicyCheck";
 import { LIMIT_PER_PROJECT } from "../../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../../Types/Date";
 import ObjectID from "../../../../Types/ObjectID";
@@ -148,6 +157,13 @@ const MIN_MATCHED_NAME_LENGTH: number = 4;
 // How long the occurrence counts may take before the totals are shown instead.
 const OCCURRENCE_COUNT_TIMEOUT_MS: number = 20 * 1000;
 
+export interface ProductionReviewPullRequestMetadataInput {
+  title?: string | undefined;
+  branchName?: string | undefined;
+  labels?: Array<string> | undefined;
+  body?: string | undefined;
+}
+
 export interface ProductionReviewFindingsInput {
   projectId: ObjectID;
   changed: ChangedCode;
@@ -157,6 +173,12 @@ export interface ProductionReviewFindingsInput {
   touched: Array<CodeAgentScopedService>;
   profile: RepositoryProductionProfile;
   now: Date;
+  // Pull request metadata used to classify reliability/fix/revert PRs against SLO freezes (P4.6).
+  pullRequest?: ProductionReviewPullRequestMetadataInput | undefined;
+  // Optional check-run enforcement mode when a repo or PR opts into SLO deploy-freeze blocking.
+  sloFreezeCheckEnforcement?:
+    | ProductionReviewSloFreezeCheckEnforcement
+    | undefined;
 }
 
 export interface ProductionReviewFindingsResult {
@@ -166,6 +188,7 @@ export interface ProductionReviewFindingsResult {
   hotFunctions: Array<ProductionReviewHotFunctionJSON>;
   incidents: ProductionReviewIncidentsJSON;
   suspectDeploys: Array<ProductionReviewDeployJSON>;
+  sloErrorBudget?: ProductionReviewSloBudgetJSON | undefined;
   unreadSections: Array<ProductionReviewSection>;
 }
 
@@ -615,6 +638,17 @@ export default class ProductionReviewFindings {
             now: input.now,
           });
 
+    const sloErrorBudget: ProductionReviewSloBudgetJSON | undefined =
+      runIn.length === 0
+        ? undefined
+        : await ProductionReviewFindings.readSloErrorBudget({
+            projectId: input.projectId,
+            serviceIds: runIn,
+            servicesById,
+            pullRequest: input.pullRequest,
+            sloFreezeCheckEnforcement: input.sloFreezeCheckEnforcement,
+          });
+
     const unreadSections: Array<ProductionReviewSection> = [
       ...input.profile.unread,
     ];
@@ -642,6 +676,7 @@ export default class ProductionReviewFindings {
         serviceIds: runIn,
         servicesById,
       }),
+      ...(sloErrorBudget ? { sloErrorBudget } : {}),
       unreadSections,
     };
   }
@@ -1515,6 +1550,191 @@ export default class ProductionReviewFindings {
         return item.isOpen;
       }).length,
       items: notable.slice(0, PRODUCTION_REVIEW_LIMITS.maxIncidents),
+    };
+  }
+
+  /*
+   * Active SLO error-budget freeze and burn-rate state for the services this
+   * change runs in (P4.6). Returns undefined (graceful no-op) when no SLOs are
+   * configured, when Postgres is disconnected, or when every linked SLO is
+   * healthy and allows deployments. Never throws so a transient SLO lookup
+   * error never blocks or fails a production review.
+   */
+  public static async readSloErrorBudget(data: {
+    projectId: ObjectID;
+    serviceIds: Array<string>;
+    servicesById: Map<string, CodeAgentScopedService>;
+    pullRequest?: ProductionReviewPullRequestMetadataInput | undefined;
+    sloFreezeCheckEnforcement?:
+      | ProductionReviewSloFreezeCheckEnforcement
+      | undefined;
+  }): Promise<ProductionReviewSloBudgetJSON | undefined> {
+    if (data.serviceIds.length === 0) {
+      return undefined;
+    }
+
+    try {
+      const check: SloErrorBudgetCheckResult =
+        await SloBudgetPolicyCheck.checkForServices(
+          data.projectId,
+          data.serviceIds,
+        );
+
+      if (
+        !check.hasConfiguredSlos ||
+        (!check.isFrozen && !check.isBurnRateElevated)
+      ) {
+        return undefined;
+      }
+
+      return ProductionReviewFindings.buildSloErrorBudgetJSON({
+        check,
+        servicesById: data.servicesById,
+        pullRequest: data.pullRequest,
+        sloFreezeCheckEnforcement: data.sloFreezeCheckEnforcement,
+      });
+    } catch (error) {
+      logger.warn(
+        `Production review: could not read SLO error-budget state for project ${data.projectId.toString()}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
+  public static buildSloErrorBudgetJSON(data: {
+    check: Pick<
+      SloErrorBudgetCheckResult,
+      | "evaluatedSloCount"
+      | "deploymentsAllowed"
+      | "isFrozen"
+      | "isBurnRateElevated"
+      | "isBurnRateCritical"
+      | "activePolicyTierName"
+      | "highestBurnRate"
+      | "frozenSlos"
+      | "burningSlos"
+    >;
+    servicesById: Map<string, CodeAgentScopedService>;
+    pullRequest?: ProductionReviewPullRequestMetadataInput | undefined;
+    sloFreezeCheckEnforcement?:
+      | ProductionReviewSloFreezeCheckEnforcement
+      | undefined;
+  }): ProductionReviewSloBudgetJSON {
+    const mapSummary: (
+      entry: EvaluatedSloSummary,
+    ) => ProductionReviewFrozenSloJSON = (
+      entry: EvaluatedSloSummary,
+    ): ProductionReviewFrozenSloJSON => {
+      const matchedServiceId: string | undefined = entry.serviceIds.find(
+        (id: string): boolean => {
+          return data.servicesById.has(id.toLowerCase());
+        },
+      );
+      const serviceName: string | undefined = matchedServiceId
+        ? data.servicesById.get(matchedServiceId.toLowerCase())?.name
+        : undefined;
+
+      return {
+        sloId: entry.sloId,
+        sloName: boundedLine(
+          entry.sloName,
+          PRODUCTION_REVIEW_LIMITS.maxNameLength,
+        ),
+        ...(matchedServiceId ? { serviceId: matchedServiceId } : {}),
+        ...(serviceName
+          ? {
+              serviceName: boundedLine(
+                serviceName,
+                PRODUCTION_REVIEW_LIMITS.maxNameLength,
+              ),
+            }
+          : {}),
+        deploymentsAllowed: entry.deploymentsAllowed,
+        ...(entry.policyTierName
+          ? {
+              policyTierName: boundedLine(
+                entry.policyTierName,
+                PRODUCTION_REVIEW_LIMITS.maxNameLength,
+              ),
+            }
+          : {}),
+        ...(entry.errorBudgetRemainingPercentage !== null
+          ? {
+              errorBudgetRemainingPercentage:
+                Math.round(entry.errorBudgetRemainingPercentage * 100) / 100,
+            }
+          : {}),
+        ...(entry.currentBurnRate !== null
+          ? {
+              currentBurnRate: Math.round(entry.currentBurnRate * 100) / 100,
+            }
+          : {}),
+        ...(entry.frozenAt ? { frozenAt: entry.frozenAt } : {}),
+      };
+    };
+
+    const classification: PullRequestClassificationResult = classifyPullRequest(
+      {
+        title: data.pullRequest?.title,
+        branchName: data.pullRequest?.branchName,
+        labels: data.pullRequest?.labels,
+        body: data.pullRequest?.body,
+      },
+    );
+
+    const flaggedAsFeatureDuringFreeze: boolean =
+      data.check.isFrozen && !classification.isReliabilityOrFix;
+    const checkEnforcement: ProductionReviewSloFreezeCheckEnforcement =
+      data.sloFreezeCheckEnforcement || "none";
+    const escalatesCheck: boolean =
+      flaggedAsFeatureDuringFreeze && checkEnforcement !== "none";
+
+    const frozenSlos: Array<ProductionReviewFrozenSloJSON> =
+      data.check.frozenSlos
+        .slice(0, PRODUCTION_REVIEW_LIMITS.maxServices)
+        .map(mapSummary);
+    const burningSlos: Array<ProductionReviewFrozenSloJSON> =
+      data.check.burningSlos
+        .filter((entry: EvaluatedSloSummary): boolean => {
+          return !entry.isFrozen;
+        })
+        .slice(0, PRODUCTION_REVIEW_LIMITS.maxServices)
+        .map(mapSummary);
+
+    return {
+      evaluatedSloCount: data.check.evaluatedSloCount,
+      deploymentsAllowed: data.check.deploymentsAllowed,
+      isFrozen: data.check.isFrozen,
+      isBurnRateElevated: data.check.isBurnRateElevated,
+      isBurnRateCritical: data.check.isBurnRateCritical,
+      ...(data.check.activePolicyTierName
+        ? {
+            activePolicyTierName: boundedLine(
+              data.check.activePolicyTierName,
+              PRODUCTION_REVIEW_LIMITS.maxNameLength,
+            ),
+          }
+        : {}),
+      ...(data.check.highestBurnRate !== null
+        ? {
+            highestBurnRate: Math.round(data.check.highestBurnRate * 100) / 100,
+          }
+        : {}),
+      frozenSlos,
+      ...(burningSlos.length > 0 ? { burningSlos } : {}),
+      isExemptPullRequest: classification.isReliabilityOrFix,
+      exemptionClassification: classification.classification,
+      ...(classification.reason
+        ? {
+            exemptionReason: boundedLine(
+              classification.reason,
+              PRODUCTION_REVIEW_LIMITS.maxNameLength,
+            ),
+          }
+        : {}),
+      flaggedAsFeatureDuringFreeze,
+      checkEnforcement,
+      escalatesCheck,
     };
   }
 
