@@ -225,7 +225,7 @@ Un backup scritto non è ancora un backup che si ripristina. Attiva **Prova di r
 
 La prova viene eseguita all'ora dei backup nel loro **Giorno della settimana**, la domenica a meno che tu non imposti i backup settimanali su un altro giorno. Attende il backup che parte in quel momento, quindi ripristina quel backup. La pagina dei backup mostra quando viene eseguita la prova, accanto alla pianificazione.
 
-Una prova richiede spazio per una seconda copia dei dati. Il database temporaneo di PostgreSQL occupa sul server PostgreSQL tanto disco quanto il database. ClickHouse viene ripristinato solo quando il suo disco ha libero circa 1.25 volte la dimensione del backup. Altrimenti il passaggio dice perché, e la prova ripristina e verifica solo PostgreSQL.
+Una prova richiede spazio per una seconda copia dei dati. Il database temporaneo di PostgreSQL occupa sul server PostgreSQL tanto disco quanto il database. ClickHouse viene ripristinato solo quando il suo disco ha libero circa 1,25 volte la dimensione del backup. Altrimenti il passaggio dice perché, e la prova ripristina e verifica solo PostgreSQL.
 
 La scheda di stato mostra com'è andata l'ultima prova, **Prove di ripristino** elenca ogni prova, e **Visualizza passaggi** mostra cosa ha trovato ogni passaggio. Una prova che fallisce viene comunicata via email a ogni amministratore master. Configurazione del server, nell'Admin Dashboard, mostra quando una prova è stata superata l'ultima volta e quanto è durato il ripristino. Con le prove attive e nessuna superata in 30 giorni, dice che non è dimostrato che i backup si ripristinino, e Integrità di OneUptime avvisa.
 

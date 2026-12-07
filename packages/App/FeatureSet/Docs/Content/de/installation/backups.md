@@ -225,7 +225,7 @@ Ein geschriebenes Backup ist noch kein Backup, das sich wiederherstellen lässt.
 
 Der Test läuft zur Zeit der Backups an ihrem **Wochentag**, sonntags, sofern Sie wöchentliche Backups nicht auf einen anderen Tag legen. Er wartet auf das Backup, das dann läuft, und stellt also dieses Backup wieder her. Die Seite Backups zeigt neben dem Zeitplan, wann der Test läuft.
 
-Ein Test braucht Platz für eine zweite Kopie der Daten. Die temporäre Datenbank von PostgreSQL belegt auf dem PostgreSQL-Server so viel Speicherplatz wie die Datenbank selbst. ClickHouse wird nur wiederhergestellt, wenn sein Datenträger etwa das 1.25-Fache der Größe des Backups frei hat. Sonst sagt der Schritt warum, und der Test stellt nur PostgreSQL wieder her und prüft es.
+Ein Test braucht Platz für eine zweite Kopie der Daten. Die temporäre Datenbank von PostgreSQL belegt auf dem PostgreSQL-Server so viel Speicherplatz wie die Datenbank selbst. ClickHouse wird nur wiederhergestellt, wenn sein Datenträger etwa das 1,25-Fache der Größe des Backups frei hat. Sonst sagt der Schritt warum, und der Test stellt nur PostgreSQL wieder her und prüft es.
 
 Die Statuskarte zeigt, wie der letzte Test verlief, **Wiederherstellungstests** listet jeden Test auf, und **Schritte anzeigen** zeigt, was jeder Schritt festgestellt hat. Ein fehlgeschlagener Test wird jedem Master-Administrator per E-Mail gemeldet. Die Server-Einrichtung im Admin-Dashboard zeigt, wann ein Test zuletzt bestanden hat und wie lange die Wiederherstellung dauerte. Sind Tests eingeschaltet und hat in 30 Tagen keiner bestanden, sagt sie, dass nicht nachgewiesen ist, dass sich die Backups wiederherstellen lassen, und „OneUptime-Zustand“ warnt.
 

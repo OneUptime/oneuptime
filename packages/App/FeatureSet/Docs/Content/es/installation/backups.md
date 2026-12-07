@@ -225,7 +225,7 @@ Una copia que se escribió todavía no es una copia que se restaure. Activa **Si
 
 El simulacro se ejecuta a la hora de las copias el **Día de la semana** de estas, el domingo salvo que pongas las copias semanales otro día. Espera a la copia que se hace entonces, así que restaura esa copia. La página Copias de seguridad muestra cuándo se ejecuta el simulacro, junto a la programación.
 
-Un simulacro necesita espacio para una segunda copia de los datos. La base de datos temporal de PostgreSQL ocupa en el servidor de PostgreSQL tanto disco como la propia base de datos. ClickHouse solo se restaura cuando su disco tiene libre aproximadamente 1.25 veces el tamaño de la copia. Si no, el paso dice por qué, y el simulacro restaura y comprueba solo PostgreSQL.
+Un simulacro necesita espacio para una segunda copia de los datos. La base de datos temporal de PostgreSQL ocupa en el servidor de PostgreSQL tanto disco como la propia base de datos. ClickHouse solo se restaura cuando su disco tiene libre aproximadamente 1,25 veces el tamaño de la copia. Si no, el paso dice por qué, y el simulacro restaura y comprueba solo PostgreSQL.
 
 La tarjeta de estado muestra cómo fue el último simulacro, **Simulacros de restauración** lista todos los simulacros y **Ver pasos** muestra lo que encontró cada paso. Un simulacro que falla se envía por correo a todos los administradores maestros. Configuración del servidor, en el Admin Dashboard, muestra cuándo salió bien un simulacro por última vez y cuánto tardó la restauración. Con los simulacros activados y ninguno correcto en 30 días, dice que no está demostrado que las copias se puedan restaurar, y Estado de OneUptime lo advierte.
 
