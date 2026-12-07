@@ -34,8 +34,8 @@ const FeedbackOverviewStrip: FunctionComponent<FeedbackOverviewStripProps> = (
   const language: string = i18n.resolvedLanguage || i18n.language || "en";
 
   const gridClassName: string = props.isCloud
-    ? "grid grid-cols-1 gap-4 sm:grid-cols-3"
-    : "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4";
+    ? "grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4"
+    : "grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4";
 
   if (props.isLoading) {
     return (
@@ -115,6 +115,7 @@ const FeedbackOverviewStrip: FunctionComponent<FeedbackOverviewStripProps> = (
     >
       <InfoCard
         title="Total Answers"
+        paddingClassName="p-4 sm:p-5"
         isSelected={
           props.activeTab === FeedbackTabName.Responses &&
           props.quickFilter === FeedbackQuickFilter.All
@@ -133,6 +134,7 @@ const FeedbackOverviewStrip: FunctionComponent<FeedbackOverviewStripProps> = (
 
       <InfoCard
         title="Needs attention"
+        paddingClassName="p-4 sm:p-5"
         isSelected={
           props.activeTab === FeedbackTabName.Responses &&
           props.quickFilter === FeedbackQuickFilter.NeedsAttention
@@ -153,6 +155,7 @@ const FeedbackOverviewStrip: FunctionComponent<FeedbackOverviewStripProps> = (
 
       <InfoCard
         title="Ask AI Helpful"
+        paddingClassName="p-4 sm:p-5"
         isSelected={props.activeTab === FeedbackTabName.AskAi}
         onClick={props.onSelectAskAi}
         dataTestId="admin-feedback-kpi-ask-ai"
@@ -173,6 +176,7 @@ const FeedbackOverviewStrip: FunctionComponent<FeedbackOverviewStripProps> = (
       {!props.isCloud ? (
         <InfoCard
           title="Docs Helpful"
+          paddingClassName="p-4 sm:p-5"
           isSelected={props.activeTab === FeedbackTabName.DocsPages}
           onClick={props.onSelectDocs}
           dataTestId="admin-feedback-kpi-docs"

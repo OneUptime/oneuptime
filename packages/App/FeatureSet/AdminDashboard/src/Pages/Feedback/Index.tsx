@@ -44,6 +44,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import BreakableName from "Common/UI/Components/BreakableName/BreakableName";
 import Card from "Common/UI/Components/Card/Card";
 import { DELETE_IRREVERSIBLE_SENTENCE } from "Common/UI/Components/DeleteConfirmation/DeleteConfirmationMessage";
 import Dropdown, {
@@ -129,6 +130,9 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
     PRODUCT_FEEDBACK_LIST_PAGE_SIZE,
   );
   const [list, setList] = useState<ProductFeedbackListPage | null>(null);
+  const [unfilteredListCount, setUnfilteredListCount] = useState<number | null>(
+    null,
+  );
   const [listError, setListError] = useState<string>("");
   const [isListLoading, setIsListLoading] = useState<boolean>(true);
   const [refreshCount, setRefreshCount] = useState<number>(0);
@@ -175,6 +179,12 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
 
   useEffect(() => {
     setIsListLoading(true);
+    const isUnfiltered: boolean =
+      kind === ALL_KINDS &&
+      !topicFilter &&
+      quickFilter === FeedbackQuickFilter.All &&
+      !debouncedSearch;
+
     fetchFeedbackList({
       kind: kind === ALL_KINDS ? null : (kind as ProductFeedbackKind),
       skip: (pageNumber - 1) * itemsOnPage,
@@ -190,6 +200,9 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
     })
       .then((answer: ProductFeedbackListPage) => {
         setList(answer);
+        if (isUnfiltered) {
+          setUnfilteredListCount(answer.count);
+        }
         setListError("");
       })
       .catch((err: unknown) => {
@@ -533,10 +546,11 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
               href={row.page}
               target="_blank"
               rel="noopener noreferrer"
-              className="break-all text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+              aria-label={row.page}
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
               dir="ltr"
             >
-              {row.page}
+              <BreakableName text={row.page} />
             </a>
           );
         }
@@ -553,11 +567,11 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
                 {translator.translateText(display.labelKey)}
               </p>
               <code
-                className="block break-all text-xs text-gray-500"
+                className="block text-xs text-gray-500"
                 dir="ltr"
                 title={display.fullRoute}
               >
-                {display.shortRoute}
+                <BreakableName text={display.shortRoute} />
               </code>
             </div>
           );
@@ -565,11 +579,11 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
 
         return (
           <code
-            className="break-all text-xs text-gray-600"
+            className="text-xs text-gray-600"
             dir="ltr"
             title={display.fullRoute}
           >
-            {display.shortRoute}
+            <BreakableName text={display.shortRoute} />
           </code>
         );
       },
@@ -761,13 +775,17 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
               )}
             </span>
           </div>
-          <Button
-            title="Clear filters"
-            buttonStyle={ButtonStyleType.SECONDARY_LINK}
-            buttonSize={ButtonSize.Small}
-            onClick={clearResponseFilters}
-            dataTestId="admin-feedback-clear-filters"
-          />
+          {isListLoading || (list?.items || []).length > 0 ? (
+            <Button
+              title="Clear filters"
+              buttonStyle={ButtonStyleType.SECONDARY_LINK}
+              buttonSize={ButtonSize.Small}
+              onClick={clearResponseFilters}
+              dataTestId="admin-feedback-clear-filters"
+            />
+          ) : (
+            <></>
+          )}
         </div>
       ) : (
         <></>
@@ -943,8 +961,9 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
     {
       name: FeedbackTabName.Responses,
       countBadge:
-        (list && !hasActiveFilters ? list.count : metrics.totalAnswers) ||
-        undefined,
+        (unfilteredListCount !== null
+          ? unfilteredListCount
+          : metrics.totalAnswers) || undefined,
       children: responsesPanel,
     },
     {
@@ -1082,6 +1101,7 @@ const FeedbackPage: FunctionComponent = (): ReactElement => {
       <Tabs
         label="Feedback sections"
         variant={TabsVariant.Underline}
+        wrap={true}
         keepPanelsMounted={true}
         selectedTabName={activeTab}
         tabs={tabs}
