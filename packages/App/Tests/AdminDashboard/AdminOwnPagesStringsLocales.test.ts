@@ -317,7 +317,7 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Client ID",
     "Enterprise",
   ],
-  ja: ["App ID", "Enterprise"],
+  ja: ["App ID", "Enterprise", "Webhook"],
   ko: ["Enterprise"],
   "zh-CN": ["Bot Token", "Facebook App Secret"],
   "zh-TW": [
