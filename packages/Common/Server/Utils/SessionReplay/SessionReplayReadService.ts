@@ -61,6 +61,7 @@ import {
   appendSessionHeaderSemiJoin,
   SessionHeaderMatch,
 } from "./SessionHeaderSemiJoin";
+import { matchUserKeys } from "./UserKeyMatch";
 
 /*
  * Bespoke ClickHouse reads for session-replay playback.
@@ -238,7 +239,13 @@ export interface SessionReplayListFilters {
   osNames?: Array<string> | undefined;
   deviceTypes?: Array<string> | undefined;
   countryCodes?: Array<string> | undefined;
-  identifiedUserKey?: string | undefined;
+  /*
+   * One person's sessions: those whose newest header carries one of these
+   * keys - the key of their reference, and while a rotation keeps
+   * ENCRYPTION_SECRET_PREVIOUS the key it made, which their sessions from
+   * before it carry (SessionReplayIdentity.buildUserKeys, #13027).
+   */
+  identifiedUserKeys?: Array<string> | undefined;
   /*
    * Exact match on the recorder-minted anonymous visitor id: "every
    * session from this browser". The handler has already checked the
@@ -4655,11 +4662,10 @@ export default class SessionReplayReadService {
       });
     }
 
-    if (filters.identifiedUserKey) {
+    if (filters.identifiedUserKeys && filters.identifiedUserKeys.length > 0) {
       matches.push({
-        kind: "equals",
-        column: "identifiedUserKey",
-        value: filters.identifiedUserKey,
+        kind: "userKeys",
+        identifiedUserKeys: filters.identifiedUserKeys,
       });
     }
 
@@ -4807,13 +4813,10 @@ export default class SessionReplayReadService {
       );
     }
 
-    if (filters.identifiedUserKey) {
-      statement.append(
-        SQL` AND aggIdentifiedUserKey = ${{
-          type: TableColumnType.Text,
-          value: filters.identifiedUserKey,
-        }}`,
-      );
+    if (filters.identifiedUserKeys && filters.identifiedUserKeys.length > 0) {
+      statement
+        .append(" AND aggIdentifiedUserKey")
+        .append(matchUserKeys(filters.identifiedUserKeys));
     }
 
     if (filters.visitorId) {

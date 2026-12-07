@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { inspect } from "util";
 import { JSONValue } from "../../Types/JSON";
-import { REDACTED } from "./LogRedaction";
+import { REDACTED, isRedactedErrorCopy, printAsError } from "./LogRedaction";
 import MonitorSecretValueRedaction, {
   HiddenSecretValues,
 } from "./Monitor/MonitorSecretValueRedaction";
@@ -50,6 +50,12 @@ interface HiddenValuesScope {
 
 const scopes: AsyncLocalStorage<HiddenValuesScope> =
   new AsyncLocalStorage<HiddenValuesScope>();
+
+/*
+ * As deep as a body's redacted copies of errors are looked for, once a
+ * value is hidden in it: LogRedaction copies a body no deeper.
+ */
+const MAX_PRINTED_DEPTH: number = 16;
 
 export default class LogSecretValues {
   /*
@@ -113,9 +119,11 @@ export default class LogSecretValues {
    * way hidden: a text as a text, an object as a copy (the same object when
    * it holds none), and an error as the error itself when neither it nor
    * what the console prints of it - its message, stack, cause and fields -
-   * holds a value, or else as that text, the values hidden. Outside a run,
-   * the body as it was. Never throws: a body that cannot be read for the
-   * values is written as [REDACTED].
+   * holds a value, or else as that text, the values hidden. The redacted
+   * copy of an error with fields of its own (every OneUptime Exception) is
+   * an object, and its copy still prints as the error did (#13046). Outside
+   * a run, the body as it was. Never throws: a body that cannot be read for
+   * the values is written as [REDACTED].
    */
   public static hideInBody(body: unknown): unknown {
     const scope: HiddenValuesScope | undefined = scopes.getStore();
@@ -123,6 +131,8 @@ export default class LogSecretValues {
     if (!scope) {
       return body;
     }
+
+    let hidden: unknown;
 
     try {
       if (typeof body === "string") {
@@ -133,12 +143,58 @@ export default class LogSecretValues {
         return LogSecretValues.hideInError(body, scope.compiled);
       }
 
-      return MonitorSecretValueRedaction.redactAnyValue(
+      hidden = MonitorSecretValueRedaction.redactAnyValue(
         body as JSONValue,
         scope.compiled,
       );
     } catch {
       return REDACTED;
+    }
+
+    try {
+      LogSecretValues.keepPrintingAsErrors(body, hidden, 0);
+    } catch {
+      // The values are hidden either way: only how the console prints it is lost.
+    }
+
+    return hidden;
+  }
+
+  /*
+   * Where hiding a value copied a redacted copy of an error, at any depth
+   * of the body, the new copy prints as the error did too (#13046):
+   * printAsError's way of printing it is no field of the copy, so a copy of
+   * it printed as an object - "{", and its stack as a quoted text with \n
+   * escapes among its fields. Only what changed is walked: a part that
+   * holds no value is the very part it was, and prints as it did.
+   */
+  private static keepPrintingAsErrors(
+    source: unknown,
+    hidden: unknown,
+    depth: number,
+  ): void {
+    if (
+      source === hidden ||
+      depth > MAX_PRINTED_DEPTH ||
+      typeof source !== "object" ||
+      source === null ||
+      typeof hidden !== "object" ||
+      hidden === null
+    ) {
+      return;
+    }
+
+    if (isRedactedErrorCopy(source) && !Array.isArray(hidden)) {
+      printAsError(hidden as Record<string, unknown>);
+    }
+
+    const from: Record<string, unknown> = source as Record<string, unknown>;
+    const to: Record<string, unknown> = hidden as Record<string, unknown>;
+
+    for (const key of Object.keys(from)) {
+      if (Object.prototype.hasOwnProperty.call(to, key)) {
+        LogSecretValues.keepPrintingAsErrors(from[key], to[key], depth + 1);
+      }
     }
   }
 

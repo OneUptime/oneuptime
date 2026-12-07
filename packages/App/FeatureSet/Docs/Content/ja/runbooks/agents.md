@@ -139,7 +139,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -e ONEUPTIME_RUNNER_ID=<runner-id> \
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \
   -e ONEUPTIME_URL=https://oneuptime.yourdomain.com \
-  -d oneuptime/runner:release
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
 各 OneUptime は、自分のリリースのインストールスクリプトを配布します。以下のコマンドは `https://oneuptime.com` からダウンロードするので、セルフホストの OneUptime ではこのアドレスを自分の URL に置き換えてください。インストールスクリプトはまず `install.sh` として保存されるので、実行する前に内容を読めます。
@@ -161,7 +161,7 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 エージェントが OneUptime より古いバージョンで動いていると、そのページの **Runner のバージョン** の横に警告マークが表示されます。それを選ぶとアップグレード方法が表示されます。新しいイメージを取得してコンテナを削除し、ステップ 2 のインストールコマンドを再実行します。Kubernetes エージェントのチャートがインストールしたエージェントは、代わりにチャートでアップグレードします。
 
 ```bash
-docker pull oneuptime/runner:release
+docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 docker rm -f oneuptime-runner
 ```
 

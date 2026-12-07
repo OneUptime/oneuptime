@@ -75,7 +75,7 @@ describe("appendSessionHeaderSemiJoin", () => {
 
   test("reads exactly the window the read groups, every value bound", () => {
     const statement: Statement = semiJoin([
-      { kind: "equals", column: "identifiedUserKey", value: "k".repeat(64) },
+      { kind: "userKeys", identifiedUserKeys: ["k".repeat(64)] },
     ]);
     const values: Array<unknown> = Object.values(statement.query_params);
 
@@ -121,6 +121,35 @@ describe("appendSessionHeaderSemiJoin", () => {
     );
     expect(appended(signals)).toContain("AND has(customSignalNames, {P}) )");
     expect(signals.query).not.toContain("Payment failed");
+  });
+
+  /*
+   * A person by their key, as ever; during an ENCRYPTION_SECRET rotation by
+   * the key the previous secret made as well, which their sessions from
+   * before it carry (#13027). A set the bloom filter prunes by, like the key.
+   */
+  test("a person is their key, or during a rotation one of their keys", () => {
+    const one: Statement = semiJoin([
+      { kind: "userKeys", identifiedUserKeys: ["a".repeat(64)] },
+    ]);
+    const both: Statement = semiJoin([
+      {
+        kind: "userKeys",
+        identifiedUserKeys: ["a".repeat(64), "b".repeat(64)],
+      },
+    ]);
+
+    expect(appended(one)).toContain(
+      "AND retentionDate >= now() AND identifiedUserKey = {P} )",
+    );
+    expect(appended(both)).toContain(
+      "AND retentionDate >= now() AND identifiedUserKey IN ({P}) )",
+    );
+    expect(Object.values(both.query_params)).toContainEqual([
+      "a".repeat(64),
+      "b".repeat(64),
+    ]);
+    expect(both.query).not.toContain("a".repeat(64));
   });
 
   test("an error is the one flag it reads, and only ever as true", () => {

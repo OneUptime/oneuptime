@@ -42,10 +42,13 @@ import {
   onClusterClause,
 } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {
+  keptOutList,
   SQL,
   Statement,
   StatementParameter,
 } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import SessionReplayIdentity from "Common/Server/Utils/SessionReplay/SessionReplayIdentity";
+import { matchUserKeys } from "Common/Server/Utils/SessionReplay/UserKeyMatch";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import logger from "Common/Server/Utils/Logger";
@@ -422,6 +425,11 @@ export interface ResolvedErasureTargets {
   moreMayRemain: boolean;
   /* Matched sessions skipped because an earlier run already erased them. */
   alreadyErased: number;
+  /*
+   * ByIdentifiedUserKey only: every key the person was found under, the
+   * request's own first (resolveErasureUserKeys).
+   */
+  userKeys?: Array<string> | undefined;
 }
 
 /*
@@ -446,6 +454,169 @@ async function readErasedSessionIds(projectId: string): Promise<Set<string>> {
   return new Set<string>(
     await client.smembers(getErasedSessionsKey(projectId)),
   );
+}
+
+/*
+ * EVERY KEY A USER ERASURE ERASES BY (#13027).
+ *
+ * A ByIdentifiedUserKey request names the person by one key, copied from
+ * the session list. An ENCRYPTION_SECRET rotation leaves the keys stored in
+ * ClickHouse as they are, so the person's sessions and product analytics
+ * rows from before it carry the key the previous secret made, and those
+ * after it the new one: a request that matched its own key alone would
+ * leave the other side behind, and say Completed.
+ *
+ * So the request's key leads to the reference stored beside it
+ * (identifiedUserLabel, on the sessions that carry the key), and the
+ * person's keys are the ones that reference makes under every secret
+ * OneUptime holds (SessionReplayIdentity.buildUserKeys) and the ones the
+ * sessions with that reference were stored under - an older secret's too.
+ * The reference is read here, on the server, and sent back to ClickHouse
+ * kept out of its records (keptOutList).
+ *
+ * Remembered for the request in Redis, as the one-way keys and never the
+ * reference, until it ends: a later run of the request - its sessions over
+ * more than one run, its product analytics passes - may find none of the
+ * sessions left that the reference was read from.
+ */
+export const MAX_ERASURE_SUBJECT_LABELS: number = 10;
+export const MAX_ERASURE_SUBJECT_KEYS: number = 100;
+
+export function getErasureUserKeysKey(requestId: string): string {
+  return `replay:erasure-user-keys:${requestId}`;
+}
+
+function connectedRedisClient(purpose: string): ClientType {
+  const client: ClientType | null = Redis.getClient();
+
+  if (!client || !Redis.isConnected()) {
+    throw new Error(`Redis is not connected; cannot ${purpose}`);
+  }
+
+  return client;
+}
+
+async function readTexts(
+  statement: Statement,
+  column: string,
+): Promise<Array<string>> {
+  const resultSet: ClickhouseJsonResultSet =
+    (await RumSessionService.executeQuery(
+      statement,
+    )) as unknown as ClickhouseJsonResultSet;
+
+  const parsed: { data: Array<JSONObject> } = await resultSet.json();
+  const texts: Array<string> = [];
+
+  for (const row of parsed.data || []) {
+    const text: unknown = row[column];
+
+    if (typeof text === "string" && text.length > 0) {
+      texts.push(text);
+    }
+  }
+
+  return texts;
+}
+
+/*
+ * The person's keys, the request's own first. Project-wide, whatever
+ * application the request is scoped to: a person's key is the project's,
+ * and the lookups that erase apply the request's scope.
+ */
+export async function resolveErasureUserKeys(data: {
+  databaseName: string;
+  projectId: ObjectID;
+  requestId?: ObjectID | null | undefined;
+  requestKey: string;
+}): Promise<Array<string>> {
+  const requestKey: string = data.requestKey.trim();
+
+  /*
+   * Refused, not looked up: `identifiedUserKey = ''` is every session in
+   * which nobody signed in.
+   */
+  if (!requestKey) {
+    throw new Error("ByIdentifiedUserKey erasure request has no user key");
+  }
+
+  const keys: Set<string> = new Set<string>([requestKey]);
+  const rememberedAt: string | null = data.requestId
+    ? getErasureUserKeysKey(data.requestId.toString())
+    : null;
+
+  if (rememberedAt) {
+    const remembered: Array<string> = await connectedRedisClient(
+      "read the keys this erasure found its subject under",
+    ).smembers(rememberedAt);
+
+    for (const key of remembered) {
+      keys.add(key);
+    }
+  }
+
+  const labels: Array<string> = await readTexts(
+    SQL`SELECT DISTINCT identifiedUserLabel AS subjectLabel FROM ${data.databaseName}.${AnalyticsTableName.RumSession} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }} AND identifiedUserLabel != '' AND identifiedUserKey`
+      .append(matchUserKeys(Array.from(keys)))
+      .append(` LIMIT ${MAX_ERASURE_SUBJECT_LABELS}`),
+    "subjectLabel",
+  );
+
+  for (const label of labels) {
+    for (const key of SessionReplayIdentity.buildUserKeys({
+      projectId: data.projectId,
+      userRef: label,
+    })) {
+      keys.add(key);
+    }
+  }
+
+  if (labels.length > 0) {
+    const storedUnder: Array<string> = await readTexts(
+      SQL`SELECT DISTINCT identifiedUserKey AS subjectKey FROM ${data.databaseName}.${AnalyticsTableName.RumSession} WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: data.projectId,
+      }} AND identifiedUserKey != '' AND identifiedUserLabel IN ${keptOutList(
+        labels,
+      )}`.append(` LIMIT ${MAX_ERASURE_SUBJECT_KEYS}`),
+      "subjectKey",
+    );
+
+    for (const key of storedUnder) {
+      keys.add(key);
+    }
+  }
+
+  const userKeys: Array<string> = Array.from(keys);
+
+  if (rememberedAt && userKeys.length > 1) {
+    const client: ClientType = connectedRedisClient(
+      "remember the keys this erasure found its subject under",
+    );
+
+    await client.sadd(rememberedAt, userKeys);
+    await client.expire(rememberedAt, ERASURE_TOMBSTONE_TTL_SECONDS);
+  }
+
+  return userKeys;
+}
+
+// Best effort, once the request has ended: the keys would expire anyway.
+async function forgetErasureUserKeys(requestId: ObjectID): Promise<void> {
+  try {
+    const client: ClientType | null = Redis.getClient();
+
+    if (client && Redis.isConnected()) {
+      await client.del(getErasureUserKeysKey(requestId.toString()));
+    }
+  } catch (error) {
+    logger.warn(
+      `${JOB_NAME}: could not forget the keys request ${requestId.toString()} found its subject under; they expire on their own: ${getErrorMessage(error)}`,
+    );
+  }
 }
 
 /*
@@ -524,12 +695,23 @@ export async function resolveTargetSessionIds(data: {
     };
   }
 
+  const userKeys: Array<string> | undefined =
+    requestType === RumSessionErasureRequestType.ByIdentifiedUserKey
+      ? await resolveErasureUserKeys({
+          databaseName: data.databaseName,
+          projectId: projectId,
+          requestId: request.id,
+          requestKey: targetValue,
+        })
+      : undefined;
+
   const matched: Array<string> = await resolveMatchedSessionIds({
     databaseName: data.databaseName,
     request: request,
     projectId: projectId,
     requestType: requestType,
     targetValue: targetValue,
+    userKeys: userKeys,
     applicationScope: applicationScope,
   });
 
@@ -546,6 +728,7 @@ export async function resolveTargetSessionIds(data: {
      */
     moreMayRemain: matched.length >= MAX_SESSION_IDS_PER_REQUEST_PER_RUN,
     alreadyErased: matched.length - sessionIds.length,
+    ...(userKeys ? { userKeys: userKeys } : {}),
   };
 }
 
@@ -556,6 +739,8 @@ async function resolveMatchedSessionIds(data: {
   projectId: ObjectID;
   requestType: RumSessionErasureRequestType | undefined;
   targetValue: string;
+  // ByIdentifiedUserKey: every key the person was found under.
+  userKeys?: Array<string> | undefined;
   applicationScope: Statement;
 }): Promise<Array<string>> {
   const request: RumSessionErasureRequest = data.request;
@@ -566,6 +751,7 @@ async function resolveMatchedSessionIds(data: {
   const applicationScope: Statement = data.applicationScope;
 
   if (requestType === RumSessionErasureRequestType.ByIdentifiedUserKey) {
+    // Under any of the person's keys (resolveErasureUserKeys, #13027).
     return await readSessionIds(
       SQL`
         SELECT DISTINCT sessionId AS sessionId
@@ -573,10 +759,8 @@ async function resolveMatchedSessionIds(data: {
         WHERE projectId = ${{
           type: TableColumnType.ObjectID,
           value: projectId,
-        }} AND identifiedUserKey = ${{
-          type: TableColumnType.Text,
-          value: targetValue,
-        }}`
+        }} AND identifiedUserKey`
+        .append(matchUserKeys(data.userKeys || [targetValue]))
         .append(applicationScope)
         .append(PER_RUN_LIMIT_CLAUSE),
     );
@@ -1560,12 +1744,20 @@ async function readProductAnalyticsSessionIds(
  * deletes, and its counts were never kept), and leaves out only the
  * sessions this run's batches erased. The sessions found are tombstoned
  * before they are deleted, as the batches' are.
+ *
+ * A user is matched under every key they were found under (#13027): their
+ * rows from before an ENCRYPTION_SECRET rotation carry another.
  */
 export async function eraseProductAnalyticsSubject(data: {
   databaseName: string;
   request: RumSessionErasureRequest;
   /* The sessions this run's batches erased, and counted. */
   erasedThisRun?: Array<string> | undefined;
+  /*
+   * ByIdentifiedUserKey: the person's keys this run resolved its sessions
+   * by (ResolvedErasureTargets.userKeys); resolved here when left out.
+   */
+  userKeys?: Array<string> | undefined;
 }): Promise<ProductAnalyticsErasureResult> {
   const request: RumSessionErasureRequest = data.request;
   const projectId: ObjectID | undefined = request.projectId;
@@ -1590,9 +1782,29 @@ export async function eraseProductAnalyticsSubject(data: {
   }
 
   let userSessionIds: Array<string> | undefined = undefined;
+  let otherUserKeys: Array<string> | undefined = undefined;
   let lookupFilled: boolean = false;
 
   if (requestType === RumSessionErasureRequestType.ByIdentifiedUserKey) {
+    /*
+     * The person's rows under any of their keys - those from before an
+     * ENCRYPTION_SECRET rotation carry another (#13027): the keys this run
+     * resolved its sessions by, or resolved now.
+     */
+    const userKeys: Array<string> =
+      data.userKeys && data.userKeys.length > 0
+        ? data.userKeys
+        : await resolveErasureUserKeys({
+            databaseName: data.databaseName,
+            projectId: projectId,
+            requestId: request.id,
+            requestKey: request.targetValue || "",
+          });
+
+    otherUserKeys = userKeys.filter((userKey: string): boolean => {
+      return userKey !== (request.targetValue || "").trim();
+    });
+
     /*
      * The user's sessions in the session summaries (recorded ones) and in
      * the events (every one), each lookup capped like a run's batch.
@@ -1604,6 +1816,7 @@ export async function eraseProductAnalyticsSubject(data: {
             databaseName: data.databaseName,
             projectId: projectId,
             identifiedUserKey: request.targetValue || "",
+            otherUserKeys: otherUserKeys,
             rumApplicationId: request.rumApplicationId,
             limit: MAX_SESSION_IDS_PER_REQUEST_PER_RUN,
           }),
@@ -1613,6 +1826,7 @@ export async function eraseProductAnalyticsSubject(data: {
             databaseName: data.databaseName,
             projectId: projectId,
             identifiedUserKey: request.targetValue || "",
+            otherUserKeys: otherUserKeys,
             rumApplicationId: request.rumApplicationId,
             limit: MAX_SESSION_IDS_PER_REQUEST_PER_RUN,
             tableName: AnalyticsTableName.RumProductAnalyticsEvent,
@@ -1635,6 +1849,7 @@ export async function eraseProductAnalyticsSubject(data: {
       requestType: requestType,
       rumApplicationId: request.rumApplicationId,
       targetValue: request.targetValue,
+      otherUserKeys: otherUserKeys,
       startDate: request.startDate,
       endDate: request.endDate,
       sessionIds: userSessionIds,
@@ -1786,6 +2001,7 @@ export async function processErasureRequest(data: {
             databaseName: data.databaseName,
             request: request,
             erasedThisRun: sessionIds,
+            userKeys: targets.userKeys,
           });
 
     if (productAnalytics && productAnalytics.deletesSubmitted > 0) {
@@ -1848,6 +2064,11 @@ export async function processErasureRequest(data: {
       productAnalyticsRowsDeleted: totalProductAnalyticsRowsDeleted,
     });
 
+    // Remembered only when the person had more than the request's own key.
+    if (targets.userKeys && targets.userKeys.length > 1) {
+      await forgetErasureUserKeys(requestId);
+    }
+
     logger.info(
       `${JOB_NAME}: erased ${sessionIds.length} session(s), ${chunksDeleted} chunk row(s) and ${productAnalyticsRowsDeleted} product analytics row(s) for request ${requestId.toString()}`,
     );
@@ -1905,6 +2126,12 @@ export async function processErasureRequest(data: {
       requestId: requestId,
       failureReason: failureReason,
     });
+
+    if (
+      request.requestType === RumSessionErasureRequestType.ByIdentifiedUserKey
+    ) {
+      await forgetErasureUserKeys(requestId);
+    }
 
     /*
      * Terminal failure of a right-to-erasure request is a legal problem,

@@ -3,11 +3,13 @@ import DocsPlaceholders, {
   IP_WHITELIST_PLACEHOLDER,
   PROBE_IMAGE_TAG_PLACEHOLDER,
   RELEASE_GIT_REF_PLACEHOLDER,
+  RUNNER_IMAGE_TAG_PLACEHOLDER,
   TERRAFORM_PROVIDER_MAJOR_PLACEHOLDER,
   TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER,
   TERRAFORM_PROVIDER_VERSION_PLACEHOLDER,
   getProbeImageTag,
   getReleaseGitRef,
+  getRunnerImageTag,
 } from "../../../FeatureSet/Docs/Utils/Placeholders";
 import {
   PermissionPlaceholder,
@@ -340,6 +342,38 @@ describe("DocsPlaceholders", () => {
   });
 
   /*
+   * The docs' commands start and upgrade a Runner from the image of the
+   * release the OneUptime serving them runs, as the command on a Runner's
+   * page and its install script do (#13062).
+   */
+  describe("the Runner's image tag", () => {
+    it("is the release OneUptime runs", () => {
+      expect(getRunnerImageTag("18.3.0")).toBe("18.3.0");
+      expect(getRunnerImageTag("v18.3.0")).toBe("18.3.0");
+    });
+
+    it("is the newest release when OneUptime runs none", () => {
+      for (const version of ["unknown", "", "1.0.0", "18.4.0-rc.1"]) {
+        expect({ version, tag: getRunnerImageTag(version) }).toEqual({
+          version,
+          tag: "release",
+        });
+      }
+    });
+
+    it("is what the token renders, in code and in prose alike", () => {
+      expect(
+        DocsPlaceholders.render(
+          "Run `oneuptime/runner:{{RUNNER_IMAGE_TAG}}`.\n\n```bash\ndocker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}\n```",
+          "en",
+        ),
+      ).toBe(
+        `Run \`oneuptime/runner:${getRunnerImageTag()}\`.\n\n\`\`\`bash\ndocker pull oneuptime/runner:${getRunnerImageTag()}\n\`\`\``,
+      );
+    });
+  });
+
+  /*
    * The docs link to the Helm chart's guides of the release the OneUptime
    * serving them runs, not to whatever main holds now (#13234).
    */
@@ -448,6 +482,7 @@ describe("DocsPlaceholders", () => {
       TERRAFORM_PROVIDER_MATCHING_PLACEHOLDER,
       CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER,
       PROBE_IMAGE_TAG_PLACEHOLDER,
+      RUNNER_IMAGE_TAG_PLACEHOLDER,
       RELEASE_GIT_REF_PLACEHOLDER,
       CLI_RESOURCE_COMMANDS_PLACEHOLDER,
       AZURE_STREAM_KEPT_METRICS_PLACEHOLDER,

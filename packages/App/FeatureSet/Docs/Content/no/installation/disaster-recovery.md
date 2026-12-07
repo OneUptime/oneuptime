@@ -123,16 +123,12 @@ Sett deretter `DATABASE_RESTORE_NAME` i `config.env` tilbake til `oneuptimedb`, 
 
 ### Øv på Enterprise Editions sikkerhetskopier
 
-Øv på en staging-installasjon, aldri på produksjon: En gjenoppretting erstatter dataene til installasjonen den kjører på. En gjenopprettet database tar også med seg sikkerhetskopiinnstillingene til installasjonen som laget den, så trinnene nedenfor holder staging-installasjonen unna produksjonens sikkerhetskopier. Mellom øvelsene dine gjenoppretter den ukentlige [gjenopprettingsøvelsen](/docs/installation/backups#gjenopprettingsøvelser) den nyeste sikkerhetskopien til midlertidige databaser ved siden av de aktive, og Serveroppsett viser når en sist besto.
+Øv på en staging-installasjon, aldri på produksjon: En gjenoppretting erstatter dataene til installasjonen den kjører på. Staging gjenoppretter sikkerhetskopien fra egen lagring, så den beholder sine egne sikkerhetskopiinnstillinger og tar aldri sikkerhetskopier til produksjonens lagring. Mellom øvelsene dine gjenoppretter den ukentlige [gjenopprettingsøvelsen](/docs/installation/backups#gjenopprettingsøvelser) den nyeste sikkerhetskopien til midlertidige databaser ved siden av de aktive, og Serveroppsett viser når en sist besto.
 
 :::steps
-#### Ta en sikkerhetskopi med tidsplanen slått av
+#### Kopier en sikkerhetskopi til egen lagring
 
-På produksjon, i **Innstillinger → Sikkerhetskopier**, klikker du **Slå av planlagte sikkerhetskopier** i statuskortets meny, og deretter **Sikkerhetskopier nå**. Når den er ferdig, klikker du **Slå på**. En staging-installasjon som gjenoppretter denne sikkerhetskopien, lager ingen egne sikkerhetskopier.
-
-#### Kopier den til egen lagring
-
-Kopier sikkerhetskopiens mappe, `oneuptime/backups/<backup>/` med alt i den, fra målet ditt til en bøtte eller container som ikke brukes til noe annet, på samme sti. Staging-installasjonen leser og skriver da der, aldri i produksjonens sikkerhetskopier.
+Velg en sikkerhetskopi på produksjon, for eksempel den nyeste i **Innstillinger → Sikkerhetskopier**, og kopier mappen dens, `oneuptime/backups/<backup>/` med alt i den, fra målet ditt til en bøtte eller container som ikke brukes til noe annet, på samme sti. Staging-installasjonen leser og skriver da der, aldri i produksjonens sikkerhetskopier.
 
 #### Installer en OneUptime for staging
 
@@ -144,7 +140,7 @@ I **Innstillinger → Sikkerhetskopier** på staging setter du opp den egne bøt
 
 #### Sjekk staging, og fjern den så
 
-Logg på med en konto fra produksjon, finn monitorene dine, og åpne **OneUptime-tilstand**: Den viser ikke noe funn for **Krypteringshemmelighet**. Ikke ta sikkerhetskopi, gjenopprett eller slett sikkerhetskopier på staging lenger: Sikkerhetskopiinnstillingene der er nå produksjonens. Avinstaller den, og slett bøtta dens.
+Logg på med en konto fra produksjon, finn monitorene dine, og åpne **OneUptime-tilstand**: Den viser ikke noe funn for **Krypteringshemmelighet**. Gjenopprettingen beholdt stagings egne sikkerhetskopiinnstillinger, så staging tok aldri sikkerhetskopier til produksjonens lagring. Avinstaller den, og slett bøtta dens.
 :::
 
 ### Øv på Kubernetes

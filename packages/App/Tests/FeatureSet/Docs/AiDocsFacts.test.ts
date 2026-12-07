@@ -1751,17 +1751,21 @@ describe("Code", () => {
     const install: string = dashboardSource(
       "Components/Runner/InstallInstructions.tsx",
     );
-    const runImage: string = stringConstant(image, "RUNNER_IMAGE");
     const container: string = stringConstant(image, "RUNNER_CONTAINER_NAME");
+    /*
+     * The image of the release the OneUptime that serves the docs runs, as
+     * the page's command names the release it runs (#13062).
+     */
     const command: string = `docker run --name ${container} --restart unless-stopped \\
   -e ONEUPTIME_RUNNER_ID=<runner-id> \\
   -e ONEUPTIME_RUNNER_KEY=<runner-key> \\
   -e ONEUPTIME_URL=<your-oneuptime-url> \\
-  -d ${runImage}`;
+  -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}`;
 
     expect(install).toContain(
       "const dockerCommand: string = `docker run --name ${RUNNER_CONTAINER_NAME} --restart unless-stopped \\\\",
     );
+    expect(install).toContain("  -d ${getRunnerImage(AppVersion)}`;");
     expect(englishPage(CODE_PAGE)).toContain(command);
     expect(install).toContain(
       "only a Project Owner, Project Admin or Runbook Admin can read it",

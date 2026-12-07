@@ -123,16 +123,12 @@ Setzen Sie dann `DATABASE_RESTORE_NAME` in `config.env` wieder auf `oneuptimedb`
 
 ### Mit den Backups der Enterprise Edition üben
 
-Üben Sie auf einer Staging-Installation, nie in der Produktion: Eine Wiederherstellung ersetzt die Daten der Installation, auf der sie läuft. Eine wiederhergestellte Datenbank bringt außerdem die Backup-Einstellungen der Installation mit, die sie erstellt hat, daher halten die folgenden Schritte die Staging-Installation von Ihren Produktions-Backups fern. Zwischen den Übungen stellt der wöchentliche [Wiederherstellungstest](/docs/installation/backups#wiederherstellungstests) das neueste Backup in temporäre Datenbanken neben den aktiven wieder her, und die Server-Einrichtung zeigt, wann zuletzt einer bestanden hat.
+Üben Sie auf einer Staging-Installation, nie in der Produktion: Eine Wiederherstellung ersetzt die Daten der Installation, auf der sie läuft. Die Staging-Installation stellt das Backup aus einem eigenen Speicher wieder her, behält daher ihre eigenen Backup-Einstellungen und sichert nie in Ihren Produktionsspeicher. Zwischen den Übungen stellt der wöchentliche [Wiederherstellungstest](/docs/installation/backups#wiederherstellungstests) das neueste Backup in temporäre Datenbanken neben den aktiven wieder her, und die Server-Einrichtung zeigt, wann zuletzt einer bestanden hat.
 
 :::steps
-#### Ein Backup mit ausgeschaltetem Zeitplan erstellen
+#### Ein Backup in einen eigenen Speicher kopieren
 
-Klicken Sie in der Produktion unter **Einstellungen → Backups** im Menü der Statuskarte auf **Geplante Backups ausschalten** und dann auf **Jetzt sichern**. Sobald das Backup fertig ist, klicken Sie auf **Einschalten**. Eine Staging-Installation, die dieses Backup wiederherstellt, erstellt keine eigenen Backups.
-
-#### Es in einen eigenen Speicher kopieren
-
-Kopieren Sie den Ordner des Backups, `oneuptime/backups/<backup>/` mit allem darin, von Ihrem Ziel in einen Bucket oder Container, der für nichts anderes genutzt wird, unter demselben Pfad. Die Staging-Installation liest und schreibt dann dort, nie in Ihren Produktions-Backups.
+Wählen Sie in der Produktion ein Backup, etwa das neueste unter **Einstellungen → Backups**, und kopieren Sie seinen Ordner, `oneuptime/backups/<backup>/` mit allem darin, von Ihrem Ziel in einen Bucket oder Container, der für nichts anderes genutzt wird, unter demselben Pfad. Die Staging-Installation liest und schreibt dann dort, nie in Ihren Produktions-Backups.
 
 #### Ein Staging-OneUptime installieren
 
@@ -144,7 +140,7 @@ Richten Sie auf der Staging-Installation unter **Einstellungen → Backups** den
 
 #### Staging prüfen und dann entfernen
 
-Melden Sie sich mit einem Konto aus der Produktion an, suchen Sie Ihre Monitore und öffnen Sie **OneUptime-Zustand**: Dort steht kein Befund **Verschlüsselungsgeheimnis**. Sichern Sie auf der Staging-Installation nichts mehr, stellen Sie dort nichts wieder her und löschen Sie dort keine Backups: Ihre Backup-Einstellungen sind jetzt die der Produktion. Deinstallieren Sie sie und löschen Sie ihren Bucket.
+Melden Sie sich mit einem Konto aus der Produktion an, suchen Sie Ihre Monitore und öffnen Sie **OneUptime-Zustand**: Dort steht kein Befund **Verschlüsselungsgeheimnis**. Die Wiederherstellung hat die eigenen Backup-Einstellungen der Staging-Installation behalten, daher hat sie nie in Ihren Produktionsspeicher gesichert. Deinstallieren Sie sie und löschen Sie ihren Bucket.
 :::
 
 ### Auf Kubernetes üben

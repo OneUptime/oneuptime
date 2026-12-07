@@ -145,9 +145,12 @@ export const FIRST_PROBE_VERSION_WITH_SNMP_TABLES: string = "14.0.18";
  * may never be a release at all: 17.0.1, the number one-time codes were
  * first given, was never released, and they shipped in 17.1.0. So the
  * sentences that tell someone to update a probe (the failure causes, the
- * monitor forms) name no release, and say to update to the latest one,
- * which always has every feature a release has shipped. A number is
- * written down here once its release is out, as one-time codes' is.
+ * monitor forms) never name a feature's first release: they say to update
+ * to the release the OneUptime runs (#13061), which has every capability
+ * that OneUptime checks a probe for, and which every way to start a probe
+ * starts (#12960). A OneUptime that runs no release, a development build,
+ * says the latest one. A number is written down here once its release is
+ * out, as one-time codes' is.
  */
 
 /*

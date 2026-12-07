@@ -18,6 +18,7 @@ import {
 import { DEFAULT_DOCS_LANGUAGE } from "./I18n";
 import { AppVersion, IpWhitelist } from "Common/Server/EnvironmentConfig";
 import ProbeImage from "Common/Types/Probe/ProbeImage";
+import { getRunnerImageTag as getReleaseRunnerImageTag } from "Common/Types/Runner/RunnerContainer";
 import fs from "fs";
 import path from "path";
 
@@ -82,6 +83,15 @@ export const CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER: string =
  * release, "release" (Types/Probe/ProbeImage).
  */
 export const PROBE_IMAGE_TAG_PLACEHOLDER: string = "{{PROBE_IMAGE_TAG}}";
+
+/*
+ * The tag of the Runner's image of the release this OneUptime runs
+ * (#13062): the docs' commands start and upgrade a Runner from the release
+ * of the OneUptime that serves them, as the command on a Runner's page and
+ * the Runner's install script do. By the probe's rules: a development build
+ * names the newest release, "release" (Types/Runner/RunnerContainer).
+ */
+export const RUNNER_IMAGE_TAG_PLACEHOLDER: string = "{{RUNNER_IMAGE_TAG}}";
 
 /*
  * Where the docs' links to the Helm chart's own guides point (#13234):
@@ -230,6 +240,11 @@ export function getProbeImageTag(version: unknown = AppVersion): string {
   return ProbeImage.getTag(version);
 }
 
+// "18.3.0" for OneUptime 18.3.0: the tag its Runner's image carries.
+export function getRunnerImageTag(version: unknown = AppVersion): string {
+  return getReleaseRunnerImageTag(version);
+}
+
 // "18.3.0" for OneUptime 18.3.0: its release's tag on GitHub; main when it runs none.
 export function getReleaseGitRef(version: unknown = AppVersion): string {
   return ProbeImage.isRelease(version)
@@ -323,6 +338,14 @@ export default class DocsPlaceholders {
         content,
         PROBE_IMAGE_TAG_PLACEHOLDER,
         getProbeImageTag(),
+      );
+    }
+
+    if (content.includes(RUNNER_IMAGE_TAG_PLACEHOLDER)) {
+      content = replaceAll(
+        content,
+        RUNNER_IMAGE_TAG_PLACEHOLDER,
+        getRunnerImageTag(),
       );
     }
 

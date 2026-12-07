@@ -579,6 +579,7 @@ const Settings: FunctionComponent = (): ReactElement => {
                   runnerId: currentRunner._id?.toString() || "",
                   runnerKey: currentRunner.key?.toString() || "",
                   oneuptimeUrl: `${HTTP_PROTOCOL}${HOST}`,
+                  serverVersion: AppVersion,
                 })}
               />
             </div>

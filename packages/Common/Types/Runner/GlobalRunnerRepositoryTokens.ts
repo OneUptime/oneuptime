@@ -1,5 +1,6 @@
 import CodeRepositoryType from "../CodeRepository/CodeRepositoryType";
 import { CodeHost } from "../CodeRepository/CodeHost";
+import { getRunnerUpdateTarget } from "./RunnerContainer";
 
 /*
  * WHICH REPOSITORIES GLOBAL RUNNERS STAY OUT OF.
@@ -55,11 +56,17 @@ export const GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL: string =
 
 /*
  * What a global Runner too old to push with a short-lived GitLab token is
- * told for a GitLab repository: one of this release or later, or one of the
- * project's own Runners, does the work.
+ * told for a GitLab repository: one of the release the OneUptime runs, or
+ * one of the project's own Runners, does the work. Of that release by its
+ * number, never "the latest version", which can be newer than a self-hosted
+ * OneUptime (#13275, getRunnerUpdateTarget): a function of the server's
+ * release (APP_VERSION), as this file is the Dashboard's too.
  */
-export const GLOBAL_RUNNER_TOO_OLD_FOR_GITLAB_REFUSAL: string =
-  "This global Runner is older than the short-lived tokens AI pushes to GitLab with. AI works in this repository on a global Runner of the latest version, or on one of your own Runners.";
+export function getGlobalRunnerTooOldForGitLabRefusal(
+  serverVersion: unknown,
+): string {
+  return `This global Runner is older than the short-lived tokens AI pushes to GitLab with. AI works in this repository on a global Runner of ${getRunnerUpdateTarget(serverVersion)}, or on one of your own Runners.`;
+}
 
 /*
  * Why global Runners stay out of this repository, or null while they may

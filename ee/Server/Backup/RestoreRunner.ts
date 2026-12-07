@@ -65,7 +65,8 @@ import { BackupDownload, BackupStorage } from "./Storage/BackupStorage";
  *   Restore PostgreSQL          into a new database beside the live one
  *   Restore ClickHouse          the live telemetry set aside, the backup's restored
  *   Switch over                 the restored PostgreSQL takes the live one's name
- *   Upgrade the restored data   schema migrations, ClickHouse's tables and views
+ *   Upgrade the restored data   schema migrations, ClickHouse's tables and views,
+ *                               and whose backup settings stay (#13068)
  *   Clean up                    the data set aside goes once a backup of it exists
  *
  * Until ClickHouse is restored and PostgreSQL switched over, nothing
@@ -86,6 +87,8 @@ export interface RestoreRunnerState {
   postgresSwitched?: boolean | undefined;
   clickhouseSetAsideDatabase?: string | undefined;
   clickhouseRestored?: boolean | undefined;
+  // Whose backup settings stay was settled after the switch-over (#13068).
+  backupSettingsSettled?: boolean | undefined;
   keptDatabases?: Array<string> | undefined;
 }
 
@@ -138,6 +141,10 @@ export function readRestoreRunnerState(
   state.postgresSwitched = value["postgresSwitched"] === true;
   state.clickhouseRestored = value["clickhouseRestored"] === true;
 
+  if (value["backupSettingsSettled"] === true) {
+    state.backupSettingsSettled = true;
+  }
+
   const kept: JSONValue | undefined = value["keptDatabases"];
 
   if (Array.isArray(kept)) {
@@ -167,6 +174,100 @@ function describeCounts(counts: BackupPostgresCounts): string {
   add(counts.statusPages, "status page", "status pages");
 
   return parts.join(", ");
+}
+
+/*
+ * THE BACKUP SETTINGS A RESTORE KEEPS (#13068). The backup settings are in
+ * PostgreSQL (BackupSetting), so a restore of it brings back those of the
+ * installation that made the backup. When that installation backs up to
+ * another destination than the one this restore read the backup from -
+ * production's backup restored on a staging install - its settings would
+ * have this installation back up into that storage, with that
+ * installation's credentials, and delete there what its retention says. So
+ * once the restored data is brought up to this release, the restore
+ * compares the two destinations (BackupSettingsUtil.getDestinationFingerprint):
+ *
+ *   - another destination, or none: this installation keeps its own backup
+ *     settings, as they were just before the switch-over - destination,
+ *     credentials, schedule, retention and restore drill, with their
+ *     bookkeeping;
+ *   - the same destination (a move to a new server, a disaster recovery, a
+ *     restore in place): the restored settings stay, as the backup had them,
+ *     but with this installation's credentials (#13277). They are the ones
+ *     that just read the backup; the backup's may have been rotated since,
+ *     and revoked.
+ *
+ * The step says which. A restore that stops after the switch-over, before
+ * it settled this, turns scheduled backups off when the restored settings
+ * back up to another destination, and says so in its error.
+ */
+
+/*
+ * The columns of this installation's own backup settings a restore keeps:
+ * all of them but its id. A column the row leaves empty is emptied in the
+ * restored one too, so nothing of the backup's is left beside them.
+ */
+function getKeptBackupSettingValues(own: BackupSetting): JSONObject {
+  return {
+    destinationType: own.destinationType,
+    destinationProvider: own.destinationProvider ?? null,
+    config: own.config ?? null,
+    secrets: own.secrets || null,
+    isEnabled: own.isEnabled !== false,
+    frequency: own.frequency,
+    timeOfDay: own.timeOfDay,
+    dayOfWeek: own.dayOfWeek,
+    retentionInDays: own.retentionInDays,
+    includesClickhouse: own.includesClickhouse !== false,
+    isDrillEnabled: own.isDrillEnabled === true,
+    nextBackupAt: own.nextBackupAt ?? null,
+    retryBackupAt: own.retryBackupAt ?? null,
+    nextDrillAt: own.nextDrillAt ?? null,
+    lastFailureNotifiedAt: own.lastFailureNotifiedAt ?? null,
+  } as unknown as JSONObject;
+}
+
+/*
+ * The restored settings with this installation's credentials (#13277): its
+ * secrets, and the parts of its config that sign in
+ * (BackupSettingsUtil.CREDENTIAL_CONFIG_KEYS). One its config leaves out is
+ * taken out of the restored config too. The rest of the restored config
+ * stays as the backup had it.
+ */
+function getOwnCredentialValues(data: {
+  own: BackupSetting;
+  restored: BackupSetting;
+}): JSONObject {
+  const ownConfig: JSONObject = data.own.config || {};
+  const config: JSONObject = { ...(data.restored.config || {}) };
+
+  for (const key of BackupSettingsUtil.CREDENTIAL_CONFIG_KEYS) {
+    if (ownConfig[key] === undefined) {
+      delete config[key];
+    } else {
+      config[key] = ownConfig[key];
+    }
+  }
+
+  return {
+    config,
+    secrets: data.own.secrets || null,
+  } as unknown as JSONObject;
+}
+
+// Where a stored row of backup settings backs up to, as a run's message names it.
+function describeSettingLocation(setting: BackupSetting): string {
+  return BackupSettingsUtil.describeLocation({
+    type: setting.destinationType!,
+    config: setting.config || {},
+  });
+}
+
+function getSettingFingerprint(setting: BackupSetting): string {
+  return BackupSettingsUtil.getDestinationFingerprint({
+    type: setting.destinationType!,
+    config: setting.config || {},
+  });
 }
 
 export interface RestoreRunnerDependencies {
@@ -232,6 +333,205 @@ export default class RestoreRunner {
       .join(" ");
   }
 
+  // This installation's own backup settings, credentials included, as they are now (#13068).
+  private static async readOwnBackupSetting(): Promise<BackupSetting | null> {
+    return await BackupSettingService.findOneBy({
+      query: {},
+      select: {
+        _id: true,
+        destinationType: true,
+        destinationProvider: true,
+        config: true,
+        secrets: true,
+        isEnabled: true,
+        frequency: true,
+        timeOfDay: true,
+        dayOfWeek: true,
+        retentionInDays: true,
+        includesClickhouse: true,
+        isDrillEnabled: true,
+        nextBackupAt: true,
+        retryBackupAt: true,
+        nextDrillAt: true,
+        lastFailureNotifiedAt: true,
+      },
+      props: { isRoot: true },
+    });
+  }
+
+  /*
+   * The backup settings the restored data holds, by the columns every
+   * release that made backups has: the restored data may not be brought up
+   * to this release yet.
+   */
+  private static async readRestoredBackupSetting(): Promise<BackupSetting | null> {
+    return await BackupSettingService.findOneBy({
+      query: {},
+      select: {
+        _id: true,
+        destinationType: true,
+        config: true,
+        isEnabled: true,
+      },
+      props: { isRoot: true },
+    });
+  }
+
+  /*
+   * A restore that stopped after the switch-over, before it settled whose
+   * backup settings stay: when the restored ones back up to another
+   * destination than the one the backup was read from, scheduled backups
+   * are turned off, so this installation never backs up into the storage
+   * of the installation that made the backup (#13068). Answers a sentence
+   * for the run's error, or null when there is nothing to say: the
+   * restored settings back up where the backup was read from, or there are
+   * none. Never throws.
+   */
+  private static async turnOffBackupsToAnotherDestination(
+    readFromFingerprint: string | undefined,
+  ): Promise<string | null> {
+    if (!readFromFingerprint) {
+      return null;
+    }
+
+    let restored: BackupSetting | null = null;
+
+    try {
+      restored = await RestoreRunner.readRestoredBackupSetting();
+    } catch (error) {
+      return `The restored backup settings could not be read (${errorText(error)}): check their destination in Settings > Backups before the next backup.`;
+    }
+
+    if (
+      !restored?.id ||
+      !restored.destinationType ||
+      getSettingFingerprint(restored) === readFromFingerprint
+    ) {
+      return null;
+    }
+
+    const theirLocation: string = describeSettingLocation(restored);
+
+    if (restored.isEnabled !== false) {
+      try {
+        await BackupSettingService.updateOneById({
+          id: restored.id,
+          data: { isEnabled: false } as never,
+          props: { isRoot: true, ignoreHooks: true },
+        });
+      } catch (error) {
+        return `The restored backup settings back up to ${theirLocation}, the destination of the installation that made the backup, and scheduled backups could not be turned off (${errorText(error)}): set this installation's destination in Settings > Backups before the next backup.`;
+      }
+    }
+
+    return `Scheduled backups are off: the restored backup settings back up to ${theirLocation}, the destination of the installation that made the backup. Set this installation's destination in Settings > Backups, then turn them on.`;
+  }
+
+  /*
+   * A backup made at this installation's destination: the restored backup
+   * settings stay, with this installation's credentials (`own`, read just
+   * before the switch-over), the ones that just read the backup (#13277).
+   * Answers what it kept, for the step's message. Never throws.
+   */
+  private static async keepOwnCredentials(data: {
+    own: BackupSetting | null;
+    restored: BackupSetting;
+    // Where the backup was read from, as the message names it.
+    location: string;
+  }): Promise<string> {
+    // Only credentials of this destination: this installation's may have moved on during the restore.
+    if (
+      !data.own?.destinationType ||
+      getSettingFingerprint(data.own) !== getSettingFingerprint(data.restored)
+    ) {
+      return `Kept the backup settings restored with the backup, with the credentials it was made with: it was made at this installation's destination, ${data.location}, which this installation's own settings no longer named at the switch-over. Check the credentials in Settings > Backups before the next backup.`;
+    }
+
+    try {
+      await BackupSettingService.updateOneById({
+        id: data.restored.id!,
+        data: getOwnCredentialValues({
+          own: data.own,
+          restored: data.restored,
+        }) as never,
+        props: { isRoot: true, ignoreHooks: true },
+      });
+    } catch (error) {
+      return `Kept the backup settings restored with the backup, but could not put this installation's credentials back in them (${errorText(error)}): they hold the credentials the backup was made with. Enter the destination's credentials again in Settings > Backups before the next backup.`;
+    }
+
+    return `Kept the backup settings restored with the backup, with this installation's credentials, which just read the backup: it was made at this installation's destination, ${data.location}.`;
+  }
+
+  /*
+   * After the switch-over, once the restored data is brought up to this
+   * release: this installation's own backup settings (`own`, read just
+   * before the switch-over) are kept, unless the restored ones back up to
+   * the destination the backup was read from; then only its credentials
+   * are (keepOwnCredentials). Answers what it kept, for the step's message.
+   * Never throws: the restore is done by now.
+   */
+  private static async keepBackupSettings(data: {
+    own: BackupSetting | null;
+    readFrom: BackupDestinationSettings;
+  }): Promise<string> {
+    const readFromFingerprint: string =
+      BackupSettingsUtil.getDestinationFingerprint(data.readFrom);
+    let restored: BackupSetting | null = null;
+    let ownLocation: string = "";
+
+    try {
+      restored = await RestoreRunner.readRestoredBackupSetting();
+
+      if (
+        restored?.destinationType &&
+        getSettingFingerprint(restored) === readFromFingerprint
+      ) {
+        return await RestoreRunner.keepOwnCredentials({
+          own: data.own,
+          restored,
+          location: BackupSettingsUtil.describeLocation(data.readFrom),
+        });
+      }
+
+      if (!data.own?.destinationType) {
+        throw new Error(
+          "this installation's backup settings were gone before the switch-over",
+        );
+      }
+
+      ownLocation = describeSettingLocation(data.own);
+      const values: JSONObject = getKeptBackupSettingValues(data.own);
+
+      if (restored?.id) {
+        await BackupSettingService.updateOneById({
+          id: restored.id,
+          data: values as never,
+          props: { isRoot: true, ignoreHooks: true },
+        });
+      } else {
+        const row: BackupSetting = new BackupSetting();
+        Object.assign(row, values);
+
+        await BackupSettingService.create({
+          data: row,
+          props: { isRoot: true, ignoreHooks: true },
+        });
+      }
+    } catch (error) {
+      const turnedOff: string | null =
+        await RestoreRunner.turnOffBackupsToAnotherDestination(
+          readFromFingerprint,
+        );
+
+      return `Could not keep this installation's own backup settings: ${errorText(error)}. ${turnedOff || "Set them up again in Settings > Backups."}`;
+    }
+
+    return restored?.destinationType
+      ? `Kept this installation's own backup settings: its backups go on to ${ownLocation}, on its own schedule and retention. The backup's settings, which back up to ${describeSettingLocation(restored)}, were not kept.`
+      : `Kept this installation's own backup settings, as the backup holds none: its backups go on to ${ownLocation}, on its own schedule and retention.`;
+  }
+
   /*
    * Restores the backup a restore row names. Never throws: the outcome is
    * the row's, and a failure is handed to onFailure (the notification).
@@ -268,6 +568,8 @@ export default class RestoreRunner {
     let pastTheLiveData: boolean = false;
     let storage: BackupStorage | null = null;
     let settings: BackupDestinationSettings | null = null;
+    // This installation's own backup settings, read just before the switch-over (#13068).
+    let ownBackupSetting: BackupSetting | null = null;
 
     const throwIfCancelled: () => Promise<void> = async (): Promise<void> => {
       if (pastTheLiveData) {
@@ -612,6 +914,9 @@ export default class RestoreRunner {
           state.postgresSetAsideDatabase = setAside;
           await saveState();
 
+          // What this installation keeps if the backup was made at another destination (#13068).
+          ownBackupSetting = await RestoreRunner.readOwnBackupSetting();
+
           await this.postgres.switchOver({
             live: info.database,
             restored: restoreDatabase,
@@ -651,6 +956,16 @@ export default class RestoreRunner {
               ? CACHES_NOT_CLEARED_MESSAGE
               : `Cleared ${cleared} cached permission${cleared === 1 ? "" : "s"}.`,
           );
+
+          // Whose backup settings stay, now the restored data has this release's columns (#13068).
+          notes.push(
+            await RestoreRunner.keepBackupSettings({
+              own: ownBackupSetting,
+              readFrom: activeSettings,
+            }),
+          );
+          state.backupSettingsSettled = true;
+          await saveState();
         }
 
         if (state.clickhouseRestored) {
@@ -719,11 +1034,19 @@ export default class RestoreRunner {
           ];
         },
       );
+      // Stopped after the switch-over: never back up into another installation's storage (#13068).
+      const turnedOff: string | null =
+        state.postgresSwitched && !state.backupSettingsSettled && settings
+          ? await RestoreRunner.turnOffBackupsToAnotherDestination(
+              BackupSettingsUtil.getDestinationFingerprint(settings),
+            )
+          : null;
       const message: string = [
         isCancelled
           ? "The restore was cancelled. Nothing was changed."
           : `${errorText(error)}.`,
         ...undone,
+        ...(turnedOff ? [turnedOff] : []),
       ].join(" ");
 
       await recorder.finish(
@@ -800,7 +1123,17 @@ export default class RestoreRunner {
     const undone: Array<string> = await this.undo({ state });
 
     if (state.postgresSwitched) {
-      return "OneUptime stopped after the restored PostgreSQL was switched in; the rest of the restore did not run. Restart OneUptime so it brings the restored data up to this version.";
+      // Before it settled whose backup settings stay, too (#13068).
+      const turnedOff: string | null = state.backupSettingsSettled
+        ? null
+        : await RestoreRunner.turnOffBackupsToAnotherDestination(
+            run.destinationFingerprint,
+          );
+
+      return [
+        "OneUptime stopped after the restored PostgreSQL was switched in; the rest of the restore did not run. Restart OneUptime so it brings the restored data up to this version.",
+        ...(turnedOff ? [turnedOff] : []),
+      ].join(" ");
     }
 
     return [

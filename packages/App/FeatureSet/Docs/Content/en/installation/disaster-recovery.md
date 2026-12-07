@@ -123,16 +123,12 @@ Once a year, rehearse the loss of the whole server: on another server, follow [D
 
 ### Rehearse the Enterprise Edition's backups
 
-Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. A restored database also brings the backup settings of the install that made it, so the steps below keep the staging install away from your production backups. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
+Rehearse on a staging install, never on production: a restore replaces the data of the install it runs on. Staging restores the backup from storage of its own, so it keeps its own backup settings and never backs up into your production storage. Between rehearsals, the weekly [restore drill](/docs/installation/backups#restore-drills) restores the newest backup into scratch databases beside the live ones, and Server Setup shows when one last passed.
 
 :::steps
-#### Take a backup with the schedule off
+#### Copy a backup to storage of its own
 
-On production, in **Settings → Backups**, click **Turn off scheduled backups** in the status card's menu, then **Back up now**. Once it has finished, click **Turn on**. A staging install that restores this backup makes no backups of its own.
-
-#### Copy it to storage of its own
-
-Copy the backup's folder, `oneuptime/backups/<backup>/` with everything in it, from your destination to a bucket or container used for nothing else, at the same path. The staging install then reads and writes there, never in your production backups.
+Pick a backup on production, such as the newest in **Settings → Backups**, and copy its folder, `oneuptime/backups/<backup>/` with everything in it, from your destination to a bucket or container used for nothing else, at the same path. The staging install then reads and writes there, never in your production backups.
 
 #### Install a staging OneUptime
 
@@ -144,7 +140,7 @@ In **Settings → Backups** on staging, set up the bucket of its own as the dest
 
 #### Check staging, then remove it
 
-Sign in with an account from production, find your monitors, and open **OneUptime Health**: it lists no **Encryption secret** finding. Do not back up, restore or delete backups on staging any more: its backup settings are now production's. Uninstall it, and delete its bucket.
+Sign in with an account from production, find your monitors, and open **OneUptime Health**: it lists no **Encryption secret** finding. The restore kept staging's own backup settings, so staging never backed up into your production storage. Uninstall it, and delete its bucket.
 :::
 
 ### Rehearse on Kubernetes

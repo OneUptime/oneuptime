@@ -5,6 +5,7 @@ import CodeBlock from "Common/UI/Components/CodeBlock/CodeBlock";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import { AppVersion } from "Common/UI/Config";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import SetupGuideSteps, {
@@ -63,9 +64,13 @@ const AgentUpgradeModal: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const definition: AgentKindDefinition = AGENT_KINDS[props.kind];
-  // The commands download from the OneUptime the reader uses, as the setup guides do.
+  /*
+   * The commands download from the OneUptime the reader uses, as the setup
+   * guides do, and a Runner's pulls the image of the release it runs.
+   */
   const guide: AgentUpgradeGuide | null = getAgentUpgradeGuide(props.kind, {
     oneuptimeUrl: getConfiguredOneUptimeUrl(),
+    serverVersion: AppVersion,
     ...props.upgradeGuideContext,
   });
 

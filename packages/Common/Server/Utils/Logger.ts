@@ -184,6 +184,8 @@ export default class logger {
   private static readonly recentLogTrimSlack: number = 256;
   private static readonly maxRecentLogMessageLength: number = 4000;
   private static readonly maxRecentLogStackLength: number = 8000;
+  // How much of a stack an ERROR record's exception.stacktrace carries.
+  private static readonly maxExceptionStackLength: number = 8000;
   private static logCountCounter: TelemetryCounter | null = null;
   // How many lines the recent logs have kept since this process started.
   private static recordedCount: number = 0;
@@ -315,6 +317,19 @@ export default class logger {
    * its redacted stack among its fields.
    */
   private static stackOf(body: LogBody): string | null {
+    const stack: string | null = this.redactedStackOf(body);
+
+    if (!stack) {
+      return null;
+    }
+
+    return stack.length > this.maxRecentLogStackLength
+      ? `${stack.substring(0, this.maxRecentLogStackLength)}… (truncated)`
+      : stack;
+  }
+
+  // The stack a redacted body holds, whole: an Error's or its copy's.
+  private static redactedStackOf(body: LogBody): string | null {
     let stack: unknown = null;
 
     if (body instanceof Error) {
@@ -327,13 +342,80 @@ export default class logger {
       }
     }
 
-    if (typeof stack !== "string" || !stack) {
-      return null;
+    return typeof stack === "string" && stack ? stack : null;
+  }
+
+  /*
+   * The exception attributes of an ERROR line that logged an Error: its
+   * type and its stack, unless the caller gave them. None for a line that
+   * logged no Error.
+   *
+   * Redaction rarely hands the sinks the Error itself (#13045). An Error
+   * with fields of its own - every OneUptime Exception carries its code, a
+   * driver's error its parameters - becomes a plain copy, and one whose
+   * message or stack held a secret becomes the text of its redacted stack.
+   * So the type is read from the Error that was logged, as only it knows
+   * its class, and the stack from what redaction made of it, never from the
+   * Error itself.
+   */
+  private static exceptionDetailsOf(
+    logged: LogBody,
+    body: LogBody,
+    attributes?: LogAttributes,
+  ): LogAttributes {
+    const details: LogAttributes = {};
+
+    try {
+      if (!(logged instanceof Error)) {
+        return details;
+      }
+
+      if (!attributes?.["exception.type"]) {
+        details["exception.type"] = this.exceptionTypeOf(logged);
+      }
+
+      const stack: string | null =
+        typeof body === "string" ? body : this.redactedStackOf(body);
+
+      if (
+        stack &&
+        stack !== REDACTED &&
+        !attributes?.["exception.stacktrace"]
+      ) {
+        details["exception.stacktrace"] =
+          stack.length > this.maxExceptionStackLength
+            ? stack.substring(0, this.maxExceptionStackLength)
+            : stack;
+      }
+    } catch {
+      // An Error that cannot be read is still logged, without these.
     }
 
-    return stack.length > this.maxRecentLogStackLength
-      ? `${stack.substring(0, this.maxRecentLogStackLength)}… (truncated)`
-      : stack;
+    return details;
+  }
+
+  /*
+   * The class of an Error: its own name, or its constructor's when its
+   * name is the "Error" every OneUptime Exception inherits.
+   */
+  private static exceptionTypeOf(error: Error): string {
+    try {
+      const name: unknown = error.name;
+
+      if (typeof name === "string" && name && name !== "Error") {
+        return name;
+      }
+
+      const constructorName: unknown = error.constructor?.name;
+
+      if (typeof constructorName === "string" && constructorName) {
+        return constructorName;
+      }
+    } catch {
+      // Read as a plain Error below.
+    }
+
+    return "Error";
   }
 
   private static tellListener(entry: RecentLogEntry): void {
@@ -755,22 +837,11 @@ export default class logger {
        * exception.type and exception.stacktrace (redacted via sanitizeAttributes).
        * Never attached on the demoted WARN branch above.
        */
-      const errorDetails: LogAttributes = {};
-      if (body instanceof Error) {
-        const errorType: string =
-          body.name && body.name !== "Error"
-            ? body.name
-            : body.constructor?.name || "Error";
-        if (!attributes?.["exception.type"]) {
-          errorDetails["exception.type"] = errorType;
-        }
-        if (body.stack && !attributes?.["exception.stacktrace"]) {
-          errorDetails["exception.stacktrace"] =
-            body.stack.length > 8000
-              ? body.stack.substring(0, 8000)
-              : body.stack;
-        }
-      }
+      const errorDetails: LogAttributes = this.exceptionDetailsOf(
+        message,
+        body,
+        attributes,
+      );
 
       const errorAttributes: LogAttributes = {
         ...errorDetails,
