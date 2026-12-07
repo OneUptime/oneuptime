@@ -5345,5 +5345,18 @@
   "Needs Attention ({{count}})": "Requieren atención ({{count}})",
   "No templates match your search.": "Ninguna plantilla coincide con tu búsqueda.",
   "Variables:": "Parámetros:",
-  "Meta rejection reason: {{reason}}": "Motivo de rechazo de Meta: {{reason}}"
+  "Meta rejection reason: {{reason}}": "Motivo de rechazo de Meta: {{reason}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Trabajos a la espera de una ejecución futura, como reintentos con espera o tareas diferidas puntuales. Las programaciones cron recurrentes se cuentan por separado en Programada.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Programaciones cron y trabajos recurrentes a la espera de su próxima ejecución. Un número constante distinto de cero es normal aquí.",
+  "No jobs running": "Ningún trabajo en ejecución",
+  "No retries or deferred jobs": "Sin reintentos ni trabajos diferidos",
+  "Retries & deferred in {{count}} queues": "Reintentos y diferidos en {{count}} colas",
+  "Retries & deferred in {{count}} queues_one": "Reintentos y diferidos en {{count}} cola",
+  "No recurring schedules": "Sin programaciones recurrentes",
+  "Cron schedules in {{count}} queues": "Programaciones cron en {{count}} colas",
+  "Cron schedules in {{count}} queues_one": "Programaciones cron en {{count}} cola",
+  "No failing queues": "Sin colas con errores",
+  "Delayed ({{count}})": "Retrasados ({{count}})",
+  "{{count}} delayed jobs": "{{count}} trabajos retrasados",
+  "{{count}} delayed jobs_one": "{{count}} trabajo retrasado"
 }

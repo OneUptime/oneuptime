@@ -135,6 +135,7 @@ export async function getHealthSummary(): Promise<JSONObject> {
   let failedJobs: number = 0;
   let waitingJobs: number = 0;
   let delayedJobs: number = 0;
+  let scheduledJobs: number = 0;
 
   for (const queue of queues) {
     const queueObject: JSONObject = queue as JSONObject;
@@ -149,6 +150,10 @@ export async function getHealthSummary(): Promise<JSONObject> {
     failedJobs += failed;
     waitingJobs += toNumberOrNull(queueObject["waiting"]) || 0;
     delayedJobs += toNumberOrNull(queueObject["delayed"]) || 0;
+    scheduledJobs +=
+      toNumberOrNull(queueObject["scheduled"]) ??
+      toNumberOrNull(queueObject["repeatable"]) ??
+      0;
 
     if (failed > 0) {
       failingQueues++;
@@ -187,6 +192,7 @@ export async function getHealthSummary(): Promise<JSONObject> {
       failedJobs,
       waitingJobs,
       delayedJobs,
+      scheduledJobs,
     },
   };
 }

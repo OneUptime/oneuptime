@@ -5345,5 +5345,18 @@
   "Needs Attention ({{count}})": "Kräver åtgärd ({{count}})",
   "No templates match your search.": "Inga mallar matchar din sökning.",
   "Variables:": "Variabler:",
-  "Meta rejection reason: {{reason}}": "Metas avvisningsorsak: {{reason}}"
+  "Meta rejection reason: {{reason}}": "Metas avvisningsorsak: {{reason}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Jobb som väntar på en framtida körningstid, såsom fördröjda omförsök eller uppskjutna engångsuppgifter. Återkommande cron-scheman räknas separat under Schemalagd.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Återkommande cron- och jobbscheman som väntar på nästa körning. Ett stabilt antal över noll är normalt här.",
+  "No jobs running": "Inga körande jobb",
+  "No retries or deferred jobs": "Inga omförsök eller uppskjutna jobb",
+  "Retries & deferred in {{count}} queues": "Omförsök och uppskjutna i {{count}} köer",
+  "Retries & deferred in {{count}} queues_one": "Omförsök och uppskjutna i {{count}} kö",
+  "No recurring schedules": "Inga återkommande scheman",
+  "Cron schedules in {{count}} queues": "Cron-scheman i {{count}} köer",
+  "Cron schedules in {{count}} queues_one": "Cron-scheman i {{count}} kö",
+  "No failing queues": "Inga felande köer",
+  "Delayed ({{count}})": "Fördröjda ({{count}})",
+  "{{count}} delayed jobs": "{{count}} fördröjda jobb",
+  "{{count}} delayed jobs_one": "{{count}} fördröjt jobb"
 }

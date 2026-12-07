@@ -5345,5 +5345,18 @@
   "Needs Attention ({{count}})": "需要关注 ({{count}})",
   "No templates match your search.": "没有匹配搜索条件的模板。",
   "Variables:": "变量：",
-  "Meta rejection reason: {{reason}}": "Meta 拒绝原因：{{reason}}"
+  "Meta rejection reason: {{reason}}": "Meta 拒绝原因：{{reason}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "等待未来运行时间的任务，例如重试退避或一次性延迟任务。周期性 cron 计划单独计入“按计划”。",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "等待下次运行的周期性 cron 和可重复任务计划。此处保持稳定的非零数量属于正常情况。",
+  "No jobs running": "没有运行中的任务",
+  "No retries or deferred jobs": "没有重试或延迟任务",
+  "Retries & deferred in {{count}} queues": "{{count}} 个队列中存在重试与延迟任务",
+  "Retries & deferred in {{count}} queues_one": "{{count}} 个队列中存在重试与延迟任务",
+  "No recurring schedules": "没有周期性计划",
+  "Cron schedules in {{count}} queues": "{{count}} 个队列中的 cron 计划",
+  "Cron schedules in {{count}} queues_one": "{{count}} 个队列中的 cron 计划",
+  "No failing queues": "没有失败的队列",
+  "Delayed ({{count}})": "已延迟（{{count}}）",
+  "{{count}} delayed jobs": "{{count}} 个已延迟任务",
+  "{{count}} delayed jobs_one": "{{count}} 个已延迟任务"
 }

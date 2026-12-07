@@ -1,4 +1,8 @@
-import Queue, { QueueName } from "../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueName,
+  splitDelayedAndScheduledCounts,
+} from "../../../Server/Infrastructure/Queue";
+import Telemetry from "../../../Server/Utils/Telemetry";
 import { RepeatableJob } from "bullmq";
 
 jest.mock("../../../Server/Infrastructure/Redis", () => {
@@ -781,7 +785,7 @@ describe("Queue.getQueueBacklogSize", () => {
   });
 });
 
-describe("Queue.getQueueStats — repeatable job counts", () => {
+describe("Queue.getQueueStats — Delayed vs Scheduled separation (#13006)", () => {
   let queue: MockBullQueue;
 
   beforeAll(() => {
@@ -798,7 +802,33 @@ describe("Queue.getQueueStats — repeatable job counts", () => {
     queue.getJobSchedulersCount.mockReset().mockResolvedValue(0);
   });
 
-  it("includes repeatable scheduler count without double-counting into total", async () => {
+  it("splitDelayedAndScheduledCounts separates genuine delayed retries from recurring schedules", () => {
+    // Issue #13006 exact scenarios:
+    expect(splitDelayedAndScheduledCounts(12, 1)).toEqual({
+      delayed: 11,
+      scheduled: 1,
+    });
+    expect(splitDelayedAndScheduledCounts(277, 277)).toEqual({
+      delayed: 0,
+      scheduled: 277,
+    });
+    expect(splitDelayedAndScheduledCounts(1, 0)).toEqual({
+      delayed: 1,
+      scheduled: 0,
+    });
+    // Mid-promotion window where due cron jobs moved out of delayed into waiting:
+    expect(splitDelayedAndScheduledCounts(122, 127)).toEqual({
+      delayed: 0,
+      scheduled: 127,
+    });
+    // Negative/zero guardrails:
+    expect(splitDelayedAndScheduledCounts(-3, -1)).toEqual({
+      delayed: 0,
+      scheduled: 0,
+    });
+  });
+
+  it("subtracts parked scheduler placeholders out of delayed and reports scheduled separately without double-counting total", async () => {
     queue.getWaitingCount.mockResolvedValue(3);
     queue.getActiveCount.mockResolvedValue(2);
     queue.getCompletedCount.mockResolvedValue(10);
@@ -811,13 +841,47 @@ describe("Queue.getQueueStats — repeatable job counts", () => {
       active: 2,
       completed: 10,
       failed: 1,
-      delayed: 130,
+      delayed: 3,
+      scheduled: 127,
       repeatable: 127,
       total: 146,
     });
   });
 
-  it("falls back to repeatable: 0 when getJobSchedulersCount is unavailable", async () => {
+  it("reports delayed: 0 when every entry in BullMQ delayed is a scheduled repeatable placeholder", async () => {
+    queue.getDelayedCount.mockResolvedValue(277);
+    queue.getJobSchedulersCount.mockResolvedValue(277);
+
+    await expect(Queue.getQueueStats(QueueName.Worker)).resolves.toEqual({
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      delayed: 0,
+      scheduled: 277,
+      repeatable: 277,
+      total: 277,
+    });
+  });
+
+  it("clamps delayed to 0 during mid-promotion when raw delayed dips below scheduler count", async () => {
+    queue.getWaitingCount.mockResolvedValue(5);
+    queue.getDelayedCount.mockResolvedValue(122);
+    queue.getJobSchedulersCount.mockResolvedValue(127);
+
+    await expect(Queue.getQueueStats(QueueName.Worker)).resolves.toEqual({
+      waiting: 5,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      delayed: 0,
+      scheduled: 127,
+      repeatable: 127,
+      total: 127,
+    });
+  });
+
+  it("falls back to scheduled: 0 and repeatable: 0 when getJobSchedulersCount is unavailable", async () => {
     queue.getDelayedCount.mockResolvedValue(5);
     const original: jest.Mock = queue.getJobSchedulersCount;
     delete (queue as Partial<MockBullQueue>).getJobSchedulersCount;
@@ -829,11 +893,124 @@ describe("Queue.getQueueStats — repeatable job counts", () => {
         completed: 0,
         failed: 0,
         delayed: 5,
+        scheduled: 0,
         repeatable: 0,
         total: 5,
       });
     } finally {
       queue.getJobSchedulersCount = original;
+    }
+  });
+
+  it("emits separate state=delayed and state=scheduled observations on the queue.size OTel gauge", async () => {
+    const queueInternals: {
+      queueSizeMetricRegistered: boolean;
+      registerQueueSizeMetric: () => void;
+    } = Queue as unknown as {
+      queueSizeMetricRegistered: boolean;
+      registerQueueSizeMetric: () => void;
+    };
+
+    const prevRegistered: boolean = queueInternals.queueSizeMetricRegistered;
+    let capturedCallback:
+      | ((result: {
+          observe: (value: number, attrs: Record<string, string>) => void;
+        }) => Promise<void>)
+      | null = null;
+
+    const metricsEnabledSpy: jest.SpyInstance = jest
+      .spyOn(Telemetry, "isMetricsEnabled")
+      .mockReturnValue(true);
+    const gaugeSpy: jest.SpyInstance = jest
+      .spyOn(Telemetry, "getObservableGauge")
+      .mockImplementation((options: unknown): never => {
+        capturedCallback = (
+          options as {
+            callback: NonNullable<typeof capturedCallback>;
+          }
+        ).callback;
+        return {} as never;
+      });
+
+    try {
+      queueInternals.queueSizeMetricRegistered = false;
+      queueInternals.registerQueueSizeMetric();
+
+      expect(capturedCallback).not.toBeNull();
+
+      queue.getWaitingCount.mockResolvedValue(2);
+      queue.getActiveCount.mockResolvedValue(1);
+      queue.getFailedCount.mockResolvedValue(0);
+      queue.getDelayedCount.mockResolvedValue(12);
+      queue.getJobSchedulersCount.mockResolvedValue(1);
+
+      const observed: Array<{
+        value: number;
+        attrs: Record<string, string>;
+      }> = [];
+      await capturedCallback!({
+        observe: (value: number, attrs: Record<string, string>): void => {
+          observed.push({ value, attrs });
+        },
+      });
+
+      const workerObs: Array<{
+        value: number;
+        attrs: Record<string, string>;
+      }> = observed.filter(
+        (entry: { value: number; attrs: Record<string, string> }): boolean => {
+          return entry.attrs["messaging.destination.name"] === QueueName.Worker;
+        },
+      );
+
+      expect(workerObs).toEqual(
+        expect.arrayContaining([
+          {
+            value: 2,
+            attrs: {
+              "messaging.system": "bullmq",
+              "messaging.destination.name": QueueName.Worker,
+              state: "waiting",
+            },
+          },
+          {
+            value: 1,
+            attrs: {
+              "messaging.system": "bullmq",
+              "messaging.destination.name": QueueName.Worker,
+              state: "active",
+            },
+          },
+          {
+            value: 11,
+            attrs: {
+              "messaging.system": "bullmq",
+              "messaging.destination.name": QueueName.Worker,
+              state: "delayed",
+            },
+          },
+          {
+            value: 1,
+            attrs: {
+              "messaging.system": "bullmq",
+              "messaging.destination.name": QueueName.Worker,
+              state: "scheduled",
+            },
+          },
+          {
+            value: 0,
+            attrs: {
+              "messaging.system": "bullmq",
+              "messaging.destination.name": QueueName.Worker,
+              state: "failed",
+            },
+          },
+        ]),
+      );
+    } finally {
+      queueInternals.queueSizeMetricRegistered = prevRegistered;
+      gaugeSpy.mockRestore();
+      metricsEnabledSpy.mockRestore();
     }
   });
 });

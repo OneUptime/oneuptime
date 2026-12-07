@@ -5345,5 +5345,18 @@
   "Needs Attention ({{count}})": "Aandacht vereist ({{count}})",
   "No templates match your search.": "Geen sjablonen gevonden voor uw zoekopdracht.",
   "Variables:": "Variabelen:",
-  "Meta rejection reason: {{reason}}": "Afwijzingsreden van Meta: {{reason}}"
+  "Meta rejection reason: {{reason}}": "Afwijzingsreden van Meta: {{reason}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Taken die wachten op een toekomstig uitvoertijdstip, zoals nieuwe pogingen met wachttijd of eenmalig uitgestelde taken. Herhalende cron-schema's worden apart geteld onder Gepland.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Herhalende cron- en taakschema's die wachten op hun volgende uitvoering. Een stabiel aantal boven nul is hier normaal.",
+  "No jobs running": "Geen actieve taken",
+  "No retries or deferred jobs": "Geen nieuwe pogingen of uitgestelde taken",
+  "Retries & deferred in {{count}} queues": "Nieuwe pogingen & uitgesteld in {{count}} wachtrijen",
+  "Retries & deferred in {{count}} queues_one": "Nieuwe pogingen & uitgesteld in {{count}} wachtrij",
+  "No recurring schedules": "Geen herhalende schema's",
+  "Cron schedules in {{count}} queues": "Cron-schema's in {{count}} wachtrijen",
+  "Cron schedules in {{count}} queues_one": "Cron-schema's in {{count}} wachtrij",
+  "No failing queues": "Geen falende wachtrijen",
+  "Delayed ({{count}})": "Uitgesteld ({{count}})",
+  "{{count}} delayed jobs": "{{count}} uitgestelde taken",
+  "{{count}} delayed jobs_one": "{{count}} uitgestelde taak"
 }

@@ -100,9 +100,32 @@ export type QueueStats = {
   completed: number;
   failed: number;
   delayed: number;
+  scheduled: number;
   repeatable: number;
   total: number;
 };
+
+/*
+ * BullMQ parks each registered recurring job scheduler's next-fire placeholder
+ * inside the `delayed` sorted set, so raw `delayed` mixes genuine retry/backoff
+ * or one-off deferred jobs with healthy recurring schedules. Separating them
+ * keeps genuine delayed work visible and prevents healthy cron schedules from
+ * looking like stuck delayed jobs. Clamped at 0 for the brief promotion window
+ * where due cron placeholders have moved into `waiting` before their successor
+ * placeholder is created.
+ */
+export function splitDelayedAndScheduledCounts(
+  rawDelayedCount: number,
+  schedulerCount: number,
+): { delayed: number; scheduled: number } {
+  const safeRawDelayed: number = Math.max(0, rawDelayedCount || 0);
+  const safeScheduled: number = Math.max(0, schedulerCount || 0);
+
+  return {
+    delayed: Math.max(0, safeRawDelayed - safeScheduled),
+    scheduled: safeScheduled,
+  };
+}
 
 /*
  * The most jobs one addBulk sends (#12156). BullMQ writes a bulk add's
@@ -1528,6 +1551,10 @@ export default class Queue {
                     ...baseAttrs,
                     state: "delayed",
                   });
+                  result.observe(stats.scheduled, {
+                    ...baseAttrs,
+                    state: "scheduled",
+                  });
                   result.observe(stats.failed, {
                     ...baseAttrs,
                     state: "failed",
@@ -1759,7 +1786,14 @@ export default class Queue {
       const activeCount: number = counts["active"] || 0;
       const completedCount: number = counts["completed"] || 0;
       const failedCount: number = counts["failed"] || 0;
-      const delayedCount: number = counts["delayed"] || 0;
+      const rawDelayedCount: number = counts["delayed"] || 0;
+      const {
+        delayed: delayedCount,
+        scheduled: scheduledCount,
+      }: {
+        delayed: number;
+        scheduled: number;
+      } = splitDelayedAndScheduledCounts(rawDelayedCount, repeatableCount);
 
       return {
         waiting: waitingCount,
@@ -1767,13 +1801,14 @@ export default class Queue {
         completed: completedCount,
         failed: failedCount,
         delayed: delayedCount,
-        repeatable: repeatableCount,
+        scheduled: scheduledCount,
+        repeatable: scheduledCount,
         total:
           waitingCount +
           activeCount +
           completedCount +
           failedCount +
-          delayedCount,
+          rawDelayedCount,
       };
     }
 
@@ -1784,7 +1819,7 @@ export default class Queue {
       activeCount,
       completedCount,
       failedCount,
-      delayedCount,
+      rawDelayedCount,
       repeatableCount,
     ]: [number, number, number, number, number, number, number] =
       await Promise.all([
@@ -1797,6 +1832,13 @@ export default class Queue {
         this.getJobSchedulerCount(queue),
       ]);
     const waitingCount: number = rawWaitingCount + prioritizedCount;
+    const {
+      delayed: delayedCount,
+      scheduled: scheduledCount,
+    }: {
+      delayed: number;
+      scheduled: number;
+    } = splitDelayedAndScheduledCounts(rawDelayedCount, repeatableCount);
 
     return {
       waiting: waitingCount,
@@ -1804,13 +1846,14 @@ export default class Queue {
       completed: completedCount,
       failed: failedCount,
       delayed: delayedCount,
-      repeatable: repeatableCount,
+      scheduled: scheduledCount,
+      repeatable: scheduledCount,
       total:
         waitingCount +
         activeCount +
         completedCount +
         failedCount +
-        delayedCount,
+        rawDelayedCount,
     };
   }
 

@@ -5345,5 +5345,18 @@
   "Needs Attention ({{count}})": "Требуют внимания ({{count}})",
   "No templates match your search.": "Шаблоны по вашему запросу не найдены.",
   "Variables:": "Переменные:",
-  "Meta rejection reason: {{reason}}": "Причина отклонения Meta: {{reason}}"
+  "Meta rejection reason: {{reason}}": "Причина отклонения Meta: {{reason}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Задания, ожидающие будущего времени запуска, например повторные попытки с задержкой или разовые отложенные задачи. Повторяющиеся cron-расписания учитываются отдельно в разделе «По расписанию».",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Повторяющиеся cron- и регулярные расписания заданий, ожидающие следующего запуска. Стабильное ненулевое значение здесь является нормой.",
+  "No jobs running": "Нет выполняющихся заданий",
+  "No retries or deferred jobs": "Нет повторов и отложенных заданий",
+  "Retries & deferred in {{count}} queues": "Повторы и отложенные в {{count}} очередях",
+  "Retries & deferred in {{count}} queues_one": "Повторы и отложенные в {{count}} очереди",
+  "No recurring schedules": "Нет регулярных расписаний",
+  "Cron schedules in {{count}} queues": "Cron-расписания в {{count}} очередях",
+  "Cron schedules in {{count}} queues_one": "Cron-расписания в {{count}} очереди",
+  "No failing queues": "Нет очередей с ошибками",
+  "Delayed ({{count}})": "Отложенные ({{count}})",
+  "{{count}} delayed jobs": "Отложенных заданий: {{count}}",
+  "{{count}} delayed jobs_one": "{{count}} отложенное задание"
 }

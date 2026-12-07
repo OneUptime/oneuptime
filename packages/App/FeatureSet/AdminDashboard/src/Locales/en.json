@@ -5345,5 +5345,18 @@
   "Needs Attention ({{count}})": "Needs Attention ({{count}})",
   "No templates match your search.": "No templates match your search.",
   "Variables:": "Variables:",
-  "Meta rejection reason: {{reason}}": "Meta rejection reason: {{reason}}"
+  "Meta rejection reason: {{reason}}": "Meta rejection reason: {{reason}}",
+  "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.": "Jobs waiting for a future run time, such as retry backoffs or one-off deferred tasks. Recurring cron schedules are counted separately under Scheduled.",
+  "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.": "Recurring cron and repeatable job schedules waiting for their next run. A steady non-zero count here is normal.",
+  "No jobs running": "No jobs running",
+  "No retries or deferred jobs": "No retries or deferred jobs",
+  "Retries & deferred in {{count}} queues": "Retries & deferred in {{count}} queues",
+  "Retries & deferred in {{count}} queues_one": "Retries & deferred in {{count}} queue",
+  "No recurring schedules": "No recurring schedules",
+  "Cron schedules in {{count}} queues": "Cron schedules in {{count}} queues",
+  "Cron schedules in {{count}} queues_one": "Cron schedules in {{count}} queue",
+  "No failing queues": "No failing queues",
+  "Delayed ({{count}})": "Delayed ({{count}})",
+  "{{count}} delayed jobs": "{{count}} delayed jobs",
+  "{{count}} delayed jobs_one": "{{count}} delayed job"
 }
