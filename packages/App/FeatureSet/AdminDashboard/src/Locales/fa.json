@@ -6968,7 +6968,7 @@
   "Your Enterprise license does not include help and support settings: they cannot be changed, and OneUptime's defaults are shown.": "پروانهٔ Enterprise شما شامل تنظیمات راهنما و پشتیبانی نمی‌شود: نمی‌توان آن‌ها را تغییر داد و پیش‌فرض‌های OneUptime نمایش داده می‌شوند.",
   "No valid Enterprise license: help and support links return to OneUptime's defaults when the trial or grace period ends.": "پروانهٔ Enterprise معتبری نیست: با پایان دورهٔ آزمایشی یا مهلت، پیوندهای راهنما و پشتیبانی به پیش‌فرض‌های OneUptime برمی‌گردند.",
   "Every place shows OneUptime's default links and messages. Your saved settings are kept and apply again as soon as a license is activated.": "هر بخش پیوندها و پیام‌های پیش‌فرض OneUptime را نشان می‌دهد. تنظیمات ذخیره‌شدهٔ شما نگه داشته می‌شوند و به‌محض فعال شدن پروانه دوباره اعمال می‌شوند.",
-  "Recommended. Works behind a VPN or firewall over outbound HTTPS, with no webhook secret or inbound port.": "توصیه‌شده. از طریق HTTPS خروجی پشت VPN یا فایروال کار می‌کند و به توکن محرمانه وب‌هوک یا درگاه ورودی نیازی ندارد.",
+  "Recommended. Works behind a VPN or firewall over outbound HTTPS, with no webhook secret or inbound port.": "توصیه‌شده. از طریق HTTPS خروجی پشت VPN یا فایروال کار می‌کند و به توکن محرمانه وب‌هوک یا پورت ورودی نیازی ندارد.",
   "Webhook secret token must be 32-100 characters and contain only letters, numbers, underscores, or hyphens.": "توکن محرمانه وب‌هوک باید ۳۲ تا ۱۰۰ نویسه باشد و فقط شامل حروف انگلیسی، ارقام، خط زیر یا خط تیره باشد.",
   "Connected @{{username}}": "@{{username}} متصل شد",
   "Telegram bot connected.": "ربات Telegram متصل شد.",
