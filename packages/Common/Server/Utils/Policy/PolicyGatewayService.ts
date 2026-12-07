@@ -24,6 +24,7 @@ import {
   PolicyRule,
   PolicyTarget,
 } from "../../../Types/Policy/PolicyGateway";
+import OldestKeyMap from "../../../Utils/OldestKeyMap";
 import PolicyGatewayEvaluator from "../../../Utils/Policy/PolicyGatewayEvaluator";
 import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
 import IncidentService from "../../Services/IncidentService";
@@ -255,7 +256,8 @@ function buildServiceFailClosedDecision(data: {
 }
 
 export default class PolicyGatewayService {
-  private static auditChains: Map<string, ProjectAuditChainState> = new Map();
+  private static auditChains: OldestKeyMap<string, ProjectAuditChainState> =
+    new OldestKeyMap<string, ProjectAuditChainState>();
   private static projectRules: Map<string, Array<PolicyRule>> = new Map();
   private static projectFreezeWindows: Map<
     string,
@@ -781,10 +783,8 @@ export default class PolicyGatewayService {
 
     if (!chain) {
       if (this.auditChains.size >= MAX_TRACKED_PROJECTS) {
-        const oldestKey: string | undefined = this.auditChains
-          .keys()
-          .next().value;
-        if (oldestKey) {
+        const oldestKey: string | undefined = this.auditChains.oldestKey();
+        if (oldestKey !== undefined) {
           this.auditChains.delete(oldestKey);
         }
       }
