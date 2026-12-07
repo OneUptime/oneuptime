@@ -174,6 +174,40 @@ describe("GreenlockUtil.getTlsCertificateExpirySummary", () => {
   });
 
   /*
+   * #12984: an ACME server of your own may issue for a day (step-ca's
+   * default). Such a certificate expires soon in the same share of its life
+   * as a 90-day one does in 14 days, not all its life.
+   */
+  test("a certificate that lives a day expires soon only in the last share of its life", async () => {
+    const hoursFromNow: (hours: number) => Date = (hours: number): Date => {
+      return new Date(NOW.getTime() + hours * 60 * 60 * 1000);
+    };
+
+    jest.spyOn(AcmeCertificateService, "findAllBy").mockResolvedValue([
+      {
+        domain: "oneuptime.acme.com",
+        issuedAt: hoursFromNow(-12),
+        expiresAt: hoursFromNow(12),
+      },
+      {
+        domain: "status.acme.com",
+        issuedAt: hoursFromNow(-21),
+        expiresAt: hoursFromNow(3),
+      },
+    ] as never);
+
+    const summary: TlsCertificateExpirySummary =
+      await GreenlockUtil.getTlsCertificateExpirySummary({ now: NOW });
+
+    expect(summary.healthyCount).toBe(1);
+    expect(
+      summary.expiringSoon.map((item: TlsCertificateDiagnosticItem) => {
+        return item.domain;
+      }),
+    ).toEqual(["status.acme.com"]);
+  });
+
+  /*
    * #12970: with PROVISION_SSL=true, HOST's first order failed - it has no
    * certificate yet, and people get the ingress's temporary one - so Admin
    * Health can say so, with Let's Encrypt's reason.

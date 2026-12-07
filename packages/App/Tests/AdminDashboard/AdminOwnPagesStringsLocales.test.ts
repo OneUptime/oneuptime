@@ -98,6 +98,10 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Slack: "a product name",
   "Microsoft Teams": "a product name",
   Mattermost: "a product name",
+  // Where outage notifications go (Settings > Email, ServerAlertDestinationsCard).
+  PagerDuty: "a product name",
+  Opsgenie: "a product name",
+  EU: "a PagerDuty or Opsgenie region's code, as those services name it",
   SMTP: "a protocol",
   "8012345678:ABCdefGHIjklMNOpqrsTUVwxyz-0987654321":
     "an example Telegram bot token, typed over",

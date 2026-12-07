@@ -6,19 +6,25 @@
  * WHY
  *
  * `npm run doctor` (Doctor.js), `oneuptime doctor --kubernetes`
- * (KubernetesDoctor.js, in the CLI's bundle) and HelmChart/Public/diagnose.sh
- * each turned the server's answer into findings, and the copies drifted:
+ * (KubernetesDoctor.js, in the CLI's bundle), HelmChart/Public/diagnose.sh
+ * and the standalone quickstart's doctor (QuickstartDoctor.js, #12818) each
+ * turned the server's answer into findings, and the copies drifted:
  * diagnose.sh said "the app answered HTTP 404" where npm run doctor said the
  * server was too old to answer, and dropped the links to where each finding
- * is fixed. Now each of them calls this file. diagnose.sh, which runs where
- * only bash and kubectl are, holds a copy made from it, inside the script
- * it runs in the app pod: DiagnoseServerScript.js writes that copy, and
- * Tests/Ops/DiagnoseServerScript.test.js fails while it differs.
+ * is fixed; the quickstart's dropped the server's notes and guides. Now each
+ * of them calls this file. diagnose.sh, which runs where only bash and
+ * kubectl are, holds a copy made from it, inside the script it runs in the
+ * app pod: DiagnoseServerScript.js writes that copy, and
+ * Tests/Ops/DiagnoseServerScript.test.js fails while it differs. The app's
+ * image carries this file and the modules it requires for the quickstart's
+ * doctor (packages/App/Dockerfile.tpl), and Tests/Ops/QuickstartDoctor.test.js
+ * fails while it lacks one.
  *
  * The findings are the same on every target - their ids, levels and the
  * server's own words - and so is where each is fixed. Only the doctor's
  * own words differ: how to read the app's log, update OneUptime or set its
- * key, which `words` holds (composeWordsOf, kubernetesWordsOf).
+ * key, which `words` holds (composeWordsOf, quickstartWordsOf,
+ * kubernetesWordsOf).
  *
  * CommonJS with no dependencies but its neighbours, and no syntax newer
  * than Node.js 12, as the other install scripts. diagnose.sh's copy runs
@@ -65,6 +71,40 @@ const composeWordsOf = (given) => {
     productsUnknown: `SERVER_PRODUCTS in ${configFile}`,
     productsUnknownFix: `Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See ${PRODUCTS_GUIDE}`,
     ingestionUnneededFix: `set DISABLE_TELEMETRY_INGESTION=true in ${configFile}, then run npm start.`,
+  };
+};
+
+/*
+ * The doctor's own words on the standalone quickstart (#12818), whose
+ * doctor runs beside compose.quickstart.yml: its commands, and .env where
+ * the full install has config.env. init-secrets keeps the cluster key in
+ * the server-secrets volume - ONEUPTIME_SECRET from .env, when .env sets
+ * it - and the app and the ingress read it there only as they start, so a
+ * key changed since takes new containers of both: `up -d` alone keeps the
+ * running ones. given: { answerSeconds }.
+ */
+const quickstartWordsOf = (given) => {
+  const compose = "docker compose -f compose.quickstart.yml";
+  const doctor = `${compose} run --rm doctor`;
+  const appLog = `${compose} logs app --tail=200`;
+  const withTheKey = `${compose} up -d --force-recreate app ingress`;
+
+  return {
+    answerSeconds: (given && given.answerSeconds) || 20,
+    notAnsweringFix: `Read the app's log: ${appLog}, then run ${doctor} again.`,
+    tooOldFix: `Update OneUptime with ${compose} pull, then ${compose} up -d.`,
+    keyRefused:
+      "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.",
+    keyRefusedFix: `Run ${withTheKey}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.`,
+    keyPlaceholder:
+      "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.",
+    keyPlaceholderFix: `Set ONEUPTIME_SECRET in .env to a long random value (openssl rand -hex 32) and run ${withTheKey}, so OneUptime runs with it.`,
+    unreadableFix: `Read the app's log: ${appLog}`,
+    uncheckedFix: null,
+    productsSetBy: "set by SERVER_PRODUCTS in .env",
+    productsUnknown: "SERVER_PRODUCTS in .env",
+    productsUnknownFix: `Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run ${compose} up -d. See ${PRODUCTS_GUIDE}`,
+    ingestionUnneededFix: `set DISABLE_TELEMETRY_INGESTION=true in .env, then run ${compose} up -d.`,
   };
 };
 
@@ -187,7 +227,7 @@ const serverGuideOf = (entry, fix) => {
  * { skipped: true } (asked inside the app's container or pod, which runs
  * with a key it refuses from every caller). publicUrl: where people open
  * OneUptime, for the Admin Dashboard's pages; words: the doctor's own
- * (composeWordsOf, the default, or kubernetesWordsOf).
+ * (composeWordsOf, the default, quickstartWordsOf or kubernetesWordsOf).
  */
 const serverFindings = (response, publicUrl, words) => {
   const said = words || composeWordsOf();
@@ -476,6 +516,7 @@ module.exports = {
   PRODUCTS_ADMIN_PATH,
   PRODUCTS_NAMED,
   composeWordsOf,
+  quickstartWordsOf,
   kubernetesWordsOf,
   answerOf,
   serverLinkOf,

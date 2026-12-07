@@ -82,7 +82,10 @@ Scripts
 # which the App image carries for compose.quickstart.yml's doctor service.
 !Scripts/Install/QuickstartDoctor.js
 !Scripts/Install/DoctorFinding.js
+!Scripts/Install/DoctorOutput.js
 !Scripts/Install/DoctorReport.js
+!Scripts/Install/ServerFindings.js
+!Scripts/Install/StartOutput.js
 !Scripts/Install/UncheckedChecks.js
 .git
 GoSDK

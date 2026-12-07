@@ -89,6 +89,20 @@
                     "type": "boolean",
                     "description": "Automatically provision a Let's Encrypt certificate for the primary host"
                 },
+                "certificate": {
+                    "type": "object",
+                    "description": "Your own certificate for host, which the gateway serves host over HTTPS with (#12971).",
+                    "properties": {
+                        "existingSecret": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "A kubernetes.io/tls Secret in the release's namespace that holds the certificate, followed by its chain, as tls.crt and its private key as tls.key. The gateway picks up new contents without a restart."
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "skipVerification": {
                     "type": "boolean",
                     "description": "Skip TLS certificate verification for outbound HTTPS requests. Not safe for production: to reach servers your own certificate authority signed, use trustedCaBundle."
@@ -124,6 +138,143 @@
                                 "null"
                             ],
                             "description": "The key of existingConfigMap or existingSecret that holds the certificates. Defaults to ca.crt."
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "acme": {
+                    "type": "object",
+                    "description": "Certificates from another ACME server than Let's Encrypt, and host's name proved over DNS (#12984), for ssl.provision and letsEncrypt.enabled.",
+                    "properties": {
+                        "directoryUrl": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The https:// directory URL of the ACME server to order certificates from. Empty: Let's Encrypt."
+                        },
+                        "externalAccountBinding": {
+                            "type": "object",
+                            "description": "The external account binding the ACME server asks for (ZeroSSL, Sectigo), as it gives it.",
+                            "properties": {
+                                "keyId": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "Its key ID."
+                                },
+                                "hmacKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "Its HMAC key, kept in the Secret <release>-integrations."
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "dns01": {
+                            "type": "object",
+                            "description": "Host's name proved with a TXT record that OneUptime adds through the DNS provider's API (DNS-01), so the internet need not reach the gateway on port 80.",
+                            "properties": {
+                                "provider": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "enum": [
+                                        "",
+                                        "cloudflare",
+                                        "route53",
+                                        null
+                                    ],
+                                    "description": "cloudflare or route53. Empty: host's name is proved on port 80."
+                                },
+                                "cloudflare": {
+                                    "type": "object",
+                                    "properties": {
+                                        "apiToken": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "An API token with Zone > Zone > Read and Zone > DNS > Edit for host's zone, kept in the Secret <release>-integrations."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "route53": {
+                                    "type": "object",
+                                    "properties": {
+                                        "accessKeyId": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "An IAM user's access key. Empty: the pods' own AWS credentials (IRSA, EKS Pod Identity)."
+                                        },
+                                        "secretAccessKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "Its secret, kept in the Secret <release>-integrations."
+                                        },
+                                        "hostedZoneId": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "description": "The public hosted zone that holds host. Empty: the one whose name host ends with."
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "A Secret in the release's namespace that holds the credentials above instead of the values. A key it does not hold is left unset.",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The Secret's name."
+                                },
+                                "hmacKeyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the external account binding's HMAC key. Defaults to hmacKey."
+                                },
+                                "apiTokenKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the Cloudflare API token. Defaults to apiToken."
+                                },
+                                "accessKeyIdKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the Route 53 access key ID. Defaults to accessKeyId."
+                                },
+                                "secretAccessKeyKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "The key of the Route 53 secret access key. Defaults to secretAccessKey."
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false

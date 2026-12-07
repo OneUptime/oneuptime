@@ -23,6 +23,14 @@
  * --json and --quiet print what npm run doctor -- --json and --quiet print
  * (DoctorReport.js, #12821).
  *
+ * What OneUptime answers, it says with the renderer every doctor calls
+ * (ServerFindings.js, #12819), in its own words (quickstartWordsOf): each
+ * finding with where it is fixed and its guide, the lines under it, what is
+ * worth knowing as a note, and the products switched off. It prints them
+ * as every doctor prints a finding (DoctorOutput.js). Its own copies of
+ * them had drifted from npm run doctor's: they dropped the server's notes,
+ * guides and lines.
+ *
  * Without the Docker socket it cannot read the containers' states, so it
  * says which command shows them. It gets the socket only when the operator
  * hands it over, read-only, for that run:
@@ -32,7 +40,8 @@
  *
  * The app's image holds it in /usr/src/Scripts/Install, beside the modules
  * it shares with npm run doctor (packages/App/Dockerfile.tpl copies them),
- * so it needs nothing the image does not have. CommonJS with no other
+ * so it needs nothing the image does not have: Tests/Ops/QuickstartDoctor
+ * fails while the image lacks a module it requires. CommonJS with no other
  * dependencies, as the other install scripts.
  *
  * Exit codes, as npm run doctor's: 0 when nothing needs fixing, 1 when
@@ -47,7 +56,16 @@ const os = require("os");
 const path = require("path");
 const { finding } = require("./DoctorFinding");
 const { doctorReportOf, quietLinesOf } = require("./DoctorReport");
-const { uncheckedNotesOf, uncheckedSummaryOf } = require("./UncheckedChecks");
+// How every doctor prints a finding, and the line it ends with (#12819).
+const { linesOf, summaryOf } = require("./DoctorOutput");
+// What every doctor says of OneUptime's own answer (#12819).
+const {
+  GUIDES_ORIGIN,
+  answerOf,
+  productsFindings,
+  quickstartWordsOf,
+  serverFindings,
+} = require("./ServerFindings");
 
 // The quickstart's own commands, run beside compose.quickstart.yml.
 const COMPOSE = "docker compose -f compose.quickstart.yml";
@@ -68,11 +86,12 @@ const CHECK_TIMEOUT_MS = 5000;
 // The app answers its doctor within about 10 seconds, each read under a deadline (#12760).
 const SERVER_TIMEOUT_MS = 20000;
 
-const GUIDES_ORIGIN = "https://oneuptime.com";
 const DOCS_URL = `${GUIDES_ORIGIN}/docs/installation/docker-compose`;
 
-// The marks npm run doctor prints (StartOutput.js), and its note's.
-const MARKS = { fix: "✗", warn: "!", note: "•", ok: "✓" };
+// How this doctor says what OneUptime answered: its commands, and .env (ServerFindings.js).
+const SERVER_WORDS = quickstartWordsOf({
+  answerSeconds: SERVER_TIMEOUT_MS / 1000,
+});
 
 // Worst first, as npm run doctor lists them.
 const LEVEL_ORDER = ["fix", "warn", "note", "ok"];
@@ -373,168 +392,64 @@ const appFindingsOf = (ready) => {
   ];
 };
 
-// The fix of a finding OneUptime answered: its fix, and where to make it (as npm run doctor says it).
-const serverFixOf = (entry, publicUrl) => {
-  const where = entry.adminPath
-    ? `${publicUrl || ""}${entry.adminPath}`
-    : entry.guidePath
-      ? `${GUIDES_ORIGIN}${entry.guidePath}`
-      : null;
-
-  if (String(entry.id || "").indexOf("setup-") === 0 && where) {
-    return entry.adminPath ? `Set it up at ${where}` : `See ${where}`;
+/*
+ * Pure: askServer's answer as ServerFindings.js takes it, where an error is
+ * its code, as npm run doctor's requests give it ("ECONNREFUSED"): one it
+ * puts in words, and ETIMEDOUT, which it says with this doctor's seconds.
+ * fetch rejects with an Error, whose cause has the socket's code; an error
+ * of fetch's own (UND_ERR_SOCKET) says more in its message ("other side
+ * closed").
+ */
+const serverResponseOf = (response) => {
+  if (!response || !response.error) {
+    return response;
   }
 
-  if (entry.fixSentence && where) {
-    return `${entry.fixSentence} ${where}`;
-  }
+  const error = response.error;
+  const code = typeof error.code === "string" ? error.code : "";
+  const message = String(
+    typeof error === "object" ? error.message || "" : error,
+  ).trim();
+  const isNamed = code !== "" && answerOf({ error: code }) !== code;
 
-  return entry.fixSentence || where;
+  return { error: isNamed ? code : message || code || "ERROR" };
 };
 
 /*
- * Pure: what OneUptime said of itself, as npm run doctor says it: each of
- * its findings with OneUptime's own id, the checks that could not run, or
- * why it did not say. `response`: { status, json }, { error }, or
- * { keyMissing } when there was no key to ask with.
+ * Pure: what OneUptime said of itself, as every doctor says it
+ * (ServerFindings.js), in the quickstart's words: each of its findings
+ * with OneUptime's own id, where it is fixed and its guide, the checks
+ * that could not run, or why it did not say. `response`: { status, json },
+ * { error } (an Error, or { code }), or { keyMissing } when there was no
+ * key to ask with, which only this doctor knows of.
  */
 const serverFindingsOf = (response, publicUrl) => {
-  const logs = `${COMPOSE} logs app --tail=200`;
-
   if (!response || response.keyMissing) {
     return [
       finding(
         "server-key-unreadable",
         "warn",
         "The cluster key is not in the server-secrets volume, or is a value OneUptime ships, so the doctor did not ask OneUptime how it is.",
-        `Start OneUptime with ${COMPOSE} up -d: init-secrets writes the key on the first start. If .env sets ONEUPTIME_SECRET, give it a long random value, such as the output of openssl rand -hex 32.`,
+        `Start OneUptime with ${COMPOSE} up -d: init-secrets writes the key on the first start. If .env sets ONEUPTIME_SECRET, give it a long random value, such as the output of openssl rand -hex 32, then run ${COMPOSE} up -d --force-recreate app ingress.`,
       ),
     ];
   }
 
-  if (response.error) {
-    return [
-      finding(
-        "server-not-answering",
-        "fix",
-        response.error.code === "ETIMEDOUT"
-          ? `OneUptime did not answer its own health check within ${SERVER_TIMEOUT_MS / 1000} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.`
-          : `OneUptime did not answer its own health check (${reasonOf(response.error, appHost, appPort)}), so the doctor could not tell how its databases, migrations, queues and setup are.`,
-        `Read the app's log: ${logs}, then run ${DOCTOR_COMMAND} again.`,
-      ),
-    ];
+  return serverFindings(serverResponseOf(response), publicUrl, SERVER_WORDS);
+};
+
+/*
+ * Pure: which products OneUptime switches off (#7481), as every doctor
+ * says it: compose.quickstart.yml hands SERVER_PRODUCTS and
+ * DISABLE_TELEMETRY_INGESTION from .env to the app. Nothing when it did not
+ * answer, or is older than the products.
+ */
+const productsFindingsOf = (response, publicUrl) => {
+  if (!response || response.status !== 200 || !response.json) {
+    return [];
   }
 
-  if (response.status === 404) {
-    return [
-      finding(
-        "server-too-old",
-        "warn",
-        "This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.",
-        `Update OneUptime with ${COMPOSE} pull, then ${COMPOSE} up -d.`,
-      ),
-    ];
-  }
-
-  if (response.status === 400 || response.status === 401) {
-    return [
-      finding(
-        "server-key-refused",
-        "warn",
-        "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.",
-        `Run ${COMPOSE} up -d, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env.`,
-      ),
-    ];
-  }
-
-  if (response.status !== 200 || !response.json) {
-    return [
-      finding(
-        "server-answer-unreadable",
-        "warn",
-        `OneUptime could not say how its databases, migrations, queues and setup are (HTTP ${response.status}).`,
-        `Read the app's log: ${logs}`,
-      ),
-    ];
-  }
-
-  const answer = response.json;
-  const findings = [];
-
-  for (const entry of Array.isArray(answer.findings) ? answer.findings : []) {
-    if (
-      !entry ||
-      !entry.sentence ||
-      (entry.level !== "fix" && entry.level !== "warn")
-    ) {
-      continue;
-    }
-
-    findings.push(
-      Object.assign(
-        finding(
-          { id: entry.id, component: entry.title },
-          entry.level,
-          `${entry.title ? `${entry.title}: ` : ""}${entry.sentence}`,
-          serverFixOf(entry, publicUrl),
-        ),
-        { source: "server", sentence: entry.sentence },
-      ),
-    );
-  }
-
-  // A check that could not run is never read as a pass (#12759).
-  for (const note of uncheckedNotesOf(answer)) {
-    findings.push(
-      Object.assign(finding("server-checks-not-run", "note", note.message), {
-        uncheckedCount: note.count,
-        serverCheckedCount: note.checkedCount,
-      }),
-    );
-  }
-
-  if (findings.length === 0) {
-    // The queues are moving only when the server read it (#12927), as npm run doctor says.
-    const isQueueWorkersChecked =
-      Array.isArray(answer.checked) &&
-      answer.checked.indexOf("queue-workers") !== -1;
-
-    findings.push(
-      finding(
-        "server-healthy",
-        "ok",
-        isQueueWorkersChecked
-          ? "PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up."
-          : "PostgreSQL, ClickHouse and Valkey answer, migrations are complete and the server is set up.",
-      ),
-    );
-
-    if (!isQueueWorkersChecked) {
-      findings.push(
-        finding(
-          "queue-workers-unchecked",
-          "note",
-          "Whether a server takes jobs from the background queues could not be read: Valkey may not list its connections (CLIENT LIST), or OneUptime is older than this check.",
-        ),
-      );
-    }
-  }
-
-  const version = answer.version || {};
-
-  if (version.current && !version.isUpdateAvailable) {
-    findings.push(
-      finding(
-        "version-current",
-        "ok",
-        version.latest
-          ? `OneUptime ${version.current}, the latest release.`
-          : `OneUptime ${version.current}.`,
-      ),
-    );
-  }
-
-  return findings;
+  return productsFindings(response.json.products, publicUrl, SERVER_WORDS);
 };
 
 // Pure: the containers' states, as Docker lists them for this quickstart's project.
@@ -758,49 +673,6 @@ const askServer = () => {
   return Promise.resolve({ keyMissing: true });
 };
 
-// Pure: the line the doctor ends with, as npm run doctor's.
-const summaryOf = (findings) => {
-  const count = (level) => {
-    return findings.filter((entry) => {
-      return entry.level === level;
-    }).length;
-  };
-  const things = (number) => {
-    return `${number} ${number === 1 ? "thing" : "things"}`;
-  };
-  const toFix = count("fix");
-  const toWarn = count("warn");
-
-  if (toFix > 0 && toWarn > 0) {
-    return `${things(toFix)} to fix, and ${toWarn} worth a look.`;
-  }
-
-  if (toFix > 0) {
-    return `${things(toFix)} to fix.`;
-  }
-
-  if (toWarn > 0) {
-    return `Nothing to fix. ${things(toWarn)} worth a look.`;
-  }
-
-  return uncheckedSummaryOf(findings) || "Everything looks right.";
-};
-
-// A finding's lines: its mark and what it says, then its fix, as npm run doctor prints them.
-const linesOf = (entry) => {
-  const lines = [`  ${MARKS[entry.level] || MARKS.warn} ${entry.message}`];
-
-  for (const detail of entry.details || []) {
-    lines.push(`        ${detail}`);
-  }
-
-  if (entry.fix) {
-    lines.push(`      Fix: ${entry.fix}`);
-  }
-
-  return lines;
-};
-
 // Pure: the findings, worst first, each level in the order the checks ran.
 const ordered = (findings) => {
   return LEVEL_ORDER.reduce((all, level) => {
@@ -910,6 +782,7 @@ const run = async (argv, given) => {
     })
       .concat(appFindingsOf(ready))
       .concat(response ? serverFindingsOf(response, publicUrl) : [])
+      .concat(productsFindingsOf(response, publicUrl))
       .concat(containers),
   );
   const code = findings.some((entry) => {
@@ -989,12 +862,12 @@ module.exports = {
   COMPOSE,
   DOCTOR_COMMAND,
   WITH_SOCKET_COMMAND,
-  MARKS,
   datastoresOf,
   datastoreFindingsOf,
   appFindingsOf,
-  serverFixOf,
+  serverResponseOf,
   serverFindingsOf,
+  productsFindingsOf,
   containerFindingsOf,
   containersUncheckedOf,
   summaryOf,

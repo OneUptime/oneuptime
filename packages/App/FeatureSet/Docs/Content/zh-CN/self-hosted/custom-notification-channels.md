@@ -36,9 +36,9 @@ flowchart TB
    - **名称**：人们在通知方式和值班规则中看到的名称，例如 `CorpoApp`。
    - **Webhook URL**：OneUptime 发送每次呼叫的地址。它可以位于你的私有网络中。
    - **签名密钥**：OneUptime 会为你生成一个。把它复制到你的服务中，服务用它校验每个请求。编辑渠道时可以再次查看。
-3. 在 **Delivery** 步骤中保存，然后选择 **发送测试**，向你的服务发送一个 [测试请求](#测试请求)。
+3. 在 **投递** 步骤中保存，然后选择 **发送测试**，向你的服务发送一个 [测试请求](#测试请求)。
 
-在 **Delivery** 步骤中，**Page everyone through this channel** 默认开启。此时 OneUptime 会把该渠道添加到每个项目中所有人的值班规则里，以及之后加入项目的每个人的规则里，并用它联系那些对已触发的事项没有规则的响应人。关闭它，即可让人们自行把渠道添加到自己的规则中。
+在 **投递** 步骤中，**通过此渠道呼叫所有人** 默认开启。此时 OneUptime 会把该渠道添加到每个项目中所有人的值班规则里，以及之后加入项目的每个人的规则里，并用它联系那些对已触发的事项没有规则的响应人。关闭它，即可让人们自行把渠道添加到自己的规则中。
 
 人们可以在 **用户设置**、**通知方式**、**自定义渠道** 下看到该渠道和一个 **发送测试** 按钮，并在值班规则中以 `Custom Channel: CorpoApp` 的形式选择它。他们无需任何设置：每次呼叫是发给谁的，你的服务都会知道。
 
@@ -187,13 +187,13 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 每次尝试的结果都会记录在此人的值班日志中，包括渠道名称和你的服务应答的状态，但绝不包括 URL。未投递的呼叫不会停止值班策略：如果没有人确认，它会照常升级。如果你的服务是联系人们的唯一途径，请在规则靠后的位置保留一条电子邮件或短信规则。
 
-### When a Channel Stops Delivering
+### 渠道停止投递时
 
-On the **自定义渠道** page, each channel's **状态** says how its pages go. **失败** says since when they have not got through, and why: the status your service answered, such as HTTP 503, or that it did not answer in time, refused the connection, has a host name that is not found, or a TLS certificate OneUptime refuses. **Working** says when a page last got through, and **Untested** that no page or test has gone through it yet. It never names the URL.
+在 **自定义渠道** 页面上，每个渠道的 **状态** 说明它的呼叫情况。**失败** 说明呼叫从何时起未能送达，以及原因：你的服务应答的状态（例如 HTTP 503），或者服务没有及时应答、拒绝了连接、主机名找不到，或使用了 OneUptime 拒绝的 TLS 证书。**正常** 说明上一次呼叫送达的时间，**未测试** 说明还没有任何呼叫或测试经过它。它从不显示 URL。
 
-While a channel that is on is failing, OneUptime Health in the Admin Dashboard lists it, as something to fix when it pages everyone. Master admins are told by their [Outage Notifications](/docs/emails/email-providers#在邮件或探测器停止时收到通知), and once more when the channels deliver again.
+已开启的渠道处于失败状态时，Admin Dashboard 中的 OneUptime 健康状况会列出它；如果它用于呼叫所有人，则列为需要修复的问题。主管理员会通过他们的[故障通知](/docs/emails/email-providers#在邮件或探测器停止时收到通知)得知此事，渠道恢复投递时还会再收到一次通知。
 
-The next page or **发送测试** that gets through clears it. Saving another URL or signing secret makes the channel **Untested** again.
+下一次送达的呼叫或 **发送测试** 会清除它。保存另一个 URL 或签名密钥会让渠道重新变为 **未测试**。
 
 ## 测试请求
 

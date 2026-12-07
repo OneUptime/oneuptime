@@ -108,7 +108,9 @@ const {
 const {
   tlsSettingInConfigFindings,
   trustedCaFileFindings,
+  trustedCaFileOf,
 } = require("./TrustedCaCertificates");
+const { ownCertificateFindings } = require("./OwnCertificate");
 const {
   makePrivate,
   sharedFindingOf,
@@ -1988,13 +1990,25 @@ const proxyFindings = (publicUrl, host, response) => {
 /*
  * Pure: the certificate HOST presents on port 443, when PROVISION_SSL is
  * on. `certificate` is { authorized, authorizationError, subject, issuer,
- * validTo, altNames } or { error }; `sslLog` the app's last CoreSSL lines.
+ * validTo, altNames } or { error }; `sslLog` the app's last CoreSSL lines;
+ * `acme` config.env's ACME_DIRECTORY_URL and ACME_DNS_PROVIDER, as
+ * { directoryUrl, dnsProvider }, when it sets them (#12984).
  */
-const certificateFindings = (hostname, certificate, now, sslLog) => {
+const certificateFindings = (hostname, certificate, now, sslLog, acme) => {
+  const directoryUrl = String((acme && acme.directoryUrl) || "").trim();
+  const dnsProvider = String((acme && acme.dnsProvider) || "").trim();
+  const dnsProviderTitle =
+    { cloudflare: "Cloudflare", route53: "Amazon Route 53" }[
+      dnsProvider.toLowerCase()
+    ] || dnsProvider;
+  // Who checks HOST's name: Let's Encrypt, or the ACME server config.env names.
+  const authority = directoryUrl ? "the ACME server" : "Let's Encrypt";
   // The app's last CoreSSL line says why, and what to do (#12969).
   const logFix = coreSslReasonOf(sslLog)
-    ? "Do what the app's last CoreSSL line above says: it gives Let's Encrypt's own reason, and the next step."
-    : "Check that HOST's DNS record points at this server and port 80 is open to the internet, so Let's Encrypt can check the domain.";
+    ? `Do what the app's last CoreSSL line above says: it gives ${directoryUrl || dnsProvider ? "the order's" : "Let's Encrypt's"} own reason, and the next step.`
+    : dnsProvider
+      ? `Check that the ACME_DNS_ settings in config.env may add TXT records to HOST's zone through ${dnsProviderTitle}, so ${authority} can check the domain over DNS.`
+      : `Check that HOST's DNS record points at this server and port 80 is open to ${directoryUrl ? "the ACME server" : "the internet"}, so ${authority} can check the domain.`;
 
   if (!certificate || certificate.error) {
     return [
@@ -2026,8 +2040,22 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
     return [];
   }
 
-  const daysLeft = Math.floor((validTo.getTime() - now.getTime()) / DAY_MS);
+  const msLeft = validTo.getTime() - now.getTime();
+  const daysLeft = Math.floor(msLeft / DAY_MS);
   const when = validTo.toISOString().slice(0, 10);
+  /*
+   * A certificate that lives less than 90 days - an ACME server of your own
+   * may issue HOST's for a day (#12984) - expires soon in the same share of
+   * its life as a 90-day one does in CERTIFICATE_WARN_DAYS.
+   */
+  const lifetimeMs =
+    validTo.getTime() - new Date(certificate.validFrom || "").getTime();
+  const warnMs =
+    CERTIFICATE_WARN_DAYS *
+    DAY_MS *
+    (lifetimeMs > 0 && lifetimeMs < 89 * DAY_MS
+      ? lifetimeMs / (90 * DAY_MS)
+      : 1);
 
   if (daysLeft < 0) {
     return [
@@ -2041,12 +2069,12 @@ const certificateFindings = (hostname, certificate, now, sslLog) => {
     ];
   }
 
-  if (daysLeft < CERTIFICATE_WARN_DAYS) {
+  if (msLeft < warnMs) {
     return [
       finding(
         "certificate-expiring",
         "warn",
-        `The certificate for ${hostname} expires on ${when}, in ${daysLeft} days, and has not been renewed yet.`,
+        `The certificate for ${hostname} expires on ${when}, in ${daysLeft >= 1 ? `${daysLeft} days` : `${Math.floor(msLeft / (60 * 60 * 1000))} hours`}, and has not been renewed yet.`,
         logFix,
         sslLog,
       ),
@@ -2197,8 +2225,13 @@ const nameOf = (entity) => {
   return entity.O || entity.CN || "";
 };
 
-// The certificate a host presents, for certificateFindings.
-const defaultCertificate = (hostname, port) => {
+/*
+ * The certificate a host presents, for certificateFindings. `trustedCa`:
+ * the certificate authorities of TRUSTED_CA_CERTIFICATES_FILE, in PEM form,
+ * which it is checked against besides the public ones - an ACME server of
+ * your own issues HOST's (#12984).
+ */
+const defaultCertificate = (hostname, port, trustedCa) => {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (answer) => {
@@ -2215,6 +2248,7 @@ const defaultCertificate = (hostname, port) => {
         servername: hostname,
         rejectUnauthorized: false,
         timeout: TLS_TIMEOUT_MS,
+        ...(trustedCa ? { ca: [...tls.rootCertificates, trustedCa] } : {}),
       },
       () => {
         const certificate = socket.getPeerCertificate() || {};
@@ -2227,6 +2261,7 @@ const defaultCertificate = (hostname, port) => {
           subject: nameOf(certificate.subject),
           issuer: nameOf(certificate.issuer),
           validTo: certificate.valid_to || null,
+          validFrom: certificate.valid_from || null,
           altNames: certificate.subjectaltname || "",
         });
         socket.end();
@@ -2612,6 +2647,18 @@ const run = async (options) => {
   // The file of your own certificate authorities, as npm start checks it (#12974).
   add(
     trustedCaFileFindings({ settings: settings, cwd: cwd }).map((entry) => {
+      return finding(
+        identityOf(entry),
+        FROM_PREFLIGHT_LEVEL[entry.level] || "warn",
+        entry.message,
+        entry.fix,
+      );
+    }),
+  );
+
+  // Your own certificate for HOST, as npm start checks it (#12971).
+  add(
+    ownCertificateFindings({ settings: settings, cwd: cwd }).map((entry) => {
       return finding(
         identityOf(entry),
         FROM_PREFLIGHT_LEVEL[entry.level] || "warn",
@@ -3120,7 +3167,22 @@ const run = async (options) => {
     !isLoopbackOrEmpty(host) &&
     !isIpAddress(hostname)
   ) {
-    const presented = await certificate(hostname, 443);
+    /*
+     * Checked against your own certificate authorities too, as the app and
+     * the browsers of your devices check it: an ACME server of your own
+     * issues HOST's certificate (#12984).
+     */
+    const trustedCaFile = trustedCaFileOf(settings, cwd);
+    let trustedCa = null;
+
+    try {
+      trustedCa = trustedCaFile ? fs.readFileSync(trustedCaFile, "utf8") : null;
+    } catch (error) {
+      // Unreadable: the trusted certificate authorities' check says so.
+      trustedCa = null;
+    }
+
+    const presented = await certificate(hostname, 443, trustedCa);
     const sslLog =
       dockerWorks && (!presented || presented.error || !presented.authorized)
         ? (() => {
@@ -3139,7 +3201,12 @@ const run = async (options) => {
           })()
         : [];
 
-    add(certificateFindings(hostname, presented, now, sslLog));
+    add(
+      certificateFindings(hostname, presented, now, sslLog, {
+        directoryUrl: settings.get("ACME_DIRECTORY_URL"),
+        dnsProvider: settings.get("ACME_DNS_PROVIDER"),
+      }),
+    );
   }
 
   /*

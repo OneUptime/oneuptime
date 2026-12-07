@@ -2102,6 +2102,11 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ include "oneuptime.envValue" $.Values.host }}
 - name: PROVISION_SSL
   value: {{ ternary "true" "false" $provisionSSL | quote }}
+{{- with include "oneuptime.ownCertificate.secret" $ }}
+{{- /* Your own certificate for host, which the gateway serves from ssl.certificate.existingSecret: the app orders none for host (templates/_own-certificate.tpl, #12971). */}}
+- name: SSL_CERTIFICATE_FILE
+  value: {{ printf "%s/tls.crt" (include "oneuptime.ownCertificate.mountPath" $) | quote }}
+{{- end }}
 - name: STATUS_PAGE_CNAME_RECORD
   value: {{ include "oneuptime.envValue" $.Values.statusPage.cnameRecord }}
 - name: DASHBOARD_CNAME_RECORD
@@ -2889,6 +2894,36 @@ why: ""
 {{- end }}
 
 {{/*
+One credential of ssl.acme (#12984), as its env entry, for
+oneuptime.env.runtime: from the Secret ssl.acme.existingSecret names - left
+unset when that Secret does not hold it, as one with the Cloudflare token
+alone holds no Route 53 key - else from <release>-integrations when the
+values set it (Inline), else empty.
+  {{- include "oneuptime.env.acmeCredential" (dict "Root" $ "Inline" $integrations "Name" "ACME_EAB_HMAC_KEY" "KeyOf" "hmacKeyKey" "Key" "hmacKey") }}
+*/}}
+{{- define "oneuptime.env.acmeCredential" }}
+{{- $secret := ((.Root.Values.ssl | default dict).acme | default dict).existingSecret | default dict }}
+{{- $secretName := trim (toString (default "" $secret.name)) }}
+
+- name: {{ .Name }}
+  {{- if $secretName }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ trim (toString (default "" (index $secret .KeyOf))) | default .Key | quote }}
+      optional: true
+  {{- else if .Inline }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" .Inline "Release" .Root.Release "Name" .Name "Optional" .Root.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: ""
+  {{- end }}
+  {{- else }}
+  value: ""
+  {{- end }}
+{{- end }}
+
+{{/*
 The backup an upgrade takes before its schema migrations, with the Enterprise
 Edition's backups set up (#12908,
 Common/Server/Infrastructure/Postgres/PreUpgradeBackup.ts): how long the
@@ -3361,6 +3396,40 @@ project's owners about its custom domains' certificates (#12983).
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.accountKey }}
   {{- end }}
   {{- end }}
+
+{{- /*
+  ssl.acme (#12984): the ACME server certificates are ordered from, and host's
+  name proved over DNS. The app and the workers order certificates; the nginx
+  gateway (WithoutIntegrations) orders none.
+*/}}
+{{- if not $.WithoutIntegrations }}
+{{- $acme := ($.Values.ssl | default dict).acme | default dict }}
+{{- $acmeDns := $acme.dns01 | default dict }}
+{{- $acmeRoute53 := $acmeDns.route53 | default dict }}
+
+- name: ACME_DIRECTORY_URL
+  value: {{ include "oneuptime.envValue" (default "" $acme.directoryUrl) }}
+
+- name: ACME_EAB_KID
+  value: {{ include "oneuptime.envValue" (default "" ($acme.externalAccountBinding | default dict).keyId) }}
+{{- include "oneuptime.env.acmeCredential" (dict "Root" $ "Inline" $integrations "Name" "ACME_EAB_HMAC_KEY" "KeyOf" "hmacKeyKey" "Key" "hmacKey") }}
+
+- name: ACME_DNS_PROVIDER
+  value: {{ include "oneuptime.envValue" (default "" $acmeDns.provider) }}
+{{- include "oneuptime.env.acmeCredential" (dict "Root" $ "Inline" $integrations "Name" "ACME_DNS_CLOUDFLARE_API_TOKEN" "KeyOf" "apiTokenKey" "Key" "apiToken") }}
+{{- /* An access key ID is no secret: set in the values, it is a value. */}}
+{{- if trim (toString (default "" $acmeRoute53.accessKeyId)) }}
+
+- name: ACME_DNS_ROUTE53_ACCESS_KEY_ID
+  value: {{ include "oneuptime.envValue" $acmeRoute53.accessKeyId }}
+{{- else }}
+{{- include "oneuptime.env.acmeCredential" (dict "Root" $ "Name" "ACME_DNS_ROUTE53_ACCESS_KEY_ID" "KeyOf" "accessKeyIdKey" "Key" "accessKeyId") }}
+{{- end }}
+{{- include "oneuptime.env.acmeCredential" (dict "Root" $ "Inline" $integrations "Name" "ACME_DNS_ROUTE53_SECRET_ACCESS_KEY" "KeyOf" "secretAccessKeyKey" "Key" "secretAccessKey") }}
+
+- name: ACME_DNS_ROUTE53_HOSTED_ZONE_ID
+  value: {{ include "oneuptime.envValue" (default "" $acmeRoute53.hostedZoneId) }}
+{{- end }}
 
 - name: ENCRYPTION_SECRET
   {{- /* From the release Secret when set in the values, as ONEUPTIME_SECRET is (oneuptime.env.oneuptimeSecret). */}}

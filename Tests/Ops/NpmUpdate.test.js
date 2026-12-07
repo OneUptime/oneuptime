@@ -50,6 +50,7 @@ const {
   formatLedger,
 } = require("../../Scripts/Install/BreakingChanges");
 const { gitEnvironment } = require("./Utils/DockerfileTemplate");
+const { copyModulesOutsideInstall } = require("./Utils/InstallModules");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const INSTALL_DIR = path.join(REPO_ROOT, "Scripts", "Install");
@@ -2690,6 +2691,8 @@ function scratchInstall(directory, scripts) {
   fs.cpSync(INSTALL_DIR, path.join(directory, "Scripts", "Install"), {
     recursive: true,
   });
+  // And what they require from outside it, as a release's files hold it.
+  copyModulesOutsideInstall(directory);
   fs.writeFileSync(
     path.join(directory, "package.json"),
     JSON.stringify({

@@ -6,7 +6,11 @@
  * steps for npm start to run in it. Read from each file's
  * `require("./<name>")`, and from theirs in turn, so a step that starts
  * requiring another module, as npm run doctor did LogLevel.js and
- * MigrationProgress.js, needs no test changed.
+ * MigrationProgress.js, needs no test changed. A module of the repository
+ * outside Scripts/Install that a step requires by its path, such as the
+ * gateway's packages/Nginx/HostCertificate.js, which OwnCertificate.js shares
+ * (#12971), is named by its path from Scripts/Install, and copyInstallModule
+ * copies it to the same place in the copy.
  */
 
 const fs = require("fs");
@@ -17,6 +21,9 @@ const INSTALL_DIRECTORY = path.join(REPO_ROOT, "Scripts", "Install");
 
 // `require("./Name")` or `require("./Name.js")`, as the install scripts write it.
 const RELATIVE_REQUIRE = /require\(\s*["']\.\/([\w.-]+?)(?:\.js)?["']\s*\)/g;
+// `require("../../packages/Nginx/HostCertificate")`: a module of the repository outside Scripts/Install.
+const REPOSITORY_REQUIRE =
+  /require\(\s*["'](\.\.\/\.\.\/packages\/[\w./-]+?)(?:\.js)?["']\s*\)/g;
 
 /**
  * `files`: the steps, as names or paths of Scripts/Install files. Returns the
@@ -42,10 +49,16 @@ function installModulesRequiredBy(files) {
 
     seen.add(file);
 
-    for (const match of fs
-      .readFileSync(full, "utf8")
-      .matchAll(RELATIVE_REQUIRE)) {
-      pending.push(`${match[1]}.js`);
+    const text = fs.readFileSync(full, "utf8");
+    // Where the file is, from Scripts/Install: "." for its own modules.
+    const folder = path.dirname(file);
+
+    for (const match of text.matchAll(RELATIVE_REQUIRE)) {
+      pending.push(path.join(folder, `${match[1]}.js`));
+    }
+
+    for (const match of text.matchAll(REPOSITORY_REQUIRE)) {
+      pending.push(path.join(folder, `${match[1]}.js`));
     }
   }
 
@@ -56,4 +69,35 @@ function installModulesRequiredBy(files) {
     .sort();
 }
 
-module.exports = { installModulesRequiredBy };
+/**
+ * Copies one module installModulesRequiredBy names into the throwaway copy of
+ * the repository's layout at `directory`, making its folder: one outside
+ * Scripts/Install lands where it is in the repository.
+ */
+function copyInstallModule(directory, file) {
+  const target = path.join(directory, "Scripts", "Install", file);
+
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.copyFileSync(path.join(INSTALL_DIRECTORY, file), target);
+}
+
+/**
+ * For a throwaway copy that holds Scripts/Install whole, as a release's
+ * files that npm run update and npm run rollback check out: copies the
+ * modules outside Scripts/Install that the install scripts require, such as
+ * packages/Nginx/HostCertificate.js (#12971), to where they are in the
+ * repository.
+ */
+function copyModulesOutsideInstall(directory) {
+  for (const file of installModulesRequiredBy(
+    fs.readdirSync(INSTALL_DIRECTORY),
+  )) {
+    copyInstallModule(directory, file);
+  }
+}
+
+module.exports = {
+  installModulesRequiredBy,
+  copyInstallModule,
+  copyModulesOutsideInstall,
+};

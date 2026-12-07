@@ -63,6 +63,8 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `PROVISION_SSL` | Whether OneUptime gets and renews a certificate for HOST from Let's Encrypt itself. | true or false | `false` | `ssl.provision` | npm start / helm upgrade |
+| `SSL_CERTIFICATE_FILE` | Your own certificate for HOST, followed by its chain: a PEM file in the certs folder beside config.env, which the ingress serves HOST over HTTPS with. | text |  | `ssl.certificate.existingSecret` | npm start / helm upgrade |
+| `SSL_CERTIFICATE_KEY_FILE` | The private key of SSL_CERTIFICATE_FILE, without a passphrase: a PEM file in the certs folder beside config.env. | text |  | `ssl.certificate.existingSecret` | npm start / helm upgrade |
 | `HTTP_PROTOCOL` | How people reach OneUptime: http, or https once it has a certificate. | http or https | `http` | `httpProtocol` | npm start / helm upgrade |
 | `HSTS_MAX_AGE_SECONDS` | How long a browser keeps to HTTPS for HOST once OneUptime has told it to. | text |  | extraEnv | npm start / helm upgrade |
 | `LETS_ENCRYPT_NOTIFICATION_EMAIL` | Where Let's Encrypt writes when a certificate is about to expire. | text | `notifications@example.com` | `letsEncrypt.email` | npm start / helm upgrade |
@@ -689,6 +691,19 @@ Kubernetes では、ワーカーだけのログレベルのように、OneUptime
 | `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` | Outbound Connection Egress Policy (everything that is not a webhook) External data sources (security event connections such as Splunk, threat intel feeds),... | true or false | `false` | `outboundConnections.blockPrivateNetwork` | npm start / helm upgrade |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | Whether API, Website, External Status Page, Custom JavaScript Code and Synthetic MONITORS may reach private network addresses (RFC-1918, CGNAT, IPv6... | true or false |  | `probes.one.allowPrivateNetworkMonitors` | npm start / helm upgrade |
 | `IP_WHITELIST` |  | text |  |  | npm start / helm upgrade |
+
+## Certificates from another ACME server, or over DNS
+
+| Setting | What it is for | Value | Default | Helm value | A change needs |
+| --- | --- | --- | --- | --- | --- |
+| `ACME_DIRECTORY_URL` | The directory of the ACME server OneUptime orders certificates from, HOST's and the custom domains': Let's Encrypt's when empty. | an address | `https://acme-v02.api.letsencrypt.org/directory` | `ssl.acme.directoryUrl` | npm start / helm upgrade |
+| `ACME_EAB_KID` | The key ID of the external account binding the ACME server asks for, as it gives it. | text |  | `ssl.acme.externalAccountBinding.keyId` | npm start / helm upgrade |
+| `ACME_EAB_HMAC_KEY` | The HMAC key of that external account binding, as the ACME server gives it. | a secret |  | `ssl.acme.externalAccountBinding.hmacKey` | npm start / helm upgrade |
+| `ACME_DNS_PROVIDER` | Proves HOST's name to the ACME server with a TXT record that OneUptime adds through this DNS provider's API (DNS-01), so port 80 can stay closed: cloudflare or route53. Empty: on port 80 (HTTP-01). | cloudflare or route53 |  | `ssl.acme.dns01.provider` | npm start / helm upgrade |
+| `ACME_DNS_CLOUDFLARE_API_TOKEN` | ACME_DNS_PROVIDER=cloudflare: a Cloudflare API token with Zone &gt; Zone &gt; Read and Zone &gt; DNS &gt; Edit for HOST's zone. | a secret |  | `ssl.acme.dns01.cloudflare.apiToken` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_ACCESS_KEY_ID` | ACME_DNS_PROVIDER=route53: the access key of an IAM user or role that may list hosted zones, change record sets and read changes (route53:ListHostedZonesByName, route53:ChangeResourceRecordSets, route53:GetChange). Empty: the server's own AWS credentials, such as its IAM role. | a secret |  | `ssl.acme.dns01.route53.accessKeyId` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_SECRET_ACCESS_KEY` | The secret of ACME_DNS_ROUTE53_ACCESS_KEY_ID. | a secret |  | `ssl.acme.dns01.route53.secretAccessKey` | npm start / helm upgrade |
+| `ACME_DNS_ROUTE53_HOSTED_ZONE_ID` | The ID of the public hosted zone that holds HOST. Empty: the one whose name HOST ends with. | text |  | `ssl.acme.dns01.route53.hostedZoneId` | npm start / helm upgrade |
 
 ## Malware scanning of uploaded files
 

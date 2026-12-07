@@ -447,6 +447,50 @@ describe("./oneuptime configure", () => {
     expect(result.started).toEqual([]);
   });
 
+  test("Enter keeps your own certificate's settings: it reads as your own proxy, and keeps TRUSTED_PROXY_HOPS=1 (#12971)", async () => {
+    // HTTPS with your own certificate for HOST, served by the ingress with no proxy in front.
+    const ownCertificate = CONFIG.replace(
+      "HTTP_PROTOCOL=http",
+      "HTTP_PROTOCOL=https",
+    ).concat(
+      "SSL_CERTIFICATE_FILE=./certs/oneuptime.crt\n",
+      "SSL_CERTIFICATE_KEY_FILE=./certs/oneuptime.key\n",
+    );
+    const result = await configure({
+      config: ownCertificate,
+      answers: ["", "", ""],
+    });
+
+    expect(result.said).toContain("HTTPS mode [3]: ");
+    expect(result.code).toBe(0);
+    expect(result.config).toBe(ownCertificate);
+    expect(result.said).toContain("nothing changed");
+    expect(result.started).toEqual([]);
+  });
+
+  test("--https with the mode config.env has keeps its settings, and still changes the email", async () => {
+    // Let's Encrypt behind one more proxy than the installer sets.
+    const letsEncrypt = CONFIG.replace(
+      "PROVISION_SSL=false",
+      "PROVISION_SSL=true",
+    )
+      .replace("HTTP_PROTOCOL=http", "HTTP_PROTOCOL=https")
+      .replace("TRUSTED_PROXY_HOPS=1", "TRUSTED_PROXY_HOPS=2");
+    const result = await configure({
+      config: letsEncrypt,
+      argv: ["--https", "letsencrypt", "--email", "ops@example.com"],
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.config).toBe(
+      letsEncrypt.replace(
+        "LETS_ENCRYPT_NOTIFICATION_EMAIL=",
+        "LETS_ENCRYPT_NOTIFICATION_EMAIL=ops@example.com",
+      ),
+    );
+    expect(result.started).toEqual([work]);
+  });
+
   test("--no-restart changes config.env only, and names the command that applies it", async () => {
     const result = await configure({
       argv: ["--products", "incident-response", "--no-restart"],

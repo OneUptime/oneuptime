@@ -169,6 +169,43 @@ describe("the certificate people get, as the state machine takes it", () => {
       })!.isBreaching,
     ).toBe(false);
   });
+
+  // Your own certificate for HOST (SSL_CERTIFICATE_FILE, #12971).
+  test("with your own certificate, the temporary one says yours cannot be served, at once, and where to read why", () => {
+    const check: InstanceHealthCheckResult | null =
+      toServedCertificateCheckResult({
+        fact: served(ServedCertificateState.Placeholder, {
+          issuer: "OneUptime",
+          isOwnCertificate: true,
+        }),
+        isProvisioningSsl: false,
+        hostOrderError: null,
+      });
+
+    expect(check!.isCritical).toBe(true);
+    expect(check!.subject).toBe(
+      "People who open https://oneuptime.example.com get a temporary certificate: the ingress cannot serve your own certificate",
+    );
+    expect(check!.remediation).toContain("The ingress's log says why");
+  });
+
+  test("with your own certificate, one that expires soon is renewed where its files or Secret are", () => {
+    const check: InstanceHealthCheckResult | null =
+      toServedCertificateCheckResult({
+        fact: served(ServedCertificateState.ExpiringSoon, {
+          isOwnCertificate: true,
+        }),
+        isProvisioningSsl: false,
+        hostOrderError: null,
+      });
+
+    expect(check!.subject).toBe(
+      "People who open https://oneuptime.example.com get a certificate that expires within two weeks",
+    );
+    expect(check!.remediation).toBe(
+      "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name (Docker Compose), or in the Secret ssl.certificate.existingSecret names (Kubernetes): the ingress serves them within a minute or two, with no restart.",
+    );
+  });
 });
 
 describe("InstanceHealth:EvaluateServedCertificate", () => {

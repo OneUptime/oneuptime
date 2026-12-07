@@ -923,10 +923,14 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
       COMPOSE,
       "As they start, the probes also give it to the browsers of synthetic monitors.",
     ),
+    /*
+     * The chart's reference wraps this sentence across two lines since
+     * #12984 named your own ACME server beside Let's Encrypt: its first.
+     */
     fact(
       "their synthetic browsers included",
       CHART_CONFIGURATION,
-      "give them to the browsers of synthetic monitors.",
+      "and every monitor. As they start, the probes also give them to the browsers",
     ),
     fact(
       "On a probe you run yourself, point NODE_EXTRA_CA_CERTS at it",
