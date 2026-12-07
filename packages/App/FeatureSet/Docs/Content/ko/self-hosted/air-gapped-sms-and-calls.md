@@ -43,7 +43,7 @@ flowchart TB
 OneUptime의 순수 Node SMPP v3.4 트랜시버 클라이언트를 사용해 내부 엔터프라이즈 SMSC, 프라이빗 LTE/5G 코어 또는 통신사 MPLS 바인드에 직접 연결하세요.
 
 - 사용자 지정 내부 CA PEM 검증을 포함한 TCP(기본 포트 `2775`) 및 TLS(기본 포트 `2776`)를 지원합니다.
-- GSM-7 및 UCS-2 유니코드 인코딩을 자동으로 협상하고 긴 알림을 멀티파트 UDH 연결 세그먼트로 분할합니다.
+- GSM-7 및 UCS-2 유니코드 인코딩을 자동으로 협상하고 긴 경고 메시지를 멀티파트 UDH 연결 세그먼트로 분할합니다.
 - `enquire_link` 킵얼라이브로 지속적인 풀링 바인드를 유지하고 실시간 `deliver_sm` 전달 영수증(DLR)을 파싱해 `SmsLog`와 온콜 타임라인을 업데이트합니다.
 
 **Admin Dashboard > 설정 > 통화 및 SMS**에서 **SMPP**를 선택하고 `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber`, 그리고 선택 사항인 `customCaPem`을 입력해 구성하세요.
