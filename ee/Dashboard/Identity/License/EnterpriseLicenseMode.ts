@@ -63,6 +63,7 @@ export enum LicensedFeature {
   Backups = "backups",
   CustomNotificationChannels = "custom-notification-channels",
   SessionLength = "session-length",
+  HelpAndSupport = "help-and-support",
 }
 
 // The features claim value that entitles every feature (ENTERPRISE_FEATURE_WILDCARD).
