@@ -5331,7 +5331,7 @@ describe("Twilio Integration, against the notification server and the forms", ()
       blockFrom(incoming, "function extractWebhookSignature(", "\n}\n"),
     ).toContain('(req.headers["x-twilio-signature"] as string) ||');
     expect(
-      (incoming.match(/= extractWebhookSignature\(req\);/g) || []).length,
+      (incoming.match(/[=] extractWebhookSignature\(req\);/g) || []).length,
     ).toBeGreaterThanOrEqual(2);
     expect(
       (incoming.match(/!provider\.validateWebhookSignature\(/g) || []).length,

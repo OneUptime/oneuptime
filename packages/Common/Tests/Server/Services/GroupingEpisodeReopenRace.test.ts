@@ -338,18 +338,18 @@ afterEach(() => {
 
 describe.each(ENGINES)("$name that reopens an episode", (engine: Engine) => {
   test("the auto-resolve job, run while the episode is being reopened, waits and leaves the new member open (#13294)", async () => {
-    let job: Promise<void> | null = null;
+    const jobs: Array<Promise<void>> = [];
 
     stubEngine(engine, {
       reopenWindow: true,
       onReopen: () => {
         // The job reads the episode open, its old members all resolved.
-        job = runAutoResolve(engine);
+        jobs.push(runAutoResolve(engine));
       },
     });
 
     const result: GroupingResult = await engine.group(engine.newRecord());
-    await job;
+    await Promise.all(jobs);
 
     expect(result.grouped).toBe(true);
     expect(String(result.episodeId)).toBe(EPISODE_ID.toString());

@@ -343,10 +343,11 @@ describe("what the fix names is what the chart and the guide have", () => {
       `- name: ${HELM_RELEASE_NAME_ENVIRONMENT_KEY}\n              value: {{ $.Release.Name | quote }}`,
     );
     // On the Job, and on the pods of its template (the file's other documents, such as its keys' Secret, aside).
+    const isJob: RegExp = /^kind: Job$/m;
     const jobDocument: string | undefined = job
       .split(/\n---\n/)
       .find((document: string): boolean => {
-        return /^kind: Job$/m.test(document);
+        return isJob.test(document);
       });
 
     expect(
