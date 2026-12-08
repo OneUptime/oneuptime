@@ -43,6 +43,7 @@ app:
 - **自ら外部へ接続しない。** [エアギャップ環境へのインストール](/docs/installation/air-gapped#自分のレジストリからインストールする) の値を使うと、誰かが連携を設定するまで、OneUptime はネットワークの外へ接続しません。各接続は [ネットワークの外への接続](/docs/self-hosted/architecture#ネットワークの外への接続) に一覧があります。
 - **ネットワークポリシー。** チャートは `NetworkPolicy` を作成しません。自分で書いてください: 受信トラフィックは ingress ゲートウェイへのものだけを許可し、サービス同士、データベース、DNS への到達を許可して、それ以外の送信はすべて拒否します。その後、メールサーバーなど、設定する各連携の送信を許可します。
 - **プライベートアドレス。** モニター、Webhook、ワークフローがネットワーク内のどこに到達してよいかを決めます。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## 転送中のトラフィックを暗号化する
 

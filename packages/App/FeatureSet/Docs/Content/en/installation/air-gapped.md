@@ -153,7 +153,7 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-The connections that are left are the ones under [What still reaches out](#what-still-reaches-out). Their settings are in `config.env` too: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` for MCP sign-in, and `CLAMAV_HOST` for a ClamAV daemon of your own.
+The connections that are left are the ones under [What still reaches out](#what-still-reaches-out). Their settings are in `config.env` too: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` for MCP sign-in, and `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true`, or `CLAMAV_HOST` for ClamAV.
 
 ### Update from a bundle
 
@@ -196,7 +196,7 @@ With the values above, OneUptime makes no connection out of your network on its 
 | Domain monitors | They read registration data from the registries' RDAP servers, found through IANA. | Leave domain monitors out. |
 | MCP sign-in | An MCP client that names its metadata by an address is read from that address. | Set `mcpOAuth.disableClientIdMetadataDocuments: true`. |
 | Certificates | The install orders a certificate from Let's Encrypt for its own address when you turn on `ssl.provision`, and for a status page's own domain that has none uploaded. | Serve its own address with your own certificate, from `ssl.certificate.existingSecret` (see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)), and upload a certificate for each status page's domain. To trust internal PKI CAs across OneUptime, ClickHouse S3/Ceph/MinIO backups and cold tiering, and the SIP Voice Gateway without disabling TLS verification, set `ssl.trustedCaBundle` in Helm or `TRUSTED_CA_CERTIFICATES_FILE` in Docker Compose. |
-| Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | The chart's ClamAV has no setting for a signature mirror yet. Run a ClamAV daemon of your own, kept up to date from a mirror inside the gap, and set `clamav.host` to its address. |
+| Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | Point `clamav.privateMirror` at an internal CVD signature mirror (with `ssl.trustedCaBundle` for internal-CA HTTPS mirrors), set `clamav.disableFreshclam: true` with preloaded signatures in `clamav.existingSignaturesPvc`, or run a ClamAV daemon of your own and set `clamav.host` to its address. On Docker Compose, set `CLAMAV_PRIVATE_MIRROR` or `CLAMAV_DISABLE_FRESHCLAM=true`. |
 | Integrations | Email, SMS and calls, Slack and Microsoft Teams, hosted AI models: each only once you set it up. | Use your own mail server, an [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway) and a [model you run](/docs/ai/llm-provider). |
 
 [Connections out of your network](/docs/self-hosted/architecture#connections-out-of-your-network) lists every connection a self-hosted install makes, with the page for each.

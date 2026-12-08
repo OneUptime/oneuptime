@@ -43,6 +43,7 @@ app:
 - **अपने आप बाहर कोई कनेक्शन नहीं।** [एयर-गैप्ड इंस्टॉलेशन](/docs/installation/air-gapped#अपनी-रजिस्ट्री-से-इंस्टॉल-करें) की वैल्यू के साथ, OneUptime तब तक आपके नेटवर्क से बाहर कोई कनेक्शन नहीं बनाता जब तक कोई इंटीग्रेशन सेट अप नहीं करता। [आपके नेटवर्क से बाहर जाने वाले कनेक्शन](/docs/self-hosted/architecture#आपके-नेटवर्क-से-बाहर-जाने-वाले-कनेक्शन) उनमें से हर एक को सूचीबद्ध करता है।
 - **नेटवर्क नीतियाँ।** चार्ट कोई `NetworkPolicy` नहीं बनाता। अपनी ख़ुद की लिखें: अंदर आने वाला ट्रैफ़िक केवल इनग्रेस गेटवे तक जाने दें, सेवाओं को एक-दूसरे, डेटाबेस और आपके DNS तक पहुँचने दें, और बाकी हर egress रोकें। फिर अपने सेट अप किए हर इंटीग्रेशन के लिए egress की अनुमति दें, जैसे आपका मेल सर्वर।
 - **निजी पते।** तय करें कि मॉनिटर, वेबहुक और वर्कफ़्लो आपके नेटवर्क के अंदर किन चीज़ों तक पहुँच सकते हैं। [निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access) देखें।
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## आते-जाते ट्रैफ़िक को एन्क्रिप्ट करें
 

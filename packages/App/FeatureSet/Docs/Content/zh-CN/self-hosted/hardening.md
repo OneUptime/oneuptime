@@ -43,6 +43,7 @@ app:
 - **不自行向外连接。** 使用[离线（气隙）安装](/docs/installation/air-gapped#从你的镜像仓库安装)中的 values 后，在有人设置集成之前，OneUptime 不会建立任何连出你网络的连接。[从你的网络向外的连接](/docs/self-hosted/architecture#从你的网络向外的连接)列出了每一个连接。
 - **网络策略。** chart 不创建任何 `NetworkPolicy`。请自己编写：只允许流量进入入口网关，允许各服务互相访问以及访问数据库和你的 DNS，并拒绝其他所有出站流量。然后为你设置的每个集成放行出站流量，例如你的邮件服务器。
 - **私有地址。** 决定监视器、Webhook 和工作流可以访问你网络内的哪些地址。请参阅[私有网络访问](/docs/self-hosted/private-network-access)。
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## 加密传输中的流量
 

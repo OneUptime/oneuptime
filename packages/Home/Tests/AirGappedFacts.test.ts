@@ -1082,11 +1082,9 @@ describe("what reaches out, and how it is stopped", () => {
    * the docs with it), so inside a gap the way is a clamd of your own, at
    * clamav.host.
    */
-  test("ClamAV's signatures come from database.clamav.net once clamav.enabled runs it, and the chart has no setting for a mirror", () => {
+  test("ClamAV defaults to database.clamav.net when enabled, and supports privateMirror, disableFreshclam, existingSignaturesPvc, or clamav.host inside an air gap", () => {
     const template: string = repoFile(CLAMAV_TEMPLATE);
-    const rendered: string = template
-      .slice(template.indexOf("*/}}"))
-      .toLowerCase();
+    const rendered: string = template.slice(template.indexOf("*/}}"));
     const row: AirGappedConnection = connection("malware-signatures");
 
     // Off by default: no ClamAV runs, so nothing reaches out until it is on.
@@ -1103,8 +1101,9 @@ describe("what reaches out, and how it is stopped", () => {
     expect(row.when).toContain("`clamav.enabled: true`");
 
     /*
-     * ClamAV's own image, whose freshclam downloads from database.clamav.net
-     * into a volume that starts empty with every pod.
+     * ClamAV's own image defaults to database.clamav.net into an emptyDir,
+     * unless air-gapped settings redirect freshclam to a private mirror or
+     * disable it with preloaded signatures.
      */
     expectFileToSay(
       CHART_VALUES,
@@ -1113,36 +1112,27 @@ describe("what reaches out, and how it is stopped", () => {
     expectTextToSay(
       CLAMAV_TEMPLATE,
       template,
-      "keeps them up to date itself (freshclam),\nfrom database.clamav.net",
+      "(freshclam), from database.clamav.net",
     );
-    expectTextToSay(
-      CLAMAV_TEMPLATE,
-      template,
-      "- name: signatures\n        emptyDir: {}",
-    );
+    expectTextToSay(CLAMAV_TEMPLATE, rendered, "emptyDir: {}");
+    expectTextToSay(CLAMAV_TEMPLATE, rendered, "PrivateMirror %s");
+    expectTextToSay(CLAMAV_TEMPLATE, rendered, "ScriptedUpdates no");
+    expectTextToSay(CLAMAV_TEMPLATE, rendered, "CLAMAV_NO_FRESHCLAMD");
+    expectTextToSay(CLAMAV_TEMPLATE, rendered, "CURL_CA_BUNDLE");
+    expectTextToSay(CLAMAV_TEMPLATE, rendered, "SSL_CERT_FILE");
     expect(plainText(row.destination)).toBe("database.clamav.net");
     expect(row.when).toContain(
-      "it downloads its signatures as it starts, and keeps them up to date.",
+      "downloads its signatures as it starts, and keeps them up to date.",
     );
 
-    // Nothing points freshclam elsewhere: no configuration, mirror or file of its own.
-    for (const words of ["freshclam", "mirror", "configmap"]) {
-      expect([CLAMAV_TEMPLATE, words, rendered.includes(words)]).toEqual([
-        CLAMAV_TEMPLATE,
-        words,
-        false,
-      ]);
-    }
+    expectFileToSay(CHART_VALUES, '  privateMirror: ""\n');
+    expectFileToSay(CHART_VALUES, "  disableFreshclam: false\n");
+    expectFileToSay(CHART_VALUES, '  existingSignaturesPvc: ""\n');
+    expect(row.inside).toContain("`clamav.privateMirror`");
+    expect(row.inside).toContain("`clamav.disableFreshclam: true`");
+    expect(row.inside).toContain("`clamav.existingSignaturesPvc`");
 
-    expectFileToSay(
-      CHART_VALUES,
-      "# out of your network. It has no setting for a signature mirror, so on a",
-    );
-    expect(row.inside).toContain(
-      "The chart's ClamAV has no setting for a signature mirror yet.",
-    );
-
-    // Instead: a clamd of your own, at clamav.host, where the app then scans.
+    // Or: a clamd of your own, at clamav.host, where the app then scans.
     expectFileToSay(
       CHART_VALUES,
       '  # Or scan with a ClamAV daemon (clamd) of your own: its address. Used only\n  # while enabled is false; empty scans nothing.\n  host: ""\n',
@@ -1152,7 +1142,7 @@ describe("what reaches out, and how it is stopped", () => {
       '- name: CLAMAV_HOST\n  value: {{ ternary (printf "%s-clamav" $.Release.Name) (default "" ($.Values.clamav).host) (($.Values.clamav).enabled | default false) | quote }}',
     );
     expect(row.inside).toContain(
-      "Run a ClamAV daemon of your own, kept up to date from a mirror inside the gap, and set `clamav.host` to its address.",
+      "run a ClamAV daemon of your own and set `clamav.host` to its address.",
     );
 
     // The docs say the same, and so does the page where ClamAV is turned on.
@@ -1162,7 +1152,7 @@ describe("what reaches out, and how it is stopped", () => {
     );
     expectFileToSay(
       docsPagePath("installation/air-gapped"),
-      "| Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | The chart's ClamAV has no setting for a signature mirror yet.",
+      "| Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | Point `clamav.privateMirror` at an internal CVD signature mirror",
     );
     expectFileToSay(
       docsPagePath("forms/sharing-and-security"),

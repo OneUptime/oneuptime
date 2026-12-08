@@ -43,6 +43,7 @@ Dois contêineres iniciam como root, de propósito:
 - **Nenhuma conexão para fora por conta própria.** Com os values de [Instalação air-gapped](/docs/installation/air-gapped#instalar-a-partir-do-seu-registry), o OneUptime não faz nenhuma conexão para fora da sua rede até que alguém configure uma integração. [Conexões que saem da sua rede](/docs/self-hosted/architecture#conexões-que-saem-da-sua-rede) lista cada uma.
 - **Políticas de rede.** O chart não cria nenhuma `NetworkPolicy`. Escreva as suas: permita a entrada de tráfego só pelo gateway de entrada, permita que os serviços alcancem uns aos outros, os bancos de dados e o seu DNS, e negue todo o resto do tráfego de saída. Depois libere a saída para cada integração que você configurar, como o seu servidor de e-mail.
 - **Endereços privados.** Decida o que os monitores, os webhooks e os fluxos de trabalho podem alcançar dentro da sua rede. Veja [Acesso à rede privada](/docs/self-hosted/private-network-access).
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## Criptografar o tráfego em trânsito
 

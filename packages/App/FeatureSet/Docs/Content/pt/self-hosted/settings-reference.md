@@ -718,6 +718,8 @@ No Kubernetes, uma configuração definida de forma diferente para partes difere
 | --- | --- | --- | --- | --- | --- |
 | `CLAMAV_HOST` | OneUptime can scan every file people send it with ClamAV before it is stored. | text |  |  | npm start / helm upgrade |
 | `CLAMAV_PORT` |  | a whole number, 1 to 65535 | `3310` | `clamav.port` | npm start / helm upgrade |
+| `CLAMAV_PRIVATE_MIRROR` | Internal ClamAV CVD signature mirror URL or hostname for the bundled ClamAV container (writes PrivateMirror and ScriptedUpdates no into freshclam.conf, with zero references to database.clamav.net). | a secret |  | `clamav.privateMirror` | npm start / helm upgrade |
+| `CLAMAV_DISABLE_FRESHCLAM` | Disable freshclam in the bundled ClamAV container (CLAMAV_NO_FRESHCLAMD=true) for strictly offline environments with preloaded signature files. | true or false | `false` | `clamav.disableFreshclam` | npm start / helm upgrade |
 
 ## Push notifications
 

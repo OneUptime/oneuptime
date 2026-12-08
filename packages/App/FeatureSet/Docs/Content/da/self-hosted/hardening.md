@@ -43,6 +43,7 @@ To containere starter som root, med vilje:
 - **Ingen forbindelse ud af sig selv.** Med værdierne i [Air-gapped installation](/docs/installation/air-gapped#installér-fra-dit-registry) opretter OneUptime ingen forbindelse ud af dit netværk, før nogen sætter en integration op. [Forbindelser ud af dit netværk](/docs/self-hosted/architecture#forbindelser-ud-af-dit-netværk) oplister hver af dem.
 - **Netværkspolitikker.** Chartet opretter ingen `NetworkPolicy`. Skriv dine egne: tillad kun indgående trafik til ingress-gatewayen, lad tjenesterne nå hinanden, databaserne og din DNS, og afvis al anden udgående trafik. Tillad derefter udgående trafik til hver integration, du sætter op, f.eks. din mailserver.
 - **Private adresser.** Bestem, hvad monitorer, webhooks og arbejdsgange må nå inde i dit netværk. Se [Adgang til privat netværk](/docs/self-hosted/private-network-access).
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## Kryptér trafik under overførsel
 

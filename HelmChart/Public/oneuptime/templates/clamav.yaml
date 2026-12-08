@@ -2,16 +2,33 @@
 ClamAV in the cluster, for the malware scanning of the files people send
 OneUptime (clamav.enabled, off by default): a public form's files, and the
 files people upload while signed in or with an API key. The app scans with it
-over clamd's TCP port (CLAMAV_HOST, oneuptime.env.runtime). ClamAV downloads
-its signatures when it starts and keeps them up to date itself (freshclam),
-from database.clamav.net: a connection out of the cluster, which the
-air-gapped page (packages/Home/Utils/AirGapped.ts) and the docs list. Nothing
-here points freshclam at a mirror, and the signatures are kept in an emptyDir,
-so inside an air gap scan with a clamd of your own (clamav.host) instead. The
-signatures live in memory, so the pod needs a few GiB. While it starts, and
-whenever it is down, uploads are refused: scanning fails closed.
+over clamd's TCP port (CLAMAV_HOST, oneuptime.env.runtime). By default, ClamAV
+downloads its signatures when it starts and keeps them up to date itself
+(freshclam), from database.clamav.net: a connection out of the cluster, which
+the air-gapped page (packages/Home/Utils/AirGapped.ts) and the docs list.
+On an air-gapped network, set clamav.privateMirror to point freshclam at an
+internal CVD signature mirror (with ssl.trustedCaBundle for internal-CA HTTPS
+mirrors), set clamav.disableFreshclam: true with preloaded signatures in
+clamav.existingSignaturesPvc or extraVolumeMounts, or scan with a clamd of your
+own (clamav.host). The signatures live in memory, so the pod needs a few GiB.
+While it starts, and whenever it is down, uploads are refused: scanning fails
+closed.
 */}}
 {{- if .Values.clamav.enabled }}
+{{- $privateMirror := trim (toString (default "" .Values.clamav.privateMirror)) }}
+{{- $existingFreshclamCm := trim (toString (default "" .Values.clamav.existingFreshclamConfigMap)) }}
+{{- if and $privateMirror $existingFreshclamCm }}
+{{- fail "clamav.privateMirror and clamav.existingFreshclamConfigMap are both set. Set only one of them." }}
+{{- end }}
+{{- $disableFreshclam := default false .Values.clamav.disableFreshclam }}
+{{- $signaturesPvc := trim (toString (default "" .Values.clamav.existingSignaturesPvc)) }}
+{{- $trustedCaSource := include "oneuptime.trustedCa.source" $ | fromYaml }}
+{{- $hasTrustedCa := and $trustedCaSource $trustedCaSource.name }}
+{{- $trustedCaFile := printf "%s/%s" (include "oneuptime.trustedCa.mountPath" $) (include "oneuptime.trustedCa.fileName" $) }}
+{{- $freshclamConfig := "" }}
+{{- if $privateMirror }}
+{{- $freshclamConfig = printf "DatabaseOwner clamav\nUpdateLogFile /var/log/clamav/freshclam.log\nLogTime yes\nForeground yes\nNotifyClamd /etc/clamav/clamd.conf\nPrivateMirror %s\nScriptedUpdates no\n" $privateMirror }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,6 +48,10 @@ spec:
       app.kubernetes.io/component: clamav
   template:
     metadata:
+      {{- if $privateMirror }}
+      annotations:
+        checksum/freshclam-config: {{ $freshclamConfig | sha256sum | quote }}
+      {{- end }}
       labels:
         app: {{ .Release.Name }}-clamav
         app.kubernetes.io/part-of: oneuptime
@@ -66,6 +87,19 @@ spec:
         # as that user.
         command: ["/init-unprivileged"]
         {{- end }}
+        {{- if or $disableFreshclam $hasTrustedCa }}
+        env:
+        {{- if $disableFreshclam }}
+        - name: CLAMAV_NO_FRESHCLAMD
+          value: "true"
+        {{- end }}
+        {{- if $hasTrustedCa }}
+        - name: CURL_CA_BUNDLE
+          value: {{ $trustedCaFile | quote }}
+        - name: SSL_CERT_FILE
+          value: {{ $trustedCaFile | quote }}
+        {{- end }}
+        {{- end }}
         ports:
         - name: clamd
           containerPort: 3310
@@ -91,6 +125,17 @@ spec:
         volumeMounts:
         - name: signatures
           mountPath: /var/lib/clamav
+        {{- if or $privateMirror $existingFreshclamCm }}
+        - name: freshclam-config
+          mountPath: /etc/clamav/freshclam.conf
+          subPath: freshclam.conf
+          readOnly: true
+        {{- end }}
+        {{- if $hasTrustedCa }}
+        {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volumeMount")) }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- end }}
         {{- if include "oneuptime.platformPreset" . }}
         # The logs of clamd and of the signature updater, which the image's own
         # folder keeps for its clamav user only: OpenShift runs the pod as a
@@ -98,12 +143,37 @@ spec:
         - name: logs
           mountPath: /var/log/clamav
         {{- end }}
+        {{- with .Values.clamav.extraVolumeMounts }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       volumes:
       - name: signatures
+        {{- if $signaturesPvc }}
+        persistentVolumeClaim:
+          claimName: {{ $signaturesPvc | quote }}
+        {{- else }}
         emptyDir: {}
+        {{- end }}
+      {{- if $privateMirror }}
+      - name: freshclam-config
+        configMap:
+          name: {{ .Release.Name }}-clamav-freshclam
+      {{- else if $existingFreshclamCm }}
+      - name: freshclam-config
+        configMap:
+          name: {{ $existingFreshclamCm | quote }}
+      {{- end }}
+      {{- if $hasTrustedCa }}
+      {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volume")) }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- end }}
       {{- if include "oneuptime.platformPreset" . }}
       - name: logs
         emptyDir: {}
+      {{- end }}
+      {{- with .Values.clamav.extraVolumes }}
+      {{- toYaml . | nindent 6 }}
       {{- end }}
 ---
 apiVersion: v1
@@ -126,4 +196,21 @@ spec:
     port: 3310
     targetPort: clamd
     protocol: TCP
+{{- if $privateMirror }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-clamav-freshclam
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ .Release.Name }}-clamav
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: clamav
+    appname: oneuptime
+data:
+  freshclam.conf: |
+    {{- $freshclamConfig | nindent 4 }}
+{{- end }}
 {{- end }}
