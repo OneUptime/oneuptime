@@ -20,7 +20,7 @@ import { FunctionComponent } from "react";
  *
  * Every side menu with a Workspace section, rendered for real against the
  * real RouteMap, for a project with nothing, Slack, Microsoft Teams,
- * Mattermost and several of them connected. Also what a person sees while the answer is on its way: the
+ * Mattermost, Matrix and several of them connected. Also what a person sees while the answer is on its way: the
  * menu must never flash the old two entries, or fold and unfold a section
  * under them.
  */
@@ -80,6 +80,7 @@ interface ProductMenu {
   slack: string;
   microsoftTeams: string;
   mattermost: string;
+  matrix: string;
   connect: string;
 }
 
@@ -91,6 +92,7 @@ const PRODUCT_MENUS: Array<ProductMenu> = [
     slack: PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK,
     microsoftTeams: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.INCIDENTS_WORKSPACE_CONNECTIONS,
   },
   {
@@ -100,6 +102,7 @@ const PRODUCT_MENUS: Array<ProductMenu> = [
     slack: PageMap.ALERTS_WORKSPACE_CONNECTION_SLACK,
     microsoftTeams: PageMap.ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost: PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.ALERTS_WORKSPACE_CONNECTIONS,
   },
   {
@@ -113,6 +116,7 @@ const PRODUCT_MENUS: Array<ProductMenu> = [
       PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost:
       PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTIONS,
   },
   {
@@ -122,6 +126,7 @@ const PRODUCT_MENUS: Array<ProductMenu> = [
     slack: PageMap.MONITORS_WORKSPACE_CONNECTION_SLACK,
     microsoftTeams: PageMap.MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost: PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.MONITORS_WORKSPACE_CONNECTIONS,
   },
   {
@@ -131,6 +136,7 @@ const PRODUCT_MENUS: Array<ProductMenu> = [
     slack: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_SLACK,
     microsoftTeams: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS,
   },
   {
@@ -141,6 +147,7 @@ const PRODUCT_MENUS: Array<ProductMenu> = [
     microsoftTeams:
       PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTIONS,
   },
   // The rules that post SLOs' error budget policy changes.
@@ -151,6 +158,7 @@ const PRODUCT_MENUS: Array<ProductMenu> = [
     slack: PageMap.SLOS_WORKSPACE_CONNECTION_SLACK,
     microsoftTeams: PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermost: PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrix: PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX,
     connect: PageMap.SLOS_WORKSPACE_CONNECTIONS,
   },
 ];
@@ -276,9 +284,22 @@ describe("product menus list only the connected workspaces", () => {
   );
 
   test.each(PRODUCT_CASES)(
-    "%s: all three connected, Slack, Microsoft Teams, then Mattermost",
+    "%s: Matrix connected, Matrix only",
+    async (_name: string, menu: ProductMenu) => {
+      connect(WorkspaceType.Matrix);
+      await renderAt(menu.Menu, menu.landing);
+
+      expect(workspaceLinks()).toEqual([
+        { title: "Matrix", href: routeFor(menu.matrix) },
+      ]);
+    },
+  );
+
+  test.each(PRODUCT_CASES)(
+    "%s: all four connected, Slack, Microsoft Teams, Mattermost, then Matrix",
     async (_name: string, menu: ProductMenu) => {
       connect(
+        WorkspaceType.Matrix,
         WorkspaceType.Mattermost,
         WorkspaceType.MicrosoftTeams,
         WorkspaceType.Slack,
@@ -289,6 +310,7 @@ describe("product menus list only the connected workspaces", () => {
         { title: "Slack", href: routeFor(menu.slack) },
         { title: "Microsoft Teams", href: routeFor(menu.microsoftTeams) },
         { title: "Mattermost", href: routeFor(menu.mattermost) },
+        { title: "Matrix", href: routeFor(menu.matrix) },
       ]);
     },
   );
@@ -329,11 +351,13 @@ describe("product menus list only the connected workspaces", () => {
         [WorkspaceType.Slack],
         [WorkspaceType.MicrosoftTeams],
         [WorkspaceType.Mattermost],
+        [WorkspaceType.Matrix],
         [WorkspaceType.Slack, WorkspaceType.MicrosoftTeams],
         [
           WorkspaceType.Slack,
           WorkspaceType.MicrosoftTeams,
           WorkspaceType.Mattermost,
+          WorkspaceType.Matrix,
         ],
       ]) {
         connect(...types);
@@ -396,6 +420,17 @@ describe("product menus list only the connected workspaces", () => {
   );
 
   test.each(PRODUCT_CASES)(
+    "%s: the Matrix page opens Workspace and marks it",
+    async (_name: string, menu: ProductMenu) => {
+      connect(WorkspaceType.Matrix);
+      await renderAt(menu.Menu, menu.matrix);
+
+      expect(isExpanded("Workspace")).toBe(true);
+      expect(activeLinkTitles()).toEqual(["Matrix"]);
+    },
+  );
+
+  test.each(PRODUCT_CASES)(
     "%s: a bookmarked Mattermost page is listed while you are on it, after the connected Slack",
     async (_name: string, menu: ProductMenu) => {
       connect(WorkspaceType.Slack);
@@ -403,6 +438,17 @@ describe("product menus list only the connected workspaces", () => {
 
       expect(titles(workspaceLinks())).toEqual(["Slack", "Mattermost"]);
       expect(activeLinkTitles()).toEqual(["Mattermost"]);
+    },
+  );
+
+  test.each(PRODUCT_CASES)(
+    "%s: a bookmarked Matrix page is listed while you are on it, after the connected Slack",
+    async (_name: string, menu: ProductMenu) => {
+      connect(WorkspaceType.Slack);
+      await renderAt(menu.Menu, menu.matrix);
+
+      expect(titles(workspaceLinks())).toEqual(["Slack", "Matrix"]);
+      expect(activeLinkTitles()).toEqual(["Matrix"]);
     },
   );
 
@@ -419,7 +465,7 @@ describe("product menus list only the connected workspaces", () => {
   );
 
   test.each(PRODUCT_CASES)(
-    "%s: if asking fails, all three are listed",
+    "%s: if asking fails, all four are listed",
     async (_name: string, menu: ProductMenu) => {
       fetcher.mockRejectedValue(new Error("Permission denied"));
       await renderAt(menu.Menu, menu.landing);
@@ -428,6 +474,7 @@ describe("product menus list only the connected workspaces", () => {
         { title: "Slack", href: routeFor(menu.slack) },
         { title: "Microsoft Teams", href: routeFor(menu.microsoftTeams) },
         { title: "Mattermost", href: routeFor(menu.mattermost) },
+        { title: "Matrix", href: routeFor(menu.matrix) },
       ]);
     },
   );
@@ -553,17 +600,19 @@ describe("User Settings lists the connected workspaces, or none at all", () => {
     [[WorkspaceType.Slack], ["Slack"]],
     [[WorkspaceType.MicrosoftTeams], ["Microsoft Teams"]],
     [[WorkspaceType.Mattermost], ["Mattermost"]],
+    [[WorkspaceType.Matrix], ["Matrix"]],
     [
       [WorkspaceType.MicrosoftTeams, WorkspaceType.Slack],
       ["Slack", "Microsoft Teams"],
     ],
     [
       [
+        WorkspaceType.Matrix,
         WorkspaceType.Mattermost,
         WorkspaceType.MicrosoftTeams,
         WorkspaceType.Slack,
       ],
-      ["Slack", "Microsoft Teams", "Mattermost"],
+      ["Slack", "Microsoft Teams", "Mattermost", "Matrix"],
     ],
   ])(
     "%j connected: a Workspace section, last, with %j",
@@ -585,6 +634,7 @@ describe("User Settings lists the connected workspaces, or none at all", () => {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     );
     await renderAt(UserSettingsSideMenu, PageMap.USER_SETTINGS_SETUP);
 
@@ -601,6 +651,10 @@ describe("User Settings lists the connected workspaces, or none at all", () => {
         title: "Mattermost",
         href: routeFor(PageMap.USER_SETTINGS_MATTERMOST_INTEGRATION),
       },
+      {
+        title: "Matrix",
+        href: routeFor(PageMap.USER_SETTINGS_MATRIX_INTEGRATION),
+      },
     ]);
   });
 
@@ -614,6 +668,18 @@ describe("User Settings lists the connected workspaces, or none at all", () => {
     expect(titles(workspaceLinks())).toEqual(["Mattermost"]);
     expect(isExpanded("Workspace")).toBe(true);
     expect(activeLinkTitles()).toEqual(["Mattermost"]);
+  });
+
+  test("the Matrix page of a project without Matrix still shows where you are", async () => {
+    connect();
+    await renderAt(
+      UserSettingsSideMenu,
+      PageMap.USER_SETTINGS_MATRIX_INTEGRATION,
+    );
+
+    expect(titles(workspaceLinks())).toEqual(["Matrix"]);
+    expect(isExpanded("Workspace")).toBe(true);
+    expect(activeLinkTitles()).toEqual(["Matrix"]);
   });
 
   test("the Slack page of a project without Slack still shows where you are", async () => {
@@ -649,7 +715,7 @@ describe("User Settings lists the connected workspaces, or none at all", () => {
     expect(titles(workspaceLinks())).toEqual(["Microsoft Teams"]);
   });
 
-  test("if asking fails, all three are listed", async () => {
+  test("if asking fails, all four are listed", async () => {
     fetcher.mockRejectedValue(new Error("Permission denied"));
     await renderAt(UserSettingsSideMenu, PageMap.USER_SETTINGS_SETUP);
 
@@ -657,28 +723,30 @@ describe("User Settings lists the connected workspaces, or none at all", () => {
       "Slack",
       "Microsoft Teams",
       "Mattermost",
+      "Matrix",
     ]);
   });
 });
 
 /*
  * Project Settings is where a workspace is connected (or disconnected), so
- * all three stay listed there in every project: hiding the ones not
+ * all four stay listed there in every project: hiding the ones not
  * connected would hide the only way to connect them.
  *
  * Video Calls follows them in every project too: a call started from an
  * incident's page needs neither workspace, and its page is where Zoom,
  * Google Meet and Microsoft Teams meetings are connected.
  */
-describe("Project Settings keeps all three: it is where they are connected", () => {
+describe("Project Settings keeps all four: it is where they are connected", () => {
   test.each([
     [[]],
     [[WorkspaceType.Slack]],
     [[WorkspaceType.MicrosoftTeams]],
     [[WorkspaceType.Mattermost]],
+    [[WorkspaceType.Matrix]],
     [[WorkspaceType.Slack, WorkspaceType.MicrosoftTeams]],
   ])(
-    "with %j connected, Workspace lists Slack, Microsoft Teams, Mattermost and Video Calls",
+    "with %j connected, Workspace lists Slack, Microsoft Teams, Mattermost, Matrix and Video Calls",
     async (types: Array<WorkspaceType>) => {
       connect(...types);
       await renderAt(ProjectSettingsSideMenu, PageMap.SETTINGS);
@@ -692,6 +760,10 @@ describe("Project Settings keeps all three: it is where they are connected", () 
         {
           title: "Mattermost",
           href: routeFor(PageMap.SETTINGS_MATTERMOST_INTEGRATION),
+        },
+        {
+          title: "Matrix",
+          href: routeFor(PageMap.SETTINGS_MATRIX_INTEGRATION),
         },
         {
           title: "Notification Rules",

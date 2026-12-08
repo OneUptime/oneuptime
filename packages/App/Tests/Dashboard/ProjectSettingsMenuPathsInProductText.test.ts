@@ -184,6 +184,7 @@ describe("the menu the paths are held to, read from its source", () => {
         "Slack",
         "Microsoft Teams",
         "Mattermost",
+        "Matrix",
         "Notification Rules",
         "Video Calls",
       ],
