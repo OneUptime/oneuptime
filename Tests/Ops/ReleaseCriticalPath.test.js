@@ -39,6 +39,8 @@ const {
   ancestorsOf,
   callsFor,
   danglingNeeds,
+  flagValue,
+  matrixPlatforms,
   stepCommand,
   releaseTagImages,
   readBashArray,
@@ -476,7 +478,11 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
     return JSON.parse(read(`${directory}/package.json`)).name;
   });
 
-  // The Dockerfile templates of every image the release e2e stacks run.
+  /*
+   * The Dockerfile templates of every image the release e2e stacks' compose
+   * files name: those they run, and the SIP Voice Gateway, which
+   * docker-compose.yml runs only under its profile (#13432).
+   */
   const STACK_DOCKERFILES = [
     "packages/App/Dockerfile.tpl",
     "packages/Home/Dockerfile.tpl",
@@ -484,6 +490,7 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
     "packages/Runner/Dockerfile.tpl",
     "packages/Nginx/Dockerfile.tpl",
     "packages/E2E/Dockerfile.tpl",
+    "packages/SipVoiceGateway/Dockerfile.tpl",
   ];
 
   test("the packages it publishes are the three it always has (the checks below are not vacuous)", () => {
@@ -569,12 +576,22 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
 
     expect(ours.length).toBeGreaterThan(4);
     for (const image of ours) {
-      // oneuptime/<name>:${APP_TAG}: this run's tag of an image it builds,
-      // from one of the Dockerfiles above.
+      /*
+       * oneuptime/<name>:${APP_TAG}: this run's tag of an image it builds,
+       * in <name>-docker-image-build, from one of the Dockerfiles above: the
+       * template of the Dockerfile that job's build_docker_images.sh call
+       * builds. (By its own build, not by its name: sip-voice-gateway is
+       * built from packages/SipVoiceGateway.)
+       */
       const match = /oneuptime\/([a-z0-9-]+):\$\{APP_TAG\}$/.exec(image);
-      const dockerfile = match
+      const build = match ? jobs[`${match[1]}-docker-image-build`] : undefined;
+      const [call] = build
+        ? callsFor({ build }, "build_docker_images.sh", match[1])
+        : [];
+      const built = call ? flagValue(call.command, "--dockerfile") : undefined;
+      const dockerfile = built
         ? STACK_DOCKERFILES.find((candidate) => {
-            return candidate.toLowerCase().includes(`/${match[1]}/`);
+            return candidate === `${path.posix.normalize(built)}.tpl`;
           })
         : undefined;
 
@@ -582,7 +599,7 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
         image,
         dockerfile: true,
       });
-      expect(jobs[`${match[1]}-docker-image-build`]).toBeDefined();
+      expect(build).toBeDefined();
     }
   });
 });
@@ -699,7 +716,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
     ];
   }
 
-  test("is one job, for the ten images the matrix of ten jobs moved", () => {
+  test("is one job, for the ten images the matrix of ten jobs moved and the SIP Voice Gateway's", () => {
     expect(job.strategy).toBeUndefined();
     expect(String(job.name)).not.toContain("matrix");
     expect(releaseTagImages(job)).toEqual([
@@ -710,6 +727,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       "test",
       "probe",
       "runner",
+      "sip-voice-gateway",
       "kubernetes-ai-agent",
       "resource-ai-agent",
       "app",
@@ -1156,6 +1174,7 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
         "test",
         "probe",
         "runner",
+        "sip-voice-gateway",
         "kubernetes-ai-agent",
         "resource-ai-agent",
         "app",
@@ -1251,4 +1270,64 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       }
     },
   );
+});
+
+/*
+ * The SIP Voice Gateway (#13432): docker-compose.yml runs it at APP_TAG under
+ * its profile, and the Helm chart with sipVoiceGateway.enabled. No e2e job
+ * boots it, so it is built off the release's critical path: after the fast
+ * test-docker-image-build, as the four agents that move their own tags are,
+ * so its two legs do not take runners from the app and home builds at minute
+ * 0. Its tags move as the Probe's and the Runner's do: its build pushes
+ * version tags only, and push-release-tags moves `release` once the e2e jobs
+ * have passed, so an install never runs a gateway ahead of its App.
+ */
+describe(`${RELEASE}: the SIP Voice Gateway is built off the critical path and released with the App`, () => {
+  const IMAGE = "sip-voice-gateway";
+  const BUILD = `${IMAGE}-docker-image-build`;
+  const [call] = callsFor(
+    { [BUILD]: jobs[BUILD] },
+    "build_docker_images.sh",
+    IMAGE,
+  );
+
+  test("its build waits for test-docker-image-build and read-version alone, for any branch", () => {
+    expect([...needsOf(jobs[BUILD])].sort()).toEqual([
+      "read-version",
+      "test-docker-image-build",
+    ]);
+    expect(jobs[BUILD].if).toBeUndefined();
+  });
+
+  test("no e2e job, and no build of an image they boot, waits for it", () => {
+    for (const name of [
+      ...E2E_JOBS,
+      ...IMAGES_BEHIND_THE_E2E_JOBS.map((image) => {
+        return `${image}-docker-image-build`;
+      }),
+    ]) {
+      expect({ name, waits: ancestorsOf(jobs, name).has(BUILD) }).toEqual({
+        name,
+        waits: false,
+      });
+    }
+  });
+
+  test("builds packages/SipVoiceGateway's Dockerfile from the repository root, for both architectures", () => {
+    expect(call).toBeDefined();
+    expect(flagValue(call.command, "--dockerfile")).toBe(
+      "./packages/SipVoiceGateway/Dockerfile",
+    );
+    expect(flagValue(call.command, "--context")).toBe(".");
+    expect(matrixPlatforms(jobs[BUILD])).toEqual([
+      "linux/amd64",
+      "linux/arm64",
+    ]);
+  });
+
+  test("pushes version tags only, and push-release-tags moves its release tags after the e2e jobs", () => {
+    expect(call.command).not.toMatch(/--extra-(enterprise-)?tags/);
+    expect(releaseTagImages(jobs["push-release-tags"])).toContain(IMAGE);
+    expect(ancestorsOf(jobs, "push-release-tags").has(BUILD)).toBe(true);
+  });
 });

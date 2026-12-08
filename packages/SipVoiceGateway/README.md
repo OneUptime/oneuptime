@@ -21,9 +21,12 @@ Standalone, zero-runtime-dependency offline SIP + RTP + local TTS Voice Gateway 
 
 ## Building & Running
 
+Every release publishes the image as `oneuptime/sip-voice-gateway` on Docker Hub and the GitHub Container Registry, at the same tags as OneUptime's other images.
+
 ```bash
-# Build container image from repository root
-docker build -f packages/SipVoiceGateway/sip-voice-gateway.Dockerfile -t oneuptime/sip-voice-gateway:latest .
+# Build container image from repository root (npm run prerun renders Dockerfile.tpl into Dockerfile)
+npm run prerun
+docker build -f packages/SipVoiceGateway/Dockerfile -t oneuptime/sip-voice-gateway:latest .
 
 # Run locally
 cd packages/SipVoiceGateway

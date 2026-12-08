@@ -412,13 +412,17 @@ describe("step 1: mirror the images", () => {
   });
 
   test("what the step says to mirror later is off in a stock install, so the values above move every image it runs", () => {
-    // PgBouncer, vLLM, ClamAV and the database operators: each off until turned on.
+    /*
+     * PgBouncer, vLLM, ClamAV, the SIP Voice Gateway and the database
+     * operators: each off until turned on.
+     */
     expectFileToSay(CHART_VALUES, "pgbouncer:\n  enabled: false\n");
     expectFileToSay(CHART_VALUES, "vllm:\n  enabled: false\n");
     expectFileToSay(
       CHART_VALUES,
       "clamav:\n  # Run ClamAV in the cluster (a Deployment and a Service) and scan with it.\n  enabled: false\n",
     );
+    expectFileToSay(CHART_VALUES, "sipVoiceGateway:\n  enabled: false\n");
     expectFileToSay(CHART_VALUES, "keda:\n  enabled: false\n");
     /*
      * The database operators' enabled is left unset (#12872): off, unless
@@ -436,10 +440,10 @@ describe("step 1: mirror the images", () => {
     // Once one is on, its image is named like any other: image.overrides.
     expectFileToSay(
       CHART_VALUES,
-      "## clickhouseKeeper, valkey, pgbouncer, vllm, clamav, kubectl. Each is either a full",
+      "## clickhouseKeeper, valkey, pgbouncer, vllm, clamav, sipVoiceGateway, kubectl. Each is either a full",
     );
     expect(AirGappedSteps[0]!.description).toContain(
-      "Anything you turn on later, such as PgBouncer or a database operator, needs its images mirrored too.",
+      "Anything you turn on later, such as PgBouncer, a database operator or the SIP Voice Gateway, needs its images mirrored too.",
     );
   });
 
