@@ -57,6 +57,9 @@
   "/dashboard/:projectId/monitors/workspace-connection-mattermost": [
     "monitors"
   ],
+  "/dashboard/:projectId/monitors/workspace-connection-matrix": [
+    "monitors"
+  ],
   "/dashboard/:projectId/monitors/settings/owner-rules": [
     "monitors"
   ],
@@ -127,6 +130,9 @@
     "incidents"
   ],
   "/dashboard/:projectId/incidents/workspace-connection-mattermost": [
+    "incidents"
+  ],
+  "/dashboard/:projectId/incidents/workspace-connection-matrix": [
     "incidents"
   ],
   "/dashboard/:projectId/incidents/settings/all-rules": [
@@ -261,6 +267,9 @@
   "/dashboard/:projectId/alerts/workspace-connection-mattermost": [
     "alerts"
   ],
+  "/dashboard/:projectId/alerts/workspace-connection-matrix": [
+    "alerts"
+  ],
   "/dashboard/:projectId/alerts/settings/all-rules": [
     "alerts"
   ],
@@ -384,6 +393,9 @@
   "/dashboard/:projectId/on-call-duty/workspace-connection-mattermost": [
     "on-call"
   ],
+  "/dashboard/:projectId/on-call-duty/workspace-connection-matrix": [
+    "on-call"
+  ],
   "/dashboard/:projectId/on-call-duty/settings/custom-fields": [
     "on-call"
   ],
@@ -468,6 +480,9 @@
   "/dashboard/:projectId/scheduled-maintenance-events/workspace-connection-mattermost": [
     "scheduled-maintenance"
   ],
+  "/dashboard/:projectId/scheduled-maintenance-events/workspace-connection-matrix": [
+    "scheduled-maintenance"
+  ],
   "/dashboard/:projectId/scheduled-maintenance-events/settings/owner-rules": [
     "scheduled-maintenance"
   ],
@@ -532,6 +547,9 @@
     "slos"
   ],
   "/dashboard/:projectId/slos/workspace-connection-mattermost": [
+    "slos"
+  ],
+  "/dashboard/:projectId/slos/workspace-connection-matrix": [
     "slos"
   ],
   "/dashboard/:projectId/slos/settings/owner-rules": [
@@ -790,6 +808,9 @@
     "security-events"
   ],
   "/dashboard/:projectId/security-events/workspace-connection-mattermost": [
+    "security-events"
+  ],
+  "/dashboard/:projectId/security-events/workspace-connection-matrix": [
     "security-events"
   ],
   "/dashboard/:projectId/security-events/connections": [
