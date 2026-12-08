@@ -141,7 +141,7 @@ Un messaggio al webhook proprio di un iscritto a una pagina di stato conta una v
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Finché Meta non riporta lo stato |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Finché il servizio di posta non lo riporta |
 
-Una chiamata che ha squillato a vuoto, ha trovato occupato o è stata rifiutata è `not_answered`. Un push verso un'app che non c'è più è `undelivered`, un messaggio WhatsApp letto conta come consegnato, e un'email respinta definitivamente è `undelivered`. Un'email segnalata come spam conta solo per il tasso di segnalazioni: è arrivata. `notification.provider.config` è `project` solo per SMS e chiamate sull'account Twilio proprio di un progetto.
+Una chiamata che ha squillato a vuoto, ha trovato occupato o è stata rifiutata è `not_answered`. Un push verso un'app che non c'è più è `undelivered`, un messaggio WhatsApp letto conta come consegnato, e un'email respinta definitivamente è `undelivered`. Un'email segnalata come spam conta solo per il tasso di segnalazioni: è arrivata. `notification.provider.config` è `project` solo per SMS e chiamate sul provider di SMS e chiamate proprio di un progetto.
 
 Gli stati arrivano solo dove il provider può riportarli:
 

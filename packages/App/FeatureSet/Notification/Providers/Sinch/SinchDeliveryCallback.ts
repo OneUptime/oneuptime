@@ -9,6 +9,7 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CallStatus, {
   isCallStatusBeforeAnOutcome,
@@ -31,6 +32,10 @@ import {
   loadSinchVoiceCallState,
   SinchVoiceCallState,
 } from "./SinchCallProvider";
+import {
+  getProviderConfigOfAccount,
+  getProviderConfigOfCallback,
+} from "../../Utils/StatusCallbackProviderConfig";
 
 const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
   SmsStatus.Delivered,
@@ -109,10 +114,15 @@ export function mapSinchDiceOutcome(data: {
   return null;
 }
 
-async function getCandidateSinchVoiceApps(): Promise<
-  Array<{ applicationKey: string; applicationSecret: string }>
-> {
-  const apps: Array<{ applicationKey: string; applicationSecret: string }> = [];
+// A Sinch voice application that may sign a callback, and whose account it is.
+interface SinchVoiceApp {
+  applicationKey: string;
+  applicationSecret: string;
+  account: NotificationProviderConfig;
+}
+
+async function getCandidateSinchVoiceApps(): Promise<Array<SinchVoiceApp>> {
+  const apps: Array<SinchVoiceApp> = [];
 
   const globalCall: ResolvedCallAndSmsProviderConfig | null =
     await getGlobalChannelProviderConfig(TwilioMessageKind.Call);
@@ -125,6 +135,7 @@ async function getCandidateSinchVoiceApps(): Promise<
     apps.push({
       applicationKey: globalCall.providerConfig["applicationKey"].trim(),
       applicationSecret: globalCall.providerSecrets["applicationSecret"].trim(),
+      account: NotificationProviderConfig.Global,
     });
   }
 
@@ -151,6 +162,7 @@ async function getCandidateSinchVoiceApps(): Promise<
       apps.push({
         applicationKey: key.trim(),
         applicationSecret: secret.trim(),
+        account: NotificationProviderConfig.Project,
       });
     }
   }
@@ -162,6 +174,7 @@ export async function processSinchSmsStatusCallback(data: {
   smsLogIdRaw: string;
   token: string;
   body: JSONObject;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let smsLogId: ObjectID;
 
@@ -233,6 +246,7 @@ export async function processSinchSmsStatusCallback(data: {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Sinch,
+      providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
       status:
         nextStatus === SmsStatus.Delivered
@@ -276,11 +290,11 @@ export async function processSinchVoiceCallback(data: {
   authorizationHeader?: string | undefined;
   body: JSONObject;
 }): Promise<{ statusCode: number; svaml: JSONObject }> {
-  const apps: Array<{ applicationKey: string; applicationSecret: string }> =
-    await getCandidateSinchVoiceApps();
+  const apps: Array<SinchVoiceApp> = await getCandidateSinchVoiceApps();
 
-  const verified: boolean = apps.some(
-    (app: { applicationKey: string; applicationSecret: string }): boolean => {
+  // The application that signed the callback: the call went out on its account.
+  const signedBy: SinchVoiceApp | undefined = apps.find(
+    (app: SinchVoiceApp): boolean => {
       return verifySinchVoiceCallbackSignature({
         method: "POST",
         path: data.path,
@@ -294,7 +308,7 @@ export async function processSinchVoiceCallback(data: {
     },
   );
 
-  if (!verified) {
+  if (!signedBy) {
     return { statusCode: 403, svaml: { error: "Forbidden" } };
   }
 
@@ -421,6 +435,7 @@ export async function processSinchVoiceCallback(data: {
         NotificationDeliveryMetrics.recordDelivery({
           channel: NotificationDeliveryChannel.Call,
           provider: NotificationDeliveryProvider.Sinch,
+          providerConfig: getProviderConfigOfAccount(signedBy.account),
           isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
           status: mapped.deliveryStatus,
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(

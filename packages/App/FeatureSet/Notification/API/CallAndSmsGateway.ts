@@ -3,6 +3,7 @@ import CallAndSmsGatewayService, {
   CallAndSmsGatewayResult,
 } from "../Services/CallAndSmsGatewayService";
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
+import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import {
   getCallAndSmsGateway,
   getGlobalChannelProviderConfig,
@@ -366,6 +367,7 @@ router.post(
           NotificationDeliveryMetrics.recordDelivery({
             channel: NotificationDeliveryChannel.SMS,
             provider: NotificationDeliveryProvider.SmsAndCallGateway,
+            providerConfig: getProviderConfigOfCallback(req.query),
             isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
             status:
               nextStatus === SmsStatus.Delivered
@@ -488,6 +490,7 @@ router.post(
       NotificationDeliveryMetrics.recordDelivery({
         channel: NotificationDeliveryChannel.Call,
         provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        providerConfig: getProviderConfigOfCallback(req.query),
         isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
         status: mapped.deliveryStatus,
         timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(

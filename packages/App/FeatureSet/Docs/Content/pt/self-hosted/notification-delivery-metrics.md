@@ -141,7 +141,7 @@ Uma mensagem para o webhook próprio de um assinante de uma página de status co
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Até a Meta informar o status |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Até o serviço de e-mail informar o status |
 
-Uma chamada que tocou sem resposta, deu ocupado ou foi recusada é `not_answered`. Um push para um app que não existe mais é `undelivered`, uma mensagem do WhatsApp lida conta como entregue, e um e-mail devolvido de vez é `undelivered`. Um e-mail marcado como spam conta só para a taxa de denúncias: ele chegou. `notification.provider.config` é `project` somente para SMS e chamadas na conta do Twilio de um projeto.
+Uma chamada que tocou sem resposta, deu ocupado ou foi recusada é `not_answered`. Um push para um app que não existe mais é `undelivered`, uma mensagem do WhatsApp lida conta como entregue, e um e-mail devolvido de vez é `undelivered`. Um e-mail marcado como spam conta só para a taxa de denúncias: ele chegou. `notification.provider.config` é `project` somente para SMS e chamadas no provedor de SMS e chamadas de um projeto.
 
 Os status só chegam onde o provedor consegue informá-los:
 

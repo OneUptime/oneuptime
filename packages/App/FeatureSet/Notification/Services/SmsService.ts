@@ -694,7 +694,13 @@ export default class SmsService {
 
         if (Host && smsLogId && smsLog.statusCallbackToken) {
           if (gateway) {
-            gatewayStatusCallbackUrl = `${HttpProtocol}${Host}/notification/call-and-sms-gateway/status-callback/sms/${smsLogId.toString()}/${smsLog.statusCallbackToken}`;
+            // Says whose gateway the SMS went out on, as Twilio's callback does.
+            gatewayStatusCallbackUrl = withProviderConfig(
+              `${HttpProtocol}${Host}/notification/call-and-sms-gateway/status-callback/sms/${smsLogId.toString()}/${smsLog.statusCallbackToken}`,
+              customNonTwilioProvider
+                ? NotificationProviderConfig.Project
+                : NotificationProviderConfig.Global,
+            );
           } else {
             statusCallbackUrl = withRetryOnServerError(
               withProviderConfig(
@@ -731,6 +737,9 @@ export default class SmsService {
             projectName: project?.name,
             isSensitive: Boolean(options.isSensitive),
             statusCallbackUrl,
+            providerConfig: customNonTwilioProvider
+              ? NotificationProviderConfig.Project
+              : NotificationProviderConfig.Global,
             actions: options.userOnCallLogTimelineId
               ? await CustomChannelActionToken.getActionLinks(
                   options.userOnCallLogTimelineId,

@@ -25,6 +25,7 @@ import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import { getGlobalChannelProviderConfig } from "../../Config";
 import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { verifyVonageWebhookJwt } from "./VonageAuth";
+import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
 
 const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
   SmsStatus.Delivered,
@@ -172,6 +173,7 @@ export async function processVonageSmsStatusCallback(data: {
   rawBody?: string | undefined;
   body: JSONObject;
   authorizationHeader?: string | undefined;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let smsLogId: ObjectID;
 
@@ -257,6 +259,7 @@ export async function processVonageSmsStatusCallback(data: {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Vonage,
+      providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
       status:
         nextStatus === SmsStatus.Delivered
@@ -298,6 +301,7 @@ export async function processVonageCallStatusCallback(data: {
   rawBody?: string | undefined;
   body: JSONObject;
   authorizationHeader?: string | undefined;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let callLogId: ObjectID;
 
@@ -377,6 +381,7 @@ export async function processVonageCallStatusCallback(data: {
   NotificationDeliveryMetrics.recordDelivery({
     channel: NotificationDeliveryChannel.Call,
     provider: NotificationDeliveryProvider.Vonage,
+    providerConfig: getProviderConfigOfCallback(data.query),
     isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
     status: mapped.deliveryStatus,
     timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(

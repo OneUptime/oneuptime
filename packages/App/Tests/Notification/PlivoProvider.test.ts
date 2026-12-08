@@ -16,6 +16,7 @@ import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNoti
 import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import URL from "Common/Types/API/URL";
 import {
@@ -464,8 +465,46 @@ describe("Plivo SMS, Plivo XML Voice, Incoming Call & Delivery Callbacks", () =>
         data: expect.objectContaining({ status: SmsStatus.Delivered }),
       }),
     );
+    // No account in the callback's address: the installation's own.
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Plivo,
+        providerConfig: NotificationProviderConfig.Global,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
 
-    const callUrl: string = `https://oneuptime.example/notification/call/plivo-status-callback/${callLogId.toString()}/call-t`;
+    /*
+     * A project's own Plivo account: its callback's address says so, and
+     * Plivo signs that address, query and all.
+     */
+    const projectSmsUrl: string = `${smsUrl}?providerConfig=project`;
+    const projectSmsRes: { statusCode: number; message: string } =
+      await processPlivoSmsStatusCallback({
+        smsLogIdRaw: smsLogId.toString(),
+        token: "sms-t",
+        fullUrl: projectSmsUrl,
+        body: smsBody,
+        signatureHeader: computePlivoV3Signature({
+          method: "POST",
+          url: projectSmsUrl,
+          nonce: "n3",
+          authToken,
+          params: smsBody,
+        }),
+        nonce: "n3",
+        query: { providerConfig: "project" },
+      });
+    expect(projectSmsRes.statusCode).toBe(200);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Plivo,
+        providerConfig: NotificationProviderConfig.Project,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    const callUrl: string = `https://oneuptime.example/notification/call/plivo-status-callback/${callLogId.toString()}/call-t?providerConfig=project`;
     const callBody: Record<string, string> = {
       CallStatus: "in-progress",
       Machine: "true",
@@ -486,6 +525,7 @@ describe("Plivo SMS, Plivo XML Voice, Incoming Call & Delivery Callbacks", () =>
         body: callBody,
         signatureHeader: callSig,
         nonce: "n2",
+        query: { providerConfig: "project" },
       });
     expect(callRes.statusCode).toBe(200);
     expect(callCas).toHaveBeenCalledWith(
@@ -497,6 +537,7 @@ describe("Plivo SMS, Plivo XML Voice, Incoming Call & Delivery Callbacks", () =>
     expect(metricsSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: NotificationDeliveryProvider.Plivo,
+        providerConfig: NotificationProviderConfig.Project,
         status: NotificationDeliveryStatus.NotAnswered,
       }),
     );

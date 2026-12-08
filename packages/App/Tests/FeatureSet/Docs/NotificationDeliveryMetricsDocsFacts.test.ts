@@ -5,7 +5,10 @@ import {
   getCallOutcome,
   getTimeToCallOutcomeInMs,
 } from "../../../FeatureSet/Notification/Utils/CallOutcome";
-import { getProviderConfigOfCallback } from "../../../FeatureSet/Notification/Utils/StatusCallbackProviderConfig";
+import {
+  getProviderConfigOfAccount,
+  getProviderConfigOfCallback,
+} from "../../../FeatureSet/Notification/Utils/StatusCallbackProviderConfig";
 import { DocsFence, readPage, scanMarkdown } from "./DocsContentSupport";
 import { COMMON_DIR, readCommonSource } from "./DocsDashboardMenus";
 import { isDashboardLabel } from "./DocsDashboardLabels";
@@ -1016,11 +1019,13 @@ function deliveryCalls(): Array<DeliveryCall> {
         ),
         providerConfig: call.includes("getProviderConfigOfCallback(")
           ? "callback"
-          : membersNamed(
-              call,
-              "NotificationProviderConfig",
-              NotificationProviderConfig as unknown as Record<string, string>,
-            ).join(","),
+          : call.includes("getProviderConfigOfAccount(")
+            ? "account"
+            : membersNamed(
+                call,
+                "NotificationProviderConfig",
+                NotificationProviderConfig as unknown as Record<string, string>,
+              ).join(","),
         timed: call.includes("timeToStatusInMs"),
       });
 
@@ -1288,13 +1293,34 @@ describe("what reached the phone", () => {
     );
   });
 
-  it("names a project's account only for SMS and calls, from their status callback", () => {
+  /*
+   * The final statuses of SMS and calls that come in on their account's own
+   * webhook or connection, with no address made for the message to say
+   * whose account it went out on: AWS End User Messaging's SNS topic, Azure's
+   * Event Grid subscription for SMS, a Sinch voice application and an SMPP
+   * session (#13346). Each names the account the report came in on instead,
+   * by its token, key or session. Every other SMS and call provider calls
+   * back on the address OneUptime made for the message, which says it.
+   */
+  const REPORTED_ON_THEIR_ACCOUNT: Array<string> = [
+    "App/FeatureSet/Notification/Providers/Aws/AwsDeliveryCallback.ts: sms",
+    "App/FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback.ts: sms",
+    "App/FeatureSet/Notification/Providers/Sinch/SinchDeliveryCallback.ts: call",
+    "App/FeatureSet/Notification/Providers/Smpp/SmppDlrParser.ts: sms",
+  ];
+
+  it("names a project's account only for SMS and calls, from their status callback or the account it came in on", () => {
     for (const call of calls) {
       const channel: string = call.channels[0] as string;
+      const where: string = `${call.file}: ${channel}`;
 
-      expect({ channel, config: call.providerConfig }).toEqual({
-        channel,
-        config: ["sms", "call"].includes(channel) ? "callback" : "global",
+      expect({ where, config: call.providerConfig }).toEqual({
+        where,
+        config: !["sms", "call"].includes(channel)
+          ? "global"
+          : REPORTED_ON_THEIR_ACCOUNT.includes(where)
+            ? "account"
+            : "callback",
       });
     }
 
@@ -1302,6 +1328,12 @@ describe("what reached the phone", () => {
       NotificationProviderConfig.Project,
     );
     expect(getProviderConfigOfCallback({})).toBe(
+      NotificationProviderConfig.Global,
+    );
+    expect(getProviderConfigOfAccount(NotificationProviderConfig.Project)).toBe(
+      NotificationProviderConfig.Project,
+    );
+    expect(getProviderConfigOfAccount(null)).toBe(
       NotificationProviderConfig.Global,
     );
   });

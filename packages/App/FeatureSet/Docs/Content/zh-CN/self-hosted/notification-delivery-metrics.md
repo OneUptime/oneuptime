@@ -141,7 +141,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | 直到 Meta 报告状态 |
 | `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | 直到邮件服务报告状态 |
 
-响铃无人接、占线或被拒接的电话为 `not_answered`。发给已不存在的应用的推送为 `undelivered`，已读的 WhatsApp 消息算作已投递，永久退信的电子邮件为 `undelivered`。被标记为垃圾邮件的电子邮件只计入投诉率：它已经到达。只有通过项目自己的 Twilio 账户发送的短信和电话，`notification.provider.config` 才为 `project`。
+响铃无人接、占线或被拒接的电话为 `not_answered`。发给已不存在的应用的推送为 `undelivered`，已读的 WhatsApp 消息算作已投递，永久退信的电子邮件为 `undelivered`。被标记为垃圾邮件的电子邮件只计入投诉率：它已经到达。只有通过项目自己的短信和电话提供商发送的短信和电话，`notification.provider.config` 才为 `project`。
 
 只有在提供商能够报告的地方才会收到状态：
 

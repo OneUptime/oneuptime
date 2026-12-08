@@ -256,11 +256,11 @@ Hvor dit projekt har monitorgrupper slået til, gør en monitorgrupperegel for m
 
 Under **Match** tilføjer du mindst én betingelse på **Monitorgruppeetiketter** (en monitorgruppe med en hvilken som helst af dem matcher) eller **Navn på monitorgruppe**. Navnet accepterer et regulært udtryk uden forskel på store og små bogstaver (`^team-.*`) eller et jokertegn `*` (`*checkout*`); `.*` matcher alle monitorgrupper.
 
-### Vælg gruppen
+### Vælg, hvor monitorgrupperne skal hen
 
 Under **Gruppe** vælger du **Tilføj monitorgrupper til**, eller du lader den stå tom for at tilføje monitorgrupperne øverst på siden. Reglens **Navn** udfyldes ud fra den, f.eks. "Tilføj monitorgrupper til Websted". **Flere felter** rummer de samme visningsindstillinger som for en monitorregel.
 
-### Gem reglen
+### Gem monitorgruppereglen
 
 Reglen kører med det samme mod alle monitorgrupper, der allerede findes. Hver række, den tilføjer, er navngivet efter sin monitorgruppe.
 :::

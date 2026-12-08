@@ -21,6 +21,7 @@ import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNoti
 import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -36,6 +37,7 @@ import SmppConnectionPool, {
   SmppSession,
 } from "../../FeatureSet/Notification/Providers/Smpp/SmppConnectionPool";
 import {
+  handleSmppDeliveryReceipt,
   parseSmppDeliveryReceipt,
   ParsedSmppDlr,
   SMPP_ESM_CLASS_DELIVERY_RECEIPT,
@@ -542,6 +544,80 @@ describe("SmppDlrParser", () => {
         .length,
     ).toBe(5);
   });
+
+  /*
+   * A receipt comes in on the SMPP session, with no address made for the
+   * message: the session's account names whose SMS it was, so a project's
+   * own SMSC's undelivered SMS are the project's, not the installation's.
+   */
+  test("counts a receipt on the account of the session it came in on", async () => {
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue({
+      id: ObjectID.generate(),
+      status: SmsStatus.Sent,
+      createdAt: new Date(Date.now() - 1_000),
+    } as unknown as SmsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const receipt: SmppDeliverSm = {
+      serviceType: "",
+      sourceAddrTon: 1,
+      sourceAddrNpi: 1,
+      sourceAddr: "15551234567",
+      destAddrTon: 1,
+      destAddrNpi: 1,
+      destAddr: "15550001111",
+      esmClass: SMPP_ESM_CLASS_DELIVERY_RECEIPT,
+      protocolId: 0,
+      priorityFlag: 0,
+      scheduleDeliveryTime: "",
+      validityPeriod: "",
+      registeredDelivery: 0,
+      replaceIfPresentFlag: 0,
+      dataCoding: 0,
+      smDefaultMsgId: 0,
+      shortMessage: Buffer.from(
+        "id:MSG-9002 sub:001 dlvrd:000 submit date:2612071800 done date:2612071801 stat:UNDELIV err:001 text:Alert",
+        "ascii",
+      ),
+      tlvs: new Map(),
+    };
+
+    for (const [session, account] of [
+      [undefined, NotificationProviderConfig.Global],
+      [{}, NotificationProviderConfig.Global],
+      [
+        { account: NotificationProviderConfig.Global },
+        NotificationProviderConfig.Global,
+      ],
+      [
+        { account: NotificationProviderConfig.Project },
+        NotificationProviderConfig.Project,
+      ],
+    ] as Array<
+      [
+        { account?: NotificationProviderConfig | undefined } | undefined,
+        NotificationProviderConfig,
+      ]
+    >) {
+      expect(await handleSmppDeliveryReceipt(receipt, session)).toBe(true);
+      expect(metricsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: NotificationDeliveryProvider.Smpp,
+          providerConfig: account,
+          status: NotificationDeliveryStatus.Undelivered,
+        }),
+      );
+    }
+
+    jest.restoreAllMocks();
+  });
 });
 
 describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
@@ -744,6 +820,8 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
       },
       smsLogId,
       isSensitive: false,
+      // A project's own SMSC: the session's receipts are the project's.
+      providerConfig: NotificationProviderConfig.Project,
     });
 
     // Server sends enquire_link -> client replies with enquire_link_resp
@@ -775,6 +853,7 @@ describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {
     expect(metricsSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: NotificationDeliveryProvider.Smpp,
+        providerConfig: NotificationProviderConfig.Project,
         status: NotificationDeliveryStatus.Delivered,
         isOnCallPage: true,
       }),

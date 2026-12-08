@@ -256,11 +256,11 @@ Wenn in Ihrem Projekt Monitor-Gruppen aktiviert sind, leistet eine Monitor-Grupp
 
 Fügen Sie unter **Übereinstimmung** mindestens eine Bedingung zu **Beschriftungen der Monitor-Gruppe** (eine Monitor-Gruppe mit einer davon passt) oder **Name der Überwachungsgruppe** hinzu. Der Name nimmt einen regulären Ausdruck ohne Beachtung der Groß-/Kleinschreibung (`^team-.*`) oder einen Platzhalter `*` (`*checkout*`); `.*` passt auf jede Monitor-Gruppe.
 
-### Die Gruppe wählen
+### Wählen, wohin die Monitor-Gruppen kommen
 
 Wählen Sie unter **Gruppe** die Option **Monitor-Gruppen hinzufügen zu**, oder lassen Sie es leer, um die Monitor-Gruppen am Seitenanfang hinzuzufügen. Der **Name** der Regel wird daraus gefüllt, etwa „Monitor-Gruppen zu Website hinzufügen“. **Weitere Felder** enthält dieselben Anzeigeoptionen wie bei einer Monitor-Regel.
 
-### Die Regel speichern
+### Die Monitor-Gruppen-Regel speichern
 
 Die Regel läuft sofort gegen jede bereits vorhandene Monitor-Gruppe. Jede Zeile, die sie hinzufügt, wird nach ihrer Monitor-Gruppe benannt.
 :::

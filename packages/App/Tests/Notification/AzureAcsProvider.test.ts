@@ -9,6 +9,7 @@ import {
 import crypto from "crypto";
 import type { SpyInstance } from "jest-mock";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
+import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
 import CallLogService from "Common/Server/Services/CallLogService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
@@ -17,12 +18,14 @@ import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNoti
 import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import URL from "Common/Types/API/URL";
 import CallRequest from "Common/Types/Call/CallRequest";
 import CallStatus from "Common/Types/Call/CallStatus";
 import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import SmsStatus from "Common/Types/SmsStatus";
@@ -427,9 +430,11 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
         data: expect.objectContaining({ status: SmsStatus.Delivered }),
       }),
     );
+    // Came in on the installation's own Event Grid subscription: its account.
     expect(metricsSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        providerConfig: NotificationProviderConfig.Global,
         status: NotificationDeliveryStatus.Delivered,
       }),
     );
@@ -439,5 +444,88 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
         status: UserNotificationStatus.Sent,
       }),
     );
+
+    /*
+     * 4. Came in on a project's own subscription, by its secret: the SMS went
+     * out on the project's account. Event Grid reports to one address for
+     * the account, so the secret it came in on names the account.
+     */
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([
+      {
+        providerSecrets: JSON.stringify({ webhookSecret: "eg-project-secret" }),
+      } as unknown as ProjectCallSMSConfig,
+    ]);
+
+    const projectReport: { statusCode: number } =
+      await processAzureEventGridSmsWebhook({
+        token: "eg-project-secret",
+        events: [
+          {
+            eventType: "Microsoft.Communication.SMSDeliveryReportReceived",
+            data: {
+              messageId: "acs-sms-msg-502",
+              deliveryStatus: "Delivered",
+              tag: smsLogId.toString(),
+            },
+          },
+        ],
+      });
+
+    expect(projectReport.statusCode).toBe(200);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        providerConfig: NotificationProviderConfig.Project,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+  });
+
+  test("a call that could not be placed counts on the account its callback's address names", async () => {
+    const callLogId: ObjectID = ObjectID.generate();
+
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      status: CallStatus.Calling,
+      statusCallbackToken: "azure-call-tok",
+      createdAt: new Date(Date.now() - 700),
+    } as unknown as CallLog);
+    jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const failed: Array<JSONObject> = [
+      {
+        type: "Microsoft.Communication.CreateCallFailed",
+        data: { resultInformation: { code: 480, message: "Unavailable" } },
+      },
+    ];
+
+    for (const [query, account] of [
+      [undefined, NotificationProviderConfig.Global],
+      [{ providerConfig: "project" }, NotificationProviderConfig.Project],
+    ] as Array<[unknown, NotificationProviderConfig]>) {
+      const outcome: { statusCode: number } =
+        await processAzureAcsCallEventsWebhook({
+          callLogIdRaw: callLogId.toString(),
+          token: "azure-call-tok",
+          events: failed,
+          query,
+        });
+
+      expect(outcome.statusCode).toBe(200);
+      expect(metricsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: NotificationDeliveryProvider.AzureCommunicationServices,
+          providerConfig: account,
+          status: NotificationDeliveryStatus.NotAnswered,
+        }),
+      );
+    }
   });
 });
