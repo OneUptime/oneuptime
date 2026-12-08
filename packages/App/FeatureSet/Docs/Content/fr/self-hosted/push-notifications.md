@@ -135,7 +135,7 @@ Tant que le push est désactivé :
 - Une alerte passant par une règle push n'est pas envoyée. Le journal d'astreinte de la personne indique `Push notification not sent: Push notifications are turned off on this server.`
 - La disponibilité d'astreinte compte les appareils push comme inutilisables, et le repli les ignore. Une personne dont la seule méthode vérifiée est un appareil push apparaît comme injoignable.
 
-Pour continuer à joindre les personnes sur leur téléphone, ajoutez un [canal personnalisé](/docs/self-hosted/custom-notification-channels) pour votre propre application ou passerelle. Chaque serveur OneUptime relit l'interrupteur dans les 10 secondes qui suivent un changement. Quand le push est réactivé, les appareils sont de nouveau enregistrés depuis l'application mobile à son prochain démarrage, ou depuis le navigateur.
+Pour continuer à joindre les personnes sur leur téléphone, ajoutez un [canal personnalisé](/docs/self-hosted/custom-notification-channels) pour votre propre application ou passerelle. Chaque serveur OneUptime relit l'interrupteur dans les 10 secondes qui suivent un changement. Quand le push est réactivé, les appareils sont de nouveau enregistrés depuis l'application mobile à son prochain démarrage, ou depuis le navigateur. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Alertes d'astreinte critiques (outrepasser le mode silencieux)
 

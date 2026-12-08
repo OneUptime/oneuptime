@@ -191,7 +191,7 @@ IMAGE_REGISTRY=registry.example.com
 
 | 连接 | 何时 | 在隔离网络内 |
 | --- | --- | --- |
-| 移动应用推送 | 有人在这台服务器上登录 OneUptime 移动应用：推送经由 OneUptime 位于 `oneuptime.com` 的推送中继，或使用你自己令牌的 Expo。 | 改为通过电子邮件、Webhook 或你网络内的聊天服务器呼叫人员。请参阅[推送通知](/docs/self-hosted/push-notifications)。 |
+| 移动应用推送 | 有人在这台服务器上登录 OneUptime 移动应用：推送经由 OneUptime 位于 `oneuptime.com` 的推送中继，或使用你自己令牌的 Expo。 | 改为通过电子邮件、Webhook 或你网络内的聊天服务器呼叫人员。请参阅[推送通知](/docs/self-hosted/push-notifications)。 For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | DNS 监视器的 DNSSEC 检查 | 没有设置自己 DNS 服务器的 DNS 监视器会向 `8.8.8.8` 检查 DNSSEC。 | 为每个 DNS 监视器设置你自己的 DNS 服务器。 |
 | 域名监视器 | 它们从通过 IANA 找到的各注册局 RDAP 服务器读取注册数据。 | 不使用域名监视器。 |
 | MCP 登录 | 用地址指明其元数据的 MCP 客户端，会从该地址读取元数据。 | 设置 `mcpOAuth.disableClientIdMetadataDocuments: true`。 |

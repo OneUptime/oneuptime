@@ -191,7 +191,7 @@ Med värdena ovan gör OneUptime inga anslutningar ut från ditt nätverk på eg
 
 | Anslutning | När | Innanför luftgapet |
 | --- | --- | --- |
-| Push till mobilappen | Någon loggar in i OneUptimes mobilapp på den här servern: push går via OneUptimes push-relä på `oneuptime.com`, eller via Expo med din egen token. | Larma personer via e-post, webhook eller en chattserver i ditt nätverk i stället. Se [Push-aviseringar](/docs/self-hosted/push-notifications). |
+| Push till mobilappen | Någon loggar in i OneUptimes mobilapp på den här servern: push går via OneUptimes push-relä på `oneuptime.com`, eller via Expo med din egen token. | Larma personer via e-post, webhook eller en chattserver i ditt nätverk i stället. Se [Push-aviseringar](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | DNSSEC-kontroller i DNS-monitorer | En DNS-monitor utan egen DNS-server kontrollerar DNSSEC mot `8.8.8.8`. | Ge varje DNS-monitor din egen DNS-server. |
 | Domänmonitorer | De läser registreringsdata från domänregistrens RDAP-servrar, som hittas via IANA. | Använd inte domänmonitorer. |
 | MCP-inloggning | En MCP-klient som anger sina metadata med en adress läses från den adressen. | Sätt `mcpOAuth.disableClientIdMetadataDocuments: true`. |

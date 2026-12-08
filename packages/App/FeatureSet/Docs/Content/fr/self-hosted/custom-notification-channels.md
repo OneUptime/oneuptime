@@ -199,6 +199,19 @@ La prochaine alerte ou le prochain **Envoyer un test** qui passe l'efface. Enreg
 
 **Envoyer un test**, sur la page de l'Admin Dashboard ou dans les méthodes de notification d'une personne, envoie une requête avec `event` défini sur `test`, la personne qui a appuyé comme `user`, et `notificationId`, `record` et `actions` définis sur `null`. Servez-vous-en pour essayer votre service avant qu'une vraie alerte n'arrive.
 
+## MQTT Broker Transport
+
+In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+
+1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
+2. On the **MQTT Broker** step, configure:
+   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
+   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
+   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
+3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+
+OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+
 ## Sans licence
 
 Les canaux personnalisés fonctionnent pendant l'essai de 14 jours de l'édition Enterprise et pendant le délai de grâce de 30 jours qui suit l'expiration d'une licence. Ensuite, ou avec une licence qui ne les inclut pas :

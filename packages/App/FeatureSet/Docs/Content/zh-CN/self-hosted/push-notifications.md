@@ -135,7 +135,7 @@ vapid:
 - 通过推送规则进行的呼叫不会发出。此人的值班日志会显示 `Push notification not sent: Push notifications are turned off on this server.`
 - 值班就绪情况会将推送设备计为不可用，回退也会跳过它们。唯一已验证方式是推送设备的人会显示为不可达。
 
-要继续通过手机联系到人员，请为你自己的应用或网关添加一个 [自定义渠道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 服务器会在更改后 10 秒内重新读取该开关。重新打开推送后，设备会在移动应用下次启动时或从浏览器重新注册。
+要继续通过手机联系到人员，请为你自己的应用或网关添加一个 [自定义渠道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 服务器会在更改后 10 秒内重新读取该开关。重新打开推送后，设备会在移动应用下次启动时或从浏览器重新注册。 Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## 关键值班警报（穿透静音模式）
 

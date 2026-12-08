@@ -10,6 +10,11 @@ import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
+import {
+  CustomChannelTransport,
+  DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
+  DEFAULT_MQTT_QOS,
+} from "../../Types/CustomNotificationChannel/CustomChannelTransport";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
@@ -88,9 +93,41 @@ class CustomNotificationChannel extends BaseModel {
   public name?: string = undefined;
 
   /*
-   * Where every page is POSTed. The admin's own service, which may well be on
-   * the installation's private network, so CustomNotificationChannelService
-   * checks it allowing private targets, as it does a person's own webhook.
+   * How OneUptime delivers pages to this channel (#13419): HTTP webhook
+   * ("http", default for full backwards compatibility) or native MQTT broker
+   * ("mqtt").
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    title: "Transport",
+    required: false,
+    unique: false,
+    isDefaultValueColumn: true,
+    defaultValue: DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: false,
+    description:
+      "How OneUptime delivers pages to this channel: HTTP webhook or MQTT broker.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    unique: false,
+    nullable: false,
+    default: DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
+  })
+  public transport?: CustomChannelTransport = undefined;
+
+  /*
+   * Where every page is POSTed when transport is "http". The admin's own
+   * service, which may well be on the installation's private network, so
+   * CustomNotificationChannelService checks it allowing private targets, as it
+   * does a person's own webhook. Nullable so MQTT channels do not require a
+   * webhook URL.
    *
    * An address can carry its service's credential, so it is kept encrypted
    * at rest (`encrypted: true`), as the signing secret below is:
@@ -106,20 +143,255 @@ class CustomNotificationChannel extends BaseModel {
   })
   @TableColumn({
     title: "Webhook URL",
-    required: true,
+    required: false,
     unique: false,
     encrypted: true,
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: false,
     description:
-      "Where OneUptime sends each page, as a JSON POST request signed with the signing secret. Kept encrypted at rest.",
+      "Where OneUptime sends each page for HTTP channels, as a JSON POST request signed with the signing secret. Kept encrypted at rest.",
   })
   @Column({
     type: ColumnType.VeryLongText,
     unique: false,
-    nullable: false,
+    nullable: true,
   })
   public webhookUrl?: string = undefined;
+
+  /*
+   * MQTT broker address when transport is "mqtt" (mqtt://, mqtts://, ws://, or
+   * wss://). Kept encrypted at rest just like webhookUrl, since an address may
+   * identify internal infrastructure or carry userinfo.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    title: "MQTT Broker URL",
+    required: false,
+    unique: false,
+    encrypted: true,
+    type: TableColumnType.VeryLongText,
+    canReadOnRelationQuery: false,
+    description:
+      "MQTT broker URL (mqtt://, mqtts://, ws://, or wss://) for MQTT channels. Kept encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttBrokerUrl?: string = undefined;
+
+  /*
+   * MQTT topic template supporting safe interpolated tokens such as
+   * {{user.email}}, {{user.id}}, {{project.id}}, {{event}}, {{recordType}}, and
+   * {{channel.id}}.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    title: "MQTT Topic Template",
+    required: false,
+    unique: false,
+    type: TableColumnType.LongText,
+    canReadOnRelationQuery: false,
+    description:
+      "Topic template where each MQTT page is published, for example oneuptime/pages/{{user.email}}.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttTopicTemplate?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    title: "MQTT QoS",
+    required: false,
+    unique: false,
+    isDefaultValueColumn: true,
+    defaultValue: DEFAULT_MQTT_QOS,
+    type: TableColumnType.Number,
+    canReadOnRelationQuery: false,
+    description: "MQTT Quality of Service level (0, 1, or 2). Defaults to 1.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    unique: false,
+    nullable: true,
+    default: DEFAULT_MQTT_QOS,
+  })
+  public mqttQos?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    title: "MQTT Retain",
+    required: false,
+    unique: false,
+    isDefaultValueColumn: true,
+    defaultValue: false,
+    type: TableColumnType.Boolean,
+    canReadOnRelationQuery: false,
+    description:
+      "Whether published MQTT messages set the Retain flag. Defaults to false.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    default: false,
+    nullable: false,
+  })
+  public mqttRetain?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    title: "MQTT Client ID Prefix",
+    required: false,
+    unique: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: false,
+    description:
+      "Optional prefix for generated MQTT client identifiers. Defaults to oneuptime.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttClientIdPrefix?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    title: "MQTT Username",
+    required: false,
+    unique: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: false,
+    description: "Optional username for authenticating to the MQTT broker.",
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttUsername?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    secret: true,
+    encrypted: true,
+    title: "MQTT Password",
+    required: false,
+    unique: false,
+    type: TableColumnType.VeryLongText,
+    canReadOnRelationQuery: false,
+    description:
+      "Optional password for authenticating to the MQTT broker. Kept encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttPassword?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    secret: true,
+    encrypted: true,
+    title: "MQTT Client Certificate (PEM)",
+    required: false,
+    unique: false,
+    type: TableColumnType.VeryLongText,
+    canReadOnRelationQuery: false,
+    description:
+      "Optional PEM-encoded client certificate for mutual TLS (mTLS) with the MQTT broker. Kept encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttClientCertPem?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    secret: true,
+    encrypted: true,
+    title: "MQTT Client Private Key (PEM)",
+    required: false,
+    unique: false,
+    type: TableColumnType.VeryLongText,
+    canReadOnRelationQuery: false,
+    description:
+      "Optional PEM-encoded private key matching the mTLS client certificate. Kept encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttClientKeyPem?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    secret: true,
+    encrypted: true,
+    title: "MQTT CA Certificate (PEM)",
+    required: false,
+    unique: false,
+    type: TableColumnType.VeryLongText,
+    canReadOnRelationQuery: false,
+    description:
+      "Optional PEM-encoded CA certificate to trust for this MQTT broker in addition to the cluster trusted CA bundle. Kept encrypted at rest.",
+  })
+  @Column({
+    type: ColumnType.VeryLongText,
+    unique: false,
+    nullable: true,
+  })
+  public mqttCaCertPem?: string = undefined;
 
   /*
    * The HMAC key every request is signed with (X-OneUptime-Signature). The

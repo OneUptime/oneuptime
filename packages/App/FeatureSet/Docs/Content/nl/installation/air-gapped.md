@@ -191,7 +191,7 @@ Met de waarden hierboven maakt OneUptime uit zichzelf geen verbinding buiten uw 
 
 | Verbinding | Wanneer | Binnen de air gap |
 | --- | --- | --- |
-| Push van de mobiele app | Iemand meldt zich op deze server aan in de mobiele app van OneUptime: push gaat via de pushrelay van OneUptime op `oneuptime.com`, of via Expo met uw eigen token. | Roep mensen in plaats daarvan op via e-mail, een webhook of een chatserver in uw netwerk. Zie [Pushmeldingen](/docs/self-hosted/push-notifications). |
+| Push van de mobiele app | Iemand meldt zich op deze server aan in de mobiele app van OneUptime: push gaat via de pushrelay van OneUptime op `oneuptime.com`, of via Expo met uw eigen token. | Roep mensen in plaats daarvan op via e-mail, een webhook of een chatserver in uw netwerk. Zie [Pushmeldingen](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | DNSSEC-controles van DNS-monitors | Een DNS-monitor zonder eigen DNS-server controleert DNSSEC tegen `8.8.8.8`. | Geef elke DNS-monitor uw eigen DNS-server. |
 | Domeinmonitors | Ze lezen registratiegegevens van de RDAP-servers van de registers, gevonden via IANA. | Laat domeinmonitors weg. |
 | Aanmelden bij MCP | Een MCP-client die zijn metadata met een adres aanduidt, wordt van dat adres gelezen. | Stel `mcpOAuth.disableClientIdMetadataDocuments: true` in. |
