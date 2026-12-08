@@ -141,7 +141,7 @@ describe("every write of a probe's last checks writes their check times too", ()
     writes.orm.push(...found.orm);
   }
 
-  test("the scan finds the writes there are: a result's three statements, and the service's two ORM writes", () => {
+  test("the scan finds the writes there are: a result's three statements, a move's one, and the service's two ORM writes", () => {
     expect(
       writes.sql.map((write: Write): string => {
         return write.file;
@@ -150,6 +150,8 @@ describe("every write of a probe's last checks writes their check times too", ()
       "packages/Common/Server/Utils/Monitor/MonitorProbeLastResults.ts",
       "packages/Common/Server/Utils/Monitor/MonitorProbeLastResults.ts",
       "packages/Common/Server/Utils/Monitor/MonitorProbeLastResults.ts",
+      // Move Monitors empties both on each monitor it gives a probe (#12952).
+      "packages/Common/Server/Utils/Probe/GlobalProbeMonitorMove.ts",
     ]);
     expect(
       writes.orm.map((write: Write): string => {
