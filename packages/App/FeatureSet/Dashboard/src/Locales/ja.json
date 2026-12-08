@@ -69843,7 +69843,7 @@
   "Matrix is not connected yet!": "Matrix はまだ接続されていません！",
   "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.": "Matrix ホームサーバーをこのプロジェクトに接続し、どの通知をどのルームに投稿するかここで選択してください。",
   "Connect with Matrix": "Matrix に接続",
-  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "インシデント、アラート、計画メンテナンスを Matrix ルーム（Element、Tchap、BwMessenger、Synapse）に投稿し、インシデント対応ルームを自動作成してボットコマンドで操作できます。",
+  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "インシデント、アラート、定期メンテナンスを Matrix ルーム（Element、Tchap、BwMessenger、Synapse）に投稿し、インシデント対応ルームを自動作成してボットコマンドで操作できます。",
   "OneUptime is connected to Matrix": "OneUptime は Matrix に接続されています",
   "It posts as {{bot}} on {{server}}: what your notification rules send, and a room for each incident with responders invited. Each member links their Matrix user ID to run commands as themselves.": "{{server}} 上の {{bot}} として、通知ルールの内容や対応者を招待したインシデント専用ルームを投稿します。各メンバーは自分の Matrix ユーザー ID を連携して自身の権限でコマンドを実行できます。",
   "Your Matrix account is connected": "Matrix アカウントが接続されています",

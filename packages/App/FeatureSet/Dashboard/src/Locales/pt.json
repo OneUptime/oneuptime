@@ -69843,7 +69843,7 @@
   "Matrix is not connected yet!": "O Matrix ainda não está conectado!",
   "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.": "Conecte o seu homeserver Matrix a este projeto e escolha aqui quais notificações são enviadas para quais salas.",
   "Connect with Matrix": "Conectar com Matrix",
-  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Publique incidentes, alertas e manutenções agendadas nas suas salas do Matrix (Element, Tchap, BwMessenger, Synapse), crie salas de incidente automaticamente e aja com comandos do bot.",
+  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Publique incidentes, alertas e manutenções programadas nas suas salas do Matrix (Element, Tchap, BwMessenger, Synapse), crie salas de incidente automaticamente e aja com comandos do bot.",
   "OneUptime is connected to Matrix": "O OneUptime está conectado ao Matrix",
   "It posts as {{bot}} on {{server}}: what your notification rules send, and a room for each incident with responders invited. Each member links their Matrix user ID to run commands as themselves.": "Publica como {{bot}} em {{server}}: o que as suas regras de notificação enviam e uma sala para cada incidente com os responsáveis convidados. Cada membro vincula seu ID de usuário Matrix para executar comandos em seu próprio nome.",
   "Your Matrix account is connected": "Sua conta Matrix está conectada",

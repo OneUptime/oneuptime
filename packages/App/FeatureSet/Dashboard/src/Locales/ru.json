@@ -69843,7 +69843,7 @@
   "Matrix is not connected yet!": "Matrix ещё не подключён!",
   "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.": "Подключите свой домашний сервер Matrix к этому проекту, а затем выберите здесь, какие уведомления отправлять в какие комнаты.",
   "Connect with Matrix": "Подключиться к Matrix",
-  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Публикуйте инциденты, оповещения и плановые работы в комнатах Matrix (Element, Tchap, BwMessenger, Synapse), автоматически создавайте комнаты инцидентов и управляйте ими командами бота.",
+  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Публикуйте инциденты, оповещения и плановое обслуживание в комнатах Matrix (Element, Tchap, BwMessenger, Synapse), автоматически создавайте комнаты инцидентов и управляйте ими командами бота.",
   "OneUptime is connected to Matrix": "OneUptime подключён к Matrix",
   "It posts as {{bot}} on {{server}}: what your notification rules send, and a room for each incident with responders invited. Each member links their Matrix user ID to run commands as themselves.": "Публикует от имени {{bot}} на {{server}}: всё, что отправляют правила уведомлений, и отдельную комнату для каждого инцидента с приглашёнными участниками. Каждый участник привязывает свой Matrix ID, чтобы выполнять команды от своего имени.",
   "Your Matrix account is connected": "Ваш аккаунт Matrix подключён",
