@@ -30,10 +30,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Phone from "../../Types/Phone";
 import SmsStatus from "../../Types/SmsStatus";
-import {
-  CALL_AND_SMS_PROVIDER_TYPES,
-  CallAndSmsProviderType,
-} from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import { CallAndSmsProviderType } from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
@@ -363,7 +360,7 @@ export default class SmsLog extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
-    allowedValues: [...CALL_AND_SMS_PROVIDER_TYPES],
+    allowedValues: Object.values(CallAndSmsProviderType),
     title: "Provider Type",
     description: "SMS provider that sent this message",
     canReadOnRelationQuery: false,
