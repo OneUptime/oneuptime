@@ -120,6 +120,46 @@ describe("MatrixAPI over HTTP", () => {
     expect(refreshSpy).not.toHaveBeenCalled();
   });
 
+  /*
+   * A check of the connect form's credentials, not a test send: it asks what
+   * connecting asks (/matrix/connect), so somebody who may not connect the
+   * project is refused before OneUptime calls the homeserver they typed.
+   */
+  test("POST /matrix/test is refused to a Viewer, who may not connect the project, before the homeserver is asked", async () => {
+    const whoAmISpy: SpyInstance<typeof MatrixUtil.whoAmI> = jest
+      .spyOn(MatrixUtil, "whoAmI")
+      .mockResolvedValue({
+        userId: "@oneuptime-bot:matrix.internal.gov",
+        displayName: "OneUptime",
+      });
+    const roomsSpy: SpyInstance<typeof MatrixUtil.getJoinedRoomIds> = jest
+      .spyOn(MatrixUtil, "getJoinedRoomIds")
+      .mockResolvedValue([]);
+    spies.push(whoAmISpy, roomsSpy);
+
+    const res: ProbeResponse = await httpRequest({
+      port: app.port,
+      method: "POST",
+      path: "/api/matrix/test",
+      headers: {
+        tenantid: PROJECT_ID,
+        [TEST_USER_HEADER]: USER_ID,
+        [TEST_PERMISSIONS_HEADER]: Permission.Viewer,
+      },
+      body: {
+        homeserverUrl: "https://matrix.internal.gov",
+        accessToken: "syt_test_token_1234",
+      },
+    });
+
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect((res.body as { message?: string })?.message).toBe(
+      "You do not have permission to connect this project to Matrix. Ask a Project Admin to connect it.",
+    );
+    expect(whoAmISpy).not.toHaveBeenCalled();
+    expect(roomsSpy).not.toHaveBeenCalled();
+  });
+
   test("POST /matrix/connect validates bot credentials and saves packed auth token", async () => {
     spies.push(
       jest

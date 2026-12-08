@@ -220,7 +220,8 @@ const FORBIDDEN_SCRIPTS_BY_LOCALE = {
 /*
  * Transliterated spellings of the brand name "OneUptime" in non-Latin scripts.
  * "OneUptime" must stay in Latin letters across every locale so branding is
- * consistent and productNamePostProcessor can replace it for white-label installs.
+ * consistent and productNamePostProcessor can replace it on an installation
+ * that goes by another name.
  */
 const TRANSLITERATED_ONEUPTIME =
   /\u0648\u0627\u0646[\u200C\s]?\u0622\u067E[\u200C\s]?\u062A\u0627\u06CC\u0645|\u0648\u0646[\u200C\s]?\u0623\u0628[\u200C\s]?\u062A\u0627\u064A\u0645|\u0935\u0928\u0905\u092A\u091F\u093E\u0907\u092E|\u0412\u0430\u043D\u0410\u043F\u0442\u0430\u0439\u043C|\u30EF\u30F3\u30A2\u30C3\u30D7\u30BF\u30A4\u30E0|\uC6D0\uC5C5\uD0C0\uC784/;

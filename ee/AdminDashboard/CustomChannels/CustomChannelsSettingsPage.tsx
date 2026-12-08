@@ -527,8 +527,12 @@ const CustomChannelsSettingsPage: FunctionComponent = (): ReactElement => {
               required: false,
               showIf: isMqttTransportFormValues,
               readsLeftToRight: true,
-              isPlaceholderIdentifier: true,
-              placeholder: "-----BEGIN PRIVATE KEY-----",
+              /*
+               * No placeholder: ee/ is copied whole into the public
+               * Enterprise image, so not even a placeholder private key
+               * marker belongs here (NoCommittedPrivateKeys). The title
+               * says the key is PEM.
+               */
               collapsibleSection: MQTT_MORE_FIELDS_SECTION,
               description:
                 "Optional private key matching the mTLS client certificate. Kept encrypted at rest.",
