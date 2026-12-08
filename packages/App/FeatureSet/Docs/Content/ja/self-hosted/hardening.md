@@ -40,7 +40,7 @@ app:
 
 ## トラフィックを境界の内側に保つ
 
-- **自ら外部へ接続しない。** [エアギャップ環境へのインストール](/docs/installation/air-gapped#install-from-your-registry) の値を使うと、誰かが連携を設定するまで、OneUptime はネットワークの外へ接続しません。各接続は [ネットワークの外への接続](/docs/self-hosted/architecture#ネットワークの外への接続) に一覧があります。
+- **自ら外部へ接続しない。** [エアギャップ環境へのインストール](/docs/installation/air-gapped#自分のレジストリからインストールする) の値を使うと、誰かが連携を設定するまで、OneUptime はネットワークの外へ接続しません。各接続は [ネットワークの外への接続](/docs/self-hosted/architecture#ネットワークの外への接続) に一覧があります。
 - **ネットワークポリシー。** チャートは `NetworkPolicy` を作成しません。自分で書いてください: 受信トラフィックは ingress ゲートウェイへのものだけを許可し、サービス同士、データベース、DNS への到達を許可して、それ以外の送信はすべて拒否します。その後、メールサーバーなど、設定する各連携の送信を許可します。
 - **プライベートアドレス。** モニター、Webhook、ワークフローがネットワーク内のどこに到達してよいかを決めます。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。
 
@@ -61,7 +61,7 @@ app:
 ## サインインする人を管理する
 
 - **シングルサインオン。** どのエディションでも、ID プロバイダーに対して SAML または OpenID Connect で人をサインインさせます: [SSO](/docs/identity/sso) と、すべてのプロジェクトに一度に適用する [グローバル SSO](/docs/identity/global-sso) を参照してください。PIV や CAC の資格情報を受け付ける ID プロバイダーは、この方法でそれらを OneUptime に持ち込みます。
-- **Require it.** Turn on **Require SSO to Sign In** for the whole server in **Admin Dashboard > Settings > Single Sign-On**: every project then requires SSO of everyone but master admins, and the sign-in page offers SSO alone.
+- **Require it.** **Admin Dashboard > 設定 > シングルサインオン** で、サーバー全体の **サインインに SSO を必須にする** をオンにします: すべてのプロジェクトで、マスター管理者以外の全員に SSO が必須になり、サインインページには SSO だけが表示されます。
 - **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#メールで届いたリンクでサインインする).
 - **二要素。** パスワードでサインインする人は、二つ目の要素として認証アプリやセキュリティキーを追加できます。
 - **マスター管理者の二要素。** **Admin Dashboard > 設定 > 認証** で **すべてのマスター管理者に2要素認証を必須にする** をオンにすると、パスワードやメールで送られたリンクでサインインするマスター管理者は全員、二つ目のステップも求められます。後からマスター管理者になった人も同じです。オンにすると、二つ目の要素を持たないマスター管理者はサインアウトされ (オンにしたセッションを除く)、各自が次回のサインイン時に認証アプリかセキュリティキーを設定します。オンの間、マスター管理者は自分の二要素認証をオフにできません。シングルサインオンでアカウントが作られたマスター管理者は除外されます: その ID プロバイダーが二つ目の要素を求めるためです。
