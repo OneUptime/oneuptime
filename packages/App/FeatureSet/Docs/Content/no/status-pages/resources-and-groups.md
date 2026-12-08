@@ -256,11 +256,11 @@ Der prosjektet ditt har monitorgrupper slått på, gjør en monitorgrupperegel f
 
 Under **Treff** legger du til minst én betingelse på **Monitorgruppeetiketter** (en monitorgruppe med en hvilken som helst av dem samsvarer) eller **Navn på monitorgruppe**. Navnet godtar et regulært uttrykk uten forskjell på store og små bokstaver (`^team-.*`) eller et jokertegn `*` (`*checkout*`); `.*` samsvarer med alle monitorgrupper.
 
-### Velg gruppen
+### Velg hvor monitorgruppene skal
 
 Under **Gruppe** velger du **Legg til monitorgrupper i**, eller du lar det stå tomt for å legge til monitorgruppene øverst på siden. Regelens **Navn** fylles ut fra den, for eksempel "Legg til monitorgrupper i Nettsted". **Flere felt** har de samme visningsalternativene som for en monitorregel.
 
-### Lagre regelen
+### Lagre monitorgrupperegelen
 
 Regelen kjøres med en gang mot alle monitorgrupper som allerede finnes. Hver rad den legger til, får navnet til monitorgruppen sin.
 :::

@@ -256,11 +256,11 @@ Där ditt projekt har monitorgrupper aktiverade gör en monitorgruppsregel för 
 
 Under **Matcha** lägger du till minst ett villkor på **Monitorgruppsetiketter** (en monitorgrupp med någon av dem matchar) eller **Namn på monitorgrupp**. Namnet accepterar ett reguljärt uttryck utan skillnad på versaler och gemener (`^team-.*`) eller ett jokertecken `*` (`*checkout*`); `.*` matchar alla monitorgrupper.
 
-### Välj gruppen
+### Välj var monitorgrupperna hamnar
 
 Under **Grupp** väljer du **Lägg till monitorgrupper i**, eller lämnar det tomt för att lägga till monitorgrupperna högst upp på sidan. Regelns **Namn** fylls i utifrån den, till exempel "Lägg till monitorgrupper i Webbplats". **Fler fält** har samma visningsalternativ som för en monitorregel.
 
-### Spara regeln
+### Spara monitorgruppsregeln
 
 Regeln körs direkt mot alla monitorgrupper som redan finns. Varje rad som den lägger till får namnet på sin monitorgrupp.
 :::

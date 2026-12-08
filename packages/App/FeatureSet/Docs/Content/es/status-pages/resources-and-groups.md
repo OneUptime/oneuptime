@@ -256,11 +256,11 @@ Abre la página de estado, elige **Reglas de grupos de monitores** en la secció
 
 En **Coincidencia**, añade al menos una condición sobre **Etiquetas del grupo de monitores** (coincide un grupo de monitores que lleve cualquiera de ellas) o **Nombre del grupo de monitores**. El nombre admite una expresión regular que no distingue mayúsculas y minúsculas (`^team-.*`) o un comodín `*` (`*checkout*`); `.*` coincide con todos los grupos de monitores.
 
-### Elegir el grupo
+### Elegir adónde van los grupos de monitores
 
 En **Grupo**, elige **Añadir grupos de monitores a**, o déjalo vacío para añadir los grupos de monitores en la parte superior de la página. El **Nombre** de la regla se rellena a partir de él, por ejemplo "Añadir grupos de monitores a Sitio web". **Más campos** tiene las mismas opciones de visualización que una regla de monitores.
 
-### Guardar la regla
+### Guardar la regla de grupos de monitores
 
 La regla se ejecuta al momento sobre todos los grupos de monitores que ya existen. Cada fila que añade lleva el nombre de su grupo de monitores.
 :::
