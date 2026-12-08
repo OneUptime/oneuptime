@@ -106,6 +106,446 @@ import JobDictionary from "../FeatureSet/Workers/Utils/JobDictionary";
 
 export type ClickhouseJsonResult = { data: Array<JSONObject> };
 
+export type ClickhouseDiskTier = "hot" | "cold" | "cache";
+
+export interface ClickhouseTieredStorageDisk {
+  host: string;
+  name: string;
+  type: string;
+  tier: ClickhouseDiskTier;
+  path: string;
+  cachePath: string | null;
+  bytesOnDisk: number;
+  activeParts: number;
+  freeInBytes: number | null;
+  totalInBytes: number | null;
+  keepFreeInBytes: number | null;
+}
+
+export interface ClickhouseTieredStoragePolicy {
+  policyName: string;
+  volumeName: string;
+  volumePriority: number | null;
+  disks: Array<string>;
+  moveFactor: number | null;
+}
+
+export interface ClickhouseTieredStorageWarning {
+  code: "hot-disk-near-move-threshold" | "cold-disk-unavailable";
+  diskName: string;
+  host: string;
+  message: string;
+}
+
+export interface ClickhouseTieredStorageSummary {
+  hasObjectStorage: boolean;
+  hotBytesInBytes: number;
+  coldBytesInBytes: number;
+  cacheUsedInBytes: number | null;
+  cacheTotalInBytes: number | null;
+  disks: Array<ClickhouseTieredStorageDisk>;
+  policies: Array<ClickhouseTieredStoragePolicy>;
+  warnings: Array<ClickhouseTieredStorageWarning>;
+}
+
+const URL_CREDENTIALS_PATTERN: RegExp = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
+// ClickHouse reports UInt64 max (~18.4 EB) as free/total space on unbounded S3/object-storage disks.
+const REMOTE_UNBOUNDED_SPACE_THRESHOLD: number = 1e18;
+
+export function scrubClickhouseDiskPath(rawPath: string): string {
+  if (!rawPath) {
+    return "";
+  }
+
+  return scrubSecretsFromMessage(
+    rawPath.replace(URL_CREDENTIALS_PATTERN, "$1***REDACTED***@"),
+  );
+}
+
+export function classifyClickhouseDiskTier(
+  diskName: string,
+  diskType: string,
+): ClickhouseDiskTier {
+  const lowerType: string = diskType.trim().toLowerCase();
+  const lowerName: string = diskName.trim().toLowerCase();
+
+  if (lowerType === "cache" || lowerType.includes("cache")) {
+    return "cache";
+  }
+
+  if (
+    lowerType === "s3" ||
+    lowerType === "s3_plain" ||
+    lowerType === "s3_plain_rewritable" ||
+    lowerType === "object_storage" ||
+    lowerType === "azure_blob_storage" ||
+    lowerType === "gcs" ||
+    lowerType === "hdfs" ||
+    lowerType === "web" ||
+    lowerType.includes("s3") ||
+    lowerType.includes("object") ||
+    lowerType.includes("azure") ||
+    lowerType.includes("gcs")
+  ) {
+    return "cold";
+  }
+
+  if (lowerType === "local" && lowerName.includes("cache")) {
+    return "cache";
+  }
+
+  return "hot";
+}
+
+function normalizeSpaceBytes(
+  value: unknown,
+  tier: ClickhouseDiskTier,
+): number | null {
+  const parsed: number | null = toNumberOrNull(value);
+
+  if (parsed === null || parsed < 0) {
+    return null;
+  }
+
+  if (
+    tier === "cold" &&
+    (parsed === 0 || parsed >= REMOTE_UNBOUNDED_SPACE_THRESHOLD)
+  ) {
+    return null;
+  }
+
+  return parsed;
+}
+
+export function buildClickhouseTieredStorageSummary(data: {
+  diskRows: Array<JSONObject>;
+  policyRows: Array<JSONObject>;
+  perNodePartRows: Array<JSONObject>;
+  clusterPartRows?: Array<JSONObject> | undefined;
+}): ClickhouseTieredStorageSummary {
+  const partsByHostDisk: Map<string, { bytes: number; parts: number }> =
+    new Map();
+
+  for (const row of data.perNodePartRows) {
+    if (typeof row["disk_name"] !== "string" || !row["disk_name"]) {
+      continue;
+    }
+
+    const hostKey: string = normalizeHostLabel(String(row["host"] || "local"));
+    const diskName: string = String(row["disk_name"]);
+    const mapKey: string = `${hostKey}::${diskName}`;
+    const existing: { bytes: number; parts: number } = partsByHostDisk.get(
+      mapKey,
+    ) || { bytes: 0, parts: 0 };
+
+    existing.bytes += toNumberOrNull(row["bytes_on_disk"]) || 0;
+    existing.parts += toNumberOrNull(row["parts"]) || 0;
+    partsByHostDisk.set(mapKey, existing);
+  }
+
+  const disks: Array<ClickhouseTieredStorageDisk> = [];
+  const tierByDiskName: Map<string, ClickhouseDiskTier> = new Map();
+  const seenDiskNames: Set<string> = new Set();
+
+  for (const row of data.diskRows) {
+    if (typeof row["name"] !== "string" || !row["name"]) {
+      continue;
+    }
+
+    const name: string = String(row["name"]);
+    const type: string = String(row["type"] || "local");
+    const host: string = String(row["host"] || "local");
+    const tier: ClickhouseDiskTier = classifyClickhouseDiskTier(name, type);
+    const partKey: string = `${normalizeHostLabel(host)}::${name}`;
+    const partStats: { bytes: number; parts: number } | undefined =
+      partsByHostDisk.get(partKey);
+
+    seenDiskNames.add(name);
+    if (!tierByDiskName.has(name)) {
+      tierByDiskName.set(name, tier);
+    }
+
+    const rawCachePath: string =
+      typeof row["cache_path"] === "string" ? row["cache_path"].trim() : "";
+
+    disks.push({
+      host,
+      name,
+      type,
+      tier,
+      path: scrubClickhouseDiskPath(String(row["path"] || "")),
+      cachePath: rawCachePath ? scrubClickhouseDiskPath(rawCachePath) : null,
+      bytesOnDisk: partStats?.bytes ?? 0,
+      activeParts: partStats?.parts ?? 0,
+      freeInBytes: normalizeSpaceBytes(row["free_space"], tier),
+      totalInBytes: normalizeSpaceBytes(row["total_space"], tier),
+      keepFreeInBytes: toNumberOrNull(row["keep_free_space"]),
+    });
+  }
+
+  const policies: Array<ClickhouseTieredStoragePolicy> = [];
+  const policySeen: Set<string> = new Set();
+
+  for (const row of data.policyRows) {
+    if (typeof row["policy_name"] !== "string" || !row["policy_name"]) {
+      continue;
+    }
+
+    const policyName: string = String(row["policy_name"]);
+    const volumeName: string = String(row["volume_name"] || "");
+    const dedupKey: string = `${policyName}::${volumeName}`;
+
+    if (policySeen.has(dedupKey)) {
+      continue;
+    }
+    policySeen.add(dedupKey);
+
+    const rawDisks: unknown = row["disks"];
+    const policyDisks: Array<string> = Array.isArray(rawDisks)
+      ? rawDisks.map((d: unknown): string => {
+          return String(d);
+        })
+      : typeof rawDisks === "string" && rawDisks.trim()
+        ? rawDisks
+            .split(",")
+            .map((d: string): string => {
+              return d.trim();
+            })
+            .filter(Boolean)
+        : [];
+
+    policies.push({
+      policyName,
+      volumeName,
+      volumePriority: toNumberOrNull(row["volume_priority"]),
+      disks: policyDisks,
+      moveFactor: toNumberOrNull(row["move_factor"]),
+    });
+  }
+
+  const hasObjectStorage: boolean = disks.some(
+    (disk: ClickhouseTieredStorageDisk): boolean => {
+      return disk.tier === "cold";
+    },
+  );
+
+  /*
+   * Logical hot vs. cold footprint: prefer per-shard cluster() totals when available
+   * so replicated shards are not double-counted; otherwise fall back to disk sums.
+   */
+  let hotBytesInBytes: number = 0;
+  let coldBytesInBytes: number = 0;
+
+  const clusterPartRows: Array<JSONObject> = (
+    data.clusterPartRows || []
+  ).filter((row: JSONObject): boolean => {
+    return typeof row["disk_name"] === "string" && Boolean(row["disk_name"]);
+  });
+
+  if (clusterPartRows.length > 0) {
+    for (const row of clusterPartRows) {
+      const diskName: string = String(row["disk_name"]);
+      const bytes: number = toNumberOrNull(row["bytes_on_disk"]) || 0;
+      const tier: ClickhouseDiskTier = tierByDiskName.get(diskName) || "hot";
+
+      if (tier === "cold") {
+        coldBytesInBytes += bytes;
+      } else if (tier === "hot") {
+        hotBytesInBytes += bytes;
+      }
+    }
+  } else {
+    for (const disk of disks) {
+      if (disk.tier === "cold") {
+        coldBytesInBytes += disk.bytesOnDisk;
+      } else if (disk.tier === "hot") {
+        hotBytesInBytes += disk.bytesOnDisk;
+      }
+    }
+  }
+
+  let cacheUsedSum: number = 0;
+  let cacheTotalSum: number = 0;
+  let hasCacheMetrics: boolean = false;
+
+  for (const disk of disks) {
+    if (
+      disk.tier === "cache" &&
+      disk.totalInBytes !== null &&
+      disk.freeInBytes !== null &&
+      disk.totalInBytes > 0
+    ) {
+      hasCacheMetrics = true;
+      cacheTotalSum += disk.totalInBytes;
+      cacheUsedSum += Math.max(0, disk.totalInBytes - disk.freeInBytes);
+    }
+  }
+
+  const warnings: Array<ClickhouseTieredStorageWarning> = [];
+
+  if (hasObjectStorage) {
+    // Check for any policy disk missing from system.disks (unreachable / misconfigured cold disk).
+    const moveFactorByHotDisk: Map<string, number> = new Map();
+
+    for (const policy of policies) {
+      for (const diskName of policy.disks) {
+        if (!seenDiskNames.has(diskName)) {
+          warnings.push({
+            code: "cold-disk-unavailable",
+            diskName,
+            host: "cluster",
+            message: `Storage policy "${policy.policyName}" references disk "${diskName}", which is not reported in system.disks.`,
+          });
+        } else if (
+          tierByDiskName.get(diskName) === "hot" &&
+          policy.moveFactor !== null &&
+          policy.moveFactor > 0 &&
+          policy.moveFactor < 1
+        ) {
+          const prev: number = moveFactorByHotDisk.get(diskName) ?? 0;
+          moveFactorByHotDisk.set(diskName, Math.max(prev, policy.moveFactor));
+        }
+      }
+    }
+
+    // Warn if a hot disk in a tiered policy is at or below its moveFactor free threshold.
+    for (const disk of disks) {
+      if (
+        disk.tier === "hot" &&
+        disk.totalInBytes !== null &&
+        disk.freeInBytes !== null &&
+        disk.totalInBytes > 0
+      ) {
+        const threshold: number = moveFactorByHotDisk.get(disk.name) ?? 0.15;
+        const freeRatio: number = disk.freeInBytes / disk.totalInBytes;
+
+        if (freeRatio <= threshold) {
+          const freePercent: number = Math.round(freeRatio * 100);
+          const thresholdPercent: number = Math.round(threshold * 100);
+          warnings.push({
+            code: "hot-disk-near-move-threshold",
+            diskName: disk.name,
+            host: disk.host,
+            message: `Hot disk "${disk.name}" on ${disk.host} has ${freePercent}% free space (move threshold ${thresholdPercent}%).`,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    hasObjectStorage,
+    hotBytesInBytes,
+    coldBytesInBytes,
+    cacheUsedInBytes: hasCacheMetrics ? cacheUsedSum : null,
+    cacheTotalInBytes: hasCacheMetrics ? cacheTotalSum : null,
+    disks,
+    policies,
+    warnings,
+  };
+}
+
+export async function getClickhouseTieredStorage(data: {
+  client: NonNullable<ReturnType<typeof ClickhouseAppInstance.getDataSource>>;
+  clusterNameLiteral: string;
+  databaseNameLiteral: string;
+}): Promise<ClickhouseTieredStorageSummary> {
+  const { client, clusterNameLiteral, databaseNameLiteral } = data;
+  let diskRows: Array<JSONObject> = [];
+  let policyRows: Array<JSONObject> = [];
+  let perNodePartRows: Array<JSONObject> = [];
+  let clusterPartRows: Array<JSONObject> = [];
+
+  // 1. system.disks across replicas (with cache_path; fallback without cache_path or standalone).
+  const diskQueries: Array<string> = [
+    `SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM clusterAllReplicas('${clusterNameLiteral}', system.disks) ORDER BY host ASC, name ASC`,
+    `SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM clusterAllReplicas('${clusterNameLiteral}', system.disks) ORDER BY host ASC, name ASC`,
+    "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type, cache_path FROM system.disks ORDER BY name ASC",
+    "SELECT hostName() AS host, name, path, free_space, total_space, keep_free_space, type FROM system.disks ORDER BY name ASC",
+  ];
+
+  for (const query of diskQueries) {
+    try {
+      const res: ClickhouseJsonResult = (await (
+        await client.query({
+          query: query + CH_DIAG_QUERY_SETTINGS,
+          format: "JSON",
+        })
+      ).json()) as ClickhouseJsonResult;
+
+      if (Array.isArray(res.data)) {
+        diskRows = res.data;
+        break;
+      }
+    } catch {
+      // Try next fallback query.
+    }
+  }
+
+  // 2. system.storage_policies.
+  try {
+    const res: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          "SELECT policy_name, volume_name, volume_priority, disks, move_factor FROM system.storage_policies ORDER BY policy_name ASC, volume_priority ASC" +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+    policyRows = res.data || [];
+  } catch {
+    logger.debug("AdminHealth: system.storage_policies unavailable");
+  }
+
+  // 3. Per-node per-disk active part bytes.
+  const perNodePartQueries: Array<string> = [
+    `SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM clusterAllReplicas('${clusterNameLiteral}', system.parts) WHERE active AND database = '${databaseNameLiteral}' GROUP BY host, disk_name`,
+    `SELECT hostName() AS host, disk_name, sum(bytes_on_disk) AS bytes_on_disk, count() AS parts FROM system.parts WHERE active AND database = '${databaseNameLiteral}' GROUP BY host, disk_name`,
+  ];
+
+  for (const query of perNodePartQueries) {
+    try {
+      const res: ClickhouseJsonResult = (await (
+        await client.query({
+          query: query + CH_DIAG_QUERY_SETTINGS,
+          format: "JSON",
+        })
+      ).json()) as ClickhouseJsonResult;
+
+      if (Array.isArray(res.data)) {
+        perNodePartRows = res.data;
+        break;
+      }
+    } catch {
+      // Try standalone fallback.
+    }
+  }
+
+  // 4. Cluster-wide (one replica per shard) logical bytes per disk_name.
+  try {
+    const res: ClickhouseJsonResult = (await (
+      await client.query({
+        query:
+          `SELECT disk_name, sum(bytes_on_disk) AS bytes_on_disk FROM cluster('${clusterNameLiteral}', system.parts) WHERE active AND database = '${databaseNameLiteral}' GROUP BY disk_name` +
+          CH_DIAG_QUERY_SETTINGS,
+        format: "JSON",
+      })
+    ).json()) as ClickhouseJsonResult;
+    clusterPartRows = res.data || [];
+  } catch {
+    logger.debug(
+      "AdminHealth: per-shard ClickHouse disk bytes unavailable; falling back to per-node disk sums",
+    );
+  }
+
+  return buildClickhouseTieredStorageSummary({
+    diskRows,
+    policyRows,
+    perNodePartRows,
+    clusterPartRows,
+  });
+}
+
 // Per-node ClickHouse storage: data footprint (bytes_on_disk) + disk capacity.
 type HostStorage = {
   dataSizeInBytes: number | null;
@@ -1772,6 +2212,16 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
       unhealthyReplicas: [],
       replicationQueue: [],
       keeperConnection: [],
+      tieredStorage: {
+        hasObjectStorage: false,
+        hotBytesInBytes: 0,
+        coldBytesInBytes: 0,
+        cacheUsedInBytes: null,
+        cacheTotalInBytes: null,
+        disks: [],
+        policies: [],
+        warnings: [],
+      },
     },
   };
 
@@ -1920,6 +2370,16 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
       unhealthyReplicas: [],
       replicationQueue: [],
       keeperConnection: [],
+      tieredStorage: {
+        hasObjectStorage: false,
+        hotBytesInBytes: 0,
+        coldBytesInBytes: 0,
+        cacheUsedInBytes: null,
+        cacheTotalInBytes: null,
+        disks: [],
+        policies: [],
+        warnings: [],
+      },
     };
 
     /*
@@ -2215,6 +2675,25 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
       );
     } catch {
       logger.debug("AdminHealth: system.zookeeper_connection unavailable");
+    }
+
+    // 7. Hot / cold tiered object storage (system.disks, system.storage_policies, system.parts).
+    try {
+      const databaseNameLiteral: string = ClickhouseDatabaseName.replace(
+        /'/g,
+        "''",
+      );
+      const tieredStorage: ClickhouseTieredStorageSummary =
+        await getClickhouseTieredStorage({
+          client,
+          clusterNameLiteral,
+          databaseNameLiteral,
+        });
+      clusterHealth["tieredStorage"] = tieredStorage as unknown as JSONObject;
+    } catch {
+      logger.debug(
+        "AdminHealth: ClickHouse tiered storage summary unavailable",
+      );
     }
 
     result["clusterHealth"] = clusterHealth;
