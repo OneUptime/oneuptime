@@ -10,6 +10,7 @@ import Button, {
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import {
   PluralTemplate,
   translationKey,
@@ -480,7 +481,7 @@ const TelemetryAiActivityPanel: FunctionComponent<
               )}
               {props.steps.length > 0 ? (
                 <span aria-hidden="true" className="text-gray-400">
-                  ·
+                  <InlineSeparator markOnly />
                 </span>
               ) : (
                 <></>
