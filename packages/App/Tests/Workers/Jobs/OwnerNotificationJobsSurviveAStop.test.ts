@@ -794,6 +794,14 @@ jest.mock(
   "Common/Server/Utils/AffectedResources/LinkedAffectedResources",
   () => {
     return {
+      /*
+       * The module's other exports as they are: the monitor evaluation the
+       * jobs' imports load (MonitorResourceContext) reads
+       * LinkedAffectedResourceType as it loads.
+       */
+      ...(jest.requireActual(
+        "Common/Server/Utils/AffectedResources/LinkedAffectedResources",
+      ) as Record<string, unknown>),
       __esModule: true,
       default: {
         readForIncident: jest.fn(async () => {
