@@ -183,6 +183,12 @@ export default class SSLMonitor {
         host,
         port,
         timeoutInMs,
+        /*
+         * An attempt opens a strict handshake, and one more for the
+         * certificate's details when that one fails validation. The
+         * post-quantum probe is the check's, not the attempt's: see below.
+         */
+        { probePostQuantumKeyExchange: false },
       );
 
       logger.debug(
@@ -233,6 +239,32 @@ export default class SSLMonitor {
        */
       if (res.isOnline) {
         res.responseTimeInMs = responseTimeInMs;
+      }
+
+      /*
+       * Whether the server takes a post-quantum hybrid key exchange (#13473)
+       * is asked here: once per check, for the result the check keeps, and
+       * only when that result read a certificate. Asking opens connections
+       * of its own - one handshake offering every ML-KEM hybrid group, then
+       * up to one per group to name the one the server takes - and the
+       * answer is the server's, not one attempt's. Asked on every attempt, a
+       * server whose certificate failed validation, retried N times, got N
+       * more rounds of those handshakes on top of each attempt's strict and
+       * details handshakes. Nor is it part of the response time above, which
+       * stays the certificate's.
+       */
+      if (res.isOnline) {
+        const pqcResult: PostQuantumKeyExchangeResult =
+          await SSLMonitor.probePostQuantumKeyExchange({
+            host,
+            port,
+            tlsProtocol: res.tlsProtocol,
+            timeoutInMs,
+          });
+
+        res.supportsPostQuantumKeyExchange =
+          pqcResult.supportsPostQuantumKeyExchange;
+        res.postQuantumKeyExchangeGroup = pqcResult.postQuantumKeyExchangeGroup;
       }
 
       res.probeAttempts = pingOptions.attempts;
@@ -355,6 +387,14 @@ export default class SSLMonitor {
     host: string,
     port = 443,
     timeoutInMs: number = DEFAULT_SSL_MONITOR_TIMEOUT_IN_MS,
+    options?: {
+      /*
+       * Whether to ask the server, in handshakes of its own, if it takes a
+       * post-quantum hybrid key exchange. A single look at a certificate
+       * does; ping() turns it off for each attempt and asks once per check.
+       */
+      probePostQuantumKeyExchange?: boolean | undefined;
+    },
   ): Promise<SslResponse> {
     let certificate: tls.PeerCertificate | null = null;
 
@@ -521,12 +561,14 @@ export default class SSLMonitor {
       SSLMonitor.describePublicKeyAlgorithm(certificate);
 
     const pqcResult: PostQuantumKeyExchangeResult =
-      await SSLMonitor.probePostQuantumKeyExchange({
-        host,
-        port,
-        tlsProtocol: tlsConnectionInfo.protocol,
-        timeoutInMs,
-      });
+      options?.probePostQuantumKeyExchange === false
+        ? {}
+        : await SSLMonitor.probePostQuantumKeyExchange({
+            host,
+            port,
+            tlsProtocol: tlsConnectionInfo.protocol,
+            timeoutInMs,
+          });
 
     const res: SslResponse = {
       /*

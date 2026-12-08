@@ -105,6 +105,33 @@ type RequestsView =
   | { kind: "new"; formId: string }
   | { kind: "detail"; formId: string; access: PublicFormRequestAccess };
 
+/*
+ * A state's name in the status page's words, handed the list it is of as
+ * the page's other pages hand it (Utils/StatusTranslation): an incident's
+ * state, or a scheduled maintenance event's.
+ */
+const translateIncidentStateName: (incidentStateName: string) => string = (
+  incidentStateName: string,
+): string => {
+  return translateStatusName(StateListType.IncidentState, incidentStateName);
+};
+
+const translateScheduledMaintenanceStateName: (
+  scheduledMaintenanceStateName: string,
+) => string = (scheduledMaintenanceStateName: string): string => {
+  return translateStatusName(
+    StateListType.ScheduledMaintenanceState,
+    scheduledMaintenanceStateName,
+  );
+};
+
+/*
+ * A request's state as its reader reads it: one of OneUptime's names for
+ * its own list in the reader's language, any other as written. A request
+ * creates an incident, an alert or a scheduled maintenance event. An
+ * alert's states start with an incident's names (DEFAULT_ALERT_STATE_NAMES),
+ * so a name of theirs reads as the incident state of that name.
+ */
 const translateRequestStateName: (
   list: FormFollowUpStateList | undefined,
   name: string,
@@ -116,9 +143,9 @@ const translateRequestStateName: (
     return name;
   }
 
-  return list === StateListType.AlertState
-    ? translateStatusName(StateListType.IncidentState, name)
-    : translateStatusName(list, name);
+  return list === StateListType.ScheduledMaintenanceState
+    ? translateScheduledMaintenanceStateName(name)
+    : translateIncidentStateName(name);
 };
 
 /*
@@ -352,17 +379,17 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
 
   return (
     <div
-      className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900"
+      className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm"
       data-testid="status-page-new-request"
     >
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4 dark:border-gray-800">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-4">
         <div className="min-w-0">
           {props.canReturnToList ? (
             <button
               type="button"
               onClick={props.onBackToList}
               data-testid="status-page-back-to-requests"
-              className="mb-2 inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+              className="mb-2 inline-flex items-center gap-1 text-sm font-medium text-gray-900 hover:text-gray-700"
             >
               <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
               {t("requests.backToRequests")}
@@ -370,11 +397,11 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
           ) : (
             <></>
           )}
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+          <h2 className="text-lg font-semibold text-gray-900">
             {form?.name || t("requests.newRequest")}
           </h2>
           {props.signedInAs ? (
-            <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+            <p className="mt-0.5 text-xs text-gray-500">
               {t("requests.signedInAs", { email: props.signedInAs })}
             </p>
           ) : (
@@ -402,8 +429,8 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
                   }}
                   className={
                     isSelected
-                      ? "rounded-lg border border-indigo-600 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950 dark:text-indigo-300"
-                      : "rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                      ? "rounded-lg border border-gray-900 bg-gray-100 px-3 py-1.5 text-sm font-medium text-gray-900"
+                      : "rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
                   }
                 >
                   {item.name}
@@ -425,26 +452,26 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
           className="space-y-4 py-4 text-center"
           data-testid="status-page-form-submitted"
         >
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
             <Icon icon={IconProp.CheckCircle} className="h-7 w-7" />
           </div>
           <div>
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+            <h3 className="text-lg font-semibold text-gray-900">
               {t("requests.submittedTitle")}
             </h3>
             {result.reference ? (
-              <p className="mt-1 text-sm font-medium text-gray-600 dark:text-gray-300">
+              <p className="mt-1 text-sm font-medium text-gray-600">
                 {result.reference}
               </p>
             ) : (
               <></>
             )}
             {result.successMessage ? (
-              <div className="mt-3 text-sm text-gray-600 dark:text-gray-300">
+              <div className="mt-3 text-sm text-gray-600">
                 <MarkdownViewer text={result.successMessage} />
               </div>
             ) : (
-              <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
+              <p className="mt-2 text-sm text-gray-600">
                 {t("requests.submittedDefaultMessage")}
               </p>
             )}
@@ -495,7 +522,7 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
       ) : (
         <div>
           {form.description ? (
-            <div className="mb-6 text-sm text-gray-600 dark:text-gray-300">
+            <div className="mb-6 text-sm text-gray-600">
               <MarkdownViewer text={form.description} />
             </div>
           ) : (
@@ -760,7 +787,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
 
   if (loadError || !request) {
     return (
-      <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900">
+      <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm">
         <ErrorMessage message={loadError || t("requests.loadRequestFailed")} />
         <div className="mt-4">
           <Button
@@ -781,10 +808,10 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
   if (hasStopped) {
     return (
       <div
-        className="rounded-xl border border-gray-200 bg-white p-6 text-center shadow-sm dark:border-gray-800 dark:bg-gray-900"
+        className="rounded-xl border border-gray-200 bg-white p-6 text-center shadow-sm"
         data-testid="status-page-request-stopped"
       >
-        <p className="text-sm text-gray-700 dark:text-gray-300">
+        <p className="text-sm text-gray-700">
           {t("requests.stoppedFollowing")}
         </p>
         <div className="mt-4 flex justify-center">
@@ -808,14 +835,14 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
 
   return (
     <div
-      className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900"
+      className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm"
       data-testid="status-page-request-detail"
     >
       <button
         type="button"
         onClick={props.onBack}
         data-testid="status-page-request-back"
-        className="mb-4 inline-flex items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+        className="mb-4 inline-flex items-center gap-1 text-sm font-medium text-gray-900 hover:text-gray-700"
       >
         <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
         {props.canReturnToList
@@ -823,19 +850,19 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
           : t("requests.newRequest")}
       </button>
 
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-gray-100 pb-4 dark:border-gray-800">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-gray-100 pb-4">
         <div className="min-w-0">
           {request.reference ? (
-            <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+            <p className="text-xs font-medium text-gray-500">
               {request.reference}
             </p>
           ) : (
             <></>
           )}
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 [overflow-wrap:anywhere]">
+          <h2 className="text-lg font-semibold text-gray-900 [overflow-wrap:anywhere]">
             {request.title}
           </h2>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          <p className="mt-1 text-xs text-gray-500">
             {t("requests.submittedOn", {
               when: writeRequestTime(request.submittedAt),
             })}
@@ -846,12 +873,12 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
 
       {/* Conversation */}
       <section className="mt-6" data-testid="status-page-request-conversation">
-        <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+        <h3 className="text-sm font-semibold text-gray-900">
           {t("requests.conversation")}
         </h3>
 
         {conversation.length === 0 ? (
-          <p className="mt-3 text-sm text-gray-500 dark:text-gray-400">
+          <p className="mt-3 text-sm text-gray-500">
             {t("requests.noMessages")}
           </p>
         ) : (
@@ -867,10 +894,10 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                   return (
                     <div
                       key={`state-${entry.change.id}`}
-                      className="flex items-center gap-2 py-1 text-xs text-gray-500 dark:text-gray-400"
+                      className="flex items-center gap-2 py-1 text-xs text-gray-500"
                     >
                       <span
-                        className="h-2 w-2 rounded-full bg-gray-400"
+                        className="h-2 w-2 rounded-full bg-gray-300"
                         style={
                           entry.change.color
                             ? { backgroundColor: entry.change.color }
@@ -899,18 +926,18 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                     key={message.id}
                     className={
                       message.author === FormFollowUpAuthor.Team
-                        ? "rounded-lg border border-indigo-100 bg-indigo-50/40 p-4 dark:border-indigo-900/50 dark:bg-indigo-950/30"
-                        : "rounded-lg border border-gray-200 bg-gray-50/50 p-4 dark:border-gray-800 dark:bg-gray-800/40"
+                        ? "rounded-lg border border-gray-200 bg-gray-50 p-4"
+                        : "rounded-lg border border-gray-200 bg-white p-4"
                     }
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-gray-400">
-                      <span className="font-medium text-gray-900 dark:text-gray-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500">
+                      <span className="font-medium text-gray-900">
                         {authorLabel}
                       </span>
                       <span>{writeRequestTime(message.createdAt)}</span>
                     </div>
                     {message.text ? (
-                      <div className="mt-2 text-sm text-gray-800 dark:text-gray-200">
+                      <div className="mt-2 text-sm text-gray-800">
                         <MarkdownViewer text={message.text} />
                       </div>
                     ) : (
@@ -923,7 +950,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                             return (
                               <li
                                 key={`${file.name}-${idx}`}
-                                className="rounded border border-gray-200 bg-white px-2 py-0.5 text-xs text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+                                className="rounded border border-gray-200 bg-white px-2 py-0.5 text-xs text-gray-700"
                               >
                                 {file.name}
                               </li>
@@ -980,9 +1007,9 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
       </section>
 
       {/* People following */}
-      <section className="mt-8 border-t border-gray-100 pt-6 dark:border-gray-800">
+      <section className="mt-8 border-t border-gray-100 pt-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+          <h3 className="text-sm font-semibold text-gray-900">
             {t("requests.peopleFollowing")}
           </h3>
           {request.canAddPeople && !isAddingPerson ? (
@@ -1008,7 +1035,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
               return (
                 <li
                   key={person.id}
-                  className="flex flex-wrap items-center gap-2 text-gray-800 dark:text-gray-200"
+                  className="flex flex-wrap items-center gap-2 text-gray-800"
                 >
                   <span>
                     {person.name
@@ -1016,14 +1043,14 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                       : person.email}
                   </span>
                   {person.isYou ? (
-                    <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                    <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-700">
                       {t("requests.you")}
                     </span>
                   ) : (
                     <></>
                   )}
                   {person.isSubmitter ? (
-                    <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                    <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-700">
                       {t("requests.submitter")}
                     </span>
                   ) : (
@@ -1036,7 +1063,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
         </ul>
 
         {isAddingPerson ? (
-          <div className="mt-4 rounded-lg border border-gray-200 p-4 dark:border-gray-700">
+          <div className="mt-4 rounded-lg border border-gray-200 p-4">
             <BasicForm
               id="status-page-request-add-person-form"
               fields={personFields}
@@ -1071,11 +1098,11 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
 
       {/* Submitted answers */}
       {request.answers.length > 0 ? (
-        <details className="mt-8 border-t border-gray-100 pt-6 dark:border-gray-800">
-          <summary className="cursor-pointer text-sm font-semibold text-gray-900 dark:text-gray-100">
+        <details className="mt-8 border-t border-gray-100 pt-6">
+          <summary className="cursor-pointer text-sm font-semibold text-gray-900">
             {t("requests.whatWasSent")}
           </summary>
-          <dl className="mt-3 divide-y divide-gray-100 dark:divide-gray-800">
+          <dl className="mt-3 divide-y divide-gray-100">
             {request.answers.map(
               (
                 answer: PublicFormRequestAnswer,
@@ -1083,10 +1110,10 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
               ): ReactElement => {
                 return (
                   <div key={`${answer.label}-${index}`} className="py-2">
-                    <dt className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                    <dt className="text-xs font-medium text-gray-500">
                       {answer.label}
                     </dt>
-                    <dd className="mt-0.5 whitespace-pre-wrap text-sm text-gray-900 dark:text-gray-100 [overflow-wrap:anywhere]">
+                    <dd className="mt-0.5 whitespace-pre-wrap text-sm text-gray-900 [overflow-wrap:anywhere]">
                       {answer.value}
                     </dd>
                   </div>
@@ -1101,13 +1128,13 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
 
       {/* Stop following (only if the reader is following) */}
       {request.isFollowing !== false ? (
-        <div className="mt-8 border-t border-gray-100 pt-6 dark:border-gray-800">
+        <div className="mt-8 border-t border-gray-100 pt-6">
           {isConfirmingStop ? (
-            <div className="rounded-lg border border-gray-200 p-4 dark:border-gray-700">
-              <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
+            <div className="rounded-lg border border-gray-200 p-4">
+              <p className="text-sm font-medium text-gray-900">
                 {t("requests.stopTitle")}
               </p>
-              <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
+              <p className="mt-1 text-sm text-gray-600">
                 {t("requests.stopDescription")}
               </p>
               {stopError ? (
@@ -1141,7 +1168,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
           ) : (
             <button
               type="button"
-              className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
+              className="text-sm font-medium text-gray-600 hover:text-gray-900"
               data-testid="status-page-request-stop"
               onClick={() => {
                 setIsConfirmingStop(true);
@@ -1338,18 +1365,18 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
 
     return (
       <div
-        className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-gray-900"
+        className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm"
         data-testid="status-page-requests-list"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+            <h2 className="text-lg font-semibold text-gray-900">
               {data.includesSharedRequests
                 ? t("requests.allRequestsTitle")
                 : t("requests.title")}
             </h2>
             {data.signedInAs ? (
-              <p className="mt-1 text-sm text-gray-600 dark:text-gray-400 [overflow-wrap:anywhere]">
+              <p className="mt-1 text-sm text-gray-600 [overflow-wrap:anywhere]">
                 {t("requests.signedInAs", { email: data.signedInAs })}
               </p>
             ) : (
@@ -1406,8 +1433,8 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
                     }}
                     className={
                       isSelected
-                        ? "rounded-full bg-indigo-600 px-3 py-1 text-xs font-medium text-white"
-                        : "rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                        ? "status-page-filter-selected rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white"
+                        : "rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-200"
                     }
                   >
                     {item.label}
@@ -1423,10 +1450,10 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
         <div className="mt-6">
           {allCount === 0 ? (
             <div
-              className="rounded-lg border border-dashed border-gray-300 px-4 py-10 text-center dark:border-gray-700"
+              className="rounded-lg border border-dashed border-gray-300 px-4 py-10 text-center"
               data-testid="status-page-requests-empty"
             >
-              <p className="text-sm text-gray-600 dark:text-gray-400">
+              <p className="text-sm text-gray-600">
                 {t("requests.noRequests")}
               </p>
               <div className="mt-4 flex justify-center">
@@ -1443,20 +1470,20 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
             </div>
           ) : visibleRequests.length === 0 ? (
             <p
-              className="rounded-lg border border-dashed border-gray-300 px-4 py-8 text-center text-sm text-gray-600 dark:border-gray-700 dark:text-gray-400"
+              className="rounded-lg border border-dashed border-gray-300 px-4 py-8 text-center text-sm text-gray-600"
               data-testid="status-page-requests-filter-empty"
             >
               {t("requests.noMatchingRequests")}
             </p>
           ) : (
-            <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 dark:divide-gray-800 dark:border-gray-800">
+            <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
               {visibleRequests.map(
                 (request: StatusPageFormRequestSummary): ReactElement => {
                   return (
                     <li key={request.submissionId}>
                       <button
                         type="button"
-                        className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-gray-800/60"
+                        className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500"
                         data-testid={`status-page-request-row-${request.submissionId}`}
                         onClick={() => {
                           setView({
@@ -1467,7 +1494,7 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
                         }}
                       >
                         <span className="min-w-0">
-                          <span className="flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                          <span className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
                             {request.reference ? (
                               <span className="font-medium">
                                 {request.reference}
@@ -1476,17 +1503,17 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
                               <></>
                             )}
                             {hasMultipleForms && request.formName ? (
-                              <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700 dark:bg-gray-800 dark:text-gray-300">
+                              <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-700">
                                 {request.formName}
                               </span>
                             ) : (
                               <></>
                             )}
                           </span>
-                          <span className="mt-0.5 block text-sm font-medium text-gray-900 dark:text-gray-100 [overflow-wrap:anywhere]">
+                          <span className="mt-0.5 block text-sm font-medium text-gray-900 [overflow-wrap:anywhere]">
                             {request.title}
                           </span>
-                          <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                          <span className="mt-0.5 block text-xs text-gray-500">
                             {t("requests.lastActivity", {
                               when: writeRequestTime(request.lastActivityAt),
                             })}

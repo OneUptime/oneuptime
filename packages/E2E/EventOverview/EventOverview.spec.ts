@@ -23713,6 +23713,15 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
     await expect(run.getByTestId("remediation-command-exit-code")).toHaveText(
       "Exit code: 0",
     );
+    /*
+     * Its Helm release's next upgrade puts the change back, so the step as
+     * it ran offers the same change in the release's code (#13281).
+     */
+    const lasting: Locator = run.getByTestId("declared-code-change");
+    await expect(lasting).toHaveAttribute("data-state", "offered");
+    await expect(lasting.getByTestId("declared-code-change-ask")).toHaveText(
+      "Open a pull request to the code",
+    );
 
     await fixStep(ran, "rollback")
       .getByTestId("remediation-fix-step-toggle")
@@ -23726,6 +23735,14 @@ test.describe("a fix that did not work, step by step (?fixes=rolled-back)", () =
     await expect(undo.getByTestId("remediation-command-output")).toHaveText(
       "deployment.apps/checkout-api rolled back",
     );
+    // Where that pull request stands was read once, for this fix: with every step open.
+    expect(
+      (
+        await apiRequestsTo(page, "/auto-remediation/declared-code-changes")
+      ).map((request: RecordedApiRequest): Record<string, unknown> => {
+        return request.body;
+      }),
+    ).toEqual([{ suggestionId: uuid("93000000", 5) }]);
 
     expect(await panelsInsideTheCard(page)).toEqual([]);
     await expectNoSidewaysScroll(page, { tolerance: 1 });
