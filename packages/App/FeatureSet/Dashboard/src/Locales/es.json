@@ -69853,7 +69853,7 @@
   "OneUptime sent a link to {{userId}} in Matrix. Open it in this browser to finish connecting. It works once, for 15 minutes.": "OneUptime envió un enlace a {{userId}} en Matrix. Ábrelo en este navegador para completar la conexión. Funciona una sola vez durante 15 minutos.",
   "Send a link to your Matrix account": "Enviar un enlace a tu cuenta de Matrix",
   "Matrix is not connected to this project yet": "Matrix aún no está conectado a este proyecto",
-  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "Un administrador del proyecto lo conecta en Configuración del proyecto → Espacio de trabajo → Matrix. Después podrás conectar tu propia cuenta de Matrix aquí.",
+  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "Un Administrador del proyecto lo conecta en Ajustes del proyecto → Espacio de trabajo → Matrix. Después podrás conectar aquí tu propia cuenta de Matrix.",
   "Optional room visibility, web client link target, and Appservice HS token for inbound bot commands.": "Visibilidad opcional de sala, destino de enlace del cliente web y token HS de Appservice para comandos entrantes del bot.",
   "Connection succeeded as {{bot}} ({{rooms}} joined rooms).": "Conexión exitosa como {{bot}} ({{rooms}} salas unidas).",
   "Disconnect Matrix Account": "Desconectar cuenta de Matrix",
