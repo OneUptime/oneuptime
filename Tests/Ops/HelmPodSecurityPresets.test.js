@@ -255,6 +255,9 @@ function everything(preset) {
   return {
     platform: { preset },
     worker: { enabled: true, keda: { enabled: true } },
+    // On from scale: medium up. Left out here, its pods ran without the
+    // preset's contexts and nothing said so.
+    criticalWorker: { enabled: true },
     telemetryWriter: { enabled: true },
     ingest: { enabled: true },
     pgbouncer: { enabled: true },
@@ -519,6 +522,7 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
         "Deployment/oneuptime-nginx",
         "Deployment/oneuptime-probe-one",
         "Deployment/oneuptime-worker",
+        "Deployment/oneuptime-critical-worker",
         "Deployment/oneuptime-global-runner",
         "Deployment/oneuptime-telemetry-writer",
         "Deployment/oneuptime-ingest",

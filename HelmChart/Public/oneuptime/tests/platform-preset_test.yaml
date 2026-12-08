@@ -14,6 +14,7 @@ release:
   namespace: oneuptime
 templates:
   - templates/app.yaml
+  - templates/critical-worker.yaml
   - templates/nginx.yaml
   - templates/probe.yaml
   - templates/postgresql-statefulset.yaml
@@ -63,6 +64,34 @@ tests:
       # Tests/Ops/HelmPodSecurityPresets.test.js checks every container.
       - notExists:
           path: spec.template.spec.initContainers
+
+  # The critical workers (criticalWorker, on from scale: medium up) came in
+  # beside the preset, and wrote their contexts themselves: under restricted
+  # their pods had none, and a namespace enforcing it refused them.
+  - it: runs the critical workers as node too, as every service of OneUptime's
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+      criticalWorker.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
 
   - it: runs nginx as its image's nginx user
     template: templates/nginx.yaml
@@ -608,6 +637,36 @@ tests:
               add: ["NET_BIND_SERVICE"]
               drop: ["ALL"]
 
+  - it: lays the critical workers' own contexts over the preset's too
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+      criticalWorker.enabled: true
+      criticalWorker.podSecurityContext:
+        runAsUser: 2000
+      criticalWorker.containerSecurityContext:
+        readOnlyRootFilesystem: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 2000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
   - it: lays the chart-wide contexts over the preset's where a service has none
     template: templates/app.yaml
     documentSelector:
@@ -670,6 +729,29 @@ tests:
           path: spec.template.spec.containers[0].securityContext
           value:
             privileged: false
+
+  - it: renders the critical workers' contexts as before without a preset, their own over the chart-wide ones
+    template: templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      criticalWorker.enabled: true
+      podSecurityContext:
+        runAsUser: 1234
+      containerSecurityContext:
+        privileged: false
+      criticalWorker.containerSecurityContext:
+        readOnlyRootFilesystem: true
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsUser: 1234
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            readOnlyRootFilesystem: true
 
   - it: keeps the probe's root supervisor and its capabilities without a preset
     template: templates/probe.yaml
