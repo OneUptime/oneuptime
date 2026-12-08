@@ -23,6 +23,10 @@
  *   - openshift: no pod asks for a user, group or fsGroup, which
  *     restricted-v2 assigns from the namespace's range and refuses outside it.
  *
+ * Those renders must reach every template of the chart that writes a pod: the
+ * critical workers and the CloudNativePG backup report, which no render
+ * turned on, ran without the preset's contexts and nothing said so.
+ *
  * tests/platform-preset_test.yaml in the chart holds each pod's contexts, the
  * Jobs that render only against a cluster, the guards and NOTES.
  */
@@ -260,6 +264,8 @@ function everything(preset) {
     criticalWorker: { enabled: true },
     telemetryWriter: { enabled: true },
     ingest: { enabled: true },
+    home: { enabled: true },
+    sipVoiceGateway: { enabled: true },
     pgbouncer: { enabled: true },
     clamav: { enabled: true },
     testServer: { enabled: true },
@@ -417,6 +423,47 @@ function problemsByPod(specs) {
   return problems;
 }
 
+/*
+ * The templates of the chart that write a pod, which a render below must
+ * reach but for these: the critical workers and the CloudNativePG backup
+ * report ran without the preset's contexts while no render turned them on.
+ */
+const NOT_RENDERED_UNDER_A_PRESET = {
+  "templates/e2e-cron.yml":
+    "cronJobs.e2e, which platform-preset-guard.yaml refuses under a preset",
+  "templates/storage-grow.yaml":
+    "rendered only against a cluster, as tests/platform-preset_test.yaml renders it",
+};
+
+// The chart's templates that write a pod, by path: a workload, a ClickHouse
+// installation's pod templates, or a Deployment through oneuptime.deployment.
+function podTemplates() {
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (/\.ya?ml$/.test(entry.name)) {
+        const text = fs.readFileSync(full, "utf8");
+
+        if (
+          /^\s*kind: (Deployment|StatefulSet|DaemonSet|Job|CronJob|Pod|ClickHouseInstallation|ClickHouseKeeperInstallation)\s*$/m.test(
+            text,
+          ) ||
+          text.includes('include "oneuptime.deployment"')
+        ) {
+          found.push(path.relative(CHART, full).split(path.sep).join("/"));
+        }
+      }
+    }
+  };
+
+  walk(path.join(CHART, "templates"));
+  return found.sort();
+}
+
 // The pods of the chart's own templates, not of its subcharts (the operators).
 function chartsOwn(specs) {
   return specs.filter(({ source }) => {
@@ -529,6 +576,8 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
         "Deployment/oneuptime-global-runner",
         "Deployment/oneuptime-telemetry-writer",
         "Deployment/oneuptime-ingest",
+        "Deployment/oneuptime-home",
+        "Deployment/oneuptime-sip-voice-gateway",
         "Deployment/oneuptime-test-server",
         "Deployment/oneuptime-clamav",
         "Deployment/oneuptime-pgbouncer",
@@ -541,6 +590,7 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
         "Job/oneuptime-rotate-encryption-secret-1",
         "CronJob/cleanup-crashloopbackoff-pods",
         "CronJob/cleanup-completed-pods",
+        "CronJob/oneuptime-doctor",
         "Pod/oneuptime-test",
       ]),
     );
@@ -567,6 +617,27 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
         "Job/oneuptime-storage-sync",
       ]),
     );
+  });
+
+  test("the renders reach every template of the chart that writes a pod, but the one a preset refuses and the one only a cluster renders", () => {
+    const sources = new Set();
+
+    for (const preset of PRESETS) {
+      for (const values of allRenders(preset)) {
+        for (const { source } of podSpecsOf(values)) {
+          sources.add(source.replace(/^oneuptime\//, ""));
+        }
+      }
+    }
+
+    const templates = podTemplates();
+
+    expect(templates.length).toBeGreaterThan(25);
+    expect(
+      templates.filter((template) => {
+        return !sources.has(template) && !NOT_RENDERED_UNDER_A_PRESET[template];
+      }),
+    ).toEqual([]);
   });
 
   test.each(PRESETS)(
