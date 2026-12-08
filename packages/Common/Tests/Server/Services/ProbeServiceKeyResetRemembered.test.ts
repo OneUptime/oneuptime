@@ -3,7 +3,6 @@ import { OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProbeKeyRefusals from "../../../Server/Utils/Probe/ProbeKeyRefusals";
 import Probe from "../../../Models/DatabaseModels/Probe";
-import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import {
   afterEach,
@@ -19,11 +18,13 @@ import type { SpyInstance } from "jest-mock";
  * RESET PROBE KEY REMEMBERS THE KEY THE PROBE HAD (#12958).
  *
  * So that a probe still sending the key it had before its key was reset is
- * told apart, on its page, from a mistyped key: the key each probe had is
- * read before the update, as root, and once the update is done it is
- * remembered as its digest (ProbeKeyRefusals.rememberKeyReset). A write
- * that leaves the key alone reads no key, a key set to what it was is no
- * reset, and a key that cannot be read never stops the reset.
+ * told apart, on its page, from a mistyped key: the key each probe the
+ * update writes had is read before the update, with the update held to
+ * those probes (findRowsAndHoldUpdateToThem, as UpdateChecksReadHeldRows
+ * holds every hook to), and once the update is done it is remembered as
+ * its digest (ProbeKeyRefusals.rememberKeyReset). A write that leaves the
+ * key alone reads no key, a key set to what it was is no reset, and a key
+ * that cannot be read never stops the reset.
  *
  * GlobalCache and MonitorService are mocked at the module boundary, as in
  * ProbeAuthKeyCacheAndHeartbeat.test.ts; the database read is spied on the
@@ -95,12 +96,14 @@ type Hooks = {
 
 const hooks: Hooks = ProbeService as unknown as Hooks;
 
-let findBy: SpyInstance<typeof ProbeService.findBy>;
+let findRowsAndHoldUpdateToThem: SpyInstance<
+  typeof ProbeService.findRowsAndHoldUpdateToThem
+>;
 let rememberKeyReset: SpyInstance<typeof ProbeKeyRefusals.rememberKeyReset>;
 
 beforeEach(() => {
-  findBy = jest
-    .spyOn(ProbeService, "findBy")
+  findRowsAndHoldUpdateToThem = jest
+    .spyOn(ProbeService, "findRowsAndHoldUpdateToThem")
     .mockResolvedValue([probeWithKey(OLD_KEY)]);
   rememberKeyReset = jest
     .spyOn(ProbeKeyRefusals, "rememberKeyReset")
@@ -115,18 +118,15 @@ afterEach(() => {
 });
 
 describe("Reset Probe Key", () => {
-  test("reads the key each probe had, as root, before the update", async () => {
-    const onUpdate: OnUpdate<Probe> = await hooks.onBeforeUpdate(
-      updateOf({ key: NEW_KEY }),
-    );
+  test("reads the key each probe it writes had before the update, and holds the update to them", async () => {
+    const updateBy: UpdateBy<Probe> = updateOf({ key: NEW_KEY });
+    const onUpdate: OnUpdate<Probe> = await hooks.onBeforeUpdate(updateBy);
 
-    expect(findBy).toHaveBeenCalledTimes(1);
-    expect(findBy.mock.calls[0]![0]).toEqual({
-      query: { _id: PROBE_ID.toString() },
-      select: { _id: true, key: true },
-      props: { isRoot: true },
-      limit: LIMIT_PER_PROJECT,
-      skip: 0,
+    expect(findRowsAndHoldUpdateToThem).toHaveBeenCalledTimes(1);
+    expect(findRowsAndHoldUpdateToThem.mock.calls[0]![0]).toBe(updateBy);
+    expect(findRowsAndHoldUpdateToThem.mock.calls[0]![1]).toEqual({
+      _id: true,
+      key: true,
     });
     expect(onUpdate.carryForward.previousKeys).toEqual([probeWithKey(OLD_KEY)]);
   });
@@ -151,7 +151,7 @@ describe("Reset Probe Key", () => {
   });
 
   test("a key set to what it was is no reset", async () => {
-    findBy.mockResolvedValue([probeWithKey(NEW_KEY)]);
+    findRowsAndHoldUpdateToThem.mockResolvedValue([probeWithKey(NEW_KEY)]);
 
     const onUpdate: OnUpdate<Probe> = await hooks.onBeforeUpdate(
       updateOf({ key: NEW_KEY }),
@@ -163,7 +163,9 @@ describe("Reset Probe Key", () => {
   });
 
   test("a key that cannot be read before the update never stops the reset", async () => {
-    findBy.mockRejectedValue(new Error("the database is busy"));
+    findRowsAndHoldUpdateToThem.mockRejectedValue(
+      new Error("the database is busy"),
+    );
 
     const onUpdate: OnUpdate<Probe> = await hooks.onBeforeUpdate(
       updateOf({ key: NEW_KEY }),
@@ -225,7 +227,7 @@ describe("a write that leaves the key alone", () => {
       updateOf({ name: "Office probe" }),
     );
 
-    expect(findBy).not.toHaveBeenCalled();
+    expect(findRowsAndHoldUpdateToThem).not.toHaveBeenCalled();
 
     await hooks.onUpdateSuccess(onUpdate, [PROBE_ID]);
 
