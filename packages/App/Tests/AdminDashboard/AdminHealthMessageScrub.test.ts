@@ -203,7 +203,59 @@ describe("SQL keeps its secrets hidden, exactly as before", () => {
       "SELECT * FROM s3Cluster('default', 'https://b/x.csv', 'minio', 'Minio_P@ssw0rd', 'CSV')",
       "SELECT * FROM s3Cluster('default', 'https://b/x.csv', 'minio', '***REDACTED***', 'CSV')",
     ],
+    /*
+     * The password of a table function, a table engine and a database
+     * engine, an S3 call's session token, and an Azure storage account's
+     * key, as an argument, a named one or a connection string's (#13408).
+     */
+    [
+      "SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', 'mysql-pw-1') JOIN postgresql('pg:5432', 'shop', 'orders', 'reader', 'pg-pw-2', 'public') USING (id)",
+      "SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', '***REDACTED***') JOIN postgresql('pg:5432', 'shop', 'orders', 'reader', '***REDACTED***', 'public') USING (id)",
+    ],
+    [
+      "SELECT * FROM remote('ch-1:9000', 'shop', 'orders', 'reader', 'remote-pw-3') JOIN remoteSecure('ch-2:9440', shop.t, 'reader', 'secure-pw-4', rand()) USING (id)",
+      "SELECT * FROM remote('ch-1:9000', 'shop', 'orders', 'reader', '***REDACTED***') JOIN remoteSecure('ch-2:9440', shop.t, 'reader', '***REDACTED***', rand()) USING (id)",
+    ],
+    [
+      "CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', 'db-engine-pw-5', 'schema_name', 1)",
+      "CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', '***REDACTED***', 'schema_name', 1)",
+    ],
+    [
+      "CREATE DATABASE m ENGINE = MySQL('db:3306', 'shop', 'reader', 'db-engine-pw-6')",
+      "CREATE DATABASE m ENGINE = MySQL('db:3306', 'shop', 'reader', '***REDACTED***')",
+    ],
+    [
+      "CREATE TABLE r (k String) ENGINE = Redis('redis:6379', 0, 'redis-pw-7', 16) PRIMARY KEY k",
+      "CREATE TABLE r (k String) ENGINE = Redis('redis:6379', 0, '***REDACTED***', 16) PRIMARY KEY k",
+    ],
+    [
+      "SELECT * FROM s3('https://b.s3.amazonaws.com/x.csv', 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG', 'session/token+8=', 'CSV')",
+      "SELECT * FROM s3('https://b.s3.amazonaws.com/x.csv', '***REDACTED***', '***REDACTED***', '***REDACTED***', 'CSV')",
+    ],
+    [
+      "SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', 'account-key-9/Ab+Cd==', 'CSV')",
+      "SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', '***REDACTED***', 'CSV')",
+    ],
+    [
+      "SELECT * FROM azureBlobStorage(azure_conf, account_key = 'account-key-10')",
+      "SELECT * FROM azureBlobStorage(azure_conf, account_key = '***REDACTED***')",
+    ],
+    [
+      "SELECT * FROM azureBlobStorage('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=account-key-11/Ab+Cd==;EndpointSuffix=core.windows.net', 'c', 'x.csv')",
+      "SELECT * FROM azureBlobStorage('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=***REDACTED***;EndpointSuffix=core.windows.net', 'c', 'x.csv')",
+    ],
   ];
+
+  test("a table function with no secret keeps its host, its database and its table (#13408)", () => {
+    const sql: string =
+      "SELECT * FROM remote('ch-1:9000', shop.orders) JOIN mysql(mysql_creds, table = 'orders') USING (id)";
+
+    expect(scrubSecretsFromText(sql)).toBe(sql);
+    expect(redactDdlSecrets(sql)).toBe(sql);
+    expect(scrubSecretsFromMessage(`Code: 62. DB::Exception: ${sql}`)).toBe(
+      `Code: 62. DB::Exception: ${sql}`,
+    );
+  });
 
   test.each(SQL)("as text: %s", (sql: string, scrubbed: string) => {
     expect(scrubSecretsFromText(sql)).toBe(scrubbed);
