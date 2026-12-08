@@ -3815,7 +3815,7 @@
   "{{count}} active parts": "{{count}} partes activas",
   "{{count}} active parts_one": "{{count}} parte activa",
   "move at {{percent}}% free": "mover al {{percent}}% libre",
-  "{{used}} / {{total}} local": "{{used}} / {{total}} local",
+  "{{used}} / {{total}} local": "{{used}} / {{total}} en disco local",
   "Cache path: {{path}}": "Ruta de caché: {{path}}",
   "Recovering": "Recuperándose",
   "Online": "En línea",
