@@ -238,6 +238,7 @@ import ScheduledMaintenanceReminderRule from "../../../Models/DatabaseModels/Sch
 import IncidentReminderRule from "../../../Models/DatabaseModels/IncidentReminderRule";
 import IncidentSlaRule from "../../../Models/DatabaseModels/IncidentSlaRule";
 import ReminderStopState from "../../../Types/Reminder/ReminderStopState";
+import ReminderTarget from "../../../Types/Reminder/ReminderTarget";
 import ScheduledMaintenanceReminderStopState from "../../../Types/Reminder/ScheduledMaintenanceReminderStopState";
 import { listedNames } from "../../UI/Components/FoldedSection/FoldedSectionQueries";
 import RuleSettingsPageProps from "../../../../App/FeatureSet/Dashboard/src/Pages/RuleSettingsPageProps";
@@ -1219,7 +1220,11 @@ describe.each(REMINDER_CASES)("$name", (page: ReminderCase) => {
       within(stopAnswers()).getByRole("radio", { name: "Acknowledged" }),
     ).not.toBeChecked();
     expect(nameBox()).toHaveValue("Remind every 30 minutes until resolved");
-    expect(listedNames(moreFields())).toEqual(["Description"]);
+    expect(listedNames(moreFields())).toEqual(
+      page.record === "incident"
+        ? ["Description", "Who to Remind", "Reminder Message"]
+        : ["Description"],
+    );
   });
 
   test("says what each answer means, once: under the answer, not above both", async () => {
@@ -1334,6 +1339,72 @@ describe("editing an incident reminder rule", () => {
     expect(
       within(dialog()).getByRole("switch", { name: /Enabled/ }),
     ).toBeVisible();
+  });
+
+  test("lets incident reminder rules pick Workspace channels only and a custom reminder message under More fields", async () => {
+    const user: UserEvent = await renderPage(IncidentReminderRules as RulePage);
+    await within(dialog()).findByRole("navigation", { name: "Progress" });
+    await next();
+
+    await user.click(moreFields());
+
+    const targetGroup: HTMLElement = within(dialog()).getByRole("radiogroup", {
+      name: "Who to Remind",
+    });
+    expect(
+      within(targetGroup).getByRole("radio", {
+        name: "Owners and workspace channels",
+      }),
+    ).toBeChecked();
+
+    await user.click(
+      within(targetGroup).getByRole("radio", {
+        name: "Workspace channels only",
+      }),
+    );
+
+    const messageInput: HTMLElement = within(dialog()).getByPlaceholderText(
+      "e.g. Please join the incident bridge and share your latest update.",
+    );
+    fireEvent.change(messageInput, {
+      target: { value: "Join the Teams bridge for the 30-min check-in." },
+    });
+
+    await submit();
+
+    await waitFor(() => {
+      expect(createOrUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    const model: JSONObject = sentModel();
+    expect(model["reminderTarget"]).toBe(ReminderTarget.WorkspaceChannelsOnly);
+    expect(model["reminderMessage"]).toBe(
+      "Join the Teams bridge for the 30-min check-in.",
+    );
+  });
+
+  test("shows stored non-default reminderTarget in the More fields fold summary when editing", async () => {
+    getItemMock.mockImplementation((() => {
+      return Promise.resolve(
+        Object.assign(new IncidentReminderRule(), {
+          _id: RULE_ID,
+          name: "Channel Check-In",
+          isEnabled: true,
+          reminderIntervalInMinutes: 30,
+          stopRemindersOnState: ReminderStopState.Resolved,
+          reminderTarget: ReminderTarget.WorkspaceChannelsOnly,
+          reminderMessage: "Please post an update.",
+        }),
+      );
+    }) as never);
+
+    await renderPage(IncidentReminderRules as RulePage, "edit");
+    await within(dialog()).findByRole("navigation", { name: "Progress" });
+    await next();
+
+    await waitFor(() => {
+      expect(moreFields()).toHaveTextContent("Workspace channels only");
+    });
   });
 });
 

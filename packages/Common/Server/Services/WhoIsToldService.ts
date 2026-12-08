@@ -218,7 +218,9 @@ import {
   ServerSendingState,
 } from "../../Types/ServerSending/ServerSendingStatus";
 import { getWatchedColumns } from "../../Types/Workflow/WatchedFields";
-import BaseNotificationRule from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
+import BaseNotificationRule, {
+  getAllExistingChannelNames,
+} from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
 import CreateChannelNotificationRule from "../../Types/Workspace/NotificationRules/CreateChannelNotificationRule";
 import NotificationRuleEventType from "../../Types/Workspace/NotificationRules/EventType";
 import {
@@ -4955,17 +4957,7 @@ export class WhoIsToldService {
       return null;
     }
 
-    const channelNames: Array<string> =
-      config.shouldPostToExistingChannel && config.existingChannelNames
-        ? config.existingChannelNames
-            .split(",")
-            .map((name: string): string => {
-              return name.trim();
-            })
-            .filter((name: string): boolean => {
-              return Boolean(name);
-            })
-        : [];
+    const channelNames: Array<string> = getAllExistingChannelNames(config);
 
     const createsNewChannel: boolean = Boolean(
       (config as CreateChannelNotificationRule).shouldCreateNewChannel,

@@ -159,6 +159,45 @@ describe("the sentences that say what a rule does", () => {
     ]);
   });
 
+  test("Microsoft Teams multi-team rule names each team's channels while single-team rules stay unchanged", () => {
+    expect(
+      sentences({
+        workspaceType: WorkspaceType.MicrosoftTeams,
+        microsoftTeamsTeamNamesById: {
+          "team-ops": "Ops",
+          "team-exec": "Executive",
+        },
+        rule: rule({
+          shouldCreateNewChannel: false,
+          shouldPostToExistingChannel: true,
+          existingTeam: "team-ops",
+          existingChannelNames: "Incidents",
+        }),
+      }),
+    ).toEqual(["Posts updates in Incidents."]);
+
+    expect(
+      sentences({
+        workspaceType: WorkspaceType.MicrosoftTeams,
+        microsoftTeamsTeamNamesById: {
+          "team-ops": "Ops",
+          "team-exec": "Executive",
+        },
+        rule: rule({
+          shouldCreateNewChannel: false,
+          shouldPostToExistingChannel: true,
+          existingTeam: "team-ops",
+          existingChannelNames: "Incidents",
+          additionalExistingTeamChannels: [
+            { teamId: "team-exec", channelNames: "General, Leadership" },
+          ],
+        }),
+      }),
+    ).toEqual([
+      "Posts updates in Incidents (Ops), General (Executive) and Leadership (Executive).",
+    ]);
+  });
+
   /*
    * The customer's rule: on-call responders on, saved before incident roles
    * had a switch. It invites the commander too now, and says so.

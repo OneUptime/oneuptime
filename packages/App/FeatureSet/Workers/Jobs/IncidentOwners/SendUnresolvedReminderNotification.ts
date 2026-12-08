@@ -15,12 +15,26 @@ import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import NotificationSettingEventType from "Common/Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "Common/Types/ObjectID";
 import ReminderStopState from "Common/Types/Reminder/ReminderStopState";
+import {
+  reminderNotifiesOwners,
+  reminderNotifiesWorkspaceChannels,
+} from "Common/Types/Reminder/ReminderTarget";
 import { getReminderIntervalInMinutes } from "Common/Types/Reminder/ReminderInterval";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import VideoCallProvider from "Common/Types/VideoCall/VideoCallProvider";
 import { SMSMessage } from "Common/Types/SMS/SMS";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import IncidentService from "Common/Server/Services/IncidentService";
+import IncidentInternalNoteService from "Common/Server/Services/IncidentInternalNoteService";
+import IncidentPublicNoteService from "Common/Server/Services/IncidentPublicNoteService";
+import IncidentVideoCallService from "Common/Server/Services/IncidentVideoCallService";
 import LinkedAffectedResources from "Common/Server/Utils/AffectedResources/LinkedAffectedResources";
+import IncidentReminderMessage, {
+  BuiltIncidentReminderMessage,
+  IncidentReminderLatestNote,
+  IncidentReminderVideoCall,
+} from "Common/Server/Utils/Incident/IncidentReminderMessage";
 import IncidentReminderRuleService from "Common/Server/Services/IncidentReminderRuleService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
@@ -30,7 +44,10 @@ import EmailColorUtil from "Common/Utils/Email/EmailColorUtil";
 import Select from "Common/Server/Types/Database/Select";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalNote";
+import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
 import IncidentReminderRule from "Common/Models/DatabaseModels/IncidentReminderRule";
+import IncidentVideoCall from "Common/Models/DatabaseModels/IncidentVideoCall";
 import Label from "Common/Models/DatabaseModels/Label";
 import User from "Common/Models/DatabaseModels/User";
 import IncidentFeedService from "Common/Server/Services/IncidentFeedService";
@@ -125,15 +142,15 @@ RunCron(
          * is still open would be wrong. Not of a reminder that went out,
          * whose feed item alone is left to write (#8510).
          */
-        if (
-          !delivery.isFeedLeftUnwritten &&
-          (await getReminderIntervalFor(incident)) === null
-        ) {
+        const matchedReminder: MatchedIncidentReminder | null =
+          await getMatchedReminderFor(incident);
+
+        if (!delivery.isFeedLeftUnwritten && matchedReminder === null) {
           await delivery.giveUp("the incident's reminders stopped since");
           return;
         }
 
-        await notifyOwnersOfReminder(incident, delivery);
+        await notifyOwnersOfReminder(incident, delivery, matchedReminder?.rule);
       },
     });
 
@@ -158,21 +175,27 @@ RunCron(
   },
 );
 
+interface MatchedIncidentReminder {
+  intervalInMinutes: number;
+  rule: IncidentReminderRule;
+}
+
 /*
- * How often the incident is to be reminded of now, in minutes - or null
- * when it is not to be reminded of at all: no rule matches it any more, it
- * has reminders turned off, it is resolved, or it is acknowledged and its
- * rule stops there.
+ * How often the incident is to be reminded of now, in minutes, along with the
+ * matching rule - or null when it is not to be reminded of at all: no rule
+ * matches it any more, it has reminders turned off, it is resolved, or it is
+ * acknowledged and its rule stops there.
  */
-async function getReminderIntervalFor(
+async function getMatchedReminderFor(
   incident: Incident,
-): Promise<number | null> {
+): Promise<MatchedIncidentReminder | null> {
   const incidentId: ObjectID = incident.id!;
   const projectId: ObjectID = incident.projectId!;
 
   /*
    * Re-match the reminder rule on every send so rule edits
-   * (interval, severities, labels, enabled) apply to open incidents immediately.
+   * (interval, severities, labels, enabled, target, message) apply to open
+   * incidents immediately.
    */
   const rule: IncidentReminderRule | null =
     await IncidentReminderRuleService.findMatchingRule({
@@ -218,7 +241,10 @@ async function getReminderIntervalFor(
     return null;
   }
 
-  return intervalInMinutes;
+  return {
+    intervalInMinutes: intervalInMinutes,
+    rule: rule,
+  };
 }
 
 type SendReminderForIncidentFunction = (
@@ -230,11 +256,35 @@ const sendReminderForIncident: SendReminderForIncidentFunction = async (
   incident: Incident,
   reminder: DueReminder<Incident>,
 ): Promise<void> => {
-  const intervalInMinutes: number | null =
-    await getReminderIntervalFor(incident);
+  const matchedReminder: MatchedIncidentReminder | null =
+    await getMatchedReminderFor(incident);
 
-  if (intervalInMinutes === null) {
+  if (matchedReminder === null) {
     await reminder.stop();
+    return;
+  }
+
+  const { intervalInMinutes, rule } = matchedReminder;
+  const shouldNotifyOwners: boolean = reminderNotifiesOwners(
+    rule.reminderTarget,
+  );
+  const shouldNotifyWorkspaceChannels: boolean =
+    reminderNotifiesWorkspaceChannels(rule.reminderTarget);
+
+  if (!shouldNotifyOwners) {
+    /*
+     * Workspace-channels-only reminder: advance the interval atomically first
+     * so concurrent runs post at most once, then post the status check-in card
+     * without emailing, texting or calling owners.
+     */
+    if (!(await reminder.send(intervalInMinutes))) {
+      return;
+    }
+
+    if (shouldNotifyWorkspaceChannels) {
+      await postChannelOnlyReminder(incident, rule);
+    }
+
     return;
   }
 
@@ -257,7 +307,7 @@ const sendReminderForIncident: SendReminderForIncidentFunction = async (
     return;
   }
 
-  await notifyOwnersOfReminder(incident, delivery);
+  await notifyOwnersOfReminder(incident, delivery, rule);
 };
 
 /*
@@ -307,6 +357,255 @@ async function planOwnersOfReminder(data: {
 }
 
 /*
+ * Reads the incident's active video calls for the reminder card's Join call
+ * links and buttons. Never throws: a read failure leaves the bridge out
+ * rather than stopping the reminder.
+ */
+async function readVideoCallsForReminder(
+  incidentId: ObjectID,
+): Promise<Array<IncidentReminderVideoCall>> {
+  try {
+    const calls: Array<IncidentVideoCall> =
+      (await IncidentVideoCallService.getCallsForIncident(incidentId)) || [];
+
+    return calls
+      .filter((call: IncidentVideoCall): boolean => {
+        return Boolean(call.joinUrl && call.joinUrl.trim());
+      })
+      .map((call: IncidentVideoCall): IncidentReminderVideoCall => {
+        return {
+          provider: call.provider || VideoCallProvider.CustomLink,
+          joinUrl: call.joinUrl!.trim(),
+          title: call.title,
+        };
+      });
+  } catch (error) {
+    logger.debug(
+      `Could not read video calls for incident ${incidentId.toString()} reminder: ${error}`,
+    );
+    return [];
+  }
+}
+
+/*
+ * Reads the most recent public or internal note on the incident for the
+ * reminder card's Latest Update line. Never throws.
+ */
+async function readLatestNoteForReminder(
+  incidentId: ObjectID,
+): Promise<IncidentReminderLatestNote | null> {
+  try {
+    const [latestPublic, latestInternal]: [
+      IncidentPublicNote | null,
+      IncidentInternalNote | null,
+    ] = await Promise.all([
+      IncidentPublicNoteService.findOneBy({
+        query: {
+          incidentId: incidentId,
+        },
+        select: {
+          note: true,
+          postedAt: true,
+          createdAt: true,
+        },
+        sort: {
+          postedAt: SortOrder.Descending,
+          createdAt: SortOrder.Descending,
+        },
+        props: {
+          isRoot: true,
+        },
+      }),
+      IncidentInternalNoteService.findOneBy({
+        query: {
+          incidentId: incidentId,
+        },
+        select: {
+          note: true,
+          postedAt: true,
+          createdAt: true,
+        },
+        sort: {
+          postedAt: SortOrder.Descending,
+          createdAt: SortOrder.Descending,
+        },
+        props: {
+          isRoot: true,
+        },
+      }),
+    ]);
+
+    const candidates: Array<IncidentReminderLatestNote> = [];
+
+    if (latestPublic?.note && latestPublic.note.trim()) {
+      const postedAt: Date | undefined =
+        latestPublic.postedAt || latestPublic.createdAt;
+
+      if (postedAt) {
+        candidates.push({
+          note: latestPublic.note,
+          postedAt: postedAt,
+          isPublic: true,
+        });
+      }
+    }
+
+    if (latestInternal?.note && latestInternal.note.trim()) {
+      const postedAt: Date | undefined =
+        latestInternal.postedAt || latestInternal.createdAt;
+
+      if (postedAt) {
+        candidates.push({
+          note: latestInternal.note,
+          postedAt: postedAt,
+          isPublic: false,
+        });
+      }
+    }
+
+    if (candidates.length === 0) {
+      return null;
+    }
+
+    candidates.sort(
+      (
+        a: IncidentReminderLatestNote,
+        b: IncidentReminderLatestNote,
+      ): number => {
+        return (
+          OneUptimeDate.fromString(b.postedAt).getTime() -
+          OneUptimeDate.fromString(a.postedAt).getTime()
+        );
+      },
+    );
+
+    return candidates[0] || null;
+  } catch (error) {
+    logger.debug(
+      `Could not read latest note for incident ${incidentId.toString()} reminder: ${error}`,
+    );
+    return null;
+  }
+}
+
+async function postIncidentReminderFeedItem(data: {
+  incident: Incident;
+  openDuration: string;
+  resourcesAffected: string;
+  currentStateName: string;
+  incidentViewLink: string;
+  now: Date;
+  rule?: IncidentReminderRule | undefined;
+  notifiedOwners: boolean;
+  moreInformationInMarkdown?: string | undefined;
+}): Promise<void> {
+  const incident: Incident = data.incident;
+  const incidentId: ObjectID = incident.id!;
+  const projectId: ObjectID = incident.projectId!;
+  const incidentNumberDisplayValue: string =
+    incident.incidentNumberWithPrefix || "#" + incident.incidentNumber!;
+  const shouldNotifyWorkspaceChannels: boolean =
+    reminderNotifiesWorkspaceChannels(data.rule?.reminderTarget);
+
+  const [videoCalls, latestNote]: [
+    Array<IncidentReminderVideoCall>,
+    IncidentReminderLatestNote | null,
+  ] = await Promise.all([
+    readVideoCallsForReminder(incidentId),
+    readLatestNoteForReminder(incidentId),
+  ]);
+
+  const builtMessage: BuiltIncidentReminderMessage =
+    IncidentReminderMessage.build({
+      incidentId: incidentId,
+      incidentNumberDisplay: incidentNumberDisplayValue,
+      incidentTitle: incident.title || "",
+      incidentViewLink: data.incidentViewLink,
+      currentStateName: data.currentStateName,
+      severityName: incident.incidentSeverity?.name || undefined,
+      openDuration: data.openDuration,
+      resourcesAffected: data.resourcesAffected || undefined,
+      latestNote: latestNote,
+      now: data.now,
+      videoCalls: videoCalls,
+      reminderMessage: data.rule?.reminderMessage || undefined,
+      notifiedOwners: data.notifiedOwners,
+    });
+
+  await IncidentFeedService.createIncidentFeedItem({
+    incidentId: incidentId,
+    projectId: projectId,
+    incidentFeedEventType: IncidentFeedEventType.OwnerNotificationSent,
+    displayColor: Blue500,
+    // Reminder sent for an open incident.
+    feedInfoInMarkdown: builtMessage.feedInfoInMarkdown,
+    ...(data.moreInformationInMarkdown
+      ? { moreInformationInMarkdown: data.moreInformationInMarkdown }
+      : {}),
+    /*
+     * Posted to the incident's channels as a reminder, a box of its own on
+     * a rule's Updates step (issue #7938): named here, so no other owner
+     * notice is ever posted as one. Omitted when the rule targets owners only.
+     */
+    ...(shouldNotifyWorkspaceChannels
+      ? {
+          workspaceNotification: {
+            sendWorkspaceNotification: true,
+            updateKinds: [NotificationRuleUpdateKind.Reminders],
+            appendMessageBlocks: builtMessage.appendMessageBlocks,
+          },
+        }
+      : {}),
+  });
+}
+
+/*
+ * Posts a workspace-channels-only status check-in reminder when the matching
+ * rule targets WorkspaceChannelsOnly (no owner emails, SMS, calls or push).
+ */
+async function postChannelOnlyReminder(
+  incident: Incident,
+  rule: IncidentReminderRule,
+): Promise<void> {
+  const incidentId: ObjectID = incident.id!;
+  const projectId: ObjectID = incident.projectId!;
+  const now: Date = OneUptimeDate.getCurrentDate();
+  const openedAt: Date = incident.declaredAt || incident.createdAt!;
+
+  const openDuration: string =
+    OneUptimeDate.convertSecondsToDaysHoursMinutesAndSeconds(
+      OneUptimeDate.getDifferenceInSeconds(now, openedAt),
+    );
+
+  const resourcesAffected: string = LinkedAffectedResources.getText({
+    resources: await LinkedAffectedResources.readForIncident({
+      service: IncidentService,
+      projectId: projectId,
+      incidentId: incidentId,
+    }),
+    fallback: "",
+  });
+
+  const currentStateName: string =
+    incident.currentIncidentState?.name || "Open";
+
+  const incidentViewLink: string = (
+    await IncidentService.getIncidentLinkInDashboard(projectId, incidentId)
+  ).toString();
+
+  await postIncidentReminderFeedItem({
+    incident: incident,
+    openDuration: openDuration,
+    resourcesAffected: resourcesAffected,
+    currentStateName: currentStateName,
+    incidentViewLink: incidentViewLink,
+    now: now,
+    rule: rule,
+    notifiedOwners: false,
+  });
+}
+
+/*
  * Reminds the delivery's owners that the incident is still open, each once
  * (OwnerNotificationDelivery.tell), and says in the incident's feed whom it
  * reached - those a stopped run told first among them.
@@ -314,6 +613,7 @@ async function planOwnersOfReminder(data: {
 async function notifyOwnersOfReminder(
   incident: Incident,
   delivery: OwnerNotificationDelivery,
+  rule?: IncidentReminderRule | undefined,
 ): Promise<void> {
   if (!delivery.hasWorkToDo) {
     return;
@@ -324,14 +624,12 @@ async function notifyOwnersOfReminder(
 
   const doesResourceHasOwners: boolean = !delivery.isProjectOwners;
 
+  const now: Date = OneUptimeDate.getCurrentDate();
   const openedAt: Date = incident.declaredAt || incident.createdAt!;
 
   const openDuration: string =
     OneUptimeDate.convertSecondsToDaysHoursMinutesAndSeconds(
-      OneUptimeDate.getDifferenceInSeconds(
-        OneUptimeDate.getCurrentDate(),
-        openedAt,
-      ),
+      OneUptimeDate.getDifferenceInSeconds(now, openedAt),
     );
 
   // Every resource the incident's Affected Resources card lists.
@@ -495,26 +793,16 @@ async function notifyOwnersOfReminder(
     return;
   }
 
-  const incidentNumberDisplayValue: string =
-    incident.incidentNumberWithPrefix || "#" + incident.incidentNumber!;
-
-  await IncidentFeedService.createIncidentFeedItem({
-    incidentId: incidentId,
-    projectId: projectId,
-    incidentFeedEventType: IncidentFeedEventType.OwnerNotificationSent,
-    displayColor: Blue500,
-    feedInfoInMarkdown:
-      mdText`🔔 **Reminder sent to owners of [Incident ${incidentNumberDisplayValue}](${incidentViewLink})**: This incident is still **${currentStateName}** and has been open for **${openDuration}**.`.toString(),
+  await postIncidentReminderFeedItem({
+    incident: incident,
+    openDuration: openDuration,
+    resourcesAffected: resourcesAffected,
+    currentStateName: currentStateName,
+    incidentViewLink: incidentViewLink,
+    now: now,
+    rule: rule,
+    notifiedOwners: true,
     moreInformationInMarkdown: moreIncidentFeedInformationInMarkdown,
-    /*
-     * Posted to the incident's channels as a reminder, a box of its own on
-     * a rule's Updates step (issue #7938): named here, so no other owner
-     * notice is ever posted as one.
-     */
-    workspaceNotification: {
-      sendWorkspaceNotification: true,
-      updateKinds: [NotificationRuleUpdateKind.Reminders],
-    },
   });
 
   await delivery.feedItemWritten();
