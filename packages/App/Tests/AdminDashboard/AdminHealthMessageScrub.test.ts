@@ -123,7 +123,8 @@ describe("scrubSecretsFromMessage hides the secret a message holds", () => {
         return entry.name === "credentialSetting";
       },
     );
-    const KEYWORD_GROUP: RegExp = /^\(([^()]+)\)/;
+    // The first group of the pattern that is keywords alone, after the word boundary before it.
+    const KEYWORD_GROUP: RegExp = /\(((?:[a-z_]+\|)+[a-z_]+)\)/;
     const keywords: Array<string> = (
       KEYWORD_GROUP.exec(rule?.pattern || "")?.[1] || ""
     ).split("|");
@@ -180,6 +181,27 @@ describe("SQL keeps its secrets hidden, exactly as before", () => {
     [
       "SOURCE(POSTGRESQL(host 'db' user 'oneuptime' password=z db 'x'))",
       "SOURCE(POSTGRESQL(host 'db' user 'oneuptime' password = '***REDACTED***' db 'x'))",
+    ],
+    // A ClickHouse user's password, whatever its type, and an S3 secret key (#13399).
+    [
+      "CREATE USER app IDENTIFIED WITH sha256_password BY 'hunter2'",
+      "CREATE USER app IDENTIFIED WITH sha256_password BY '***REDACTED***'",
+    ],
+    [
+      "ALTER USER app IDENTIFIED BY 'it''s new', bcrypt_password BY 'two-2', BY 'three-3'",
+      "ALTER USER app IDENTIFIED BY '***REDACTED***', bcrypt_password BY '***REDACTED***', BY '***REDACTED***'",
+    ],
+    [
+      "SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')",
+      "SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', '***REDACTED***', '***REDACTED***')",
+    ],
+    [
+      "CREATE TABLE t (a String) ENGINE = S3('https://b.s3.amazonaws.com/t.csv', 'key-id', 'engine-secret-9', 'CSV')",
+      "CREATE TABLE t (a String) ENGINE = S3('https://b.s3.amazonaws.com/t.csv', 'key-id', '***REDACTED***', 'CSV')",
+    ],
+    [
+      "SELECT * FROM s3Cluster('default', 'https://b/x.csv', 'minio', 'Minio_P@ssw0rd', 'CSV')",
+      "SELECT * FROM s3Cluster('default', 'https://b/x.csv', 'minio', '***REDACTED***', 'CSV')",
     ],
   ];
 

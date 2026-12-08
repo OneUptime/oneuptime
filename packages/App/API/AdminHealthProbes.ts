@@ -167,20 +167,64 @@ const DDL_SECRET_PATTERN: RegExp = getSecretTextPattern("credentialSetting");
 // AWS-style access keys (AKIA and 16 more): masked after the settings.
 const AWS_ACCESS_KEY_PATTERN: RegExp = getSecretTextPattern("awsAccessKey");
 
+/*
+ * Where a statement writes a secret (#13399), hidden before any keyword's
+ * value: a ClickHouse user's password - IDENTIFIED [WITH <type>] BY 'x',
+ * <type> BY 'x', and each further one of its list, ", BY 'x'" - and the
+ * secret access key an S3 table function or engine is called with (s3,
+ * s3Cluster, S3, gcs, cosn, oss and the like): the argument after the
+ * access key id. A message that quotes a statement hides them too.
+ */
+const STATEMENT_SECRET_PATTERNS: Array<RegExp> = [
+  getSecretTextPattern("userPassword"),
+  getSecretTextPattern("userPasswordInList"),
+  getSecretTextPattern("s3SecretKey"),
+];
+
+/*
+ * credentialSetting reads a keyword that is a word of its own, so the
+ * "password" of ClickHouse's sha256_password BY is none (#13399). A keyword
+ * that ends a longer name hides its value as before, after "="
+ * (DATABASE_PASSWORD=x, apiToken=x) or a space (DATABASE_PASSWORD hunter2):
+ * but for the BY of sha256_password BY 'x', whose password userPassword
+ * hides.
+ */
+const DDL_SECRET_PATTERNS: Array<RegExp> = [
+  ...STATEMENT_SECRET_PATTERNS,
+  DDL_SECRET_PATTERN,
+  getSecretTextPattern("credentialNameSetting"),
+  getSecretTextPattern("credentialNameValue"),
+];
+
+/*
+ * A credential's value, after what the rule that found it keeps: " = "
+ * after an equals sign and " " after anything else, then the mask.
+ */
+function hideCredentialValue(
+  _match: string,
+  kept: string,
+  separator: string,
+): string {
+  const joiner: string = separator.includes("=") ? " = " : " ";
+  return `${kept}${joiner}'***REDACTED***'`;
+}
+
+// The text with what each pattern finds, in turn, hidden by hideCredentialValue.
+function hideWith(text: string, patterns: Array<RegExp>): string {
+  return patterns.reduce((hidden: string, pattern: RegExp): string => {
+    return hidden.replace(pattern, hideCredentialValue);
+  }, text);
+}
+
 export function redactDdlSecrets(ddl: string): string {
   if (!ddl) {
     return ddl;
   }
 
-  return ddl
-    .replace(
-      DDL_SECRET_PATTERN,
-      (_match: string, keyword: string, separator: string): string => {
-        const joiner: string = separator.includes("=") ? " = " : " ";
-        return `${keyword}${joiner}'***REDACTED***'`;
-      },
-    )
-    .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***");
+  return hideWith(ddl, DDL_SECRET_PATTERNS).replace(
+    AWS_ACCESS_KEY_PATTERN,
+    "***REDACTED***",
+  );
 }
 
 export async function getPostgresStats(): Promise<JSONObject> {
@@ -759,7 +803,7 @@ export function scrubSecretsFromMessage(text: string): string {
   }
 
   return scrubSecretsBesidesSettings(
-    text
+    hideWith(text, STATEMENT_SECRET_PATTERNS)
       .replace(
         MESSAGE_CREDENTIAL_PATTERN,
         (

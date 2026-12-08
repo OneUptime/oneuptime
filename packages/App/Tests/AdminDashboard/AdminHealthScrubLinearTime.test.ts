@@ -21,7 +21,8 @@ import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
  * So is a message (scrubSecretsFromMessage, #13393), whose rule for a
  * setting tells a word of a sentence from a value: the shapes a keyword,
  * a separator and a long value that is almost a word make are read in
- * well under two seconds too.
+ * well under two seconds too. And so are the shapes of a ClickHouse
+ * user's password, an S3 call's secret key and a run of keywords (#13399).
  * ---------------------------------------------------------------------------
  */
 
@@ -45,6 +46,30 @@ const SHAPES: Array<[string, string]> = [
   ["token starts between hyphens", repeat("-eyJ-", LENGTH)],
   ["short token starts after hyphens", repeat("eyJab-", LENGTH)],
   ["token starts run together", repeat("eyJ", LENGTH)],
+  // A user's password and an S3 call's secret key, their quotes never closed (#13399).
+  ["a user's password with no end", "IDENTIFIED BY '" + repeat("a", LENGTH)],
+  [
+    "a user's password of doubled quotes",
+    "IDENTIFIED BY '" + repeat("''", LENGTH),
+  ],
+  ["a type's password, again and again", repeat("x_password BY '", LENGTH)],
+  ["a list's password, again and again", repeat(", BY '", LENGTH)],
+  [
+    "an S3 call's secret key with no end",
+    "s3('a', 'b', '" + repeat("c", LENGTH),
+  ],
+  ["S3 calls run together", repeat("s3('a','b',", LENGTH)],
+  [
+    "a cluster's S3 call with doubled quotes",
+    "s3Cluster(c, 'a', 'b', '" + repeat("''", LENGTH),
+  ],
+  // Keywords after a keyword, and after a name that ends in one.
+  ["a run of keywords", "token " + repeat("secret = ", LENGTH)],
+  [
+    "a name's keyword and a run of keywords",
+    "x_token " + repeat("token ", LENGTH),
+  ],
+  ["a name's keyword and BY, again and again", repeat("x_token by ", LENGTH)],
 ];
 
 // The shapes a keyword, its separator and a value that is almost a word make.

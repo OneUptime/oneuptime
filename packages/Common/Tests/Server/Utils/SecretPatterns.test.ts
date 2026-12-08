@@ -16,8 +16,9 @@ import path from "path";
  * scrubSecretsFromText applied before they moved here, each with a POSIX
  * form that diagnose.sh's awk runs on the line in lower case, tabs read as
  * spaces, which finds a secret wherever the JavaScript pattern finds one (it
- * may find more: POSIX has no word boundary). What each scrub makes of the
- * corpus both command-line bundles share is held in the App's tests and in
+ * may find more: POSIX has no lookaround, so a word boundary is the
+ * character before the keyword, kept). What each scrub makes of the corpus
+ * both command-line bundles share is held in the App's tests and in
  * Tests/Ops (SupportBundle, DiagnoseSupportBundle).
  */
 
@@ -45,7 +46,12 @@ describe("SecretPatterns.json", () => {
         return rule.name;
       }),
     ).toEqual([
+      "userPassword",
+      "userPasswordInList",
+      "s3SecretKey",
       "credentialSetting",
+      "credentialNameSetting",
+      "credentialNameValue",
       "awsAccessKey",
       "connectionString",
       "authHeader",
