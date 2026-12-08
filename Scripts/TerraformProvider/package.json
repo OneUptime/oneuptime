@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/terraform-provider-generator",
-  "version": "18.4.0",
+  "version": "18.5.0",
   "description": "Generates the OneUptime Terraform provider from the OpenAPI specification",
   "private": true,
   "repository": {
