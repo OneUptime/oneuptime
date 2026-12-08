@@ -89,6 +89,8 @@ const NOT_LOOKED_UP: Readonly<Record<string, string>> = {
 const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   ClickHouse: "a product name",
   PostgreSQL: "a product name",
+  // Health > Diagnostic Logs' tab of PostgreSQL's own log lines (#12830).
+  Postgres: "a product name",
   Valkey: "a product name",
   Twilio: "a product name",
   SendGrid: "a product name",
@@ -120,6 +122,8 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "you@company.com": "an example address, typed over",
   "member@company.com": "an example address, typed over",
   "email@company.com": "an example address, typed over",
+  // Settings > Email's SendGrid From Email.
+  "email@yourcompany.com": "an example address, typed over",
   "internal-probe": "an example probe name, typed over",
   "0 USD": "an amount in a currency's code, typed over",
   "OpenID Connect (OIDC)": "a protocol's name",
@@ -170,6 +174,13 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Edition",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health (#12743): the processes' heap and Raise Log Level's
+     * worker, which the German Dashboard says as English too
+     * ("Heap-Speicher", "OneUptime-Worker").
+     */
+    "Heap",
+    "Worker",
   ],
   fr: [
     "Question",
@@ -210,6 +221,15 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "SMS",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health (#12743): Diagnostic Logs' application tab and a
+     * crash's signal, and Raise Log Level's worker, as the French Dashboard
+     * writes them (Application in Dashboard/i18n/Progress/fr.json, "Ajouter
+     * un signal", "Un worker OneUptime").
+     */
+    "Application",
+    "signal {{signal}}",
+    "Worker",
   ],
   es: [
     "No",
@@ -233,6 +253,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker and one monitor, as the Spanish Dashboard writes them
+     * ("Heap usado", "Un worker de OneUptime", "{{count}} monitor").
+     */
+    "Heap",
+    "Worker",
+    "{{count}} monitors_one",
   ],
   it: [
     // What Give feedback was about (#8893): Italian says "Idea" too.
@@ -260,6 +288,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker and one monitor, as the Italian Dashboard writes them
+     * ("Heap usato", "Un worker di OneUptime", "{{count}} monitor").
+     */
+    "Heap",
+    "Worker",
+    "{{count}} monitors_one",
   ],
   pt: [
     "Feedback",
@@ -279,6 +315,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker and one monitor, as the Portuguese Dashboard writes
+     * them ("Heap usado", "Um worker do OneUptime", "{{count}} monitor").
+     */
+    "Heap",
+    "Worker",
+    "{{count}} monitors_one",
   ],
   nl: [
     "Feedback",
@@ -311,6 +355,18 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, Raise Log
+     * Level's worker, Diagnostic Logs' crashes and a count of monitors, as
+     * Dutch says them ("Gebruikte heap", "Een actieve OneUptime-worker" and
+     * Crashes in its Dashboard, "projecten, monitors, incidenten" in the
+     * Admin's own).
+     */
+    "Heap",
+    "Worker",
+    "Crashes (system.crash_log)",
+    "{{count}} monitors",
+    "{{count}} monitors_one",
   ],
   da: [
     "Feedback",
@@ -344,6 +400,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, a crash's
+     * signal and one monitor, as the Danish Dashboard writes them ("Brugt
+     * heap", "Tilføj signal", "{{count}} monitor").
+     */
+    "Heap",
+    "signal {{signal}}",
+    "{{count}} monitors_one",
   ],
   no: [
     "Status",
@@ -370,6 +434,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, a crash's
+     * signal and one monitor, as the Norwegian Dashboard writes them ("Brukt
+     * heap", "Legg til signal", "{{count}} monitor").
+     */
+    "Heap",
+    "signal {{signal}}",
+    "{{count}} monitors_one",
   ],
   sv: [
     "Version",
@@ -392,6 +464,14 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "{{count}} monitor",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    /*
+     * OneUptime Health and Settings (#12743): the processes' heap, a crash's
+     * signal and one monitor, as the Swedish Dashboard writes them ("Använd
+     * heap", "Lägg till signal", "{{count}} monitor").
+     */
+    "Heap",
+    "signal {{signal}}",
+    "{{count}} monitors_one",
   ],
   ru: [
     "Twilio Account SID",
@@ -408,6 +488,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Webhook",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    // Where outage notifications go (#12789): its Dashboard writes it so too.
+    "Webhook URL",
   ],
   ko: [
     "Enterprise",
@@ -426,6 +508,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Webhook",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    // Where outage notifications go (#12789): its Dashboard writes it so too.
+    "Webhook URL",
   ],
   "zh-TW": [
     "OAuth Client ID",
@@ -439,6 +523,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Ping",
     // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
     "ID",
+    // Where outage notifications go (#12789): its Dashboard writes it so too.
+    "Webhook URL",
   ],
   hi: [
     "Twilio Account SID",
@@ -466,7 +552,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
 /*
  * The Enterprise pages' names, codes and examples, read as written in every
  * language when the checkout has ee/ (a query console's example queries, an
- * example address, a channel's example name).
+ * example address, a channel's example name). A text a core page hands over
+ * too goes in READ_AS_WRITTEN: CI's App Test runs without ee/.
  */
 const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   CorpoApp: "an example custom channel's name, typed over",
@@ -477,12 +564,10 @@ const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "oneuptime-notifier": "an example MQTT username, typed over",
   "-----BEGIN CERTIFICATE-----":
     "the PEM header a certificate starts with, pasted as written",
-  "email@yourcompany.com": "an example address, typed over",
   // Settings > Help and Support's link field (#10864-#10866).
   "https://help.yourcompany.com": "an example link, typed over",
   "buyer@acme.com": "an example address, typed over",
   "enterprise@oneuptime.com": "an example address, typed over",
-  Postgres: "a product name",
   OneUptime: "the product's name, the product name field's example",
   'SELECT * FROM "User" ORDER BY "createdAt" DESC LIMIT 50;':
     "an example query, typed over",
@@ -499,7 +584,8 @@ const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
  * The Enterprise pages' words a language says as English does - a loanword
  * ("Backup" in German), the deliberate one forms of its same-as-English list
  * (i18n/Progress/<code>.json) - when the checkout has ee/. Each must still
- * read as English.
+ * read as English. A word a core page hands over too goes in
+ * SAME_AS_ENGLISH_IN: CI's App Test runs without ee/.
  */
 const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
   Record<string, ReadonlyArray<string>>
@@ -518,9 +604,7 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Deadlocks",
     "Website",
     "Logo",
-    "Worker",
     "Cluster {{cluster}}",
-    "Heap",
     "Signal",
   ],
   fr: [
@@ -529,7 +613,6 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Destination",
     "Type",
     "Shards",
-    "Application",
     "{{count}} instances",
     "{{count}} instances_one",
     "{{count}} instance",
@@ -537,9 +620,7 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "{{count}} minutes",
     "Logo",
     "Production",
-    "Worker",
     "Cluster {{cluster}}",
-    "signal {{signal}}",
     "⌘ / Ctrl + ↵",
     "Signal",
     "Parent",
@@ -549,10 +630,7 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
   es: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
     "Chat",
-    "{{count}} monitors_one",
     "Shards",
-    "Worker",
-    "Heap",
     "⌘ / Ctrl + ↵",
     "Workers",
   ],
@@ -561,14 +639,11 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Chat",
     "{{size}} in {{duration}}",
     "Backup",
-    "{{count}} monitors_one",
     "{{count}} files_one",
     "Online",
     "Logo",
-    "Worker",
     "Shard {{shard}} · Replica {{replica}}",
     "Cluster {{cluster}}",
-    "Heap",
     "Query",
     "⌘ / Ctrl + ↵",
     "Database {{size}}",
@@ -578,14 +653,11 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Chat",
     "Backups",
     "Backup",
-    "{{count}} monitors_one",
     "Shards",
     "Online",
     "Commits",
     "Deadlocks",
-    "Worker",
     "Cluster {{cluster}}",
-    "Heap",
     "⌘ / Ctrl + ↵",
   ],
   nl: [
@@ -593,8 +665,6 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Chat",
     "{{size}} in {{duration}}",
     "{{count}} projects_one",
-    "{{count}} monitors",
-    "{{count}} monitors_one",
     "Type",
     "Shards",
     "Online",
@@ -603,13 +673,10 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Deadlocks",
     "Website",
     "Logo",
-    "Worker",
     "Shard {{shard}} · Replica {{replica}}",
     "Cluster {{cluster}}",
     "{{count}} nodes",
     "{{count}} nodes_one",
-    "Crashes (system.crash_log)",
-    "Heap",
     "Query",
     "⌘ / Ctrl + ↵",
     "Database {{size}}",
@@ -618,7 +685,6 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     // Settings > Help and Support (#10864-#10866): the language says it too.
     "Chat",
     "Destination",
-    "{{count}} monitors_one",
     "Send test",
     "Type",
     "Shards",
@@ -630,8 +696,6 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Upload",
     "Logo",
     "{{count}} nodes_one",
-    "signal {{signal}}",
-    "Heap",
     "⌘ / Ctrl + ↵",
     "Signal",
     "Database {{size}}",
@@ -639,7 +703,6 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
   no: [
     // Settings > Help and Support (#10864-#10866): the language says it too.
     "Chat",
-    "{{count}} monitors_one",
     "Send test",
     "Type",
     "Shards",
@@ -647,27 +710,16 @@ const ENTERPRISE_SAME_AS_ENGLISH_IN: Readonly<
     "Logo",
     "{{count}} over",
     "{{count}} nodes_one",
-    "signal {{signal}}",
-    "Heap",
     "⌘ / Ctrl + ↵",
     "Signal",
     "Database {{size}}",
   ],
-  sv: [
-    "{{count}} monitors_one",
-    "Shards",
-    "Online",
-    "Commits",
-    "signal {{signal}}",
-    "Heap",
-    "⌘ / Ctrl + ↵",
-    "Signal",
-  ],
+  sv: ["Shards", "Online", "Commits", "⌘ / Ctrl + ↵", "Signal"],
   ru: ["⌘ / Ctrl + ↵"],
-  ja: ["Webhook URL", "⌘ / Ctrl + ↵"],
+  ja: ["⌘ / Ctrl + ↵"],
   ko: ["⌘ / Ctrl + ↵"],
-  "zh-CN": ["Webhook URL", "⌘ / Ctrl + ↵"],
-  "zh-TW": ["Webhook URL", "⌘ / Ctrl + ↵"],
+  "zh-CN": ["⌘ / Ctrl + ↵"],
+  "zh-TW": ["⌘ / Ctrl + ↵"],
   hi: ["⌘ / Ctrl + ↵"],
   fa: ["⌘ / Ctrl + ↵"],
   ar: ["⌘ / Ctrl + ↵"],
@@ -795,6 +847,58 @@ const englishLeftIn: (language: string, locale: LocaleTree) => Array<string> = (
     .map(([key]: [string, string]): string => {
       return key;
     });
+};
+
+/*
+ * The texts a core page hands over that an Enterprise list names, each with
+ * its list and the first place core hands it over. CI's App Test runs
+ * without ee/ (test.app.yaml), where only the core lists are read, so such a
+ * text reads as English there and nowhere else: Health's "Heap" and "Worker"
+ * and Diagnostic Logs' "Postgres" did, once core pages handed them over
+ * (#12743).
+ */
+const coreTextsInEnterpriseLists: (
+  core: Array<OwnText>,
+  readAsWritten: Readonly<Record<string, string>>,
+  sameAsEnglishIn: Readonly<Record<string, ReadonlyArray<string>>>,
+) => Array<string> = (
+  core: Array<OwnText>,
+  readAsWritten: Readonly<Record<string, string>>,
+  sameAsEnglishIn: Readonly<Record<string, ReadonlyArray<string>>>,
+): Array<string> => {
+  const firstPlace: Map<string, OwnText> = new Map<string, OwnText>();
+
+  for (const text of core) {
+    if (!firstPlace.has(text.key)) {
+      firstPlace.set(text.key, text);
+    }
+  }
+
+  const lists: Array<[string, ReadonlyArray<string>]> = [
+    ["ENTERPRISE_READ_AS_WRITTEN", Object.keys(readAsWritten)],
+    ...Object.entries(sameAsEnglishIn).map(
+      ([language, keys]: [string, ReadonlyArray<string>]): [
+        string,
+        ReadonlyArray<string>,
+      ] => {
+        return [`ENTERPRISE_SAME_AS_ENGLISH_IN.${language}`, keys];
+      },
+    ),
+  ];
+
+  const named: Array<string> = [];
+
+  for (const [list, keys] of lists) {
+    for (const key of keys) {
+      const text: OwnText | undefined = firstPlace.get(key);
+
+      if (text) {
+        named.push(`${list}: ${describeText(text)}`);
+      }
+    }
+  }
+
+  return named;
 };
 
 describe("the Admin Dashboard's own pages", () => {
@@ -1031,6 +1135,16 @@ describe("the Admin Dashboard's own pages", () => {
       });
     }
   });
+
+  test("no Enterprise list names a text a core page hands over: CI's App Test runs without ee/, where only the core lists are read", () => {
+    expect(
+      coreTextsInEnterpriseLists(
+        [...OWN.texts, ...CATALOGS.texts],
+        ENTERPRISE_READ_AS_WRITTEN,
+        ENTERPRISE_SAME_AS_ENGLISH_IN,
+      ),
+    ).toEqual([]);
+  });
 });
 
 (ENTERPRISE_PRESENT ? describe : describe.skip)(
@@ -1191,6 +1305,33 @@ describe("what the guard names", () => {
 
     expect(englishLeftIn("de", locale)).toEqual(["By Question"]);
     expect(englishLeftIn("de", readAdminLocale("de"))).toEqual([]);
+  });
+
+  test("a core page's text an Enterprise list names is named, by its list and place: Health's Heap and Postgres", () => {
+    const read: { texts: Array<OwnText> } = readOwnStrings(
+      "packages/App/FeatureSet/AdminDashboard/src/Pages/Health/Fixture.tsx",
+      [
+        'import { translationKey } from "Common/Types/Translator";',
+        "const WORDS = {",
+        '  heap: translationKey("Heap"),',
+        '  postgres: translationKey("Postgres"),',
+        "};",
+      ].join("\n"),
+    );
+
+    expect(
+      coreTextsInEnterpriseLists(
+        read.texts,
+        {
+          Postgres: "a product name",
+          CorpoApp: "an example custom channel's name, typed over",
+        },
+        { de: ["Backup", "Heap"], fr: ["Chat"] },
+      ),
+    ).toEqual([
+      "ENTERPRISE_READ_AS_WRITTEN: Postgres (Pages/Health/Fixture.tsx:4)",
+      "ENTERPRISE_SAME_AS_ENGLISH_IN.de: Heap (Pages/Health/Fixture.tsx:3)",
+    ]);
   });
 
   test("the guard reads the locale directory the build ships from", () => {
