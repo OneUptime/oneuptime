@@ -99,6 +99,11 @@ import TwoFactorAuthSetupUtil, {
 } from "../../Types/TwoFactorAuthSetup";
 import SsoManagedSignIn from "../Utils/SsoManagedSignIn";
 import { SsoManagedBy } from "../../Types/SSO/SsoManagedSignIn";
+import MasterAdminTwoFactorRequirement from "../Utils/MasterAdminTwoFactorRequirement";
+import {
+  MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE,
+  MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE,
+} from "../../Types/Accounts/MasterAdminTwoFactorRequirement";
 import Name from "../../Types/Name";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { IsNull, MoreThan, UpdateResult } from "typeorm";
@@ -831,6 +836,22 @@ export class Service extends DatabaseService<Model> {
       }
 
       /*
+       * Not while the server requires it of the master admin they are
+       * (#13125, Utils/MasterAdminTwoFactorRequirement): their next sign-in
+       * would ask for a second step all the same, so it stays on, and they
+       * are told who can stop requiring it. Before the confirmation, so
+       * nobody confirms for a change that cannot happen.
+       */
+      if (
+        turnsTwoFactorAuthOff &&
+        (await this.isTwoFactorAuthRequiredOfMasterAdmin(
+          updateBy.props.userId!,
+        ))
+      ) {
+        throw new BadDataException(MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE);
+      }
+
+      /*
        * Turning it off takes the second step out of every sign-in, and out
        * of the confirmation every other change to how they sign in asks
        * for: so it waits for one too (#10155). Turning it on gives nobody
@@ -1041,6 +1062,34 @@ export class Service extends DatabaseService<Model> {
     });
 
     return user?.enableTwoFactorAuth === true;
+  }
+
+  /*
+   * Whether the server requires two-factor authentication of this account
+   * because it is a master admin (#13125): the switch is on, and covers it.
+   * Throws when the switch cannot be read, so nothing is let through on a
+   * failed read.
+   */
+  private async isTwoFactorAuthRequiredOfMasterAdmin(
+    userId: ObjectID,
+  ): Promise<boolean> {
+    const user: Model | null = await this.findOneById({
+      id: userId,
+      select: {
+        _id: true,
+        isMasterAdmin: true,
+        isPasswordGenerated: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!user) {
+      return false;
+    }
+
+    return await MasterAdminTwoFactorRequirement.isRequiredAsMasterAdmin(user);
   }
 
   /*
@@ -1758,6 +1807,29 @@ export class Service extends DatabaseService<Model> {
           kind: RealtimeAccessChangeKind.AccountChanged,
           userId: userId.toString(),
         });
+      }
+    }
+
+    /*
+     * Made a master admin while the server requires two-factor
+     * authentication of master admins (#13125): one whose own is off is
+     * signed out, as Require Two Factor Auth signs one person out, so the
+     * session they already hold - signed in with a password alone - never
+     * renews into a master admin's. Their next sign-in asks for their second
+     * step, or has them set one up. Hook-only, like the revocations around
+     * it. Never fails the write, which is saved: sessions that could not be
+     * ended are logged.
+     */
+    if (onUpdate && onUpdate.updateBy.data.isMasterAdmin === true) {
+      try {
+        await MasterAdminTwoFactorRequirement.endSessionsOfNewMasterAdminsWithoutIt(
+          updatedItemIds,
+        );
+      } catch (err) {
+        logger.error(
+          "Accounts were made master admins, but whether the server requires two-factor authentication of them could not be read, or their sessions could not be ended; they ask for it at their next sign-in.",
+        );
+        logger.error(err);
       }
     }
 
@@ -2990,6 +3062,20 @@ export class Service extends DatabaseService<Model> {
 
     if (!user) {
       throw new NotFoundException("User not found.");
+    }
+
+    /*
+     * Not stopped while the server requires it of the master admin this
+     * account is (#13125): their sign-in would ask for it all the same, and
+     * the Admin Dashboard would say it was not required.
+     */
+    if (
+      !data.isRequired &&
+      (await this.isTwoFactorAuthRequiredOfMasterAdmin(user.id!))
+    ) {
+      throw new BadDataException(
+        MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE,
+      );
     }
 
     await this.updateOneById({

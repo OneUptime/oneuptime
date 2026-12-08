@@ -11,7 +11,10 @@ import {
   ServerSendingChannel,
   ServerSendingState,
 } from "../../../Types/ServerSending/ServerSendingStatus";
-import { INSTALLATION_HEALTH_MASTER_ADMINS } from "../../../Types/ServerSetup/MasterAdminTwoFactor";
+import {
+  INSTALLATION_HEALTH_MASTER_ADMINS,
+  MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS,
+} from "../../../Types/ServerSetup/MasterAdminTwoFactor";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_ADMIN_PATHS,
   ServerSetupCheckId,
@@ -22,7 +25,9 @@ import ServerSetupChecklistUtil, {
  * Master admins without two-factor authentication, on the Health page and
  * in npm run doctor (#12782): named by email, worth a look, and gone once
  * every master admin has turned it on. Said once: the setup checklist's
- * own line for the check stands aside for it.
+ * own line for the check stands aside for it. While the server requires it
+ * of every master admin (#13125), it says so instead, naming nobody, and
+ * only as worth knowing.
  */
 
 function channel(name: ServerSendingChannel): ServerChannelStatus {
@@ -39,11 +44,14 @@ function channel(name: ServerSendingChannel): ServerChannelStatus {
 
 function facts(
   masterAdminsWithoutTwoFactor: ServerSetupFacts["masterAdminsWithoutTwoFactor"],
+  isTwoFactorAuthRequiredOfMasterAdmins: boolean = false,
 ): InstallationHealthFacts {
   const setup: ServerSetupFacts = {
     isHttpsSetUp: true,
     areSignupsClosed: true,
     masterAdminsWithoutTwoFactor: masterAdminsWithoutTwoFactor,
+    isTwoFactorAuthRequiredOfMasterAdmins:
+      isTwoFactorAuthRequiredOfMasterAdmins,
     email: channel(ServerSendingChannel.Email),
     sms: channel(ServerSendingChannel.SMS),
     call: channel(ServerSendingChannel.Call),
@@ -121,6 +129,10 @@ describe("master admins without two-factor authentication", () => {
     expect(findings[0]?.fixSentence).toContain(
       "Each of them turns on two-factor authentication on their own profile",
     );
+    // Or the server requires it of every master admin (#13125).
+    expect(findings[0]?.fixSentence).toContain(
+      "Or require it of every master admin in the Admin Dashboard, under Settings > Authentication, and each of them sets it up at their next sign-in.",
+    );
   });
 
   test("one master admin is one", () => {
@@ -151,6 +163,72 @@ describe("master admins without two-factor authentication", () => {
       level: InstallationHealthLevel.Warn,
       sentence:
         "Could not read which master admins have two-factor authentication on.",
+    });
+  });
+});
+
+describe("two-factor authentication required of every master admin (#13125)", () => {
+  test("says so, naming nobody, only as worth knowing, while some have yet to set it up", () => {
+    const findings: Array<InstallationHealthFinding> = aboutTwoFactor(
+      InstallationHealthUtil.evaluate(
+        facts(["admin@example.com", "ops@example.com"], true),
+      ),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      id: InstallationHealthFindingId.MasterAdminWithoutTwoFactor,
+      level: InstallationHealthLevel.Info,
+      title: "Two-factor authentication",
+      words: MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.health,
+      fix: MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.healthFix,
+      plurals: {
+        admins: { count: 2, ...INSTALLATION_HEALTH_MASTER_ADMINS },
+      },
+      adminPath: SERVER_SETUP_ADMIN_PATHS.authentication,
+      sentence:
+        "Two-factor authentication is required of every master admin: OneUptime asks 2 master admins without it to set it up at their next sign-in.",
+      fixSentence:
+        "Nothing to do: each of them sets up an authenticator app or a security key when they next sign in, before they are let in. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
+    });
+    expect(findings[0]?.values).not.toHaveProperty("emails");
+    expect(JSON.stringify(findings[0])).not.toContain("admin@example.com");
+    expect(InstallationHealthUtil.needsAttention(findings[0]!)).toBe(false);
+  });
+
+  test("one master admin is one", () => {
+    expect(
+      aboutTwoFactor(
+        InstallationHealthUtil.evaluate(facts(["admin@example.com"], true)),
+      )[0]?.sentence,
+    ).toContain("OneUptime asks 1 master admin without it");
+  });
+
+  test("says nothing once every master admin has set it up", () => {
+    expect(
+      aboutTwoFactor(InstallationHealthUtil.evaluate(facts([], true))),
+    ).toEqual([]);
+  });
+
+  /*
+   * Whom it could not read is listed among the facts the checklist could
+   * not read (#12759); the requirement itself was read, and holds.
+   */
+  test("master admins it could not read: no warning, the requirement holds", () => {
+    expect(
+      aboutTwoFactor(InstallationHealthUtil.evaluate(facts(null, true))),
+    ).toEqual([]);
+  });
+
+  test("turned off, it names them again, as a warning", () => {
+    const findings: Array<InstallationHealthFinding> = aboutTwoFactor(
+      InstallationHealthUtil.evaluate(facts(["admin@example.com"], false)),
+    );
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      level: InstallationHealthLevel.Warn,
+      values: { emails: "admin@example.com" },
     });
   });
 });

@@ -60,6 +60,19 @@ jest.mock("Common/Server/Utils/SsoRequiredSignIn", () => {
   ).ssoNotRequired();
 });
 
+/*
+ * Nor two-factor authentication of every master admin (#13125): a master
+ * admin's sign-in asks whether it does, which reads GlobalConfig. Driven
+ * for real in SignInMatrixSsoAndTwoFactor.test.ts.
+ */
+jest.mock("Common/Server/Utils/MasterAdminTwoFactorRequirement", () => {
+  return (
+    jest.requireActual(
+      "./MasterAdminTwoFactorNotRequiredStandIn",
+    ) as typeof import("./MasterAdminTwoFactorNotRequiredStandIn")
+  ).masterAdminTwoFactorNotRequired();
+});
+
 jest.mock("Common/Server/Utils/Express", () => {
   const actual: Record<string, unknown> = jest.requireActual(
     "Common/Server/Utils/Express",

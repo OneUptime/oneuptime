@@ -1122,7 +1122,7 @@ Ret værdien i dine Helm-værdier, og kør `helm upgrade`, eller genstart app-po
 
 ### Tofaktorgodkendelse for hovedadministratorer
 
-En masteradministrator kan ændre alle indstillinger på denne server og administrere alle projekter og brugere, så en stjålet adgangskode ville være nok til at overtage den. Fundet nævner hver masteradministrator, der kan logge ind med en adgangskode alene. Hver af dem aktiverer selv tofaktorgodkendelse på sin egen profil i dashboardet, som [Slå tofaktorgodkendelse til](/docs/introduction/your-account#slå-tofaktorgodkendelse-til) viser. Masteradministratorer, hvis konti blev oprettet med single sign-on, er udeladt: deres identitetsudbyder beder om den anden faktor.
+En masteradministrator kan ændre alle indstillinger på denne server og administrere alle projekter og brugere, så en stjålet adgangskode ville være nok til at overtage den. Fundet nævner hver masteradministrator, der kan logge ind med en adgangskode alene. Hver af dem aktiverer selv tofaktorgodkendelse på sin egen profil i dashboardet, som [Slå tofaktorgodkendelse til](/docs/introduction/your-account#slå-tofaktorgodkendelse-til) viser. Eller slå **Kræv tofaktorgodkendelse af alle masteradministratorer** til under **Admin Dashboard > Indstillinger > Godkendelse**: så opsætter hver af dem en godkendelsesapp eller en sikkerhedsnøgle, næste gang de logger ind. Indtil alle har gjort det, nævner fundet ingen ved navn: det siger, hvor mange der mangler, og du skal ikke gøre noget. Masteradministratorer, hvis konti blev oprettet med single sign-on, er udeladt: deres identitetsudbyder beder om den anden faktor.
 
 :::tabs
 @tab Docker Compose

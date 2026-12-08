@@ -131,6 +131,7 @@ import OneUptimeDate from "../../Types/Date";
 import crypto from "crypto";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
 import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
+import MasterAdminTwoFactorRequirement from "../Utils/MasterAdminTwoFactorRequirement";
 import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import NotificationGlobalConfigCacheGeneration, {
   isNotificationGlobalConfigTouched,
@@ -597,6 +598,27 @@ export class Service extends DatabaseService<Model> {
   public forgetMagicLinkLoginTurnedOff(): void {
     this.magicLinkLoginTurnedOffGeneration++;
     this.magicLinkLoginTurnedOffCache.clear();
+  }
+
+  /*
+   * Whether a master admin has made two-factor authentication a condition
+   * of signing in as a master admin (GlobalConfig.
+   * requireTwoFactorAuthForMasterAdmins, Types/Accounts/
+   * MasterAdminTwoFactorRequirement). Read afresh on every ask, with nothing
+   * kept: it is asked only of a master admin's sign-in, or confirmation,
+   * whose own two-factor authentication is off, and turned on it holds on
+   * every server at once. Throws when it cannot be read: such a sign-in is
+   * refused rather than take a failed read for "not required".
+   */
+  @CaptureSpan()
+  public async getRequireTwoFactorAuthForMasterAdmins(): Promise<boolean> {
+    const config: Model | null = await this.findOneBy({
+      query: {},
+      select: { requireTwoFactorAuthForMasterAdmins: true },
+      props: { isRoot: true },
+    });
+
+    return config?.requireTwoFactorAuthForMasterAdmins === true;
   }
 
   /*
@@ -1594,6 +1616,128 @@ export class Service extends DatabaseService<Model> {
     }
 
     return `The master API key was turned ${state} by ${by}.`;
+  }
+
+  /*
+   * NO LONGER REQUIRING TWO-FACTOR AUTHENTICATION OF MASTER ADMINS WAITS
+   * UNTIL THE MASTER ADMIN'S SESSION CONFIRMS IT'S THEM (#13125,
+   * Utils/Reauthentication), as no longer requiring it of one user does
+   * (UserAPI's set-two-factor-auth-required): it takes the second step out
+   * of every master admin's sign-in whose own is off, so whoever held a
+   * master admin's session, without their password and second step, could
+   * open the server to a stolen password. So a write that turns it off
+   * (requireTwoFactorAuthForMasterAdmins: anything but true) is refused
+   * until the session has confirmed, and goes through once it has: the
+   * Admin Dashboard asks and sends it again. Turning it on only adds a
+   * step, and asks nothing. OneUptime's own writes (props.isRoot) are not
+   * asked.
+   */
+  public async assertMasterAdminTwoFactorTurnOffIsConfirmed(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (
+      updateBy.props.isRoot ||
+      !Service.turnsMasterAdminTwoFactorRequirementOff(updateBy.data)
+    ) {
+      return;
+    }
+
+    await Reauthentication.assertConfirmed(
+      updateBy.props,
+      ReauthenticationPurpose.AdminChange,
+    );
+  }
+
+  /*
+   * Whether a write turns two-factor authentication for master admins off:
+   * it writes requireTwoFactorAuthForMasterAdmins, as anything but true. A
+   * value that is not a boolean counts as off, so a write that would read
+   * as off is never let through unasked.
+   */
+  public static turnsMasterAdminTwoFactorRequirementOff(
+    data: unknown,
+  ): boolean {
+    const value: unknown = (
+      data as Record<string, unknown> | null | undefined
+    )?.["requireTwoFactorAuthForMasterAdmins"];
+
+    return value !== undefined && value !== true;
+  }
+
+  /*
+   * Two-factor authentication for master admins, once a write of it is
+   * saved (#13125), read back as the database holds it - what every sign-in
+   * reads, whatever value the write carried. Required - turned on, or saved
+   * on again - every master admin it covers whose own two-factor
+   * authentication is off is signed out, but in the session that saved it,
+   * as Require Two Factor Auth signs one person out: no master admin's
+   * session stays signed in with a password alone. Their next sign-in asks
+   * for their second step, or has them set one up. Recorded for whoever
+   * runs the server, required or not, with who did it. Never fails the
+   * write, which is saved: what could not be read back or ended is logged,
+   * and while it is required every such sign-in asks all the same.
+   */
+  private async applyMasterAdminTwoFactorRequirementChange(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    if (
+      (updateBy.data as { requireTwoFactorAuthForMasterAdmins?: unknown })
+        .requireTwoFactorAuthForMasterAdmins === undefined
+    ) {
+      return;
+    }
+
+    const by: string = Service.getMasterAdminTwoFactorChangedBy(updateBy.props);
+
+    try {
+      if (!(await this.getRequireTwoFactorAuthForMasterAdmins())) {
+        logger.info(
+          `Two-factor authentication is not required of master admins, saved by ${by}.`,
+        );
+        return;
+      }
+
+      const signedOut: number =
+        await MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt(
+          { exceptSessionId: updateBy.props.sessionId },
+        );
+
+      logger.info(
+        `Two-factor authentication is required of master admins, saved by ${by}. Master admins without it signed out: ${signedOut}.`,
+      );
+    } catch (err) {
+      logger.error(
+        `Two-factor authentication for master admins was saved by ${by}, but it could not be read back, or the sessions of master admins without it could not be ended. While it is required, each of them is asked for it at their next sign-in.`,
+      );
+      logger.error(err);
+    }
+  }
+
+  /*
+   * Who saved two-factor authentication for master admins, as the server's
+   * log names them: a master admin's session, an API key by its name - the
+   * master API key - or OneUptime itself.
+   */
+  private static getMasterAdminTwoFactorChangedBy(
+    props: DatabaseCommonInteractionProps,
+  ): string {
+    if (props.isRoot) {
+      return "OneUptime";
+    }
+
+    if (props.sessionId && props.userId) {
+      return `master admin ${props.userId.toString()}`;
+    }
+
+    if (props.apiKeyName) {
+      return `the API key "${props.apiKeyName}"`;
+    }
+
+    if (props.userId) {
+      return `user ${props.userId.toString()}`;
+    }
+
+    return "a request with no user";
   }
 
   /*
@@ -3188,6 +3332,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data,
       updateBy.props,
     );
+    await this.assertMasterAdminTwoFactorTurnOffIsConfirmed(updateBy);
     this.assertTwilioSmsNumbersAreValid(updateBy.data);
     this.assertTwilioUseIsValid(updateBy.data);
     this.assertTwilioCallVoiceIsValid(updateBy.data);
@@ -3514,6 +3659,8 @@ export class Service extends DatabaseService<Model> {
     ) {
       this.forgetMagicLinkLoginTurnedOff();
     }
+
+    await this.applyMasterAdminTwoFactorRequirementChange(onUpdate.updateBy);
 
     if (
       (

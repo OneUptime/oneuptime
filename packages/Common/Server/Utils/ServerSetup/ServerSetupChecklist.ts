@@ -99,6 +99,8 @@ export const SERVER_SETUP_CONFIG_SELECT: Select<GlobalConfig> = {
   ...SERVER_CHANNEL_SETUP_SELECT,
   serverSendingHealth: true,
   disableSignup: true,
+  // Whether two-factor authentication is required of master admins (#13125).
+  requireTwoFactorAuthForMasterAdmins: true,
   latestReleaseCheckedAt: true,
   updateCheckLastAttemptAt: true,
   updateCheckLastFailure: true,
@@ -508,6 +510,8 @@ export default class ServerSetupChecklist {
       ),
       areSignupsClosed: config?.disableSignup === true,
       masterAdminsWithoutTwoFactor: masterAdminsWithoutTwoFactor,
+      isTwoFactorAuthRequiredOfMasterAdmins:
+        config?.requireTwoFactorAuthForMasterAdmins === true,
       email: statusOf(ServerSendingChannel.Email),
       sms: statusOf(ServerSendingChannel.SMS),
       call: statusOf(ServerSendingChannel.Call),

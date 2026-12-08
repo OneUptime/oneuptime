@@ -64,6 +64,7 @@ app:
 - **Require it.** Turn on **Require SSO to Sign In** for the whole server in **Admin Dashboard > Settings > Single Sign-On**: every project then requires SSO of everyone but master admins, and the sign-in page offers SSO alone.
 - **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#メールで届いたリンクでサインインする).
 - **二要素。** パスワードでサインインする人は、二つ目の要素として認証アプリやセキュリティキーを追加できます。
+- **マスター管理者の二要素。** **Admin Dashboard > 設定 > 認証** で **すべてのマスター管理者に2要素認証を必須にする** をオンにすると、パスワードやメールで送られたリンクでサインインするマスター管理者は全員、二つ目のステップも求められます。後からマスター管理者になった人も同じです。オンにすると、二つ目の要素を持たないマスター管理者はサインアウトされ (オンにしたセッションを除く)、各自が次回のサインイン時に認証アプリかセキュリティキーを設定します。オンの間、マスター管理者は自分の二要素認証をオフにできません。シングルサインオンでアカウントが作られたマスター管理者は除外されます: その ID プロバイダーが二つ目の要素を求めるためです。
 - **アカウント。** [SCIM](/docs/identity/scim) (Enterprise Edition) で ID プロバイダーからアカウントを作成、削除すると、組織を離れた人はアカウントの削除とともにアクセスを失います。
 - **招待の候補。** 招待するアドレスを入力すると、OneUptime はそのプロジェクト自身のメンバーを候補に表示し、サーバー上のすべてのアカウントはマスター管理者にだけ表示します。サーバーが複数の組織をホストしている場合は、**Admin Dashboard > 設定 > 認証** の **このサーバーのすべてのアカウントを候補に表示** をオフのままにしてください: オンにすると、プロジェクトに人を招待できる誰にでも、サーバー上のすべてのアカウントの名前とメールアドレスが表示されます。
 - **セッション。** [セッションの長さ](/docs/self-hosted/session-length) (Enterprise Edition) で、サインインが続く時間と、使われないまま置いておける時間を制限します。
