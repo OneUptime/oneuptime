@@ -952,6 +952,27 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/OpenStack/OpenStackProbeCollectionStore.ts": {
     "OpenStackProbeCollectionStore.recordCollectionReport *": Why.Reported,
   },
+  /*
+   * Add to Existing Monitors (#12954): a server admin putting a global probe
+   * - OneUptime's own, never a project's - on the monitors of every project
+   * that has global probes added to its monitors, as OneUptime adds them to
+   * each new monitor. Statements of 500 monitors each, so an install with
+   * tens of thousands is done in seconds; each row says a server admin made
+   * it (RecordActor).
+   */
+  "packages/Common/Server/Utils/Probe/GlobalProbeAddToMonitors.ts": {
+    "(module) MonitorProbe": Why.Automation,
+  },
+  /*
+   * Move Monitors (#12952): a server admin re-pointing every monitor of a
+   * global probe that came back under a new key at the probe it came back
+   * as, in every project in one statement - a repair of OneUptime's own
+   * probes, not a change to what a project monitors. Each row says a server
+   * admin last changed it (RecordActor).
+   */
+  "packages/Common/Server/Utils/Probe/GlobalProbeMonitorMove.ts": {
+    "(module) MonitorProbe": Why.Migration,
+  },
   "packages/Common/Server/Utils/Rules/RuleAddedLabels.ts": {
     "RuleAddedLabels.add *": Why.Recorded,
   },
