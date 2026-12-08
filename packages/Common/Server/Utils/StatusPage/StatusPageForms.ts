@@ -18,6 +18,7 @@ import {
   PublicFormSubmissionResult,
 } from "../../../Types/Form/FormPublic";
 import { isStatusPageMasterPasswordRequired } from "../../../Types/StatusPage/StatusPageAccess";
+import { STATUS_PAGE_NOT_FOUND_MESSAGE } from "../../../Types/StatusPage/StatusPageArchive";
 import {
   StatusPageAttachedFormSummary,
   StatusPageFormRequestSummary,
@@ -167,8 +168,12 @@ export default class StatusPageForms {
       },
     });
 
+    /*
+     * Gone since its access check let the visitor in: the answer that check
+     * gives an archived page, as every public route does (StatusPageArchive).
+     */
     if (!statusPage || statusPage.isArchived || !statusPage.projectId) {
-      throw new NotFoundException("Status Page not found");
+      throw new NotFoundException(STATUS_PAGE_NOT_FOUND_MESSAGE);
     }
 
     const attachedForms: Array<Form> = statusPage.forms || [];

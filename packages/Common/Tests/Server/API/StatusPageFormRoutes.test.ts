@@ -40,6 +40,7 @@ import FormSubmissionFollower from "../../../Models/DatabaseModels/FormSubmissio
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import Email from "../../../Types/Email";
 import NotAuthenticatedException from "../../../Types/Exception/NotAuthenticatedException";
+import { meetsErrorMessageRule } from "../../../Types/Exception/ErrorMessageRule";
 import MimeType from "../../../Types/File/MimeType";
 import { FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE } from "../../../Types/Form/FormFollowUp";
 import { getDefaultFormFields } from "../../../Types/Form/FormField";
@@ -47,6 +48,8 @@ import { FORM_SIGN_IN_REQUIRED_MESSAGE } from "../../../Types/Form/FormPrivateUs
 import FormTargetType from "../../../Types/Form/FormTargetType";
 import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { STATUS_PAGE_NOT_FOUND_MESSAGE } from "../../../Types/StatusPage/StatusPageArchive";
+import { STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE } from "../../../Types/StatusPage/StatusPageForms";
 import { STATUS_PAGE_SIGN_IN_TO_VIEW_MESSAGE } from "../../../Types/StatusPage/StatusPageSignInMessages";
 import {
   afterAll,
@@ -100,6 +103,13 @@ if (
  *   - never a file of another project, or of none, even when a form's row
  *     names one;
  *   - never a file read by its id: the images travel with their form only.
+ *
+ * And what the routes answer for an id that names nothing: a status page
+ * id that is not an id, a sentence that says to check the link; a form id
+ * that is not one, the answer every form a visitor may not use gets
+ * (FORM_NOT_AVAILABLE_MESSAGE) - both before anything is read; and a page
+ * gone since its access check let the visitor in, the answer that check
+ * gives an archived page (STATUS_PAGE_NOT_FOUND_MESSAGE).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -112,6 +122,8 @@ const OTHER_PROJECT_ID: ObjectID = new ObjectID(
 // The page the visitor reads, and another page of the same project.
 const PAGE_ID: string = "5e100000-0000-4000-8000-000000000001";
 const OTHER_PAGE_ID: string = "5e100000-0000-4000-8000-000000000002";
+// A page archived or deleted since its access check: no read finds it.
+const GONE_PAGE_ID: string = "5e100000-0000-4000-8000-0000000000ff";
 
 const ALICE: string = "alice@client.com";
 const BOB: string = "bob@client.com";
@@ -1017,5 +1029,80 @@ describe("the files a status page's forms send", () => {
       expect(result.status).toBe(401);
       expectOnlyImagesOf(result, []);
     });
+  });
+});
+
+describe("what the forms routes answer for an id that names nothing", () => {
+  it("a status page id that is not an id: a sentence that says to check the link, before anything is read", async () => {
+    for (const path of [
+      listPath("not-a-status-page"),
+      formPath("not-a-status-page", FORM_A),
+    ]) {
+      const result: HttpResult = await send({ port, method: "GET", path });
+
+      expect({
+        path,
+        status: result.status,
+        error: result.body!["error"],
+      }).toEqual({
+        path,
+        status: 404,
+        error: STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
+      });
+    }
+
+    expect(pageSelects).toEqual([]);
+  });
+
+  it("a page gone since its access check let the visitor in: the answer that check gives an archived page", async () => {
+    const result: HttpResult = await send({
+      port,
+      method: "GET",
+      path: listPath(GONE_PAGE_ID),
+    });
+
+    expect(result.status).toBe(404);
+    expect(result.body!["error"]).toBe(STATUS_PAGE_NOT_FOUND_MESSAGE);
+  });
+
+  it("a form id that is not one: the answer a form the page does not attach gets, before anything is read", async () => {
+    const notAttached: HttpResult = await send({
+      port,
+      method: "GET",
+      path: formPath(PAGE_ID, FORM_B),
+    });
+
+    expect(notAttached.status).toBe(404);
+
+    pageSelects = [];
+
+    for (const result of [
+      await send({
+        port,
+        method: "GET",
+        path: `${listPath(PAGE_ID)}/not-a-form`,
+      }),
+      await send({
+        port,
+        method: "POST",
+        path: `${listPath(PAGE_ID)}/not-a-form/follow-up`,
+        body: accessTo(REQUEST_A),
+      }),
+    ]) {
+      expect({ status: result.status, error: result.body!["error"] }).toEqual({
+        status: 404,
+        error: notAttached.body!["error"],
+      });
+      expect(result.body!["error"]).toBe(FORM_NOT_AVAILABLE_MESSAGE);
+    }
+
+    expect(pageSelects).toEqual([]);
+  });
+
+  it("each answer to an id that is not one is a sentence that says what happened and what to do", () => {
+    expect(
+      meetsErrorMessageRule(STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE),
+    ).toBe(true);
+    expect(meetsErrorMessageRule(FORM_NOT_AVAILABLE_MESSAGE)).toBe(true);
   });
 });
