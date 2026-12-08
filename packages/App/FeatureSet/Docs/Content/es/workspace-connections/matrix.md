@@ -82,7 +82,7 @@ Cada enlace es de un solo uso, está vinculado a la sesión del navegador que lo
 Las reglas de Matrix funcionan en los siete productos bajo **Espacio de trabajo** > **Matrix**: **Incidentes**, **Alertas**, **Mantenimientos programados**, **Monitores**, **Guardia**, **Eventos de seguridad** y **SLO**. Consulta [Reglas de notificación](/docs/workspace-connections/slack#reglas-de-notificación).
 
 - **Salas existentes**: escribe nombres de sala, alias (`#ops:matrix.internal.gov`) o IDs canónicos (`!roomid:matrix.internal.gov`) separados por comas.
-- **Salas de incidentes automáticas**: OneUptime crea una sala por incidente, alerta, episodio o mantenimiento con la visibilidad predeterminada, invita a los responsables vinculados y muestra **Abrir en Matrix** y la tarjeta **Sala de Matrix**.
+- **Salas de incidentes automáticas**: OneUptime crea una sala por incidente, alerta, episodio o evento de mantenimiento con la visibilidad predeterminada, invita a los responsables vinculados y muestra **Abrir en Matrix** y la tarjeta **Sala de Matrix**.
 - **Mensajes formateados**: OneUptime publica texto plano (`body`) y HTML saneado `org.matrix.custom.html` (`formatted_body`), neutralizando `@room` en títulos y descripciones citados.
 
 ## Comandos de bot y Appservice

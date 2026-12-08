@@ -1,6 +1,6 @@
 # Matrix
 
-Connetti OneUptime a qualsiasi homeserver Matrix (Synapse, Dendrite, Conduit) e a ecosistemi sovrani come Element, Tchap e BwMessenger. Pubblica incidenti, avvisi, episodi, manutenzioni pianificate, monitor, SLO e aggiornamenti di reperibilità nelle stanze Matrix, crea automaticamente stanze private per ogni incidente e agisci con comandi bot o reazioni.
+Connetti OneUptime a qualsiasi homeserver Matrix (Synapse, Dendrite, Conduit) e a ecosistemi sovrani come Element, Tchap e BwMessenger. Pubblica incidenti, avvisi, episodi, manutenzioni programmate, monitor, SLO e aggiornamenti di reperibilità nelle stanze Matrix, crea automaticamente stanze private per ogni incidente e agisci con comandi bot o reazioni.
 
 :::cards
 - [Connetti Matrix](#connetti-matrix): Crea un account bot sul tuo homeserver e connetti il progetto.
@@ -79,10 +79,10 @@ Ogni link è monouso, vincolato alla sessione browser che lo ha richiesto e scad
 
 ## Regole di notifica
 
-Le regole Matrix supportano tutti e sette i prodotti sotto **Spazio di lavoro** > **Matrix**: **Incidenti**, **Avvisi**, **Manutenzioni pianificate**, **Monitor**, **Reperibilità**, **Eventi di sicurezza** e **SLO**. Vedi [Regole di notifica](/docs/workspace-connections/slack#regole-di-notifica).
+Le regole Matrix supportano tutti e sette i prodotti sotto **Spazio di lavoro** > **Matrix**: **Incidenti**, **Avvisi**, **Manutenzione programmata**, **Monitor**, **Reperibilità**, **Eventi di sicurezza** e **SLO**. Vedi [Regole di notifica](/docs/workspace-connections/slack#regole-di-notifica).
 
 - **Stanze esistenti**: inserisci nomi di stanza, alias (`#ops:matrix.internal.gov`) o ID canonici (`!roomid:matrix.internal.gov`) separati da virgole.
-- **Stanze incidenti automatiche**: OneUptime crea una stanza per ogni incidente, avviso, episodio o manutenzione, invita i referenti collegati e aggiunge il pulsante **Apri in Matrix** e la scheda **Stanza Matrix**.
+- **Stanze incidenti automatiche**: OneUptime crea una stanza per ogni incidente, avviso, episodio o evento di manutenzione, invita i referenti collegati e aggiunge il pulsante **Apri in Matrix** e la scheda **Stanza Matrix**.
 - **Messaggi formattati**: OneUptime pubblica testo semplice (`body`) e HTML sanitizzato `org.matrix.custom.html` (`formatted_body`), neutralizzando `@room` nei testi citati.
 
 ## Comandi bot e Appservice

@@ -82,7 +82,7 @@ OneUptime 會傳送包含驗證連結的私人訊息。請於 15 分鐘內在同
 Matrix 通知規則涵蓋 **工作區** > **Matrix** 下的全部七項產品：**事件**、**警示**、**排定維護**、**監測器**、**值班**、**資安事件**與 **SLO**。完整條件請見[通知規則](/docs/workspace-connections/slack#通知規則)。
 
 - **現有聊天室**: 輸入聊天室名稱、別名（`#ops:matrix.internal.gov`）或正式 ID（`!roomid:matrix.internal.gov`），以逗號分隔。
-- **自動建立事件聊天室**: OneUptime 為每個事件、警示、彙整事件或維護建立聊天室，邀請已連結的回應人員，並在詳細頁面顯示 **在 Matrix 中開啟** 按鈕與 **Matrix 聊天室** 成員卡片。
+- **自動建立事件聊天室**: OneUptime 為每個事件、警示、彙整事件或維護事件建立聊天室，邀請已連結的回應人員，並在詳細頁面顯示 **在 Matrix 中開啟** 按鈕與 **Matrix 聊天室** 成員卡片。
 - **格式化訊息**: 同時發佈純文字 `body` 與淨化後的 `org.matrix.custom.html` `formatted_body`，並中和引用內容中的 `@room`。
 
 ## 機器人指令與 Appservice

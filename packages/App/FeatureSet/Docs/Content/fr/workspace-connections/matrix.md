@@ -82,7 +82,7 @@ Chaque lien est à usage unique, lié à la session navigateur qui l'a demandé 
 Les règles Matrix s'appliquent aux sept produits sous **Espace de travail** > **Matrix** : **Incidents** (y compris Épisodes et Résumés), **Alertes** (y compris Épisodes et Résumés), **Maintenances planifiées**, **Moniteurs**, **Astreinte**, **Événements de sécurité** et **SLO**. Voir [Règles de notification](/docs/workspace-connections/slack#règles-de-notification).
 
 - **Salons existants**: indiquez les noms de salons, alias (`#ops:matrix.internal.gov`) ou identifiants canoniques (`!roomid:matrix.internal.gov`) séparés par des virgules.
-- **Salons d'incident automatiques**: OneUptime crée un salon Matrix par incident, alerte, épisode ou maintenance selon la visibilité par défaut, invite les intervenants liés et ajoute le bouton **Ouvrir dans Matrix** ainsi que la carte des membres **Salon Matrix**.
+- **Salons d'incident automatiques**: OneUptime crée un salon Matrix par incident, alerte, épisode ou événement de maintenance selon la visibilité par défaut, invite les intervenants liés et ajoute le bouton **Ouvrir dans Matrix** ainsi que la carte des membres **Salon Matrix**.
 - **Messages formatés**: OneUptime publie chaque mise à jour en texte brut (`body`) et HTML assaini `org.matrix.custom.html` (`formatted_body`), tout en neutralisant `@room` dans les titres et descriptions cités.
 
 ## Commandes bot et Appservice

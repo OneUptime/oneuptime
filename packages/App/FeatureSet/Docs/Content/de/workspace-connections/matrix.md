@@ -82,7 +82,7 @@ Jeder Bestätigungslink ist einmalig nutzbar, an die aktuelle Browser-Sitzung ge
 Matrix-Benachrichtigungsregeln funktionieren in allen sieben Produkten unter **Workspace** > **Matrix**: **Vorfälle** (inkl. Episoden und Zusammenfassungen), **Alarme** (inkl. Episoden und Zusammenfassungen), **Geplante Wartungen**, **Monitore**, **Bereitschaft**, **Sicherheitsereignisse** und **SLOs**. Details zu Bedingungen und Filtern findest du unter [Benachrichtigungsregeln](/docs/workspace-connections/slack#benachrichtigungsregeln).
 
 - **Bestehende Räume**: gib Raumnamen, Raum-Aliase (`#ops:matrix.internal.gov`) oder Raum-IDs (`!roomid:matrix.internal.gov`) durch Kommas getrennt an.
-- **Automatische Vorfallsräume**: OneUptime legt pro Vorfall, Alarm, Episode oder Wartung einen Raum mit der gewählten Standardsichtbarkeit an, lädt verknüpfte Einsatzkräfte ein und zeigt **In Matrix öffnen** sowie die **Matrix-Raum**-Mitgliederkarte auf der Detailseite.
+- **Automatische Vorfallsräume**: OneUptime legt pro Vorfall, Alarm, Episode oder Wartungsereignis einen Raum mit der gewählten Standardsichtbarkeit an, lädt verknüpfte Einsatzkräfte ein und zeigt **In Matrix öffnen** sowie die **Matrix-Raum**-Mitgliederkarte auf der Detailseite.
 - **Formatierte Nachrichten**: OneUptime sendet sowohl reinen Text (`body`) als auch bereinigtes `org.matrix.custom.html` (`formatted_body`) und entschärft `@room` in zitierten Titeln oder Beschreibungen.
 
 ## Bot-Befehle und Appservice

@@ -82,7 +82,7 @@ OneUptime 会发送一条包含验证链接的私信。请在 15 分钟内在同
 Matrix 通知规则覆盖 **工作区** > **Matrix** 下的全部七个产品：**事件**、**告警**、**计划维护**、**监视器**、**值班**、**安全事件**和 **SLO**。详细条件请参见[通知规则](/docs/workspace-connections/slack#通知规则)。
 
 - **现有房间**: 填写房间名、别名（`#ops:matrix.internal.gov`）或规范房间 ID（`!roomid:matrix.internal.gov`），以逗号分隔。
-- **自动创建事件房间**: OneUptime 为每条事件、告警、聚合事件或维护创建房间，邀请已关联的响应人员，并在详情页显示 **在 Matrix 中打开** 按钮和 **Matrix 房间** 成员卡片。
+- **自动创建事件房间**: OneUptime 为每条事件、告警、聚合事件或维护事件创建房间，邀请已关联的响应人员，并在详情页显示 **在 Matrix 中打开** 按钮和 **Matrix 房间** 成员卡片。
 - **格式化消息**: 同时发送纯文本 `body` 与经过净化的 `org.matrix.custom.html` `formatted_body`，并中和引用文本中的 `@room`。
 
 ## 机器人命令与 Appservice

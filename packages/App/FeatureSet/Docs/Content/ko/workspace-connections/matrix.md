@@ -82,7 +82,7 @@ OneUptime이 인증 링크가 담긴 DM을 보냅니다. 15분 이내에 같은 
 Matrix 알림 규칙은 **워크스페이스** > **Matrix** 아래 7개 제품(**인시던트**, **경고**, **예정된 유지 관리**, **모니터**, **온콜**, **보안 이벤트**, **SLO**) 모두에서 동작합니다. 자세한 조건은 [알림 규칙](/docs/workspace-connections/slack#알림-규칙)을 참고하세요.
 
 - **기존 방**: 방 이름, 별칭(`#ops:matrix.internal.gov`) 또는 정규 방 ID(`!roomid:matrix.internal.gov`)를 쉼표로 구분해 입력합니다.
-- **자동 인시던트 방**: OneUptime이 인시던트·경고·에피소드·유지 관리마다 방을 생성하고 연결된 대응자를 초대하며 **Matrix에서 열기** 버튼과 **Matrix 방** 멤버 카드를 표시합니다.
+- **자동 인시던트 방**: OneUptime이 인시던트·경고·에피소드·유지 관리 이벤트마다 방을 생성하고 연결된 대응자를 초대하며 **Matrix에서 열기** 버튼과 **Matrix 방** 멤버 카드를 표시합니다.
 - **서식 있는 메시지**: 일반 텍스트(`body`)와 정제된 `org.matrix.custom.html`(`formatted_body`)을 함께 전송하며 인용된 `@room`을 무력화합니다.
 
 ## 봇 명령 및 Appservice

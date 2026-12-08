@@ -1,6 +1,6 @@
 # Matrix
 
-Conecte o OneUptime a qualquer homeserver Matrix (Synapse, Dendrite, Conduit) e a ecossistemas soberanos como Element, Tchap e BwMessenger. Publique incidentes, alertas, episódios, manutenções agendadas, monitores, SLOs e plantões em salas Matrix, crie salas privadas por incidente automaticamente e atue com comandos de bot ou reações.
+Conecte o OneUptime a qualquer homeserver Matrix (Synapse, Dendrite, Conduit) e a ecossistemas soberanos como Element, Tchap e BwMessenger. Publique incidentes, alertas, episódios, manutenções programadas, monitores, SLOs e plantões em salas Matrix, crie salas privadas por incidente automaticamente e atue com comandos de bot ou reações.
 
 :::cards
 - [Conectar Matrix](#conectar-matrix): Crie uma conta de bot no seu homeserver e conecte o projeto.
@@ -79,10 +79,10 @@ Cada link é de uso único, vinculado à sessão do navegador solicitante e expi
 
 ## Regras de notificação
 
-As regras Matrix funcionam em todos os sete produtos sob **Espaço de trabalho** > **Matrix**: **Incidentes**, **Alertas**, **Manutenções agendadas**, **Monitores**, **Plantão**, **Eventos de segurança** e **SLOs**. Veja [Regras de notificação](/docs/workspace-connections/slack#regras-de-notificação).
+As regras Matrix funcionam em todos os sete produtos sob **Espaço de trabalho** > **Matrix**: **Incidentes**, **Alertas**, **Manutenção programada**, **Monitores**, **Plantão**, **Eventos de segurança** e **SLOs**. Veja [Regras de notificação](/docs/workspace-connections/slack#regras-de-notificação).
 
 - **Salas existentes**: informe nomes de sala, aliases (`#ops:matrix.internal.gov`) ou IDs canônicos (`!roomid:matrix.internal.gov`) separados por vírgulas.
-- **Salas de incidente automáticas**: o OneUptime cria uma sala por incidente, alerta, episódio ou manutenção, convida responsáveis vinculados e exibe o botão **Abrir no Matrix** e o cartão **Sala do Matrix**.
+- **Salas de incidente automáticas**: o OneUptime cria uma sala por incidente, alerta, episódio ou evento de manutenção, convida responsáveis vinculados e exibe o botão **Abrir no Matrix** e o cartão **Sala do Matrix**.
 - **Mensagens formatadas**: o OneUptime envia texto simples (`body`) e HTML higienizado `org.matrix.custom.html` (`formatted_body`), neutralizando `@room` em textos citados.
 
 ## Comandos de bot e Appservice

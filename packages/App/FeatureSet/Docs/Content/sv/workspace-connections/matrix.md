@@ -1,6 +1,6 @@
 # Matrix
 
-Anslut OneUptime till valfri Matrix-homeserver (Synapse, Dendrite, Conduit) och suveräna Matrix-miljöer som Element, Tchap och BwMessenger. Skicka incidenter, larm, episoder, planerat underhåll, monitorer, SLO:er och jouruppdateringar till Matrix-rum, skapa automatiskt privata incidentrum och agera med botkommandon eller reaktioner.
+Anslut OneUptime till valfri Matrix-homeserver (Synapse, Dendrite, Conduit) och suveräna Matrix-miljöer som Element, Tchap och BwMessenger. Skicka incidenter, larm, episoder, schemalagt underhåll, monitorer, SLO:er och jouruppdateringar till Matrix-rum, skapa automatiskt privata incidentrum och agera med botkommandon eller reaktioner.
 
 :::cards
 - [Anslut Matrix](#anslut-matrix): Skapa ett botkonto på din homeserver och anslut projektet.
@@ -56,7 +56,7 @@ Bjud in boten till varje befintligt Matrix-rum som OneUptime ska publicera i. F�
 
 ### Lägg till en aviseringsregel
 
-Gå till **Incidenter** > **Arbetsyta** > **Matrix** (eller Larm, Monitorer, Jour, Planerat underhåll, Säkerhetshändelser eller SLO:er) och skapa en regel. Se [Aviseringsregler](#aviseringsregler).
+Gå till **Incidenter** > **Arbetsyta** > **Matrix** (eller Larm, Monitorer, Jour, Schemalagt underhåll, Säkerhetshändelser eller SLO:er) och skapa en regel. Se [Aviseringsregler](#aviseringsregler).
 :::
 
 Botens åtkomsttoken och Appservice-`hs_token` lagras endast krypterat på OneUptime-servern och skickas aldrig tillbaka till webbläsaren.
@@ -79,10 +79,10 @@ Varje länk fungerar en gång, är bunden till webbläsarsessionen och upphör e
 
 ## Aviseringsregler
 
-Matrix-regler fungerar i alla sju produkter under **Arbetsyta** > **Matrix**: **Incidenter**, **Larm**, **Planerat underhåll**, **Monitorer**, **Jour**, **Säkerhetshändelser** och **SLO:er**. Se [Aviseringsregler](/docs/workspace-connections/slack#aviseringsregler).
+Matrix-regler fungerar i alla sju produkter under **Arbetsyta** > **Matrix**: **Incidenter**, **Larm**, **Schemalagt underhåll**, **Monitorer**, **Jour**, **Säkerhetshändelser** och **SLO:er**. Se [Aviseringsregler](/docs/workspace-connections/slack#aviseringsregler).
 
 - **Befintliga rum**: ange rumsnamn, alias (`#ops:matrix.internal.gov`) eller kanoniska rums-ID:n (`!roomid:matrix.internal.gov`) separerade med komma.
-- **Automatiska incidentrum**: OneUptime skapar ett rum per incident, larm, episod eller underhåll, bjuder in kopplade medlemmar och visar **Öppna i Matrix** och kortet **Matrix-rum**.
+- **Automatiska incidentrum**: OneUptime skapar ett rum per incident, larm, episod eller underhållshändelse, bjuder in kopplade medlemmar och visar **Öppna i Matrix** och kortet **Matrix-rum**.
 - **Formaterade meddelanden**: OneUptime skickar ren text (`body`) och rensad `org.matrix.custom.html` (`formatted_body`) samt neutraliserar `@room` i citerad text.
 
 ## Botkommandon och Appservice
