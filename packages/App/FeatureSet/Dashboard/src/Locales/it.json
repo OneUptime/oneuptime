@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "Non è ancora stato creato alcun modulo in questo progetto.",
   "Create a form in Forms": "Crea un modulo in Moduli",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "I moduli che richiedono l'accesso vengono mostrati solo ai visitatori autenticati sulle pagine di stato private.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "I moduli disattivati restano collegati ma non compaiono ai visitatori finché non viene riattivata l'accettazione degli invii."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "I moduli disattivati restano collegati ma non compaiono ai visitatori finché non viene riattivata l'accettazione degli invii.",
+  "Show All Requests to Signed-In Visitors": "Mostra tutte le richieste ai visitatori autenticati"
 }

@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "In diesem Projekt wurden noch keine Formulare erstellt.",
   "Create a form in Forms": "Ein Formular unter Formulare erstellen",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulare, die eine Anmeldung erfordern, werden nur angemeldeten Besuchern auf privaten Statusseiten angezeigt.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktivierte Formulare bleiben verknüpft, werden Besuchern aber erst wieder angezeigt, wenn Einreichungen annehmen wieder aktiviert wird."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktivierte Formulare bleiben verknüpft, werden Besuchern aber erst wieder angezeigt, wenn Einreichungen annehmen wieder aktiviert wird.",
+  "Show All Requests to Signed-In Visitors": "Angemeldeten Besuchern alle Anfragen anzeigen"
 }

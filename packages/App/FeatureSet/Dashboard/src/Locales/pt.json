@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "Nenhum formulário foi criado neste projeto ainda.",
   "Create a form in Forms": "Criar um formulário em Formulários",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulários que exigem login aparecem apenas para visitantes autenticados em páginas de status privadas.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Formulários desativados permanecem vinculados, mas não aparecem para os visitantes até que Aceitando envios seja ativado novamente."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Formulários desativados permanecem vinculados, mas não aparecem para os visitantes até que Aceitando envios seja ativado novamente.",
+  "Show All Requests to Signed-In Visitors": "Mostrar todas as solicitações a visitantes autenticados"
 }

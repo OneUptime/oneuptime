@@ -438,7 +438,7 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
     }
 
     if (error || !statusPage) {
-      return <ErrorMessage message={error || "Status Page not found"} />;
+      return <ErrorMessage message={error || "Status page not found."} />;
     }
 
     const hasPrivateUserSession: boolean =

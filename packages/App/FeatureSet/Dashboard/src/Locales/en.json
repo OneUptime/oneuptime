@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "No forms have been created in this project yet.",
   "Create a form in Forms": "Create a form in Forms",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Forms that require sign-in only appear to signed-in visitors on private status pages.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.",
+  "Show All Requests to Signed-In Visitors": "Show All Requests to Signed-In Visitors"
 }

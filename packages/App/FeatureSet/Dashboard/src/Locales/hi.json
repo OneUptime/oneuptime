@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "इस प्रोजेक्ट में अभी तक कोई फ़ॉर्म नहीं बनाया गया है।",
   "Create a form in Forms": "फ़ॉर्म में एक फ़ॉर्म बनाएं",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "साइन-इन की आवश्यकता वाले फ़ॉर्म केवल निजी स्टेटस पेजों पर साइन-इन किए गए आगंतुकों को ही दिखाई देते हैं।",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "अक्षम फ़ॉर्म संलग्न रहते हैं लेकिन जब तक सबमिशन स्वीकार करना फिर से चालू नहीं किया जाता, वे आगंतुकों को दिखाई नहीं देते।"
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "अक्षम फ़ॉर्म संलग्न रहते हैं लेकिन जब तक सबमिशन स्वीकार करना फिर से चालू नहीं किया जाता, वे आगंतुकों को दिखाई नहीं देते।",
+  "Show All Requests to Signed-In Visitors": "साइन-इन किए गए आगंतुकों को सभी अनुरोध दिखाएँ"
 }

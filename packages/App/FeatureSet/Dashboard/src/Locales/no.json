@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "Det er ikke opprettet noen skjemaer i dette prosjektet ennå.",
   "Create a form in Forms": "Opprett et skjema i Skjemaer",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Skjemaer som krever pålogging vises bare for innloggede besøkende på private statussider.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktiverte skjemaer forblir tilknyttet, men vises ikke for besøkende før Godtar innsendinger slås på igjen."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktiverte skjemaer forblir tilknyttet, men vises ikke for besøkende før Godtar innsendinger slås på igjen.",
+  "Show All Requests to Signed-In Visitors": "Vis alle forespørsler til innloggede besøkende"
 }
