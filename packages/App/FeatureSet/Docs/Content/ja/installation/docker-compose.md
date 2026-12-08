@@ -140,7 +140,6 @@ systemd のあるサーバーでは、インストーラーは Docker が起動�
 - サーバーに合わせたメモリ上限: メモリが 16 GB 未満なら、ファイルのヘッダーにあるとおり、`.env` に自分で設定してください。
 - 低 RAM とスケールのオーバーレイ。
 - フルインストールが開くポート 4317 での gRPC 上の OTLP: クイックスタートは、ファイルのヘッダーにあるとおり、`.env` で `ONEUPTIME_OTLP_GRPC_PORT` を設定している間だけそのポートを開きます。
-- 独自の認証局 (`TRUSTED_CA_CERTIFICATES_FILE`): クイックスタートはそのようなファイルをマウントしません。
 
 Compose v2 プラグイン付きの Docker がすでに入っていて、リポジトリをクローンしたりホストに Node.js をインストールしたりせずに OneUptime を起動したい場合は、単独の `compose.quickstart.yml` ファイルをプローブの seccomp プロファイルと一緒にダウンロードし、そのフォルダーで起動します:
 
@@ -484,7 +483,7 @@ npm start
 
 Admin Dashboard の **OneUptime のヘルス** は、`HOST` を提供している証明書の期限が切れる 14 日前に警告し、サーバーの管理者にメールを送ります。ingress が代わりに一時的な証明書を提供しているとき (一度もあなたの証明書を提供できていない場合に起こります) も、そのことと、どこを確認すればよいかを示します。
 
-[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要) は `certs` フォルダーをマウントしません: 独自の証明書を使うには、インストーラーで OneUptime を実行してください。
+[スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要) も同じように、`compose.quickstart.yml` と同じフォルダーにある `certs` フォルダーを ingress にマウントします: ファイルをそこにコピーし、同じ行をその `.env` に書いて、`docker compose -f compose.quickstart.yml up -d` を実行してください。フォルダーがなければ、クイックスタートの起動時に Docker が作成し、Linux では所有者が root になります: `sudo` なしでファイルをコピーできるよう、先に `mkdir certs` で自分で作成してください。クイックスタートにはファイルをチェックする `npm start` がありません: ingress がファイルを提供しないときは、`docker compose -f compose.quickstart.yml logs ingress` が理由を示します。
 
 ### 独自のリバースプロキシを使う
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` は最初にファイルを確認します。ファイルがないか、証明書が含まれていない場合は止まり、OneUptime が信頼する認証局の数を伝えます。
 :::
 
-Docker Compose は、このファイルを読み取り専用で、アプリ、ingress、プローブ、グローバル Runner、そして scale オーバーレイのワーカー、クリティカルワーカー、テレメトリライターにマウントします。それぞれが、公開の認証局に加えてこのファイルを信頼します: メール、シングルサインオン、Webhook、LLM プロバイダー、Let's Encrypt または [独自の ACME サーバー](#別の-acme-サーバーからまたは-dns-で証明書を注文する)、そしてすべてのモニターです。起動時に、プローブはこのファイルを合成モニターのブラウザーにも渡します。 [スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要) はそのようなファイルをマウントしません: 独自の認証局を信頼させるには、インストーラーで OneUptime を実行してください。
+Docker Compose は、このファイルを読み取り専用で、アプリ、ingress、プローブ、グローバル Runner、そして scale オーバーレイのワーカー、クリティカルワーカー、テレメトリライターにマウントします。それぞれが、公開の認証局に加えてこのファイルを信頼します: メール、シングルサインオン、Webhook、LLM プロバイダー、Let's Encrypt または [独自の ACME サーバー](#別の-acme-サーバーからまたは-dns-で証明書を注文する)、そしてすべてのモニターです。起動時に、プローブはこのファイルを合成モニターのブラウザーにも渡します。 [スタンドアロン・クイックスタート](#スタンドアロンクイックスタートクローン不要nodejs-不要) も同じように、アプリ、ingress、プローブ、グローバル Runner、doctor にこのファイルをマウントします: `compose.quickstart.yml` のあるフォルダーからのパスで、その `.env` に `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem` のように指定してから、`docker compose -f compose.quickstart.yml up -d` を実行してください。ファイルをチェックする `npm start` はありません: ファイルがなければ、どのコンテナーも置き換える前に起動が止まります。
 
 各コンテナーは起動時にファイルを読み取ります。ファイルの内容を変えた後は、OneUptime を再起動します:
 
@@ -1644,6 +1643,8 @@ The new file also brings each default that changed, for every setting your `.env
 `npm run update` と同じく、新しいリリースのデータベースのマイグレーションはアプリの起動時に実行されます: `up -d` はそれを最大 20 分待ち、アプリの準備ができると `ingress`、`probe-1`、`global-runner` を起動します。`docker compose -f compose.quickstart.yml logs app` がまだ `Still applying` と示している間に `dependency failed to start` で止まった場合は、マイグレーションが終わるのを待ってから、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
 
 18.4.0 の次のリリースから、クイックスタートの Valkey はデータを `valkey` ボリュームに保存し、フルインストールの Valkey と同じく `.env` から `VALKEY_APPEND_ONLY` を読みます: 指定しなければ `no` で、これまでどおり Valkey はディスクに何も保存しません。Valkey の再起動後も、実行を待っているジョブと受け付け済みのテレメトリを保持するには、そこに `VALKEY_APPEND_ONLY=yes` を設定してください。同梱の ClamAV は `.env` に `COMPOSE_PROFILES=clamav` があるときだけ起動し、`CLAMAV_HOST=clamav` もあれば、OneUptime はアップロードされたファイルをそれでスキャンします。
+
+新しいファイルは、隣の `certs` フォルダーを ingress に、`TRUSTED_CA_CERTIFICATES_FILE` が指すファイルをアプリ、ingress、プローブ、グローバル Runner、doctor にも、フルインストールと同じようにマウントします: 独自の証明書と独自の認証局は `.env` から使えます。`certs` フォルダーがなければ、Docker が空のフォルダーを作成します。`.env` ですでに `TRUSTED_CA_CERTIFICATES_FILE` を設定している場合 (これまではどのコンテナーにも届いていませんでした)、更新の前にそのファイルを置いてください: ファイルがない間、`up -d` はどのコンテナーも置き換える前に、Docker の `bind source path does not exist` で止まります。
 
 ### クイックスタートをバックアップする
 

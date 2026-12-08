@@ -140,7 +140,6 @@ Le démarrage rapide exécute OneUptime à partir d'un seul fichier, pour l'essa
 - Des limites de mémoire adaptées au serveur : avec moins de 16 Go de mémoire, définissez-les vous-même dans `.env`, comme le montre l'en-tête du fichier.
 - Les overlays low-RAM et scale.
 - L'OTLP sur gRPC sur le port 4317, que l'installation complète ouvre : le démarrage rapide ne l'ouvre que si `.env` définit `ONEUPTIME_OTLP_GRPC_PORT`, comme l'indique l'en-tête du fichier.
-- Une autorité de certification à vous (`TRUSTED_CA_CERTIFICATES_FILE`) : le démarrage rapide ne monte aucun fichier de ce type.
 
 Si vous disposez déjà de Docker avec le plugin Compose v2 et souhaitez démarrer OneUptime sans cloner le dépôt ni installer Node.js sur l'hôte, téléchargez le fichier autonome `compose.quickstart.yml`, avec à côté le profil seccomp de la sonde, et démarrez-le dans ce dossier :
 
@@ -484,7 +483,7 @@ Pour renouveler le certificat, copiez les nouveaux fichiers par-dessus les ancie
 
 **Santé OneUptime** dans l'Admin Dashboard avertit 14 jours avant l'expiration du certificat avec lequel `HOST` est servi, et envoie un e-mail aux administrateurs du serveur. Elle indique aussi quand l'ingress sert son certificat temporaire à la place, ce qui arrive quand il n'a jamais pu servir le vôtre, et où regarder.
 
-Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) ne monte aucun dossier `certs` : pour utiliser votre propre certificat, exécutez OneUptime avec l'installateur.
+Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) monte de la même façon dans son ingress le dossier `certs` à côté de `compose.quickstart.yml` : copiez-y les fichiers, mettez les mêmes lignes dans son `.env` et lancez `docker compose -f compose.quickstart.yml up -d`. Si le dossier n'existe pas, Docker le crée quand le démarrage rapide démarre, avec root pour propriétaire sous Linux : créez-le vous-même avant, avec `mkdir certs`, pour y copier des fichiers sans `sudo`. Le démarrage rapide n'a pas de `npm start` qui vérifie les fichiers : quand son ingress ne les sert pas, `docker compose -f compose.quickstart.yml logs ingress` dit pourquoi.
 
 ### Utiliser votre propre reverse proxy
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` vérifie d'abord le fichier. Il s'arrête quand le fichier manque ou ne contient aucun certificat, et indique à combien d'autorités de certification OneUptime fait confiance.
 :::
 
-Docker Compose monte le fichier, en lecture seule, dans l'application, l'ingress, les sondes et le Runner global, et dans le worker, le worker critique et le telemetry writer de la surcharge montée en charge. Chacun lui fait confiance en plus des autorités de certification publiques : pour l'e-mail, l'authentification unique, les webhooks, les fournisseurs LLM, Let's Encrypt ou [votre propre serveur ACME](#commander-les-certificats-auprès-dun-autre-serveur-acme-ou-par-dns), et chaque moniteur. À leur démarrage, les sondes le donnent aussi aux navigateurs des moniteurs synthétiques. Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) ne monte aucun fichier de ce type : pour faire confiance à une autorité de certification à vous, faites tourner OneUptime avec l'installateur.
+Docker Compose monte le fichier, en lecture seule, dans l'application, l'ingress, les sondes et le Runner global, et dans le worker, le worker critique et le telemetry writer de la surcharge montée en charge. Chacun lui fait confiance en plus des autorités de certification publiques : pour l'e-mail, l'authentification unique, les webhooks, les fournisseurs LLM, Let's Encrypt ou [votre propre serveur ACME](#commander-les-certificats-auprès-dun-autre-serveur-acme-ou-par-dns), et chaque moniteur. À leur démarrage, les sondes le donnent aussi aux navigateurs des moniteurs synthétiques. Le [démarrage rapide autonome](#démarrage-rapide-autonome-sans-clonage-sans-nodejs) le monte de la même façon dans son application, son ingress, sa sonde, son Runner global et son doctor : indiquez-le dans son `.env`, à partir du dossier où se trouve `compose.quickstart.yml`, par exemple `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, puis lancez `docker compose -f compose.quickstart.yml up -d`. Il n'a pas de `npm start` qui vérifie le fichier : quand le fichier n'existe pas, le démarrage s'arrête avant de remplacer le moindre conteneur.
 
 Chaque conteneur lit le fichier à son démarrage. Après avoir changé le contenu du fichier, redémarrez OneUptime :
 
@@ -1644,6 +1643,8 @@ The new file also brings each default that changed, for every setting your `.env
 Comme avec `npm run update`, les migrations de base de données de la nouvelle version s'exécutent au démarrage de l'application : `up -d` les attend jusqu'à 20 minutes, et démarre `ingress`, `probe-1` et `global-runner` dès que l'application est prête. S'il s'arrête avec `dependency failed to start` alors que `docker compose -f compose.quickstart.yml logs app` indique encore `Still applying`, laissez la migration se terminer, puis relancez `docker compose -f compose.quickstart.yml up -d`.
 
 À partir de la version qui suit la 18.4.0, le Valkey du démarrage rapide garde ses données dans un volume `valkey` et lit `VALKEY_APPEND_ONLY` dans le `.env`, comme celui de l'installation complète : sans la ligne, il vaut `no`, et Valkey ne garde rien sur disque, comme avant. Mettez-y `VALKEY_APPEND_ONLY=yes` pour garder les tâches en attente et la télémétrie déjà acceptée à travers un redémarrage de Valkey. Le ClamAV fourni ne démarre que si le `.env` contient `COMPOSE_PROFILES=clamav`, et OneUptime analyse les fichiers envoyés avec lui dès que `CLAMAV_HOST=clamav` y figure aussi.
+
+Le nouveau fichier monte aussi le dossier `certs` à côté de lui dans l'ingress, et le fichier que désigne `TRUSTED_CA_CERTIFICATES_FILE` dans l'application, l'ingress, la sonde, le Runner global et le doctor, comme le fait l'installation complète : votre propre certificat et votre propre autorité de certification fonctionnent depuis le `.env`. Docker crée le dossier `certs`, vide, s'il n'existe pas. Si votre `.env` définit déjà `TRUSTED_CA_CERTIFICATES_FILE`, qui n'atteignait aucun conteneur jusque-là, mettez ce fichier en place avant la mise à jour : tant qu'il n'existe pas, `up -d` s'arrête avec le message de Docker `bind source path does not exist` avant de remplacer le moindre conteneur.
 
 ### Sauvegarder le démarrage rapide
 

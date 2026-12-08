@@ -140,7 +140,6 @@ Der Schnellstart führt OneUptime aus einer einzigen Datei aus, zum Ausprobieren
 - Auf den Server zugeschnittene Speicherlimits: Bei weniger als 16 GB Arbeitsspeicher legen Sie sie selbst in `.env` fest, wie der Kopf der Datei zeigt.
 - Die Low-RAM- und Scale-Overlays.
 - OTLP über gRPC auf Port 4317, den die vollständige Installation öffnet: Der Schnellstart öffnet ihn nur, solange `.env` `ONEUPTIME_OTLP_GRPC_PORT` setzt, wie der Kopf der Datei zeigt.
-- Eine eigene Zertifizierungsstelle (`TRUSTED_CA_CERTIFICATES_FILE`): Der Schnellstart bindet keine solche Datei ein.
 
 Wenn Docker mit dem Compose-v2-Plugin bereits installiert ist und Sie OneUptime starten möchten, ohne das Repository zu klonen oder Node.js auf dem Host zu installieren, laden Sie die eigenständige Datei `compose.quickstart.yml` mit dem seccomp-Profil der Sonde daneben herunter und starten sie in diesem Ordner:
 
@@ -484,7 +483,7 @@ Um das Zertifikat zu erneuern, kopieren Sie die neuen Dateien unter denselben Na
 
 **OneUptime-Zustand** im Admin-Dashboard warnt 14 Tage bevor das Zertifikat abläuft, mit dem `HOST` ausgeliefert wird, und schickt den Server-Administratoren eine E-Mail. Es sagt auch, wann der Ingress stattdessen sein temporäres Zertifikat ausliefert, was geschieht, wenn er Ihres nie ausliefern konnte, und wo Sie nachsehen.
 
-Der [eigenständige Schnellstart](#eigenständiger-schnellstart-ohne-klonen-ohne-nodejs) bindet keinen Ordner `certs` ein: Um ein eigenes Zertifikat zu verwenden, betreiben Sie OneUptime mit dem Installer.
+Der [eigenständige Schnellstart](#eigenständiger-schnellstart-ohne-klonen-ohne-nodejs) bindet den Ordner `certs` neben `compose.quickstart.yml` ebenso in seinen Ingress ein: Kopieren Sie die Dateien dorthin, setzen Sie dieselben Zeilen in seine `.env` und führen Sie `docker compose -f compose.quickstart.yml up -d` aus. Fehlt der Ordner, legt Docker ihn beim Start des Schnellstarts an, unter Linux mit root als Eigentümer: Legen Sie ihn vorher selbst mit `mkdir certs` an, um ohne `sudo` Dateien hineinzukopieren. Der Schnellstart hat kein `npm start`, das die Dateien prüft: Liefert sein Ingress sie nicht aus, sagt `docker compose -f compose.quickstart.yml logs ingress`, warum.
 
 ### Einen eigenen Reverse Proxy verwenden
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` prüft zuerst die Datei. Es hält an, wenn die Datei fehlt oder kein Zertifikat enthält, und sagt, wie vielen Zertifizierungsstellen OneUptime vertraut.
 :::
 
-Docker Compose bindet die Datei schreibgeschützt in die App, den Ingress, die Sonden und den globalen Runner ein, und in den Worker, den kritischen Worker und den Telemetry Writer des Scale-Overlays. Jeder davon vertraut ihr zusätzlich zu den öffentlichen Zertifizierungsstellen: für E-Mail, Single Sign-on, Webhooks, LLM-Anbieter, Let's Encrypt oder [Ihren eigenen ACME-Server](#zertifikate-bei-einem-anderen-acme-server-oder-über-dns-bestellen) und jeden Monitor. Beim Start geben die Sonden sie außerdem an die Browser synthetischer Monitore weiter. Der [eigenständige Schnellstart](#eigenständiger-schnellstart-ohne-klonen-ohne-nodejs) bindet keine solche Datei ein: Um einer eigenen Zertifizierungsstelle zu vertrauen, betreiben Sie OneUptime mit dem Installer.
+Docker Compose bindet die Datei schreibgeschützt in die App, den Ingress, die Sonden und den globalen Runner ein, und in den Worker, den kritischen Worker und den Telemetry Writer des Scale-Overlays. Jeder davon vertraut ihr zusätzlich zu den öffentlichen Zertifizierungsstellen: für E-Mail, Single Sign-on, Webhooks, LLM-Anbieter, Let's Encrypt oder [Ihren eigenen ACME-Server](#zertifikate-bei-einem-anderen-acme-server-oder-über-dns-bestellen) und jeden Monitor. Beim Start geben die Sonden sie außerdem an die Browser synthetischer Monitore weiter. Der [eigenständige Schnellstart](#eigenständiger-schnellstart-ohne-klonen-ohne-nodejs) bindet sie ebenso in seine App, seinen Ingress, seine Sonde, seinen globalen Runner und seinen Doctor ein: Nennen Sie sie in seiner `.env`, vom Ordner aus, in dem `compose.quickstart.yml` liegt, etwa `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, und führen Sie dann `docker compose -f compose.quickstart.yml up -d` aus. Er hat kein `npm start`, das die Datei prüft: Fehlt die Datei, hält der Start an, bevor er einen Container ersetzt.
 
 Jeder Container liest die Datei beim Start. Nachdem Sie den Inhalt der Datei geändert haben, starten Sie OneUptime neu:
 
@@ -1644,6 +1643,8 @@ The new file also brings each default that changed, for every setting your `.env
 Wie bei `npm run update` laufen die Datenbankmigrationen des neuen Releases beim Start der App: `up -d` wartet bis zu 20 Minuten auf sie und startet `ingress`, `probe-1` und `global-runner`, sobald die App bereit ist. Hält es mit `dependency failed to start` an, während `docker compose -f compose.quickstart.yml logs app` noch `Still applying` sagt, lassen Sie die Migration fertig laufen und führen Sie dann `docker compose -f compose.quickstart.yml up -d` erneut aus.
 
 Ab dem Release nach 18.4.0 speichert das Valkey des Schnellstarts seine Daten in einem Volume `valkey` und liest `VALKEY_APPEND_ONLY` aus der `.env`, wie das der vollständigen Installation: Ohne die Zeile ist es `no`, und Valkey hält wie bisher nichts auf der Festplatte. Setzen Sie dort `VALKEY_APPEND_ONLY=yes`, damit die Jobs, die auf ihre Ausführung warten, und die bereits angenommene Telemetrie einen Neustart von Valkey überstehen. Das mitgelieferte ClamAV startet nur, wenn die `.env` `COMPOSE_PROFILES=clamav` enthält, und OneUptime prüft Uploads damit, sobald dort auch `CLAMAV_HOST=clamav` steht.
+
+Die neue Datei bindet außerdem den Ordner `certs` neben ihr in den Ingress ein und die Datei, die `TRUSTED_CA_CERTIFICATES_FILE` nennt, in die App, den Ingress, die Sonde, den globalen Runner und den Doctor, wie die vollständige Installation: Ein eigenes Zertifikat und eine eigene Zertifizierungsstelle funktionieren dann über die `.env`. Fehlt der Ordner `certs`, legt Docker ihn leer an. Setzt Ihre `.env` bereits `TRUSTED_CA_CERTIFICATES_FILE`, das bisher keinen Container erreichte, legen Sie die Datei vor dem Update an ihren Platz: Solange sie fehlt, hält `up -d` mit Dockers `bind source path does not exist` an, bevor es einen Container ersetzt.
 
 ### Den Schnellstart sichern
 

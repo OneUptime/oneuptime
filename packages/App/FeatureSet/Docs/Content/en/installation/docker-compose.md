@@ -140,7 +140,6 @@ The quickstart runs OneUptime from one file, for trying it out: for a server you
 - Memory limits sized to the server: with less than 16 GB of memory, set them in `.env` yourself, as the file's header shows.
 - The low-RAM and scale overlays.
 - OTLP over gRPC on port 4317, which the full install opens: the quickstart opens it only while `.env` sets `ONEUPTIME_OTLP_GRPC_PORT`, as the file's header shows.
-- A certificate authority of your own (`TRUSTED_CA_CERTIFICATES_FILE`): the quickstart mounts no such file.
 
 If you already have Docker with the Compose v2 plugin and want to start OneUptime without cloning the repository or installing Node.js on the host, download the standalone `compose.quickstart.yml` file, with the probe's seccomp profile beside it, and start it in that folder:
 
@@ -484,7 +483,7 @@ To renew the certificate, copy the new files over the old ones, under the same n
 
 **OneUptime Health** in the Admin Dashboard warns 14 days before the certificate `HOST` is served with expires, and emails the server admins. It also says when the ingress serves its temporary certificate instead, which happens when it has never been able to serve yours, and where to look.
 
-The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no `certs` folder: to use your own certificate, run OneUptime with the installer.
+The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts the `certs` folder beside `compose.quickstart.yml` in its ingress the same way: copy the files there, put the same lines in its `.env`, and run `docker compose -f compose.quickstart.yml up -d`. When the folder is not there, Docker makes it as the quickstart starts, owned by root on Linux: make it yourself first, with `mkdir certs`, to copy files into it without `sudo`. The quickstart has no `npm start` to check the files: when its ingress does not serve them, `docker compose -f compose.quickstart.yml logs ingress` says why.
 
 ### Use your own reverse proxy
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` checks the file first. It stops when the file is missing or holds no certificate, and says how many certificate authorities OneUptime trusts.
 :::
 
-Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt or [your own ACME server](#order-certificates-from-another-acme-server-or-over-dns), and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts no such file: to trust a certificate authority of your own, run OneUptime with the installer.
+Docker Compose mounts the file, read-only, in the app, the ingress, the probes and the global Runner, and in the worker, the critical worker and the telemetry writer of the scale overlay. Each of them trusts it besides the public certificate authorities: for email, single sign-on, webhooks, LLM providers, Let's Encrypt or [your own ACME server](#order-certificates-from-another-acme-server-or-over-dns), and every monitor. As they start, the probes also give it to the browsers of synthetic monitors. The [standalone quickstart](#standalone-quickstart-no-clone-no-nodejs) mounts it the same way in its app, ingress, probe, global Runner and doctor: name it in its `.env`, from the folder `compose.quickstart.yml` is in, such as `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, then run `docker compose -f compose.quickstart.yml up -d`. It has no `npm start` to check the file: when the file is not there, the start stops before it replaces any container.
 
 Each container reads the file as it starts. After you change what the file holds, restart OneUptime:
 
@@ -1644,6 +1643,8 @@ The new file also brings each default that changed, for every setting your `.env
 As with `npm run update`, the new release's database migrations run as the app starts: `up -d` waits up to 20 minutes for them, and starts `ingress`, `probe-1` and `global-runner` once the app is ready. If it stops with `dependency failed to start` while `docker compose -f compose.quickstart.yml logs app` still says `Still applying`, let the migration finish, then run `docker compose -f compose.quickstart.yml up -d` again.
 
 From the release after 18.4.0, the quickstart's Valkey keeps its data in a `valkey` volume and reads `VALKEY_APPEND_ONLY` from `.env`, as the full install's does: left out, it is `no`, and Valkey keeps nothing on disk, as before. Set `VALKEY_APPEND_ONLY=yes` there to keep the jobs waiting to run and the telemetry already accepted across a restart of Valkey. The bundled ClamAV starts only when `.env` has `COMPOSE_PROFILES=clamav`, and OneUptime scans uploads with it once `CLAMAV_HOST=clamav` is there too.
+
+The new file also mounts the `certs` folder beside it in the ingress, and the file `TRUSTED_CA_CERTIFICATES_FILE` names in the app, the ingress, the probe, the global Runner and the doctor, as the full install does: your own certificate and your own certificate authority work from `.env`. Docker makes the `certs` folder, empty, when it is not there. If your `.env` already sets `TRUSTED_CA_CERTIFICATES_FILE`, which reached no container before, put that file in place before you update: while it is not there, `up -d` stops with Docker's `bind source path does not exist` before it replaces any container.
 
 ### Back up the quickstart
 
