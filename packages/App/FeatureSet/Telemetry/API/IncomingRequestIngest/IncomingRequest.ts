@@ -306,11 +306,13 @@ const processIncomingRequest: RequestHandler = async (
 
 /*
  * A heartbeat URL, and the same URL with what a Cron Job ping says at its
- * end (readCronJobPing).
+ * end (readCronJobPing). Only those three words: any other second part is
+ * no heartbeat URL, and is not found, as it was before Cron Job pings
+ * (/incoming-request/queue/stats, which no longer exists, among them).
  */
 export const INCOMING_REQUEST_ROUTES: Array<string> = [
   "/incoming-request/:secretkey",
-  "/incoming-request/:secretkey/:cronJobEvent",
+  "/incoming-request/:secretkey/:cronJobEvent(start|success|fail)",
 ];
 
 router.post(

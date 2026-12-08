@@ -31,7 +31,7 @@ describe("Cron Job pings at the incoming request endpoint", () => {
   test("serves the plain heartbeat URL and the one with an event", () => {
     expect(INCOMING_REQUEST_ROUTES).toEqual([
       "/incoming-request/:secretkey",
-      "/incoming-request/:secretkey/:cronJobEvent",
+      "/incoming-request/:secretkey/:cronJobEvent(start|success|fail)",
     ]);
   });
 
