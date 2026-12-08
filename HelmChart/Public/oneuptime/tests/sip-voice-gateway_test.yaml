@@ -355,3 +355,33 @@ tests:
             name: SIP_PUBLIC_HOST
             value: "10.20.0.50"
         documentIndex: 0
+
+  - it: emits no SIP_SRTP_MODE when sipVoiceGateway.sip.srtpMode is off (default)
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "10.0.0.10"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_SRTP_MODE
+          any: true
+        documentIndex: 0
+
+  - it: injects SIP_SRTP_MODE when sipVoiceGateway.sip.srtpMode is optional or required
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "10.0.0.10"
+      sipVoiceGateway.sip.transport: "tls"
+      sipVoiceGateway.sip.srtpMode: "required"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_SRTP_MODE
+            value: "required"
+        documentIndex: 0

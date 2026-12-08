@@ -171,6 +171,26 @@ sipVoiceGateway:
 
 Docker Compose에서는 `config.env`에 `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` 및 선택적으로 `SIP_AUTH_USERNAME`과 `SIP_PUBLIC_HOST`를 설정합니다. 실시간 등록 상태(`disabled`, `registering`, `registered`, `failed`), 만료 시각 및 성능 저하 여부는 `GET /healthz`와 `POST /test`에 표시되며 종료 시 게이트웨이가 `Expires: 0`으로 안전하게 등록을 해제합니다.
 
+### 암호화된 음성 미디어 (SDES-SRTP)
+
+SIP over TLS(`transport: tls`)와 함께 SIP Voice Gateway는 **RFC 3711 / RFC 4568 SDES-SRTP**(`AES_CM_128_HMAC_SHA1_80` 및 `AES_CM_128_HMAC_SHA1_32`)를 지원하여 발신 통화와 수신 B2BUA 브리지 모두에서 G.711 음성과 RFC 4733 DTMF 숫자를 종단 간 암호화합니다.
+
+- `off`(기본값): 최대 하위 호환성을 위한 일반 `RTP/AVP`.
+- `optional`: 기회적으로 SDES-SRTP를 제안하고 상대방이 SRTP를 지원하지 않으면 `RTP/AVP`로 폴백합니다.
+- `required`: `RTP/SAVP`만 제안하며 암호화되지 않은 피어를 `488 Not Acceptable Here`로 거부합니다.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+Docker Compose에서는 `config.env`에 `SIP_SRTP_MODE=required`(또는 `optional`)를 설정합니다. 인라인 `a=crypto` 마스터 키는 로그와 오류 메시지에서 자동으로 마스킹됩니다.
+
 ## 다음 단계
 
 :::cards

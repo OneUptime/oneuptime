@@ -8,6 +8,7 @@ import {
 } from "./G711Codec";
 import { GoertzelDtmfStream } from "./GoertzelDtmf";
 import { NegotiatedCodec } from "./SdpParser";
+import SrtpContext from "./SrtpContext";
 
 /*
  * PURE-NODE RFC 3550 RTP + RFC 4733 DTMF MEDIA SESSION OVER UDP.
@@ -120,6 +121,8 @@ export class RtpSession {
   private playbackFinish: (() => void) | null = null;
   private dtmfListeners: Array<(digit: string) => void> = [];
   private rawListeners: Array<(frame: IncomingRtpFrame) => void> = [];
+  private srtpSend: SrtpContext | null = null;
+  private srtpReceive: SrtpContext | null = null;
   private isClosed: boolean = false;
 
   public async open(options?: {
@@ -209,6 +212,18 @@ export class RtpSession {
     };
   }
 
+  public configureSrtp(contexts: {
+    send: SrtpContext;
+    receive: SrtpContext;
+  }): void {
+    this.srtpSend = contexts.send;
+    this.srtpReceive = contexts.receive;
+  }
+
+  public isSrtpActive(): boolean {
+    return Boolean(this.srtpSend && this.srtpReceive);
+  }
+
   public sendPayload(
     payload: Buffer,
     options?: {
@@ -222,7 +237,7 @@ export class RtpSession {
     }
 
     const pt: number = options?.payloadType ?? this.codecPt;
-    const packet: Buffer = encodeRtpPacket({
+    const rawPacket: Buffer = encodeRtpPacket({
       payloadType: pt,
       marker: Boolean(options?.marker),
       sequenceNumber: this.sequenceNumber,
@@ -230,6 +245,9 @@ export class RtpSession {
       ssrc: this.ssrc,
       payload,
     });
+    const packet: Buffer = this.srtpSend
+      ? this.srtpSend.protect(rawPacket)
+      : rawPacket;
     this.sequenceNumber = (this.sequenceNumber + 1) & 0xffff;
     this.timestamp =
       (this.timestamp + (options?.timestampDelta ?? RTP_SAMPLES_PER_FRAME)) >>>
@@ -261,7 +279,18 @@ export class RtpSession {
     }
   }
 
-  private handleIncomingRtp(packet: Buffer): void {
+  private handleIncomingRtp(rawPacket: Buffer): void {
+    let packet: Buffer = rawPacket;
+
+    if (this.srtpReceive) {
+      const unprotected: Buffer | null = this.srtpReceive.unprotect(rawPacket);
+      if (!unprotected) {
+        // Drop unauthenticated, tampered, or replayed SRTP packets.
+        return;
+      }
+      packet = unprotected;
+    }
+
     if (packet.length < 12) {
       return;
     }
@@ -409,7 +438,7 @@ export class RtpSession {
                 Buffer.alloc(RTP_SAMPLES_PER_FRAME - chunk.length, silenceByte),
               ]);
 
-        const packet: Buffer = encodeRtpPacket({
+        const rawPacket: Buffer = encodeRtpPacket({
           payloadType: this.codecPt,
           marker: firstFrame,
           sequenceNumber: this.sequenceNumber,
@@ -417,6 +446,9 @@ export class RtpSession {
           ssrc: this.ssrc,
           payload,
         });
+        const packet: Buffer = this.srtpSend
+          ? this.srtpSend.protect(rawPacket)
+          : rawPacket;
         firstFrame = false;
         this.sequenceNumber = (this.sequenceNumber + 1) & 0xffff;
         this.timestamp = (this.timestamp + RTP_SAMPLES_PER_FRAME) >>> 0;

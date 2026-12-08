@@ -251,6 +251,9 @@ void describe("SipVoiceGateway unit tests", () => {
         codec: "PCMA",
         codecPayloadType: 8,
         telephoneEventPayloadType: 96,
+        mediaProtocol: "RTP/AVP",
+        isSrtp: false,
+        cryptoAttributes: [],
       });
 
       const noDtmfAnswer: ParsedSdpAnswer = parseSdpAnswer(

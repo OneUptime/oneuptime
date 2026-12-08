@@ -132,6 +132,11 @@ spec:
         - name: SIP_LOCAL_IP
           value: {{ include "oneuptime.envValue" $sip.localIp }}
         {{- end }}
+        {{- $srtpMode := trim (toString (default "off" $sip.srtpMode)) | lower }}
+        {{- if and $srtpMode (ne $srtpMode "off") }}
+        - name: SIP_SRTP_MODE
+          value: {{ $srtpMode | quote }}
+        {{- end }}
         {{- $register := $sip.register | default dict }}
         {{- if $register.enabled }}
         - name: SIP_REGISTER_ENABLED
