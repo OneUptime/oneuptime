@@ -159,6 +159,9 @@ spec:
           {{- end }}
           {{- end }}
         {{- end }}
+        {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "env")) }}
+        {{- . | nindent 8 }}
+        {{- end }}
         readinessProbe:
           httpGet:
             path: /healthz
@@ -180,6 +183,9 @@ spec:
         volumeMounts:
         - name: voices
           mountPath: /voices
+        {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volumeMount")) }}
+        {{- . | nindent 8 }}
+        {{- end }}
       volumes:
       - name: voices
         {{- if trim (toString (default "" $tts.voicesPvcName)) }}
@@ -188,6 +194,9 @@ spec:
         {{- else }}
         emptyDir: {}
         {{- end }}
+      {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volume")) }}
+      {{- . | nindent 6 }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

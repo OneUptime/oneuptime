@@ -151,7 +151,7 @@ Saisissez le **Compte de stockage** et le **Conteneur**, et choisissez dans **Se
 
 ### Autre stockage compatible S3
 
-Pour Ceph, DigitalOcean Spaces, Hetzner Object Storage et tout stockage doté d'une API S3, saisissez son adresse S3 comme **Point de terminaison**, puis le **Bucket** et une clé d'accès. **Région**, sous **Plus de champs**, n'est nécessaire que si le stockage en demande une. Laissée vide, elle est déduite du point de terminaison, ou vaut `us-east-1`.
+Pour Ceph, DigitalOcean Spaces, Hetzner Object Storage et tout stockage doté d'une API S3, saisissez son adresse S3 comme **Point de terminaison**, puis le **Bucket** et une clé d'accès. **Région**, sous **Plus de champs**, n'est nécessaire que si le stockage en demande une. Laissée vide, elle est déduite du point de terminaison, ou vaut `us-east-1`. Lorsqu'un point de terminaison interne Ceph RGW ou MinIO utilise un certificat HTTPS signé par une autorité de certification privée, configurez `ssl.trustedCaBundle` dans Helm ou `TRUSTED_CA_CERTIFICATES_FILE` dans Docker Compose afin que OneUptime et ClickHouse lui fassent automatiquement confiance sans désactiver la vérification TLS.
 
 ## Planning et conservation
 

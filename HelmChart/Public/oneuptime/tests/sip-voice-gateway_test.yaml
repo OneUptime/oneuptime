@@ -265,3 +265,36 @@ tests:
             targetPort: sip-tcp
             protocol: TCP
         documentIndex: 1
+
+  - it: mounts ssl.trustedCaBundle and injects NODE_EXTRA_CA_CERTS in sip-voice-gateway for existingConfigMap and existingSecret
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      ssl.trustedCaBundle.existingSecret: corp-pki
+      ssl.trustedCaBundle.key: root-ca.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            secret:
+              secretName: corp-pki
+              items:
+                - key: root-ca.pem
+                  path: ca-certificates.pem
+              optional: true
+        documentIndex: 0

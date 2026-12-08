@@ -224,6 +224,13 @@ spec:
           mountPath: /etc/clickhouse-server/config.d/tiered-storage.xml
           subPath: tiered-storage.xml
         {{- end }}
+        {{- $trustedCa := include "oneuptime.trustedCa.source" $ | fromYaml }}
+        {{- if $trustedCa.name }}
+        - name: clickhouse-config-template
+          mountPath: /etc/clickhouse-server/config.d/trusted-ca.xml
+          subPath: trusted-ca.xml
+        {{- include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volumeMount") | nindent 8 }}
+        {{- end }}
         - name: clickhouse-initdb
           mountPath: /docker-entrypoint-initdb.d
       volumes:
@@ -239,6 +246,9 @@ spec:
       {{- end }}
       - name: clickhouse-initdb
         emptyDir: {}
+      {{- if $trustedCa.name }}
+      {{- include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volume") | nindent 6 }}
+      {{- end }}
   volumeClaimTemplates:
   - metadata:
       name: data
