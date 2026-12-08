@@ -215,6 +215,8 @@ export default class SipVoiceGatewayServer {
         ok: true,
         service: "oneuptime-sip-voice-gateway",
         ttsEngine: info.activeEngine,
+        piperBinaryAvailable: info.piperBinaryAvailable,
+        ...(info.warning ? { ttsWarning: info.warning } : {}),
         inboundSipEnabled: Boolean(this.config.inboundSipEnabled),
         ...(this.config.inboundSipEnabled && this.config.inboundSipListenPort
           ? { inboundSipPort: this.config.inboundSipListenPort }
@@ -228,8 +230,11 @@ export default class SipVoiceGatewayServer {
       sendJson(res, 200, {
         ok: true,
         activeEngine: info.activeEngine,
+        piperBinaryAvailable: info.piperBinaryAvailable,
         piperVoices: info.piperVoices,
+        orphanedPiperVoices: info.orphanedPiperVoices,
         espeakAvailable: info.espeakAvailable,
+        ...(info.warning ? { warning: info.warning } : {}),
       });
       return;
     }

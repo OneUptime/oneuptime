@@ -48,7 +48,7 @@ Ordre de résolution pour chaque canal :
 | Modèle HTTP (SMSEagle / Teltonika / Personnalisé) | Oui | Oui | Personnalisé | Non | Oui |
 | SMPP v3.4 natif | Oui | Non | Non | Non | Oui |
 | SNPP natif (RFC 1861) | Oui | Non | Non | Non | Oui |
-| SIP Voice Gateway | Non | Oui | Oui | Non | Oui |
+| SIP Voice Gateway | Non | Oui | Oui | Oui | Oui |
 | Passerelle SMS et appels personnalisée | Oui | Oui | Via les URL d'action | Non | Oui |
 
 ## Configurer dans le tableau de bord

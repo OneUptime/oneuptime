@@ -123,7 +123,32 @@ callProvider:
 
 ### 安裝離線 Piper 神經語音
 
-容器映像已預先安裝 **eSpeak-NG**，因此無須額外檔案即可開箱使用語音通話。如需自然的離線神經語音，請將任何 Piper `.onnx` 模型檔案與對應的 `.onnx.json` 中繼資料檔案放入 `/voices` 磁碟區（例如 `en_US-lessac-medium.onnx`）。透過在閘道容器上要求 `GET /voices` 來驗證已探索到的模型。
+容器映像檔內建 **Piper ONNX** 神經 TTS 執行檔（`piper`）與 **eSpeak-NG**，執行期零下載，離線語音通話開箱即用。若要從 eSpeak-NG 切換為自然的多語系神經語音（例如法語 `fr_FR`、德語 `de_DE` 或英語 `en_US`），請將成對的 `.onnx` 與 `.onnx.json` 檔案放入 `/voices`：
+
+1. 在可連線網際網路的暫存主機上下載成對的語音包（每個 `.onnx` 模型皆須搭配對應的 `.onnx.json` 中繼資料檔案）：
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. 將 `./piper-voices` 傳輸至離線環境，並放入 `sipVoiceGateway.tts.voicesPvcName` 指定的 Kubernetes PersistentVolumeClaim（或複製到 Docker Compose 的 `sip-voice-gateway-voices` 磁碟區；較小的語音包亦可透過 ConfigMap 掛載）：
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. 確認閘道容器上的 `GET /voices` 回傳 `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、`piperVoices` 中的模型清單以及空的 `orphanedPiperVoices` 清單且沒有 `warning`。OneUptime 會自動將每通電話的語言（例如 `fr-FR`、`de-DE` 或 `en-US`）路由至對應的語音檔案。
 
 ## 後續步驟
 

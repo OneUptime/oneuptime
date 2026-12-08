@@ -123,7 +123,32 @@ callProvider:
 
 ### オフラインの Piper ニューラル音声をインストールする
 
-コンテナーイメージには **eSpeak-NG** がプリインストールされているため、追加ファイルなしですぐに音声通話が機能します。オフラインで自然なニューラル音声を使うには、任意の Piper `.onnx` モデルファイルと対応する `.onnx.json` メタデータファイルを `/voices` ボリュームに配置します（例: `en_US-lessac-medium.onnx`）。ゲートウェイコンテナーに対して `GET /voices` をリクエストすると、検出されたモデルを確認できます。
+コンテナイメージには **Piper ONNX** ニューラル TTS バイナリ（`piper`）と **eSpeak-NG** の両方が同梱されており、実行時のダウンロードなしでオフライン音声通話がすぐに動作します。eSpeak-NG から自然な多言語ニューラル音声（フランス語 `fr_FR`、ドイツ語 `de_DE`、英語 `en_US` など）に切り替えるには、ペアの `.onnx` と `.onnx.json` ファイルを `/voices` に配置します。
+
+1. インターネット接続されたステージングホストで音声パックのペアをダウンロードします（各 `.onnx` モデルには対応する `.onnx.json` サイドカーが必要です）。
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. `./piper-voices` をエアギャップ環境へ転送し、`sipVoiceGateway.tts.voicesPvcName` で指定する Kubernetes PersistentVolumeClaim に配置します（Docker Compose の場合は `sip-voice-gateway-voices` ボリュームへコピーします。小規模な音声パックは ConfigMap でもマウントできます）。
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. ゲートウェイコンテナの `GET /voices` が `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、配置した `piperVoices`、空の `orphanedPiperVoices` を返し、`warning` が出ないことを確認します。OneUptime は各通話の言語（`fr-FR`、`de-DE`、`en-US` など）を対応する音声ファイルへ自動的にルーティングします。
 
 ## 次のステップ
 

@@ -123,7 +123,32 @@ callProvider:
 
 ### Installera neurala Piper-röster offline
 
-Containeravbildningen levereras med **eSpeak-NG** förinstallerat så att röstsamtal fungerar direkt utan extra filer. För naturligt neuralt tal offline placerar du valfri Piper-modellfil med filtillägget `.onnx` tillsammans med tillhörande metadatafil `.onnx.json` i volymen `/voices` (till exempel `en_US-lessac-medium.onnx`). Verifiera hittade modeller genom att anropa `GET /voices` mot gateway-containern.
+Containeravbildningen innehåller både den neurala **Piper ONNX**-TTS-binären (`piper`) och **eSpeak-NG** utan nedladdningar under körning, så röstsamtal fungerar offline direkt. För att byta från eSpeak-NG till naturliga flerspråkiga neurala röster (till exempel franska `fr_FR`, tyska `de_DE` eller engelska `en_US`) placerar du parade `.onnx`- och `.onnx.json`-filer i `/voices`:
+
+1. Ladda ned röstpaketparen på en internetansluten förberedelsevärd (varje `.onnx`-modell kräver sin matchande `.onnx.json`-sidecarfil):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. Överför `./piper-voices` över luftgapet och fyll en Kubernetes PersistentVolumeClaim som anges i `sipVoiceGateway.tts.voicesPvcName` (eller kopiera filerna till Docker Compose-volymen `sip-voice-gateway-voices`; små röstpaket kan även monteras via en ConfigMap):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. Verifiera att `GET /voices` på gatewaycontainern rapporterar `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, dina modeller i `piperVoices` och en tom `orphanedPiperVoices`-lista utan `warning`. OneUptime dirigerar automatiskt språket för varje samtal (som `fr-FR`, `de-DE` eller `en-US`) till rätt röstfil.
 
 ## Nästa steg
 
