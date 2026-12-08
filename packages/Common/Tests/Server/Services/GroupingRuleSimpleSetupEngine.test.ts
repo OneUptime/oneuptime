@@ -1,4 +1,5 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -552,6 +553,7 @@ describe("the time window an episode is looked for in", () => {
   function stubIncidentGrouping(): SpyInstance<
     IncidentEngineInternals["findMatchingActiveEpisode"]
   > {
+    readEpisodesAgainAsFound(incidentEngine);
     // On no service: a Connected Services rule groups it by its monitor.
     jest.spyOn(ConnectedServices, "readForIncident").mockResolvedValue({
       serviceIds: new Set<string>(),
@@ -583,6 +585,7 @@ describe("the time window an episode is looked for in", () => {
   function stubAlertGrouping(): SpyInstance<
     AlertEngineInternals["findMatchingActiveEpisode"]
   > {
+    readEpisodesAgainAsFound(alertEngine);
     jest.spyOn(ConnectedServices, "readForAlert").mockResolvedValue({
       serviceIds: new Set<string>(),
       connectedServiceIds: new Set<string>(),
