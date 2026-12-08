@@ -12,6 +12,23 @@ import {
 } from "../../Enterprise/FakeEnterpriseModule";
 
 /*
+ * A self-hosted server, whose license says which Enterprise features run:
+ * not whatever config.env says of billing, which Common Test's
+ * test-setup.sh turns on, and on OneUptime's cloud every feature is on
+ * (EnterpriseEdition.isFeatureActive).
+ */
+jest.mock("../../../../Server/EnvironmentConfig", () => {
+  return {
+    __esModule: true,
+    ...(jest.requireActual("../../../../Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >),
+    IsBillingEnabled: false,
+  };
+});
+
+/*
  * WHETHER THE ENTERPRISE EDITION BACKS THIS SERVER UP ON ITS SCHEDULE (#12897).
  *
  * `npm start` schedules `npm run backup` every night unless this says yes:
