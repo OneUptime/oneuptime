@@ -94,7 +94,7 @@ När du har öppnat en statussida är dess egen vänstermeny indelad i sju sekti
 | --- | --- |
 | **Översikt** | **Översikt**, **Meddelanden**, **Ägare**. |
 | **Resurser** | En enda skärm **Resurser** (grupperna till vänster, den valda gruppens monitorer till höger). |
-| **Regler** | **Monitorregler**: regler som lägger till varje monitor som matchar på sidan, nu och senare. |
+| **Regler** | **Monitorregler**: regler som lägger till varje monitor som matchar på sidan, nu och senare. **Monitorgruppsregler**: samma sak för monitorgrupper, var och en tillagd som en rad, där projektet har monitorgrupper aktiverade. |
 | **Prenumeranter** | **Prenumeranter** (en enda sida, med en flik för varje kanal: E-post, SMS, Slack, Microsoft Teams och Webhook), **Prenumerantinställningar**, **Aviseringsloggar**: vad som har skickats till prenumeranterna. |
 | **Varumärke** | **Utseende** (logotyp, titel, favicon, länkar, sidfot, färger, språk samt anpassad HTML, CSS och JavaScript med liveförhandsgranskning), **Anpassade domäner**. |
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter**: sidan som kod. |
