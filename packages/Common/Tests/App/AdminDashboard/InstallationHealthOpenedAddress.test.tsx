@@ -91,6 +91,7 @@ import InstallationHealthUtil, {
   InstallationHealthFacts,
   InstallationHealthFindingId,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import OpenedAddressUtil from "../../../Types/InstallationHealth/OpenedAddress";
 import { JSONObject } from "../../../Types/JSON";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
@@ -193,6 +194,27 @@ describe("the browser's own address check", () => {
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.AddressMismatch]
         .fix,
     );
+  });
+
+  test("on the standalone quickstart, the fix names the .env beside compose.quickstart.yml", () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerComposeQuickstart;
+
+    try {
+      const findings: ReturnType<typeof getAddressFindings> =
+        getAddressFindings();
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]!.fix).toBe(
+        INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerComposeQuickstart,
+      );
+      expect(findings[0]!.fixSentence).toContain(
+        "in .env beside compose.quickstart.yml",
+      );
+      expect(findings[0]!.fixSentence).not.toMatch(/config\.env|npm|helm/i);
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
   });
 
   test("opened where HOST and HTTP_PROTOCOL point: nothing", () => {
@@ -331,6 +353,7 @@ describe("its words", () => {
     INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.AddressMismatch].fix,
     INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerCompose,
     INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.kubernetes,
+    INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerComposeQuickstart,
   ];
 
   test.each(

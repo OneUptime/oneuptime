@@ -150,10 +150,12 @@ describe("a global Runner that stopped heartbeating", () => {
       })[0]!.fix!;
     };
 
+    // Read as getInstallKindWords reads them: each install's own, where it has them.
+    const ownFix: Readonly<Partial<Record<ServerInstallKind, string>>> =
+      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON;
+
     expect(fixOn(ServerInstallKind.DockerCompose)).toBe(
-      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON[
-        ServerInstallKind.DockerCompose
-      ],
+      ownFix[ServerInstallKind.DockerCompose],
     );
     expect(fixOn(ServerInstallKind.DockerCompose)).toContain(
       "GLOBAL_RUNNER_REPLICAS=0 in config.env",
@@ -163,9 +165,7 @@ describe("a global Runner that stopped heartbeating", () => {
     );
 
     expect(fixOn(ServerInstallKind.Kubernetes)).toBe(
-      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON[
-        ServerInstallKind.Kubernetes
-      ],
+      ownFix[ServerInstallKind.Kubernetes],
     );
     expect(fixOn(ServerInstallKind.Kubernetes)).toContain(
       "globalRunner.enabled to false in your Helm values",

@@ -105,6 +105,7 @@ import EmailReputation, {
 } from "../Email/EmailReputation";
 import QueueWorkersHealthUtil, {
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX,
+  INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX_ON,
   INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS,
   INSTALLATION_HEALTH_OWN_CHECKS_CAPACITY_WORDS,
   INSTALLATION_HEALTH_SCHEDULED_JOBS,
@@ -140,6 +141,7 @@ import HostChecksUtil, {
   InstallationHealthHostChecksLine,
 } from "./HostChecks";
 import UpgradeHealthUtil, {
+  INSTALLATION_HEALTH_UPGRADE_STUCK_FIX,
   InstallationHealthUpgrade,
   UpgradeHealthSentence,
 } from "./UpgradeHealth";
@@ -158,6 +160,7 @@ import ProcessHealthUtil, {
   PROCESS_RESTARTING_FIX,
   PROCESS_RESTARTING_WORDS,
   PROCESS_ROLE_MISSING_FIX,
+  PROCESS_ROLE_MISSING_FIX_ON,
   PROCESS_ROLE_MISSING_WORDS,
   PROCESS_SETTINGS_DIFFER_FIXES,
   PROCESS_SETTINGS_DIFFER_WORDS,
@@ -258,6 +261,7 @@ import {
   getDevicePollFixOnDeployment,
   getInvertedBatchingFixOnDeployment,
   getProbeFixOnDeployment,
+  isQuickstartProbeSetting,
 } from "./ProbeFixOnDeployment";
 import { getProbeReplicaDegradedFindings } from "./ProbeReplicaDegraded";
 import {
@@ -1263,17 +1267,22 @@ export const CLICKHOUSE_DISK_WARN_FREE_PERCENT: number = 20;
  * server's own disk. A server that cannot tell keeps the catalogue's fix.
  * On Docker Compose the images of earlier releases, which each update used
  * to leave behind, usually fill the same disk: removing them comes first
- * (#12845).
+ * (#12845). The quickstart has no npm run cleanup, so its words name what
+ * Docker shows and removes itself (#13059).
  */
 export const INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX: Readonly<{
   kubernetes: string;
   dockerCompose: string;
+  dockerComposeQuickstart: string;
 }> = {
   kubernetes: translationKey(
     "Raise clickhouse.persistence.size in the Helm values (clickhouseOperator.altinity.persistence.size with the Altinity operator) and run helm upgrade. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
   dockerCompose: translationKey(
     "Run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, grow the disk of the server Docker Compose runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
+  ),
+  dockerComposeQuickstart: translationKey(
+    "Remove the images of earlier OneUptime releases that no container uses first: Docker usually keeps its images on ClickHouse's disk, docker system df shows how much room they take, and docker image prune removes those left with no tag. If that frees too little, grow the disk of the server compose.quickstart.yml runs on: ClickHouse keeps its data in the clickhouse volume there. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
   ),
 };
 
@@ -1319,7 +1328,89 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON: InstallKindWo
     [ServerInstallKind.Kubernetes]: translationKey(
       "ClickHouse no longer takes OneUptime's user name and password. Set the ClickHouse user and password in the Helm values to the ones ClickHouse has, and run helm upgrade.",
     ),
+    /*
+     * The quickstart's ClickHouse password is in its server-secrets volume,
+     * which each service reads when it starts (#13059).
+     */
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "ClickHouse no longer takes OneUptime's user name and password. Set CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in .env beside compose.quickstart.yml to the ones ClickHouse has, then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart, so every service reads them.",
+    ),
   };
+
+/*
+ * The fix of an address mismatch (#12777) on a server that can tell how it
+ * was installed (ServerInstallKind): its own settings, and how to apply them.
+ * The catalogue's entry gives the quickstart's as its fixOn (#13059).
+ */
+export const INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX: Readonly<{
+  dockerCompose: string;
+  kubernetes: string;
+  dockerComposeQuickstart: string;
+}> = {
+  dockerCompose: translationKey(
+    "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in config.env, then run npm start. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+  kubernetes: translationKey(
+    "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+  dockerComposeQuickstart: translationKey(
+    "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. Otherwise, open OneUptime at {{linksAt}}.",
+  ),
+};
+
+/*
+ * A Slack or Microsoft Teams app's fix on the standalone quickstart
+ * (compose.quickstart.yml, #13059), for each problem whose fix
+ * (WORKSPACE_APP_PROBLEM_WORDS) names config.env or a Helm value: its
+ * settings go in the .env beside compose.quickstart.yml, and up -d applies
+ * them. Each has the same {{placeholders}} as the fix it stands in for; the
+ * other problems' fixes hold on the quickstart as they are.
+ * workspaceAppFindings picks them; the catalogue's entry, a setting left
+ * unset, names its own.
+ */
+export const INSTALLATION_HEALTH_WORKSPACE_APP_SETTING_MISSING_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Set {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  };
+
+export const INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON: Readonly<
+  Partial<Record<WorkspaceAppProblem, InstallKindWords>>
+> = {
+  [WorkspaceAppProblem.SettingMissing]:
+    INSTALLATION_HEALTH_WORKSPACE_APP_SETTING_MISSING_FIX_ON,
+  [WorkspaceAppProblem.SigningSecretRefused]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Set SLACK_APP_SIGNING_SECRET in .env beside compose.quickstart.yml to the Signing Secret under Basic Information on your Slack app's page, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  [WorkspaceAppProblem.ClientCredentialsRefused]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Set SLACK_APP_CLIENT_ID and SLACK_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to the Client ID and Client Secret under Basic Information on your Slack app's page, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  [WorkspaceAppProblem.SecretExpired]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Create a new client secret under Certificates & secrets of the app's registration in Microsoft Entra ID, set MICROSOFT_TEAMS_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to its value, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  [WorkspaceAppProblem.SecretInvalid]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Set MICROSOFT_TEAMS_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to the secret's Value, not its Secret ID, from Certificates & secrets in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  [WorkspaceAppProblem.TenantNotFound]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Set MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  [WorkspaceAppProblem.BotCloudMismatch]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Set MICROSOFT_TEAMS_CLOUD in .env beside compose.quickstart.yml to the cloud your Azure Bot is in: leave it empty, or set gcc, for Azure's public cloud; set gcc-high or dod for Azure Government. Then run docker compose -f compose.quickstart.yml up -d. The finding clears when the bot next accepts a message from Teams: send it one.",
+    ),
+  },
+};
 
 /*
  * A queue with more jobs than this waiting is behind, when how long its
@@ -1444,6 +1535,8 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
         DATASTORE_VERSION_WORDS.endOfLife.fixOnDockerCompose,
       [ServerInstallKind.Kubernetes]:
         DATASTORE_VERSION_WORDS.endOfLife.fixOnKubernetes,
+      [ServerInstallKind.DockerComposeQuickstart]:
+        DATASTORE_VERSION_WORDS.endOfLife.fixOnDockerComposeQuickstart,
     },
   },
   [InstallationHealthFindingId.DatastoreVersionUntested]: {
@@ -1524,6 +1617,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted.",
       ),
+      // The quickstart's Valkey reads VALKEY_APPEND_ONLY too, and keeps its file in the valkey volume (#13059).
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (docker compose -f compose.quickstart.yml logs valkey) for why it restarted.",
+      ),
     },
   },
   [InstallationHealthFindingId.PostgresConnections]: {
@@ -1541,6 +1638,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Enable PgBouncer (pgbouncer.enabled: true in your Helm values), or raise PostgreSQL's max_connections and lower deployment.databaseMaxOpenConnections.",
+      ),
+      // The quickstart runs no PgBouncer: only PostgreSQL's own limit (#13059).
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Raise POSTGRES_MAX_CONNECTIONS in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
       ),
     },
   },
@@ -1736,6 +1837,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
       ),
+      // The quickstart's app runs them when it starts, as on Docker Compose (#13059).
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Fix what the error names, then restart OneUptime so the migration runs again: docker compose -f compose.quickstart.yml restart app. The app's log: docker compose -f compose.quickstart.yml logs app.",
+      ),
     },
   },
   [InstallationHealthFindingId.MigrationsPending]: {
@@ -1754,6 +1859,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Wait a few minutes: the migrate Job runs them. If they do not finish, read its log with kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1, then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Wait a few minutes. If they do not finish, read the app's log with docker compose -f compose.quickstart.yml logs app, then restart OneUptime: docker compose -f compose.quickstart.yml restart app.",
+      ),
     },
   },
   [InstallationHealthFindingId.UpgradeStuck]: {
@@ -1765,6 +1873,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Fix what the error names, then run the upgrade again: on Kubernetes, delete the failed migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
     ),
+    // The quickstart's own update, in UpgradeHealth's words (#13059).
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]:
+        INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.quickstart,
+    },
   },
   [InstallationHealthFindingId.UpgradeInProgress]: {
     title: translationKey("Upgrade"),
@@ -1795,6 +1908,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Fix what the error names, in config.env on Docker Compose or in your values on Kubernetes for a setting, then start OneUptime again: it runs its startup migrations each time it starts.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Fix what the error names, in .env beside compose.quickstart.yml for a setting, then run docker compose -f compose.quickstart.yml up -d, or docker compose -f compose.quickstart.yml restart app if no setting changed: OneUptime runs its startup migrations each time it starts.",
+      ),
+    },
   },
   [InstallationHealthFindingId.DatabaseNewerThanApp]: {
     title: translationKey("Database migrations"),
@@ -1805,6 +1923,15 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again (APP_TAG in config.env and npm run update, or image.tag in your Helm values and helm upgrade), or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
     ),
+    /*
+     * On the quickstart APP_TAG is a channel, and the release is the one
+     * compose.quickstart.yml names: its update downloads it again (#13059).
+     */
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "If you rolled back on purpose and the release notes say that rollback is safe, or an upgrade is replacing this server, nothing needs doing. Otherwise run the newer version again: set APP_TAG in .env beside compose.quickstart.yml back to its channel (release, or enterprise-release) if it names an older version, then download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d. Or restore the backup taken before the upgrade: this version may fail where the newer one changed the database.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ClickhouseDisk]: {
     title: translationKey("ClickHouse disk"),
@@ -1815,6 +1942,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "On Docker Compose, run npm run cleanup on the server first: it removes the images of earlier OneUptime releases that no container uses, and Docker usually keeps its images on ClickHouse's disk. If that frees too little, or on Kubernetes, give the disk more space, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page of OneUptime Health.",
     ),
+    // Docker Compose and Kubernetes read INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX (clickhouseDiskFix).
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]:
+        INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerComposeQuickstart,
+    },
   },
   [InstallationHealthFindingId.ClickhouseDiskForecast]: {
     title: translationKey("ClickHouse disk"),
@@ -1874,6 +2006,8 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     guide: INSTALLATION_HEALTH_GUIDES.queueWorkers,
     words: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS.other,
     fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.unknown,
+    // The standalone quickstart's own (#13059): its app works every queue.
+    fixOn: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX_ON,
   },
   [InstallationHealthFindingId.ScheduledJobsOverdue]: {
     title: translationKey("Scheduled jobs"),
@@ -1947,6 +2081,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Check that SELF_HEARTBEAT_URL in config.env, or selfMonitoring.heartbeatUrl in the Helm chart's values, is your Incoming Request monitor's URL, and that this server can reach it.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Check that SELF_HEARTBEAT_URL in .env beside compose.quickstart.yml is your Incoming Request monitor's URL, and that this server can reach it.",
+      ),
+    },
   },
   /*
    * What the scheduled doctor saw (#12820, HostChecks): its own words, in
@@ -2012,23 +2151,36 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     words: PROCESS_EVENT_LOOP_BLOCKED_WORDS,
     fix: PROCESS_EVENT_LOOP_BLOCKED_FIX,
   },
+  /*
+   * The processes' fixes for both installs, and the standalone
+   * quickstart's own (#13059, ProcessHealth).
+   */
   [InstallationHealthFindingId.ProcessRoleMissing]: {
     title: translationKey("Missing processes"),
     guide: INSTALLATION_HEALTH_GUIDES.processes,
     words: PROCESS_ROLE_MISSING_WORDS,
     fix: PROCESS_ROLE_MISSING_FIX,
+    fixOn: PROCESS_ROLE_MISSING_FIX_ON,
   },
   [InstallationHealthFindingId.ProcessMixedVersions]: {
     title: translationKey("Mixed versions"),
     guide: INSTALLATION_HEALTH_GUIDES.versions,
     words: PROCESS_MIXED_VERSIONS_WORDS,
     fix: PROCESS_MIXED_VERSIONS_FIXES.unknown,
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]:
+        PROCESS_MIXED_VERSIONS_FIXES.quickstart,
+    },
   },
   [InstallationHealthFindingId.ProcessSettingsDiffer]: {
     title: translationKey("Settings differ between pods"),
     guide: INSTALLATION_HEALTH_GUIDES.versions,
     words: PROCESS_SETTINGS_DIFFER_WORDS,
     fix: PROCESS_SETTINGS_DIFFER_FIXES.unknown,
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]:
+        PROCESS_SETTINGS_DIFFER_FIXES.quickstart,
+    },
   },
   /*
    * A global probe on another release (#12772). ComponentVersions words
@@ -2040,6 +2192,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     guide: INSTALLATION_HEALTH_GUIDES.versions,
     words: GLOBAL_PROBE_RELEASE_WORDS.differs,
     fix: GLOBAL_PROBE_RELEASE_FIXES.unknown,
+    // The standalone quickstart's own (#13059): its update pulls probe-1 again.
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]:
+        GLOBAL_PROBE_RELEASE_FIXES.quickstart,
+    },
   },
   /*
    * A loss recorded before the reasons were kept. One whose reason is known
@@ -2088,6 +2245,12 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
     ),
+    // The quickstart's app works the queues itself: it runs no workers (#13059).
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. Then find why the queue holds so much: the app, which works the queues, being behind, or ClickHouse refusing what it stores.",
+      ),
+    },
   },
   // One a refused project's signal, naming the project and the signal.
   [InstallationHealthFindingId.TelemetryRefusedProject]: {
@@ -2099,6 +2262,11 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the workers are behind: give them more CPU and memory, or more replicas. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in config.env, or telemetry.projectQueueLimit on Kubernetes.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Find out why {{project}} sends so much, and set its budgets on its Ingestion Budgets page, which shows what was refused in the past day. If every project's telemetry waits long, the app, which works the queues, is behind: give its server more CPU and memory. To let a project have more waiting, raise TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
+    },
   },
   [InstallationHealthFindingId.TelemetryRefusedMoreProjects]: {
     title: translationKey("A project's telemetry refused"),
@@ -2165,6 +2333,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Give the probe more CPU and memory, or let it check more monitors at once: raise its monitoringWorkers in the Helm values.",
       ),
+      // The quickstart runs one global probe, probe-1 (#13059).
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Give the probe more CPU and memory, or let it check more monitors at once: raise GLOBAL_PROBE_1_MONITORING_WORKERS in .env beside compose.quickstart.yml if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   [InstallationHealthFindingId.GlobalProbeDevicesBehind]: {
@@ -2182,6 +2354,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Let the probe poll more devices at once, and give it the CPU to match: raise its networkDevicePollConcurrency in the Helm values.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Let the probe poll more devices at once, and give it the CPU to match: raise GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in .env beside compose.quickstart.yml if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d.",
       ),
     },
   },
@@ -2340,6 +2515,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set nginx.service.externalTrafficPolicy: Local in your Helm values, then run helm upgrade. Behind your own ingress controller, set externalTrafficPolicy: Local on the controller's own Service instead. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set nginx.proxyProtocol.enabled and nginx.proxyProtocol.trustedAddresses and run helm upgrade.",
       ),
+      /*
+       * The quickstart (#13059) has no setting that turns IPv6 on for its
+       * network, so it is left out. Its global probe reaches the ingress
+       * on a port of its own once the ingress wants the PROXY protocol.
+       */
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Behind a proxy of your own, make the proxy the only way in to OneUptime first: with the proxy on this server, publish OneUptime's ports on 127.0.0.1 only. Then set TRUSTED_PROXY_HOPS=2 in .env beside compose.quickstart.yml, one more for each further proxy such as a CDN, then run docker compose -f compose.quickstart.yml up -d. Behind a load balancer that ends the connection itself, have it send the PROXY protocol, then set INGRESS_PROXY_PROTOCOL=true, INGRESS_PROXY_PROTOCOL_TRUSTED_ADDRESSES and GLOBAL_PROBE_1_ONEUPTIME_URL=http://ingress:7848 in .env, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   /*
@@ -2355,6 +2538,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "If people open OneUptime at {{openedAt}}, set HOST to {{openedHost}} and HTTP_PROTOCOL to {{openedProtocol}}: in config.env, then run npm start, on Docker Compose; as host and httpProtocol in the Helm values, then run helm upgrade, on Kubernetes. Otherwise, open OneUptime at {{linksAt}}.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]:
+        INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerComposeQuickstart,
+    },
   },
   [InstallationHealthFindingId.LiveUpdatesWebSocketBlocked]: {
     title: translationKey("Live updates"),
@@ -2476,6 +2663,14 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "A gRPC call to {{address}} was answered with HTTP {{status}} and no gRPC status: the proxy in front of OneUptime does not pass OTLP over gRPC on, so exporters cannot send it there. OTLP over HTTP at /otlp works.",
     ),
     fix: PROXY_FIXES[ProxyFixKind.Grpc].any,
+    // The standalone quickstart's own (#13059): it opens no gRPC port until .env says so.
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: getProxyFix(
+        ProxyFixKind.Grpc,
+        null,
+        ServerInstallKind.DockerComposeQuickstart,
+      ),
+    },
   },
   /*
    * The Network check's findings (#12778). A host's title is the feature
@@ -2519,6 +2714,13 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "If this network inspects TLS, give its certificate authority in ssl.trustedCaBundle and run helm upgrade. Otherwise check that {{host}} is the right address.",
       ),
+      /*
+       * The quickstart mounts the file TRUSTED_CA_CERTIFICATES_FILE names,
+       * a path Docker Compose reads from compose.quickstart.yml's folder.
+       */
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "If this network inspects TLS, name its certificate authority's PEM file in TRUSTED_CA_CERTIFICATES_FILE in .env beside compose.quickstart.yml, as a path from the folder compose.quickstart.yml is in, then run docker compose -f compose.quickstart.yml up -d. Otherwise check that {{host}} is the right address.",
+      ),
     },
   },
   [InstallationHealthFindingId.NetworkProxyFailed]: {
@@ -2552,6 +2754,13 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set ssl.skipVerification to false and remove any NODE_TLS_REJECT_UNAUTHORIZED from extraEnv. To trust your own certificate authority, give it in ssl.trustedCaBundle, then run helm upgrade.",
       ),
+      /*
+       * Nor does the quickstart's .env: only a compose.quickstart.yml
+       * someone changed, or a Compose file added with -f, sets it.
+       */
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Remove NODE_TLS_REJECT_UNAUTHORIZED=0 from the Compose file that sets it, a compose.quickstart.yml you changed or a file you add with -f: .env passes it to no container. To trust your own certificate authority, name its PEM file in TRUSTED_CA_CERTIFICATES_FILE in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   [InstallationHealthFindingId.TrustedCaCertificatesUnreadable]: {
@@ -2569,6 +2778,10 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Check that ssl.trustedCaBundle names a ConfigMap or Secret that holds your certificate authorities under its key, then run helm upgrade and restart OneUptime's pods.",
+      ),
+      // Its services read the file when they start, so they restart (#13059).
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Put your certificate authorities' certificates, as PEM, in the file TRUSTED_CA_CERTIFICATES_FILE names in .env beside compose.quickstart.yml, and let everyone read it (chmod 644). Then restart OneUptime: docker compose -f compose.quickstart.yml restart.",
       ),
     },
   },
@@ -2588,6 +2801,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Put its renewed certificate in ssl.trustedCaBundle and run helm upgrade. With an existing ConfigMap or Secret, restart OneUptime's pods afterwards: they read it when they start.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Put its renewed certificate in the file TRUSTED_CA_CERTIFICATES_FILE names in .env beside compose.quickstart.yml, then restart OneUptime: docker compose -f compose.quickstart.yml restart.",
+      ),
     },
   },
   [InstallationHealthFindingId.DatabaseTlsUnverified]: {
@@ -2605,6 +2821,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set externalPostgres.ssl.verify: true in the Helm values, with the CA that signed the certificate in externalPostgres.ssl.ca unless a public CA did, and run helm upgrade.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set DATABASE_SSL_REJECT_UNAUTHORIZED=true in .env beside compose.quickstart.yml, with the CA that signed the certificate in DATABASE_SSL_CA unless a public CA did, then run docker compose -f compose.quickstart.yml up -d.",
       ),
     },
   },
@@ -2625,6 +2844,13 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set encryptionSecret to a new random key and encryptionSecretRotation.previousSecret to a Secret that holds the old one, upgrade, then set encryptionSecretRotation.runJob to true and upgrade again. Changing encryptionSecret alone makes stored credentials unreadable.",
       ),
+      /*
+       * The quickstart has no rotation (#13059): what holds there, so no
+       * one changes the key in .env and loses what is stored.
+       */
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "The quickstart has no command that rotates ENCRYPTION_SECRET: a rotation runs OneUptime with a new key in ENCRYPTION_SECRET and the old one in ENCRYPTION_SECRET_PREVIOUS, then encrypts every stored value again with the new key, as only the full install's rotation does. Changing the value in .env beside compose.quickstart.yml alone makes stored credentials unreadable.",
+      ),
     },
   },
   [InstallationHealthFindingId.ShippedProbeKey]: {
@@ -2636,6 +2862,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as registerProbeKey in your Helm values and run helm upgrade (Kubernetes). Give every global probe you run elsewhere the same value.",
     ),
+    /*
+     * The quickstart's own (#13059): init-secrets writes a value .env sets
+     * into the server-secrets volume, and each service reads that volume
+     * when it starts, so they restart too.
+     */
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set REGISTER_PROBE_KEY to a long random value (openssl rand -hex 32 makes one) in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart, so every service reads it. Give every global probe you run elsewhere the same value.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ShippedClusterKey]: {
     title: translationKey("Cluster key"),
@@ -2646,6 +2882,12 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Set ONEUPTIME_SECRET to a long random value (openssl rand -hex 32 makes one): in config.env and run npm start (Docker Compose), or as oneuptimeSecret in your Helm values and run helm upgrade (Kubernetes).",
     ),
+    // The quickstart's own, as REGISTER_PROBE_KEY's (#13059).
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set ONEUPTIME_SECRET to a long random value (openssl rand -hex 32 makes one) in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart, so every service reads it.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ShippedDatastorePassword]: {
     title: translationKey("Datastore passwords"),
@@ -2656,6 +2898,16 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "With Docker Compose, npm start gives the ClickHouse and Valkey it runs a random password; change PostgreSQL's in PostgreSQL first, then set the same value in config.env and run npm start. On Kubernetes, and for a datastore OneUptime does not run, change the password on the datastore first, then in your Helm values or config.env.",
     ),
+    /*
+     * The quickstart's own (#13059): init-secrets writes each value .env
+     * sets into the server-secrets volume. ClickHouse and Valkey read it
+     * whenever they start; PostgreSQL only when it creates its database.
+     */
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set a new random value (openssl rand -hex 32 makes one) for each in .env beside compose.quickstart.yml: the ClickHouse and Valkey the quickstart runs take theirs at every start, and PostgreSQL takes DATABASE_PASSWORD only when it creates its database, so change PostgreSQL's in PostgreSQL first. Then run docker compose -f compose.quickstart.yml up -d and docker compose -f compose.quickstart.yml restart. For a datastore OneUptime does not run, change the password on the datastore first, then in .env.",
+      ),
+    },
   },
   [InstallationHealthFindingId.MasterAdminWithoutTwoFactor]: {
     title: translationKey("Two-factor authentication"),
@@ -2676,6 +2928,12 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Set INBOUND_EMAIL_WEBHOOK_SECRET to the long random value the Destination URL in SendGrid's Inbound Parse settings ends with, changing that URL first if it does not end with one of your own: in config.env and run npm start (Docker Compose), or as inboundEmail.webhookSecret in your Helm values and run helm upgrade (Kubernetes).",
     ),
+    // The quickstart's own (#13059).
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set INBOUND_EMAIL_WEBHOOK_SECRET to the long random value the Destination URL in SendGrid's Inbound Parse settings ends with, changing that URL first if it does not end with one of your own: in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
+    },
   },
   [InstallationHealthFindingId.EncryptionSecretMismatch]: {
     title: translationKey("Encryption secret"),
@@ -2686,6 +2944,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     fix: translationKey(
       "Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store).",
     ),
+    /*
+     * The quickstart's own (#13059): its key is in the server-secrets
+     * volume, which oneuptime-secrets.tar backs up, and a value in .env
+     * is written over it when init-secrets runs again. The app and the
+     * ingress read it only as they start, so both are recreated. Byte for
+     * byte EncryptionKeyCheck's ENCRYPTION_SECRET_MISMATCH_FIX_ON, which
+     * the app says as it refuses to start.
+     */
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set ENCRYPTION_SECRET back to the value it had when the data was written: the quickstart keeps it in its server-secrets volume, which oneuptime-secrets.tar backs up (tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET prints it). Put that value in ENCRYPTION_SECRET in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d --force-recreate app ingress.",
+      ),
+    },
   },
   [InstallationHealthFindingId.EncryptionSecretUnchecked]: {
     title: translationKey("Encryption secret"),
@@ -2713,6 +2984,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set telemetryWaitForAsyncInsert to true in your Helm values and run helm upgrade, so each write is acknowledged once ClickHouse has stored it.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set TELEMETRY_WAIT_FOR_ASYNC_INSERT=true in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, so each write is acknowledged once ClickHouse has stored it.",
+      ),
     },
   },
   [InstallationHealthFindingId.InvalidEnvironmentConfig]: {
@@ -2730,6 +3004,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Fix the formatting of those environment variables in your Helm values, then apply them with helm upgrade.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Fix the formatting of those environment variables in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
       ),
     },
   },
@@ -2804,6 +3081,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that host and httpProtocol in your Helm values name the address Twilio calls.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Check that every proxy between Twilio and OneUptime passes on the path, the query string, the body and the X-Twilio-Signature header unchanged, without a redirect, and that HOST and HTTP_PROTOCOL in .env beside compose.quickstart.yml name the address Twilio calls.",
+      ),
     },
   },
   /*
@@ -2823,6 +3103,9 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that host and httpProtocol in your Helm values name the address Twilio reaches it at.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Make OneUptime reachable from the internet for Twilio's callbacks, as the guide shows, and check that HOST and HTTP_PROTOCOL in .env beside compose.quickstart.yml name the address Twilio reaches it at.",
       ),
     },
   },
@@ -2884,6 +3167,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
     title: WORKSPACE_APPS_TITLE,
     guide: ONEUPTIME_HEALTH_GUIDES.workspaceApps,
     ...WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SettingMissing],
+    fixOn: INSTALLATION_HEALTH_WORKSPACE_APP_SETTING_MISSING_FIX_ON,
   },
   [InstallationHealthFindingId.OutageNotificationsReachNobody]: {
     title: translationKey("Outage notifications reach nobody"),
@@ -3133,6 +3417,10 @@ export const INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON: InstallKindWords 
     [ServerInstallKind.Kubernetes]: translationKey(
       "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade.",
     ),
+    // The standalone quickstart runs it as the global-runner service too (#13059).
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Check that the global-runner service is running, and read its log for the reason: docker compose -f compose.quickstart.yml logs global-runner. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
   };
 
 // How many devices a global probe polls a minute, or needs to: "about 190 devices".
@@ -3194,6 +3482,57 @@ export const INSTALLATION_HEALTH_COMPOSE_PROBE_FIX: Readonly<{
   devicePollsOneCopy: translationKey(
     "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{setting}} in config.env to {{value}}, and give it the CPU to match.",
   ),
+};
+
+/*
+ * The same fixes on the standalone quickstart (compose.quickstart.yml,
+ * #13059), whose probe-1 says it is set by GLOBAL_PROBE_1_* in the .env
+ * beside compose.quickstart.yml: each with the same {{placeholders}}.
+ * Docker Compose and Kubernetes read INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.
+ */
+export const INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON: Readonly<{
+  monitorChecks: InstallKindWords;
+  devicePolls: InstallKindWords;
+  devicePollsOneCopy: InstallKindWords;
+}> = {
+  monitorChecks: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Give the probe more CPU and memory, or let it check more monitors at once: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  devicePolls: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  devicePollsOneCopy: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set {{setting}} in .env beside compose.quickstart.yml to {{value}}, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match.",
+    ),
+  },
+};
+
+/*
+ * INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX on the standalone quickstart
+ * (#13059), for a probe that did not say whose settings it is set by: the
+ * quickstart runs one global probe, probe-1, so its settings are named,
+ * with the GLOBAL_PROBE_1_NAME it goes with, and never a Helm value. Being
+ * caught up holds there as it is.
+ */
+export const INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON: Readonly<{
+  oneCopy: InstallKindWords;
+  copies: InstallKindWords;
+}> = {
+  oneCopy: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in .env beside compose.quickstart.yml to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match.",
+    ),
+  },
+  copies: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in .env beside compose.quickstart.yml to {{value}} if GLOBAL_PROBE_1_NAME is the probe's name, then run docker compose -f compose.quickstart.yml up -d and give it the CPU to match, and run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
+    ),
+  },
 };
 
 // Each kind of work's setting, after a Docker Compose probe's prefix.
@@ -3334,15 +3673,31 @@ export const INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS: Readonly<
  * (SSL_CERTIFICATE_FILE, #12971): its temporary one means yours cannot be
  * served, and a renewed one goes where its files or Secret are. A state
  * left out says what INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS says.
+ * `fixOn`: the standalone quickstart's own fix (#13059), whose ingress
+ * reads the certs folder beside compose.quickstart.yml.
  */
 const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX: string =
   translationKey(
     "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name (Docker Compose), or in the Secret ssl.certificate.existingSecret names (Kubernetes): the ingress serves them within a minute or two, with no restart.",
   );
 
+const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Put the renewed certificate and its key in the files SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE name in .env beside compose.quickstart.yml, in the certs folder beside it: the ingress serves them within a minute or two, with no restart.",
+    ),
+  };
+
 export const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS: Readonly<
   Partial<
-    Record<ServedCertificateState, { words?: string | undefined; fix: string }>
+    Record<
+      ServedCertificateState,
+      {
+        words?: string | undefined;
+        fix: string;
+        fixOn?: InstallKindWords | undefined;
+      }
+    >
   >
 > = {
   [ServedCertificateState.Placeholder]: {
@@ -3352,17 +3707,29 @@ export const INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS: Readonly<
     fix: translationKey(
       "The ingress's log says why, as npm run doctor (Docker Compose) and diagnose.sh (Kubernetes) do: a key that is not the certificate's, a certificate that does not cover HOST or has expired, or a file it cannot read. Fix that, and the ingress serves your certificate within a minute or two, with no restart.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "The ingress's log says why (docker compose -f compose.quickstart.yml logs ingress): a key that is not the certificate's, a certificate that does not cover HOST or has expired, or a file it cannot read. Fix that, and the ingress serves your certificate within a minute or two, with no restart.",
+      ),
+    },
   },
   [ServedCertificateState.Untrusted]: {
     fix: translationKey(
       "Put your certificate, followed by its whole chain, in the file SSL_CERTIFICATE_FILE names (Docker Compose) or the Secret ssl.certificate.existingSecret names (Kubernetes). If your own certificate authority issued it, have OneUptime trust that authority too: TRUSTED_CA_CERTIFICATES_FILE, or ssl.trustedCaBundle.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Put your certificate, followed by its whole chain, in the file SSL_CERTIFICATE_FILE names in .env beside compose.quickstart.yml. If your own certificate authority issued it, have OneUptime trust that authority too: TRUSTED_CA_CERTIFICATES_FILE in .env, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
+    },
   },
   [ServedCertificateState.Expired]: {
     fix: INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX,
+    fixOn: INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX_ON,
   },
   [ServedCertificateState.ExpiringSoon]: {
     fix: INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX,
+    fixOn: INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_RENEW_FIX_ON,
   },
 };
 
@@ -3434,22 +3801,6 @@ export const INSTALLATION_HEALTH_MESSAGING_CHANNEL_CREDENTIALS_REFUSED_WORDS: st
   translationKey(
     "{{channel}} refused this server's credentials when they were checked on {{checkedAt}}: {{error}}",
   );
-
-/*
- * The fix of an address mismatch (#12777) on a server that can tell how it
- * was installed (ServerInstallKind): its own settings, and how to apply them.
- */
-export const INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX: Readonly<{
-  dockerCompose: string;
-  kubernetes: string;
-}> = {
-  dockerCompose: translationKey(
-    "If people open OneUptime at {{openedAt}}, set HOST={{openedHost}} and HTTP_PROTOCOL={{openedProtocol}} in config.env, then run npm start. Otherwise, open OneUptime at {{linksAt}}.",
-  ),
-  kubernetes: translationKey(
-    "If people open OneUptime at {{openedAt}}, set host to {{openedHost}} and httpProtocol to {{openedProtocol}} in your Helm values, then run helm upgrade. Otherwise, open OneUptime at {{linksAt}}.",
-  ),
-};
 
 /*
  * The live updates connections the App servers refused (#12776), when one
@@ -4901,6 +5252,8 @@ export default class InstallationHealthUtil {
      * the refusal is off.
      */
     telemetryRefusePercent?: number | undefined;
+    // How the server was installed, for a fix with an install's own words (#13059).
+    installKind?: ServerInstallKind | null | undefined;
   }): Array<InstallationHealthFinding> {
     const snapshot: InstallationHealthValkeySnapshot | null | undefined =
       data.snapshot;
@@ -5017,7 +5370,11 @@ export default class InstallationHealthUtil {
             INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyMemory]
               .title,
           words: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.words,
-          fix: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
+          fix: getInstallKindWords({
+            installKind: data.installKind,
+            both: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
+            byInstallKind: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn,
+          }),
           values: {
             instance: data.instance,
             used: InstallationHealthUtil.formatBytes(
@@ -5148,6 +5505,7 @@ export default class InstallationHealthUtil {
         telemetryRefusePercent: facts.isQueueValkeySeparate
           ? undefined
           : telemetryRefusePercent,
+        installKind: facts.installKind,
       }),
       ...InstallationHealthUtil.evaluateOneValkeySnapshot({
         snapshot: facts.queueValkeyHealth,
@@ -5156,6 +5514,7 @@ export default class InstallationHealthUtil {
         telemetryRefusePercent: facts.isQueueValkeySeparate
           ? telemetryRefusePercent
           : undefined,
+        installKind: facts.installKind,
       }),
       ...InstallationHealthUtil.valkeyRestartFindings(facts),
     ];
@@ -5964,9 +6323,11 @@ export default class InstallationHealthUtil {
           INSTALLATION_HEALTH_WORDS[
             InstallationHealthFindingId.ProbeInvertedBatching
           ];
-        // The settings the replica that raised it is set by (#12962).
-        const ownFix: ProbeFixWords | null =
-          getInvertedBatchingFixOnDeployment(worst);
+        // The settings the replica that raised it is set by (#12962), on this install (#13059).
+        const ownFix: ProbeFixWords | null = getInvertedBatchingFixOnDeployment(
+          worst,
+          facts.installKind,
+        );
 
         findings.push(
           InstallationHealthUtil.finding({
@@ -6071,6 +6432,7 @@ export default class InstallationHealthUtil {
       for (const degraded of getProbeReplicaDegradedFindings({
         probe: probeEntry,
         secondsWords: INSTALLATION_HEALTH_SECONDS,
+        installKind: facts.installKind,
       })) {
         findings.push(
           InstallationHealthUtil.finding({
@@ -6334,6 +6696,8 @@ export default class InstallationHealthUtil {
             id: InstallationHealthFindingId.EncryptionSecretMismatch,
             level: InstallationHealthLevel.Fix,
             guidePath: INSTALLATION_HEALTH_GUIDES.encryptionSecretMismatch,
+            // The quickstart's own fix: its key is in a volume (#13059).
+            installKind: facts.installKind,
           }),
         );
       } else if (
@@ -6583,7 +6947,9 @@ export default class InstallationHealthUtil {
    *   - incoming email refused, something to fix while it is on.
    *
    * The three secrets are silent in development, as the encryption secret
-   * is. Email that is refused is refused there too.
+   * is. Email that is refused is refused there too. Each fix is the one
+   * for both installs, except on the standalone quickstart, which has its
+   * own (#13059).
    */
   private static bootWarningFindings(
     config: InstallationHealthRuntimeConfig,
@@ -6600,6 +6966,7 @@ export default class InstallationHealthUtil {
             ? InstallationHealthLevel.Warn
             : InstallationHealthLevel.Fix,
           guidePath: INSTALLATION_HEALTH_GUIDES.registerProbeKey,
+          installKind: facts.installKind,
         }),
       );
     }
@@ -6610,6 +6977,7 @@ export default class InstallationHealthUtil {
           id: InstallationHealthFindingId.ShippedClusterKey,
           level: InstallationHealthLevel.Warn,
           guidePath: INSTALLATION_HEALTH_GUIDES.oneuptimeSecret,
+          installKind: facts.installKind,
         }),
       );
     }
@@ -6624,6 +6992,7 @@ export default class InstallationHealthUtil {
           level: InstallationHealthLevel.Warn,
           values: { settings: datastorePasswords.join(", ") },
           guidePath: INSTALLATION_HEALTH_GUIDES.datastorePasswords,
+          installKind: facts.installKind,
         }),
       );
     }
@@ -6634,6 +7003,7 @@ export default class InstallationHealthUtil {
           id: InstallationHealthFindingId.InboundEmailSecretMissing,
           level: InstallationHealthLevel.Fix,
           guidePath: INSTALLATION_HEALTH_GUIDES.inboundEmailSecret,
+          installKind: facts.installKind,
         }),
       );
     }
@@ -6704,6 +7074,10 @@ export default class InstallationHealthUtil {
       fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerCompose;
     } else if (mismatch.installKind === ServerInstallKind.Kubernetes) {
       fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.kubernetes;
+    } else if (
+      mismatch.installKind === ServerInstallKind.DockerComposeQuickstart
+    ) {
+      fix = INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerComposeQuickstart;
     }
 
     return InstallationHealthUtil.finding({
@@ -7190,10 +7564,15 @@ export default class InstallationHealthUtil {
     }
 
     // Your own certificate for HOST (#12971): where its fix is.
-    const own: { words?: string | undefined; fix: string } | undefined =
-      served.isOwnCertificate
-        ? INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS[served.state]
-        : undefined;
+    const own:
+      | {
+          words?: string | undefined;
+          fix: string;
+          fixOn?: InstallKindWords | undefined;
+        }
+      | undefined = served.isOwnCertificate
+      ? INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS[served.state]
+      : undefined;
 
     const hasHostFinding: boolean = (facts.tlsCertificateIssues || []).some(
       (cert: InstallationHealthTlsCertificateIssue): boolean => {
@@ -7232,7 +7611,14 @@ export default class InstallationHealthUtil {
             InstallationHealthFindingId.TlsServedCertificate
           ].title,
         words: own?.words || variant.words,
-        fix: own?.fix || variant.fix,
+        // In the standalone quickstart's own words there (#13059).
+        fix: own
+          ? getInstallKindWords({
+              installKind: facts.installKind,
+              both: own.fix,
+              byInstallKind: own.fixOn,
+            })
+          : variant.fix,
         values: values,
         plurals:
           served.state === ServedCertificateState.ExpiringSoon
@@ -7790,7 +8176,13 @@ export default class InstallationHealthUtil {
           level: InstallationHealthLevel.Warn,
           title: finding.title,
           words: finding.words,
-          fix: finding.fix,
+          // The quickstart's own, where the problem's fix names config.env or a Helm value (#13059).
+          fix: getInstallKindWords({
+            installKind: facts.installKind,
+            both: finding.fix,
+            byInstallKind:
+              INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[finding.problem],
+          }),
           values: finding.values,
           times: finding.times,
           guidePath: finding.guidePath,
@@ -7901,7 +8293,13 @@ export default class InstallationHealthUtil {
           : InstallationHealthLevel.Warn,
         title: catalogue.title,
         words: words,
-        fix: sentence.fix || catalogue.fix,
+        // The catalogue's, in the words of this install (#13059), when UpgradeHealth has none.
+        fix:
+          sentence.fix ||
+          InstallationHealthUtil.getFix(
+            id,
+            facts.queueWorkers?.installKind ?? facts.installKind,
+          ),
         values: {
           ...sentence.values,
           // A failure whose time is not known says so, in words.
@@ -7934,7 +8332,10 @@ export default class InstallationHealthUtil {
     }
 
     const sentence: ClickhouseSchemaSentence | null =
-      MigrationStepsHealthUtil.describeClickhouseSchema(schema);
+      MigrationStepsHealthUtil.describeClickhouseSchema(
+        schema,
+        facts.installKind,
+      );
 
     if (!sentence) {
       return [];
@@ -7986,6 +8387,8 @@ export default class InstallationHealthUtil {
         },
         times: failure.attemptedAt ? { time: failure.attemptedAt } : undefined,
         adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.migrations,
+        // The standalone quickstart's own fix (#13059).
+        installKind: facts.installKind,
       }),
     ];
   }
@@ -8019,7 +8422,11 @@ export default class InstallationHealthUtil {
         words: ahead.migratedBy
           ? INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS
           : catalogue.words,
-        fix: catalogue.fix,
+        // The standalone quickstart's own (#13059); the one for both elsewhere.
+        fix: InstallationHealthUtil.getFix(
+          InstallationHealthFindingId.DatabaseNewerThanApp,
+          facts.installKind,
+        ),
         values: ahead.migratedBy ? { version: ahead.migratedBy.version } : {},
         plurals: {
           migrations: {
@@ -8189,12 +8596,14 @@ export default class InstallationHealthUtil {
    * ClickHouse's disk's fix (#12783): the Helm value that sizes its volume,
    * or the Docker Compose server's own disk, as the server was installed
    * (facts.installKind, #12793) or, where that is not told, as the server's
-   * Backups check says; the catalogue's when neither can tell.
+   * Backups check says; the catalogue's when neither can tell. The
+   * standalone quickstart's server disk has words of its own (#13059).
    */
   private static clickhouseDiskFix(facts: InstallationHealthFacts): string {
     const installKind: ServerInstallKind | undefined =
       facts.installKind === ServerInstallKind.Kubernetes ||
-      facts.installKind === ServerInstallKind.DockerCompose
+      facts.installKind === ServerInstallKind.DockerCompose ||
+      facts.installKind === ServerInstallKind.DockerComposeQuickstart
         ? facts.installKind
         : facts.serverSetup?.checks.find((check: ServerSetupCheckResult) => {
             return check.id === ServerSetupCheckId.Backups;
@@ -8206,6 +8615,10 @@ export default class InstallationHealthUtil {
 
     if (installKind === ServerInstallKind.DockerCompose) {
       return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose;
+    }
+
+    if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+      return INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerComposeQuickstart;
     }
 
     return INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ClickhouseDisk]
@@ -8394,6 +8807,7 @@ export default class InstallationHealthUtil {
         QueueWorkersHealthUtil.getNoWorkersFix(
           facts.queueWorkers,
           verdict.withoutWorkers,
+          facts.installKind,
         );
 
       findings.push(
@@ -8404,7 +8818,13 @@ export default class InstallationHealthUtil {
             : InstallationHealthLevel.Warn,
           title: catalogue.title,
           words: words.words,
-          fix: fix ? fix.fix : catalogue.fix,
+          // The catalogue's, in the words of this install where it has its own (#13059).
+          fix: fix
+            ? fix.fix
+            : InstallationHealthUtil.getFix(
+                InstallationHealthFindingId.NoQueueWorkers,
+                facts.queueWorkers?.installKind ?? facts.installKind,
+              ),
           values: {
             queues: verdict.withoutWorkers.join(", "),
             ...(fix ? fix.values : {}),
@@ -8587,7 +9007,11 @@ export default class InstallationHealthUtil {
           attempt.statusCode === null
             ? catalogue.words
             : INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
-        fix: catalogue.fix,
+        // The standalone quickstart's own (#13059), read as its guide is.
+        fix: InstallationHealthUtil.getFix(
+          InstallationHealthFindingId.SelfHeartbeatNotTaken,
+          facts.queueWorkers?.installKind ?? facts.installKind,
+        ),
         values:
           attempt.statusCode === null
             ? {}
@@ -9036,7 +9460,10 @@ export default class InstallationHealthUtil {
     const findings: Array<InstallationHealthFinding> =
       ReceivingHistoryUtil.getTelemetryLost(history).map(
         (verdict: TelemetryLostVerdict): InstallationHealthFinding => {
-          return InstallationHealthUtil.telemetryLostFinding(verdict);
+          return InstallationHealthUtil.telemetryLostFinding(
+            verdict,
+            facts.installKind,
+          );
         },
       );
 
@@ -9052,8 +9479,14 @@ export default class InstallationHealthUtil {
     return findings;
   }
 
+  /*
+   * `installKind`: how the server was installed, for a reason whose fix
+   * has an install's own words (ReceivingHistoryUtil.getTelemetryLostFix,
+   * the standalone quickstart's, #13059).
+   */
   private static telemetryLostFinding(
     verdict: TelemetryLostVerdict,
+    installKind: ServerInstallKind | null | undefined,
   ): InstallationHealthFinding {
     const catalogue: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.TelemetryLost];
@@ -9076,7 +9509,9 @@ export default class InstallationHealthUtil {
         : InstallationHealthLevel.Warn,
       title: catalogue.title,
       words: lostQueues ? TELEMETRY_LOST_QUEUES_WORDS : words.words,
-      fix: words.fix,
+      fix: verdict.reason
+        ? ReceivingHistoryUtil.getTelemetryLostFix(verdict.reason, installKind)
+        : catalogue.fix,
       ...(lostQueues ? { values: { queues: lostQueues } } : {}),
       times: {
         from: verdict.startsAt.toISOString(),
@@ -9140,7 +9575,7 @@ export default class InstallationHealthUtil {
         fix:
           datastores.length > 0
             ? NOT_RECEIVING_WORDS.ongoingDatastoresFix
-            : NOT_RECEIVING_WORDS.ongoingFix,
+            : ReceivingHistoryUtil.getNotReceivingFix(facts.installKind),
         values:
           datastores.length > 0 ? { datastores: datastores.join(", ") } : {},
         plurals: { duration: duration },
@@ -9214,6 +9649,8 @@ export default class InstallationHealthUtil {
             limit: String(refusingAll.limitPercent),
           },
           adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+          // The standalone quickstart's own fix (#13059).
+          installKind: facts.installKind,
         }),
       );
     }
@@ -9251,7 +9688,10 @@ export default class InstallationHealthUtil {
           level: InstallationHealthLevel.Warn,
           title: projectWords.title,
           words: projectWords.words,
-          fix: projectWords.fix,
+          fix: InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.TelemetryRefusedProject,
+            facts.installKind,
+          ),
           values: { project: project.projectName || project.projectId },
           plurals: {
             batches: {
@@ -9416,6 +9856,17 @@ export default class InstallationHealthUtil {
               configEnvPrefix: probe.configEnvPrefix,
               work: work,
             });
+        /*
+         * The setting it reads, to raise in place. The standalone quickstart
+         * reads only probe-1's, GLOBAL_PROBE_1_* (#13059): a probe set by
+         * another's is not one it runs, and reads as one run by hand there.
+         */
+        const ownSetting: string | null =
+          composeSetting &&
+          (facts.installKind !== ServerInstallKind.DockerComposeQuickstart ||
+            isQuickstartProbeSetting(composeSetting))
+            ? composeSetting
+            : null;
         // Its fix in the words of this install (#12793).
         const installFix: string = InstallationHealthUtil.getFix(
           findingId,
@@ -9427,18 +9878,38 @@ export default class InstallationHealthUtil {
                 probe.capacity,
                 composeSetting,
                 probe.helm,
+                facts.installKind,
               )
             : null;
-        const ownFix: string | null = composeSetting
+        // In the standalone quickstart's own words there (#13059).
+        const ownFix: string | null = ownSetting
           ? work === ProbeBehindWork.DevicePolls
-            ? INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls
-            : INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks
+            ? getInstallKindWords({
+                installKind: facts.installKind,
+                both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls,
+                byInstallKind:
+                  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePolls,
+              })
+            : getInstallKindWords({
+                installKind: facts.installKind,
+                both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks,
+                byInstallKind:
+                  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.monitorChecks,
+              })
           : null;
-        // The chart's probe, or one run by hand, in its own words (#12962).
+        /*
+         * The chart's probe, or one run by hand, in its own words (#12962),
+         * on this install (#13059). One set by settings the quickstart does
+         * not read is one run by hand.
+         */
         const deployedFix: ProbeFixWords | null =
-          composeSetting || isWorkRefused
+          ownSetting || isWorkRefused
             ? null
-            : getProbeFixOnDeployment({ helm: probe.helm, work: work });
+            : getProbeFixOnDeployment({
+                helm: composeSetting ? null : probe.helm,
+                work: work,
+                installKind: facts.installKind,
+              });
         const plurals: Record<string, InstallationHealthPlural> = {
           ...(behindBy
             ? {
@@ -9470,8 +9941,8 @@ export default class InstallationHealthUtil {
               : { time: InstallationHealthUtil.formatTime(probe.since) }),
             ...(sizedFix
               ? sizedFix.values
-              : composeSetting
-                ? { setting: composeSetting }
+              : ownSetting
+                ? { setting: ownSetting }
                 : deployedFix?.values || {}),
           },
           plurals: Object.keys(plurals).length > 0 ? plurals : undefined,
@@ -9579,12 +10050,14 @@ export default class InstallationHealthUtil {
    * is a Docker Compose probe's own (getComposeProbeSetting). Null when
    * OneUptime cannot tell, and when its copies did not say how many they
    * may poll at once (before 18.3.0): its fix then says to raise the
-   * setting, as before.
+   * setting, as before. `installKind`: how the server was installed, for
+   * the standalone quickstart's own words (#13059).
    */
   public static getDevicePollFix(
     capacity: ProbeDevicePollCapacity | undefined,
     setting: string | null = null,
     helm?: ProbeHelmDeploymentRunning | null | undefined,
+    installKind?: ServerInstallKind | null | undefined,
   ): InstallationHealthDevicePollFix | null {
     if (!capacity) {
       return null;
@@ -9624,6 +10097,7 @@ export default class InstallationHealthUtil {
       setting: setting,
       copies: capacity.suggestedCopies,
       value: value,
+      installKind: installKind,
     });
 
     if (deployedFix) {
@@ -9633,19 +10107,33 @@ export default class InstallationHealthUtil {
     if (capacity.suggestedCopies === 1) {
       return setting
         ? {
-            fix: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
+            fix: getInstallKindWords({
+              installKind: installKind,
+              both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
+              byInstallKind:
+                INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePollsOneCopy,
+            }),
             values: { setting: setting, value: value },
             plurals: plurals,
           }
         : {
-            fix: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+            fix: getInstallKindWords({
+              installKind: installKind,
+              both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+              byInstallKind:
+                INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.oneCopy,
+            }),
             values: { value: value },
             plurals: plurals,
           };
     }
 
     return {
-      fix: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
+      fix: getInstallKindWords({
+        installKind: installKind,
+        both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
+        byInstallKind: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.copies,
+      }),
       values: {
         copies: capacity.suggestedCopies.toString(),
         value: value,

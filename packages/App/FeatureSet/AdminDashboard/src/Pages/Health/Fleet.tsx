@@ -21,7 +21,6 @@ import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import ComponentVersionsUtil, {
   ComponentRelease,
-  GLOBAL_RUNNER_RELEASE_FIX,
 } from "Common/Types/InstallationHealth/ComponentVersions";
 import { InstallationHealthFinding } from "Common/Types/InstallationHealth/InstallationHealth";
 import InstallationFleetUtil, {
@@ -636,6 +635,10 @@ export const FleetTable: FunctionComponent<{
   const probeFix: string = ComponentVersionsUtil.getGlobalProbeReleaseFix(
     fleet.installKind,
   );
+  // The standalone quickstart updates its global-runner with its own steps (#13059).
+  const runnerFix: string = ComponentVersionsUtil.getGlobalRunnerReleaseFix(
+    fleet.installKind,
+  );
 
   if (!fleet.globalProbes && !fleet.globalRunners) {
     return (
@@ -676,7 +679,7 @@ export const FleetTable: FunctionComponent<{
             <ReleaseLine
               serverVersion={fleet.serverVersion}
               version={runner.version}
-              fix={GLOBAL_RUNNER_RELEASE_FIX}
+              fix={runnerFix}
               testId="fleet-release"
             />
           ),

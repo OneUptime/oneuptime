@@ -12,6 +12,12 @@ import ProgressBar, {
 import Statusbubble from "Common/UI/Components/StatusBubble/StatusBubble";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { translationKey } from "Common/Types/Translator";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+} from "Common/Types/InstallationHealth/InstallKindWords";
+import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
@@ -135,6 +141,36 @@ const STOPPED_WORDS: Record<MigrationRunRunner, string> = {
   [MigrationRunRunner.AppBoot]: translationKey(
     "It stopped saying it goes on: OneUptime was killed, or lost the database, before it could say how the run ended. OneUptime applied these migrations as it started, and applies the ones left when it starts again: see why it stopped in the app's log, then restart the app. On Docker Compose: npm run logs --services=app, then npm stop and npm start. On Kubernetes: kubectl describe pod on the pod under Applied by, then kubectl rollout restart on the app's Deployment.",
   ),
+};
+
+/*
+ * The same, on the standalone quickstart (#13059), which has neither npm
+ * nor kubectl: its app's log and its restart are commands of
+ * compose.quickstart.yml. The migrate Job is Kubernetes' alone.
+ */
+export const MIGRATION_RUN_STOPPED_WORDS_ON: Readonly<
+  Partial<Record<MigrationRunRunner, InstallKindWords>>
+> = {
+  [MigrationRunRunner.AppBoot]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "It stopped saying it goes on: OneUptime was killed, or lost the database, before it could say how the run ended. OneUptime applied these migrations as it started, and applies the ones left when it starts again: see why it stopped in the app's log with docker compose -f compose.quickstart.yml logs app, then restart the app with docker compose -f compose.quickstart.yml restart app.",
+    ),
+  },
+};
+
+// What to do about a run that stopped, in the words of the page's install.
+export const getMigrationRunStoppedWords: (
+  runner: MigrationRunRunner,
+  installKind: ServerInstallKind | undefined,
+) => string = (
+  runner: MigrationRunRunner,
+  installKind: ServerInstallKind | undefined,
+): string => {
+  return getInstallKindWords({
+    installKind: installKind,
+    both: STOPPED_WORDS[runner],
+    byInstallKind: MIGRATION_RUN_STOPPED_WORDS_ON[runner],
+  });
 };
 
 const Row: FunctionComponent<{
@@ -314,7 +350,9 @@ const MigrationRunBlock: FunctionComponent<{ run: unknown }> = (props: {
           className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
           data-testid="migration-run-stopped"
         >
-          {text(STOPPED_WORDS[run.runner])}
+          {text(
+            getMigrationRunStoppedWords(run.runner, getPageServerInstallKind()),
+          )}
         </div>
       ) : (
         <></>

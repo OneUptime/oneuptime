@@ -368,9 +368,12 @@ describe("what the fix names is what the chart and the guide have", () => {
     expect(guide).toContain(`\n### Run the migrations again\n`);
     expect(anchor).toBe("run-the-migrations-again");
 
-    const unknown: string = fillTemplate(
+    // Read as getInstallKindWords reads them: each install's own, where it has them.
+    const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.MigrationFailed]
-        .fixOn![ServerInstallKind.Kubernetes],
+        .fixOn || {};
+    const unknown: string = fillTemplate(
+      fixOn[ServerInstallKind.Kubernetes]!,
       MIGRATE_JOB_UNKNOWN_VALUES,
     );
 

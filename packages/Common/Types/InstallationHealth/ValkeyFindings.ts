@@ -28,10 +28,15 @@ import { translationKey } from "../Translator";
  * A Valkey with no maxmemory (#12768): Health > Capacity calls it near its
  * limit, and so does the card. Nothing stops it growing until the kernel
  * kills it for its server's memory, and it comes back empty.
+ *
+ * `fixOn`: the standalone quickstart's own fix (compose.quickstart.yml,
+ * #13059), whose Valkey reads VALKEY_MAX_MEMORY from the .env beside it.
+ * Docker Compose and Kubernetes read `fix`, which names both.
  */
 export const INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT: Readonly<{
   words: string;
   fix: string;
+  fixOn: InstallKindWords;
 }> = {
   words: translationKey(
     "{{instance}} has no memory limit (maxmemory): it uses {{used}}, and can grow until the server it runs on runs out of memory. Then it is killed, and every job queued in it is lost unless it keeps them on disk.",
@@ -39,6 +44,11 @@ export const INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT: Readonly<{
   fix: translationKey(
     "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey.",
   ),
+  fixOn: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or set the maxmemory of an external Valkey.",
+    ),
+  },
 };
 
 /*

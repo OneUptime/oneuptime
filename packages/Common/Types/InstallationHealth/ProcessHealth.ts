@@ -1,5 +1,11 @@
 import VersionUtil from "../../Utils/VersionUtil";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey } from "../Translator";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+  readServerInstallKind,
+} from "./InstallKindWords";
 
 /*
  * EVERY ONEUPTIME SERVER PROCESS, AS ONEUPTIME HEALTH SEES IT (#12763).
@@ -60,7 +66,11 @@ import { translationKey } from "../Translator";
  *     InstallationHealth's own findings of them.
  *
  * Each fix is said for the install: Docker Compose's settings in config.env,
- * the Helm chart's values, or both when the server cannot tell.
+ * the Helm chart's values, or both when the server cannot tell. The
+ * standalone quickstart (compose.quickstart.yml, #13059) has neither: its
+ * one app container runs every role, its settings go in the .env beside
+ * compose.quickstart.yml, and docker compose -f compose.quickstart.yml
+ * applies them.
  *
  * With Valkey away nothing is read, and nothing is said.
  *
@@ -284,7 +294,10 @@ export interface ProcessMissingRole {
 // Every process, as OneUptime Health reads them.
 export interface ProcessFleet {
   checkedAt: string;
-  // ServerInstallKind: docker-compose, kubernetes or unknown.
+  /*
+   * ServerInstallKind: docker-compose, docker-compose-quickstart, kubernetes
+   * or unknown.
+   */
   installKind: string;
   running: Array<ProcessRunning>;
   // The boots that ended in the last day, newest first.
@@ -382,6 +395,18 @@ export const PROCESS_ROLE_MISSING_FIX: string = translationKey(
   "Check that its containers or pods are running (docker compose ps on Docker Compose, kubectl get pods on Kubernetes), and read their log for why they stopped.",
 );
 
+/*
+ * The standalone quickstart's own (#13059): every role runs in its app
+ * container, whose log docker compose -f compose.quickstart.yml shows.
+ * Docker Compose, Kubernetes and a server that cannot tell read the words
+ * for both.
+ */
+export const PROCESS_ROLE_MISSING_FIX_ON: InstallKindWords = {
+  [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+    "Check that its containers are running (docker compose -f compose.quickstart.yml ps), and read their log for why they stopped: docker compose -f compose.quickstart.yml logs app.",
+  ),
+};
+
 // The catalogue's fixes, when nothing more can be said.
 export const PROCESS_RESTARTING_FIX: string = translationKey(
   "Read what the process logged before it stopped, in its container's or its pod's log.",
@@ -396,6 +421,7 @@ export const PROCESS_LOG_FIXES: Readonly<{
   dockerCompose: string;
   kubernetes: string;
   unknown: string;
+  quickstart: string;
 }> = {
   dockerCompose: translationKey(
     "Read what it logged before it stopped: docker compose logs {{service}}.",
@@ -406,6 +432,10 @@ export const PROCESS_LOG_FIXES: Readonly<{
   unknown: translationKey(
     "Read what it logged before it stopped: docker compose logs {{service}} on Docker Compose, or kubectl logs --previous {{host}} on Kubernetes.",
   ),
+  // The standalone quickstart's (#13059): {{service}} is its app.
+  quickstart: translationKey(
+    "Read what it logged before it stopped: docker compose -f compose.quickstart.yml logs {{service}}.",
+  ),
 };
 
 // How to give a process more memory, by install.
@@ -413,6 +443,7 @@ export const PROCESS_MEMORY_FIXES: Readonly<{
   dockerCompose: string;
   kubernetes: string;
   unknown: string;
+  quickstart: string;
 }> = {
   /*
    * The low-RAM profile is turned on in config.env, which every npm script
@@ -427,6 +458,14 @@ export const PROCESS_MEMORY_FIXES: Readonly<{
   ),
   unknown: translationKey(
     "Give it more memory: on Docker Compose, raise {{setting}} in config.env and run npm start; on Kubernetes, raise {{component}}.nodeMaxHeapMb and {{component}}.resources.limits.memory in your Helm values.",
+  ),
+  /*
+   * The standalone quickstart's (#13059): {{setting}} is its app's
+   * APP_NODE_MAX_HEAP_MB, which compose.quickstart.yml reads from its .env.
+   * It has no low-RAM profile, and its app no memory limit of its own.
+   */
+  quickstart: translationKey(
+    "Give it more memory: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
   ),
 };
 
@@ -444,6 +483,7 @@ export const PROCESS_MIXED_VERSIONS_FIXES: Readonly<{
   dockerCompose: string;
   kubernetes: string;
   unknown: string;
+  quickstart: string;
 }> = {
   dockerCompose: translationKey(
     "Run npm start, so every container is recreated on the release config.env names (APP_TAG). docker compose ps shows the image each container runs.",
@@ -453,6 +493,14 @@ export const PROCESS_MIXED_VERSIONS_FIXES: Readonly<{
   ),
   unknown: translationKey(
     "On Docker Compose, run npm start, so every container is recreated on the release config.env names. On Kubernetes, find why the new pods do not replace the old ones (kubectl rollout status deployment, kubectl describe pod), then run helm upgrade again.",
+  ),
+  /*
+   * The standalone quickstart's (#13059): its update pulls every image
+   * again, on the release compose.quickstart.yml names (APP_TAG, release
+   * unless its .env sets it).
+   */
+  quickstart: translationKey(
+    "Run the update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d, so every container is recreated on the release compose.quickstart.yml names (APP_TAG). docker compose -f compose.quickstart.yml ps shows the image each container runs.",
   ),
 };
 
@@ -470,6 +518,7 @@ export const PROCESS_SETTINGS_DIFFER_FIXES: Readonly<{
   dockerCompose: string;
   kubernetes: string;
   unknown: string;
+  quickstart: string;
 }> = {
   dockerCompose: translationKey(
     "Set each of them once, in config.env, take it out of any docker-compose.override.yml that sets it for one service, and run npm start so every container is recreated with it.",
@@ -479,6 +528,17 @@ export const PROCESS_SETTINGS_DIFFER_FIXES: Readonly<{
   ),
   unknown: translationKey(
     "Give each of them the same value in every process: once in config.env on Docker Compose, then npm start; once for every component in your Helm values on Kubernetes, then helm upgrade.",
+  ),
+  /*
+   * The standalone quickstart's (#13059): one service sets a setting of its
+   * own only in a compose.quickstart.yml that was changed, or in a compose
+   * file added with -f. Its secrets reach the app from the server-secrets
+   * volume, which init-secrets writes from .env, as the app starts: up -d
+   * alone does not recreate a container whose own settings did not change,
+   * so --force-recreate recreates them all.
+   */
+  quickstart: translationKey(
+    "Set each of them once, in .env beside compose.quickstart.yml, take it out of compose.quickstart.yml or any compose file you add with -f where one service sets it, and run docker compose -f compose.quickstart.yml up -d --force-recreate so every container is recreated with it.",
   ),
 };
 
@@ -1166,15 +1226,26 @@ export default class ProcessHealthUtil {
     return `${Math.round(ms / 100) / 10}\u00A0s`;
   }
 
-  // The values every process fix may name, for a role on a host.
+  /*
+   * The values every process fix may name, for a role on a host. On the
+   * standalone quickstart (#13059) every role runs in its app service,
+   * whose heap compose.quickstart.yml sets from APP_NODE_MAX_HEAP_MB: it
+   * reads no other role's.
+   */
   public static getFixValues(
     role: string,
     hostname: string,
+    installKind?: string | undefined,
   ): Record<string, string> {
+    const isQuickstart: boolean =
+      installKind === ServerInstallKind.DockerComposeQuickstart;
+
     return {
-      setting: COMPOSE_HEAP_SETTINGS[role] || "APP_NODE_MAX_HEAP_MB",
+      setting: isQuickstart
+        ? "APP_NODE_MAX_HEAP_MB"
+        : COMPOSE_HEAP_SETTINGS[role] || "APP_NODE_MAX_HEAP_MB",
       component: HELM_COMPONENTS[role] || "app",
-      service: COMPOSE_SERVICES[role] || "app",
+      service: isQuickstart ? "app" : COMPOSE_SERVICES[role] || "app",
       host: hostname,
     };
   }
@@ -1183,6 +1254,10 @@ export default class ProcessHealthUtil {
   public static getMemoryFix(installKind: string): string {
     if (installKind === "docker-compose") {
       return PROCESS_MEMORY_FIXES.dockerCompose;
+    }
+
+    if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+      return PROCESS_MEMORY_FIXES.quickstart;
     }
 
     if (installKind === "kubernetes") {
@@ -1198,6 +1273,10 @@ export default class ProcessHealthUtil {
       return PROCESS_LOG_FIXES.dockerCompose;
     }
 
+    if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+      return PROCESS_LOG_FIXES.quickstart;
+    }
+
     if (installKind === "kubernetes") {
       return PROCESS_LOG_FIXES.kubernetes;
     }
@@ -1209,6 +1288,10 @@ export default class ProcessHealthUtil {
   public static getMixedVersionsFix(installKind: string): string {
     if (installKind === "docker-compose") {
       return PROCESS_MIXED_VERSIONS_FIXES.dockerCompose;
+    }
+
+    if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+      return PROCESS_MIXED_VERSIONS_FIXES.quickstart;
     }
 
     if (installKind === "kubernetes") {
@@ -1224,11 +1307,24 @@ export default class ProcessHealthUtil {
       return PROCESS_SETTINGS_DIFFER_FIXES.dockerCompose;
     }
 
+    if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+      return PROCESS_SETTINGS_DIFFER_FIXES.quickstart;
+    }
+
     if (installKind === "kubernetes") {
       return PROCESS_SETTINGS_DIFFER_FIXES.kubernetes;
     }
 
     return PROCESS_SETTINGS_DIFFER_FIXES.unknown;
+  }
+
+  // Where to look when a role's processes stopped reporting, on this install.
+  public static getRoleMissingFix(installKind: string): string {
+    return getInstallKindWords({
+      installKind: readServerInstallKind(installKind),
+      both: PROCESS_ROLE_MISSING_FIX,
+      byInstallKind: PROCESS_ROLE_MISSING_FIX_ON,
+    });
   }
 
   /*
@@ -1457,7 +1553,11 @@ export default class ProcessHealthUtil {
           ? ProcessHealthUtil.getMemoryFix(fleet.installKind)
           : ProcessHealthUtil.getLogFix(fleet.installKind),
         values: {
-          ...ProcessHealthUtil.getFixValues(last.role, last.hostname),
+          ...ProcessHealthUtil.getFixValues(
+            last.role,
+            last.hostname,
+            fleet.installKind,
+          ),
           role: ProcessHealthUtil.getRoleName(last.role),
           error: last.error || "",
           percent: String(last.memoryPercent ?? ""),
@@ -1477,7 +1577,11 @@ export default class ProcessHealthUtil {
           words: PROCESS_HEAP_PRESSURE_WORDS,
           fix: ProcessHealthUtil.getMemoryFix(fleet.installKind),
           values: {
-            ...ProcessHealthUtil.getFixValues(view.role, view.hostname),
+            ...ProcessHealthUtil.getFixValues(
+              view.role,
+              view.hostname,
+              fleet.installKind,
+            ),
             role: ProcessHealthUtil.getRoleName(view.role),
             used: ProcessHealthUtil.formatBytes(view.heapUsedBytes || 0),
             limit: ProcessHealthUtil.formatBytes(view.heapLimitBytes || 0),
@@ -1517,7 +1621,7 @@ export default class ProcessHealthUtil {
         id: `${PROCESS_FINDING_IDS[ProcessFindingKind.RoleMissing]}-${missing.role}`,
         isFix: false,
         words: PROCESS_ROLE_MISSING_WORDS,
-        fix: PROCESS_ROLE_MISSING_FIX,
+        fix: ProcessHealthUtil.getRoleMissingFix(fleet.installKind),
         values: {
           role: ProcessHealthUtil.getRoleName(missing.role),
           hosts: missing.hostnames.join(", "),

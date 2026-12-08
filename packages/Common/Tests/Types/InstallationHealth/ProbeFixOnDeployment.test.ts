@@ -10,6 +10,7 @@ import {
   INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX,
   INSTALLATION_HEALTH_CUSTOM_PROBE_FIX,
   INSTALLATION_HEALTH_HELM_PROBE_FIX,
+  INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX,
   ProbeHelmDeploymentRunning,
 } from "../../../Types/InstallationHealth/ProbeFixOnDeployment";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
@@ -316,10 +317,13 @@ describe("a probe run by hand, or whose copies say different things", () => {
 
 describe("a probe no copy of which was heard from", () => {
   test("keeps the fixes it had: this install's, and the sized ones of before", () => {
-    expect(behind({}, ServerInstallKind.Kubernetes).fix).toBe(
+    const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
       INSTALLATION_HEALTH_WORDS[
         InstallationHealthFindingId.GlobalProbeDevicesBehind
-      ].fixOn![ServerInstallKind.Kubernetes],
+      ].fixOn!;
+
+    expect(behind({}, ServerInstallKind.Kubernetes).fix).toBe(
+      fixOn[ServerInstallKind.Kubernetes],
     );
     expect(behind({ capacity: FIVE_COPIES }).fix).toBe(
       INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
@@ -409,6 +413,7 @@ describe("every Admin Dashboard language", () => {
   const sentences: Array<string> = [
     ...Object.values(INSTALLATION_HEALTH_HELM_PROBE_FIX),
     ...Object.values(INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX),
+    ...Object.values(INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX),
     ...Object.values(INSTALLATION_HEALTH_CUSTOM_PROBE_FIX),
   ];
 

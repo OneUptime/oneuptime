@@ -37,9 +37,12 @@ jest.mock("../../../UI/Utils/API/API", () => {
 });
 
 import MigrationRunBlock, {
+  getMigrationRunStoppedWords,
   isMigrationRunGoingOn,
   MIGRATION_RUN_REFRESH_MS,
 } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MigrationRunBlock";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import MigrationStatus from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/MigrationStatus";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import {
@@ -237,6 +240,73 @@ describe("the latest run, as the Migrations page draws it", () => {
 
     for (const jobWords of ["migrate Job", "kubectl describe job", "helm"]) {
       expect(stopped).not.toContain(jobWords);
+    }
+  });
+
+  /*
+   * #13059: the standalone quickstart has neither npm nor kubectl. Its
+   * app's log and its restart are commands of compose.quickstart.yml.
+   */
+  test("on the standalone quickstart, one OneUptime applied as it started says the quickstart's commands, in every language, and no npm or kubectl", async () => {
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerComposeQuickstart;
+
+    try {
+      await drawIn(
+        "en",
+        <MigrationRunBlock
+          run={runOf({
+            runner: MigrationRunRunner.AppBoot,
+            heartbeatAt: ago(3 * MINUTE_MS),
+          })}
+        />,
+      );
+
+      const stopped: string = withoutIsolateMarks(
+        screen.getByTestId("migration-run-stopped").textContent || "",
+      );
+
+      expect(stopped).toBe(
+        getMigrationRunStoppedWords(
+          MigrationRunRunner.AppBoot,
+          ServerInstallKind.DockerComposeQuickstart,
+        ),
+      );
+      expect(stopped).toContain(
+        "docker compose -f compose.quickstart.yml logs app",
+      );
+      expect(stopped).toContain(
+        "docker compose -f compose.quickstart.yml restart app",
+      );
+      expect(stopped).not.toMatch(/\bnpm\b|kubectl|\bhelm\b/i);
+
+      for (const language of fs
+        .readdirSync(LOCALES_DIR)
+        .filter((name: string): boolean => {
+          return name.endsWith(".json");
+        })
+        .map((name: string): string => {
+          return name.replace(/\.json$/, "");
+        })) {
+        expect({
+          language,
+          has: typeof readLocale(language)[stopped],
+        }).toEqual({ language, has: "string" });
+      }
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
+
+    // Every other install reads what it read before.
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.Unknown,
+      undefined,
+    ]) {
+      expect(
+        getMigrationRunStoppedWords(MigrationRunRunner.AppBoot, installKind),
+      ).toContain("npm run logs --services=app, then npm stop and npm start");
     }
   });
 

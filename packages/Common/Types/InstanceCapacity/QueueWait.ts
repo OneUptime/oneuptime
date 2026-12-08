@@ -43,7 +43,10 @@ export { QUEUE_WAIT_DEFAULT_LIMIT, QUEUE_WAIT_FIX_AFTER_MS, QUEUE_WAIT_LIMITS };
  * value, and the Helm chart's app pods are never told worker.replicaCount
  * while worker.enabled is false. A critical queue the install leaves to
  * critical workers of their own (WORKER_QUEUES=-critical, #12914) is
- * theirs: its setting is the critical workers'.
+ * theirs: its setting is the critical workers'. The standalone quickstart
+ * (compose.quickstart.yml, #13059) runs no workers apart from its app, so
+ * it is never told a worker profile or config.env: its app works the
+ * queues, or is given them back in its .env.
  *
  * Each queue is a QueueName value; a queue not named here has the default.
  * Capacity's email calls a queue critical from QUEUE_WAIT_FIX_AFTER_MS, the
@@ -153,6 +156,31 @@ export interface QueueJobsSetting {
 }
 
 /*
+ * The standalone quickstart's (compose.quickstart.yml, #13059), by who runs
+ * the jobs there. Its app works every queue unless its .env says otherwise,
+ * and it runs no worker or critical worker containers: more room is the
+ * server's, and jobs its .env left to workers are given back to the app.
+ * OneUptime Health's fixes of the queues say the same on it
+ * (QueueWorkersHealth), and the capacity email says these, so they are
+ * written here, with the server's other sentences.
+ */
+export const QUEUE_JOBS_ON_QUICKSTART: Readonly<
+  Record<QueueJobsRunBy, string>
+> = {
+  [QueueJobsRunBy.App]: translationKey(
+    "The app works the queue itself: give the server more memory and CPU, and read the app's log for jobs that keep failing with docker compose -f compose.quickstart.yml logs app.",
+  ),
+  // DISABLE_QUEUE_WORKERS=true in its .env: no worker takes the jobs.
+  [QueueJobsRunBy.Workers]: translationKey(
+    "In .env beside compose.quickstart.yml, set DISABLE_QUEUE_WORKERS=false and leave WORKER_QUEUES out, so the app works every queue itself: the quickstart runs no worker containers. Then run docker compose -f compose.quickstart.yml up -d.",
+  ),
+  // WORKER_QUEUES=-critical in its .env: no critical worker takes them.
+  [QueueJobsRunBy.CriticalWorkers]: translationKey(
+    "WORKER_QUEUES in .env beside compose.quickstart.yml leaves the critical queues to critical workers of their own, which the quickstart does not run. Remove WORKER_QUEUES from .env so the app works them too, then run docker compose -f compose.quickstart.yml up -d.",
+  ),
+};
+
+/*
  * What gives the background jobs more room, by how OneUptime was
  * installed and who runs them. Capacity's Workers setting
  * (INSTANCE_CAPACITY_SETTINGS) and the QueueBacklog finding's fix both
@@ -161,7 +189,9 @@ export interface QueueJobsSetting {
  */
 export const QUEUE_JOBS_SETTINGS: Readonly<
   Record<
-    ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
+    | ServerInstallKind.DockerCompose
+    | ServerInstallKind.Kubernetes
+    | ServerInstallKind.DockerComposeQuickstart,
     Readonly<Record<QueueJobsRunBy, QueueJobsSetting>>
   >
 > = {
@@ -226,6 +256,21 @@ export const QUEUE_JOBS_SETTINGS: Readonly<
       },
     },
   },
+  // The standalone quickstart's own (#13059): nothing to fill in.
+  [ServerInstallKind.DockerComposeQuickstart]: {
+    [QueueJobsRunBy.App]: {
+      template: QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.App],
+      slots: {},
+    },
+    [QueueJobsRunBy.Workers]: {
+      template: QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.Workers],
+      slots: {},
+    },
+    [QueueJobsRunBy.CriticalWorkers]: {
+      template: QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.CriticalWorkers],
+      slots: {},
+    },
+  },
 };
 
 /*
@@ -239,7 +284,8 @@ export function getQueueJobsSetting(data: {
   if (
     !data.runBy ||
     (data.installKind !== ServerInstallKind.DockerCompose &&
-      data.installKind !== ServerInstallKind.Kubernetes)
+      data.installKind !== ServerInstallKind.Kubernetes &&
+      data.installKind !== ServerInstallKind.DockerComposeQuickstart)
   ) {
     return null;
   }

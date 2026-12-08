@@ -328,9 +328,16 @@ describe("OneUptime Health, answered by the old release while the upgrade is stu
     expect(finding.fixSentence).toBe(
       "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n oneuptime -l app=ou-migrate, then helm upgrade ou oneuptime/oneuptime -n oneuptime --version 18.4.0 --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n oneuptime -l app=ou-migrate --prefix --tail=-1.",
     );
-    expect(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes).toBe(
+
+    // Read as getInstallKindWords reads them: each install's own, where it has them.
+    const migrationFailedFixOn:
+      | Readonly<Partial<Record<ServerInstallKind, string>>>
+      | undefined =
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.MigrationFailed]
-        .fixOn?.[ServerInstallKind.Kubernetes],
+        .fixOn;
+
+    expect(INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes).toBe(
+      migrationFailedFixOn?.[ServerInstallKind.Kubernetes],
     );
   });
 

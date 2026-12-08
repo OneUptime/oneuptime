@@ -72,12 +72,17 @@ import URL from "../../../Types/API/URL";
 import {
   GLOBAL_PROBE_RELEASE_FIXES,
   GLOBAL_RUNNER_RELEASE_FIX,
+  GLOBAL_RUNNER_RELEASE_FIX_ON,
   InstallationVersions,
 } from "../../../Types/InstallationHealth/ComponentVersions";
 import { INSTALLATION_HEALTH_ADMIN_PATHS } from "../../../Types/InstallationHealth/InstallationHealth";
 import { PROCESS_MIXED_VERSIONS_FIXES } from "../../../Types/InstallationHealth/ProcessHealth";
 import { JSONObject } from "../../../Types/JSON";
-import { getTemplatePlaceholders } from "../../../Types/Translator";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  fillTemplate,
+  getTemplatePlaceholders,
+} from "../../../Types/Translator";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
@@ -313,6 +318,53 @@ describe("the versions", () => {
     );
   });
 
+  /*
+   * The standalone quickstart (#13059) updates probe-1 and global-runner
+   * by downloading compose.quickstart.yml again and pulling: it has
+   * neither npm run update nor Helm.
+   */
+  test("on the standalone quickstart, a probe and a Runner on an older release say the quickstart's own update", async () => {
+    respond({
+      ...upgradedHalfWay(),
+      installKind: ServerInstallKind.DockerComposeQuickstart,
+      globalRunners: [
+        {
+          id: "runner-1",
+          name: "Runner-1",
+          version: "18.3.2",
+          isConnected: true,
+        },
+      ],
+    });
+
+    await renderIn("en");
+
+    const oldReplica: HTMLElement = within(
+      screen.getByTestId("version-probe-probe-eu"),
+    ).getByTestId("version-replica-probe-eu-5c2a");
+    const runner: HTMLElement = screen.getByTestId("version-runner-runner-1");
+
+    expect(text(within(oldReplica).getByTestId("version-fix"))).toBe(
+      fillTemplate(GLOBAL_PROBE_RELEASE_FIXES.quickstart, {
+        serverRelease: "18.4.0",
+      }),
+    );
+    expect(text(within(runner).getByTestId("version-fix"))).toBe(
+      fillTemplate(
+        GLOBAL_RUNNER_RELEASE_FIX_ON[
+          ServerInstallKind.DockerComposeQuickstart
+        ]!,
+        { serverRelease: "18.4.0" },
+      ),
+    );
+
+    for (const fix of [oldReplica, runner]) {
+      expect(text(within(fix).getByTestId("version-fix"))).not.toMatch(
+        /npm|helm|kubectl|config\.env/,
+      );
+    }
+  });
+
   test("each datastore with its version, and one that did not answer says so", async () => {
     respond(upgradedHalfWay());
 
@@ -447,6 +499,7 @@ const PAGE_WORDS: Array<string> = [
   ...Object.values(PROCESS_MIXED_VERSIONS_FIXES),
   ...Object.values(GLOBAL_PROBE_RELEASE_FIXES),
   GLOBAL_RUNNER_RELEASE_FIX,
+  ...Object.values(GLOBAL_RUNNER_RELEASE_FIX_ON),
 ];
 
 /*

@@ -23,6 +23,7 @@ import InstallationHealthUtil, {
 import { ONEUPTIME_HEALTH_GUIDES } from "../../../Types/InstallationHealth/InstallationHealthGuides";
 import {
   PROXY_FIXES,
+  PROXY_FIXES_ON_QUICKSTART,
   ProxyFixKind,
   ProxyFixWords,
   getProxyFix,
@@ -429,11 +430,13 @@ describe("the fix for the proxy in front", () => {
           },
         ),
         ...Object.values(ADDRESS_CHECK_FINDING_WORDS),
-        ...(Object.values(PROXY_FIXES) as Array<ProxyFixWords>).flatMap(
-          (fix: ProxyFixWords): Array<string> => {
-            return [fix.any, ...(Object.values(fix.byProxy) as Array<string>)];
-          },
-        ),
+        // The standalone quickstart's own words too (#13059).
+        ...[
+          ...(Object.values(PROXY_FIXES) as Array<ProxyFixWords>),
+          ...(Object.values(PROXY_FIXES_ON_QUICKSTART) as Array<ProxyFixWords>),
+        ].flatMap((fix: ProxyFixWords): Array<string> => {
+          return [fix.any, ...(Object.values(fix.byProxy) as Array<string>)];
+        }),
       ];
 
       for (const key of keys) {

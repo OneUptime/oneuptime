@@ -121,11 +121,17 @@ export const UPGRADE_NO_ERROR_RECORDED: string = "no error was recorded";
  * With migrate.enabled: false the chart renders no migrate Job, and each
  * pod applies the migrations as it starts (#13067): restarting the new
  * release's app pods runs it again, and their log holds the error.
+ *
+ * The standalone quickstart (compose.quickstart.yml, #13059) has no npm
+ * run update: its update downloads compose.quickstart.yml and
+ * compose.quickstart.seccomp.json again and pulls, and its app runs the
+ * migration again when it starts, as on Docker Compose.
  */
 export const INSTALLATION_HEALTH_UPGRADE_STUCK_FIX: Readonly<{
   kubernetes: string;
   kubernetesWithoutMigrateJob: string;
   dockerCompose: string;
+  quickstart: string;
 }> = {
   kubernetes: translationKey(
     "Fix what the error names, then run the migrate Job again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. Its log: kubectl logs -n {{namespace}} -l app={{release}}-migrate --prefix --tail=-1.",
@@ -135,6 +141,9 @@ export const INSTALLATION_HEALTH_UPGRADE_STUCK_FIX: Readonly<{
   ),
   dockerCompose: translationKey(
     "Fix what the error names, then run npm run update again: OneUptime runs the migration again when it starts.",
+  ),
+  quickstart: translationKey(
+    "Fix what the error names, then run the update again: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d. OneUptime runs the migration again when it starts.",
   ),
 };
 
@@ -181,13 +190,16 @@ export const INSTALLATION_HEALTH_UPGRADE_STUCK_WORDS: Readonly<{
  * stopped, then apply what is left, the install's own way; on an install
  * that does not say what it is, both ways. On Kubernetes without a migrate
  * Job (migrate.enabled: false, #13067), what stopped is a pod, which
- * applies what is left when it starts again.
+ * applies what is left when it starts again. On the standalone quickstart
+ * (#13059), its app, whose log docker compose -f compose.quickstart.yml
+ * shows, and which its own update starts again.
  */
 export const INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX: Readonly<{
   kubernetes: string;
   kubernetesWithoutMigrateJob: string;
   dockerCompose: string;
   anyInstall: string;
+  quickstart: string;
 }> = {
   kubernetes: translationKey(
     "See why the migrate Job stopped: kubectl describe job -n {{namespace}} -l app={{release}}-migrate, or diagnose.sh. Then run it again (restarting pods does not): kubectl delete job -n {{namespace}} -l app={{release}}-migrate, then helm upgrade {{release}} oneuptime/oneuptime -n {{namespace}} --version {{chartVersion}} --reset-then-reuse-values. Under Argo CD, delete the Job and sync. It applies the migrations that are left.",
@@ -200,6 +212,9 @@ export const INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX: Readonly<{
   ),
   anyInstall: translationKey(
     "See why it stopped in its log, then run the upgrade again: on Kubernetes, delete the migrate Job and run helm upgrade; on Docker Compose, run npm run update.",
+  ),
+  quickstart: translationKey(
+    "See why OneUptime stopped in docker compose -f compose.quickstart.yml logs app, then run the update again: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d. OneUptime applies the migrations that are left when it starts.",
   ),
 };
 
@@ -579,6 +594,9 @@ export default class UpgradeHealthUtil {
       data.installKind === ServerInstallKind.Kubernetes;
     const isDockerCompose: boolean =
       data.installKind === ServerInstallKind.DockerCompose;
+    // The standalone quickstart's own words (#13059), never npm run update.
+    const isQuickstart: boolean =
+      data.installKind === ServerInstallKind.DockerComposeQuickstart;
     const isWithoutMigrateJob: boolean = data.migrateJob === null;
     /*
      * What the Kubernetes fix names: the release and namespace the pod was
@@ -634,7 +652,9 @@ export default class UpgradeHealthUtil {
             : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.kubernetes
           : isDockerCompose
             ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.dockerCompose
-            : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.anyInstall,
+            : isQuickstart
+              ? INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.quickstart
+              : INSTALLATION_HEALTH_UPGRADE_STOPPED_FIX.anyInstall,
         values: { ...values, ...fixValues },
         durations: { silence: durationOf(upgrade.silentForMs) || 0 },
         times: {},
@@ -646,8 +666,10 @@ export default class UpgradeHealthUtil {
      * and the same upgrade is refused again. Its fix takes the major
      * versions in turn, from this release's, with the release and
      * namespace the pod was told: only the chart's migrate Job refuses one.
+     * The standalone quickstart has none: its words never name the chart,
+     * and such a run reads there as any other failure.
      */
-    if (upgrade.isMajorVersionSkip) {
+    if (upgrade.isMajorVersionSkip && !isQuickstart) {
       return {
         isStuck: true,
         words: INSTALLATION_HEALTH_UPGRADE_REFUSED_WORDS.words,
@@ -679,7 +701,9 @@ export default class UpgradeHealthUtil {
           : INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.kubernetes
         : isDockerCompose
           ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.dockerCompose
-          : null,
+          : isQuickstart
+            ? INSTALLATION_HEALTH_UPGRADE_STUCK_FIX.quickstart
+            : null,
       values: { ...values, ...fixValues, reason: upgrade.reason },
       durations: {},
       times: upgrade.failedAt ? { time: upgrade.failedAt } : {},

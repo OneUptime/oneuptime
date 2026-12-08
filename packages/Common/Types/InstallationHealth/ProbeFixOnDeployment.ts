@@ -6,6 +6,7 @@ import {
   readProbeHelmDeployment,
 } from "../Probe/ProbeDeployment";
 import { readProbeConfigEnvPrefix } from "../Probe/ProbeReplicaDiagnostics";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 
 /*
  * A GLOBAL PROBE'S ADVICE, IN THE WORDS OF HOW IT IS RUN (#12962).
@@ -31,7 +32,27 @@ import { readProbeConfigEnvPrefix } from "../Probe/ProbeReplicaDiagnostics";
  * A probe nobody heard from lately is left to the fixes as they were.
  * Inverted batching names the setting the replica that raised it is set
  * by, Compose's or the chart's, and the PROBE_* variables otherwise.
+ *
+ * The standalone quickstart (compose.quickstart.yml, #13059) runs one
+ * global probe, probe-1, set by GLOBAL_PROBE_1_* in the .env beside
+ * compose.quickstart.yml, which docker compose -f compose.quickstart.yml
+ * up -d applies: its fixes name those, given the install kind. It has no
+ * Helm chart and no other probe's settings, so there any other probe reads
+ * as one run by hand.
  */
+
+// The global probe the standalone quickstart runs, probe-1: whose settings in its .env set it.
+export const QUICKSTART_PROBE_CONFIG_ENV_PREFIX: string = "GLOBAL_PROBE_1";
+
+// Whether a probe's setting is one of the quickstart's probe-1: GLOBAL_PROBE_1_*.
+export function isQuickstartProbeSetting(
+  setting: string | null | undefined,
+): setting is string {
+  return (
+    typeof setting === "string" &&
+    setting.startsWith(`${QUICKSTART_PROBE_CONFIG_ENV_PREFIX}_`)
+  );
+}
 
 // The Helm chart's probe, as OneUptime Health reads it: and how many copies it heard from lately.
 export interface ProbeHelmDeploymentRunning extends ProbeHelmDeployment {
@@ -92,6 +113,23 @@ export const INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX: Readonly<{
   ),
 };
 
+/*
+ * The standalone quickstart's probe-1 (#13059), as Docker Compose's
+ * (INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX): its settings in the .env
+ * beside compose.quickstart.yml, and more copies as custom probes.
+ */
+export const INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX: Readonly<{
+  devicePollsCopies: string;
+  invertedBatching: string;
+}> = {
+  devicePollsCopies: translationKey(
+    "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set, which takes more than one copy of it. To keep up, set {{setting}} in .env beside compose.quickstart.yml to {{value}}, then run docker compose -f compose.quickstart.yml up -d, and give it the CPU to match. Then run more copies of it on other hosts, {{copies}} in all, as custom probes with its ID and key and PROBE_NETWORK_DEVICE_POLL_CONCURRENCY set to {{value}}.",
+  ),
+  invertedBatching: translationKey(
+    "Raise {{fetchLimitSetting}} (for example 50) and lower {{workersSetting}} in .env beside compose.quickstart.yml to keep throughput with fewer database queries, then run docker compose -f compose.quickstart.yml up -d.",
+  ),
+};
+
 export const INSTALLATION_HEALTH_CUSTOM_PROBE_FIX: Readonly<{
   monitorChecks: string;
   devicePolls: string;
@@ -123,19 +161,23 @@ function autoscalerPath(helm: ProbeHelmDeployment): string {
  * A behind probe's fix, not sized, when the chart runs it or nobody does
  * (`helm` null: its copies say neither, nor whose config.env it is set by).
  * Null when OneUptime cannot tell (`helm` left out): its fix is the
- * install's.
+ * install's. On the standalone quickstart (installKind), which has no Helm
+ * chart, a probe the chart says it runs reads as one run by hand.
  */
 export function getProbeFixOnDeployment(data: {
   helm: ProbeHelmDeploymentRunning | null | undefined;
   work: ProbeBehindWork;
+  installKind?: ServerInstallKind | null | undefined;
 }): ProbeFixWords | null {
   const isDevicePolls: boolean = data.work === ProbeBehindWork.DevicePolls;
+  const isQuickstart: boolean =
+    data.installKind === ServerInstallKind.DockerComposeQuickstart;
 
   if (data.helm === undefined) {
     return null;
   }
 
-  if (data.helm === null) {
+  if (data.helm === null || isQuickstart) {
     return {
       fix: isDevicePolls
         ? INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePolls
@@ -177,19 +219,60 @@ export function getProbeFixOnDeployment(data: {
   };
 }
 
+// A probe run by hand, sized: PROBE_NETWORK_DEVICE_POLL_CONCURRENCY, on each of `copies` copies.
+function getCustomDevicePollFix(copies: number, value: string): ProbeFixWords {
+  return copies > 1
+    ? {
+        fix: INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePollsCopies,
+        values: { copies: copies.toString(), value: value },
+      }
+    : {
+        fix: INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePollsOneCopy,
+        values: { value: value },
+      };
+}
+
 /*
  * A behind probe's fix sized to what it needs (#11880): `copies` copies,
  * each polling `value` at once, in the words of how it is run. Null for
  * one copy of a Docker Compose probe (`setting`, its own, has its fix) and
  * for a probe OneUptime cannot tell (`helm` left out): their fixes are as
- * they were.
+ * they were. On the standalone quickstart (installKind), probe-1's
+ * GLOBAL_PROBE_1_* setting names the quickstart's steps; any other probe
+ * reads as one run by hand, since the quickstart reads no other probe's
+ * settings and has no Helm chart.
  */
 export function getDevicePollFixOnDeployment(data: {
   helm: ProbeHelmDeploymentRunning | null | undefined;
   setting: string | null;
   copies: number;
   value: string;
+  installKind?: ServerInstallKind | null | undefined;
 }): ProbeFixWords | null {
+  if (data.installKind === ServerInstallKind.DockerComposeQuickstart) {
+    if (isQuickstartProbeSetting(data.setting)) {
+      return data.copies > 1
+        ? {
+            fix: INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX.devicePollsCopies,
+            values: {
+              setting: data.setting,
+              copies: data.copies.toString(),
+              value: data.value,
+            },
+          }
+        : null;
+    }
+
+    /*
+     * Run by hand, or set by what the quickstart does not read - another
+     * probe's settings, the chart's values: the PROBE_* variables. One
+     * nobody heard from is left to the fixes as they were.
+     */
+    const isTold: boolean = Boolean(data.setting) || data.helm !== undefined;
+
+    return isTold ? getCustomDevicePollFix(data.copies, data.value) : null;
+  }
+
   if (data.setting) {
     return data.copies > 1
       ? {
@@ -208,15 +291,7 @@ export function getDevicePollFixOnDeployment(data: {
   }
 
   if (data.helm === null) {
-    return data.copies > 1
-      ? {
-          fix: INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePollsCopies,
-          values: { copies: data.copies.toString(), value: data.value },
-        }
-      : {
-          fix: INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePollsOneCopy,
-          values: { value: data.value },
-        };
+    return getCustomDevicePollFix(data.copies, data.value);
   }
 
   const helm: ProbeHelmDeploymentRunning = data.helm;
@@ -270,7 +345,9 @@ export function getDevicePollFixOnDeployment(data: {
 /*
  * Inverted batching's fix, by the replica that raised it: the settings it
  * is set by, in config.env or the Helm values. Null for a replica that
- * says neither: the fix names the PROBE_* variables, as it always did.
+ * says neither: the fix names the PROBE_* variables, as it always did. On
+ * the standalone quickstart (installKind), probe-1's GLOBAL_PROBE_1_*
+ * settings in its .env, and the PROBE_* variables for any other probe.
  */
 export function getInvertedBatchingFixOnDeployment(
   replica:
@@ -280,10 +357,23 @@ export function getInvertedBatchingFixOnDeployment(
       }
     | null
     | undefined,
+  installKind?: ServerInstallKind | null | undefined,
 ): ProbeFixWords | null {
   const prefix: string | null = readProbeConfigEnvPrefix(
     replica?.configEnvPrefix,
   );
+
+  if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+    return prefix === QUICKSTART_PROBE_CONFIG_ENV_PREFIX
+      ? {
+          fix: INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX.invertedBatching,
+          values: {
+            fetchLimitSetting: `${prefix}_MONITOR_FETCH_LIMIT`,
+            workersSetting: `${prefix}_MONITORING_WORKERS`,
+          },
+        }
+      : null;
+  }
 
   if (prefix) {
     return {
