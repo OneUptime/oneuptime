@@ -48,7 +48,14 @@ const {
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const DAY = 24 * 60 * 60 * 1000;
 const STAND_IN = "./certs/README.md";
-const SERVICES = ["app", "ingress", "probe-1", "probe-2", "global-runner"];
+const SERVICES = [
+  "app",
+  "ingress",
+  "probe-1",
+  "probe-2",
+  "global-runner",
+  "sip-voice-gateway",
+];
 
 let workDir;
 let rootPem;
@@ -385,6 +392,23 @@ describe("docker-compose.base.yml", () => {
       });
     },
   );
+
+  test("clickhouse mounts the file read-only, mounts trusted-ca.xml, and points CLICKHOUSE_EXTRA_CA_CERTS at it only when one is named", () => {
+    const service = readCompose("docker-compose.base.yml").services.clickhouse;
+
+    expect(service.environment.CLICKHOUSE_EXTRA_CA_CERTS).toBe(
+      `\${TRUSTED_CA_CERTIFICATES_FILE:+${CONTAINER_PATH}}`,
+    );
+    expect(service.volumes).toContain(
+      "./Clickhouse/config.d/trusted-ca.xml:/etc/clickhouse-server/config.d/trusted-ca.xml",
+    );
+    expect(service.volumes).toContainEqual({
+      type: "bind",
+      source: `\${TRUSTED_CA_CERTIFICATES_FILE:-${STAND_IN}}`,
+      target: CONTAINER_PATH,
+      read_only: true,
+    });
+  });
 
   test("the stand-in it mounts when none is named is in the checkout, and git keeps the files put beside it out", () => {
     const tracked = spawnSync("git", ["ls-files", "certs"], {

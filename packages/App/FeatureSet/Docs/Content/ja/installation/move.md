@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-プロバイダーが TLS を求める場合は、`DATABASE_SSL_ENABLED=true` と `DATABASE_SSL_REJECT_UNAUTHORIZED=true` を設定して、OneUptime がデータベースの証明書を検証するようにします。証明書に署名した CA は、Azure Database for PostgreSQL のように公開 CA が署名している場合を除き、`DATABASE_SSL_CA` に入れます。Amazon RDS と Google Cloud SQL には独自の CA があります ([各プロバイダーに必要な CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours))。`DATABASE_SSL_CERT` と `DATABASE_SSL_KEY` は、クライアント証明書を求められた場合にだけ設定してください。
+プロバイダーが TLS を求める場合は、`DATABASE_SSL_ENABLED=true` と `DATABASE_SSL_REJECT_UNAUTHORIZED=true` を設定して、OneUptime がデータベースの証明書を検証するようにします。証明書に署名した CA は、Azure Database for PostgreSQL のように公開 CA が署名している場合を除き、`DATABASE_SSL_CA` に入れます。Amazon RDS と Google Cloud SQL には独自の CA があります ([各プロバイダーに必要な CA](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours))。`DATABASE_SSL_CERT` と `DATABASE_SSL_KEY` は、クライアント証明書を求められた場合にだけ設定してください。
 @tab Kubernetes
 リリースが使っている `values.yaml` で、チャートの PostgreSQL をオフにし、自分のものを指定します:
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-プロバイダーが TLS を求める場合は、`externalPostgres.ssl.enabled: true` と `externalPostgres.ssl.verify: true` を設定して、OneUptime がデータベースの証明書を検証するようにし、公開 CA が署名している場合を除き、署名した CA を `externalPostgres.ssl.ca` に入れます ([各プロバイダーに必要な CA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours))。`externalPostgres.ssl.cert` と `externalPostgres.ssl.key` は、クライアント証明書を求められた場合にだけ設定してください。
+プロバイダーが TLS を求める場合は、`externalPostgres.ssl.enabled: true` と `externalPostgres.ssl.verify: true` を設定して、OneUptime がデータベースの証明書を検証するようにし、公開 CA が署名している場合を除き、署名した CA を `externalPostgres.ssl.ca` に入れます ([各プロバイダーに必要な CA](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours))。`externalPostgres.ssl.cert` と `externalPostgres.ssl.key` は、クライアント証明書を求められた場合にだけ設定してください。
 :::
 
 ### マネージドの PostgreSQL に復元する

@@ -6,6 +6,10 @@ import FormsCopy from "../../../FeatureSet/Dashboard/src/Components/FormBuilder/
 import { PublicAddressCopy } from "../../../FeatureSet/Dashboard/src/Components/CustomDomain/PublicAddressCopy";
 import { RECORD_CHANNEL_TEXT } from "../../../FeatureSet/Dashboard/src/Components/Workspace/RecordChannelMembers";
 import {
+  NOTIFICATION_LOGS_TAB_NAMES,
+  NotificationLogsTab,
+} from "../../../FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogsTabQuery";
+import {
   CHOOSE_UPDATES_TITLE,
   EVERY_UPDATE_TITLE,
   KEY_UPDATES_TITLE,
@@ -2250,7 +2254,13 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     expect(
       menuSectionItems(readSource("settingsSideMenu"), "Notifications"),
     ).toContain("Notification Logs");
-    expect(readSource("notificationLogsTabs")).toContain('name: "Workspace",');
+    // Named from the list links into the page share (#13163).
+    expect(readSource("notificationLogsTabs")).toContain(
+      "name: NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Workspace],",
+    );
+    expect(NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Workspace]).toBe(
+      "Workspace",
+    );
     expect(englishPage(SLACK)).toContain(
       "is listed in **Project Settings** > **Notifications** > **Notification Logs**, on the **Workspace** tab.",
     );

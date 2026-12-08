@@ -48,7 +48,7 @@ Orden de resolución para cada canal:
 | Plantilla HTTP (SMSEagle / Teltonika / Personalizado) | Sí | Sí | Personalizado | No | Sí |
 | SMPP v3.4 nativo | Sí | No | No | No | Sí |
 | SNPP nativo (RFC 1861) | Sí | No | No | No | Sí |
-| SIP Voice Gateway | No | Sí | Sí | No | Sí |
+| SIP Voice Gateway | No | Sí | Sí | Sí | Sí |
 | Pasarela personalizada de SMS y llamadas | Sí | Sí | Mediante URL de acción | No | Sí |
 
 ## Configurar en el panel

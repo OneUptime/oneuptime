@@ -1,6 +1,6 @@
 # OneUptime स्वास्थ्य
 
-OneUptime हर 5 मिनट में ख़ुद की जाँच करता है: अपने डेटाबेस, अपने बैकग्राउंड जॉब, अपने प्रोब, अपना पता और अपनी सेटिंग्स। जिस पर ध्यान देने की ज़रूरत है, वह Admin Dashboard में **OneUptime स्वास्थ्य** के सबसे ऊपर दिखता है, सबसे गंभीर पहले। सर्वर पर, Docker Compose पर `npm run doctor`, और Kubernetes पर `helm test` और `diagnose.sh` यही निष्कर्ष प्रिंट करते हैं। हर निष्कर्ष इस पेज पर अपने सेक्शन से लिंक करता है, या उस गाइड से जो उसे पूरा बताती है।
+OneUptime हर 5 मिनट में ख़ुद की जाँच करता है: अपने डेटाबेस, अपने बैकग्राउंड जॉब, अपने प्रोब, अपना पता और अपनी सेटिंग्स। जिस पर ध्यान देने की ज़रूरत है, वह Admin Dashboard में **OneUptime स्वास्थ्य** के सबसे ऊपर दिखता है, सबसे गंभीर पहले। सर्वर पर, Docker Compose पर `npm run doctor`, स्टैंडअलोन त्वरित शुरुआत पर `docker compose -f compose.quickstart.yml run --rm doctor`, और Kubernetes पर `helm test` और `diagnose.sh` यही निष्कर्ष प्रिंट करते हैं। हर निष्कर्ष इस पेज पर अपने सेक्शन से लिंक करता है, या उस गाइड से जो उसे पूरा बताती है।
 
 :::cards
 - [शुरू करने से पहले](#शुरू-करने-से-पहले): निष्कर्ष कहाँ दिखते हैं, और यह पेज किन कमांड का उपयोग करता है।
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab स्टैंडअलोन त्वरित शुरुआत
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+इन्हें `compose.quickstart.yml` के बगल में चलाएँ। doctor OneUptime की अपनी इमेज पर चलता है, इसलिए इसे न रिपॉज़िटरी चाहिए, न Node.js: देखें [स्टैंडअलोन त्वरित शुरुआत](/docs/installation/docker-compose#स्टैंडअलोन-त्वरित-शुरुआत-न-क्लोन-न-nodejs)।
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix

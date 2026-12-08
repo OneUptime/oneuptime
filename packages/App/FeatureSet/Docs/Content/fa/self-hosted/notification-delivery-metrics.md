@@ -101,8 +101,8 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | ویژگی | مقادیر |
 | --- | --- |
 | `notification.channel` | `email`، `sms`، `call`، `whatsapp`، `telegram`، `push`، `webhook`، `slack`، `microsoft_teams`، `mattermost`، `custom_channel` |
-| `notification.provider` | `twilio`، `sms_and_call_gateway`، `smtp`، `sendgrid`، `amazon_ses`، `mailgun`، `postmark`، `resend`، `microsoft_graph`، `expo`، `push_relay`، `web_push`، `meta_whatsapp`، `telegram_bot_api`، `slack`، `microsoft_teams`، `mattermost`، `webhook`، `custom_channel`، یا `none` وقتی هیچ چیزی به هیچ‌کدام سپرده نشده است |
-| `notification.provider.config` | `global` برای حساب و تنظیمات خود نصب؛ `project` برای حساب Twilio، سرور SMTP، وب‌هوک یا اتصال فضای کاری خود یک پروژه، که رفع خطاهایشان با خود پروژه است |
+| `notification.provider` | `twilio`، `sms_and_call_gateway`، `http_template`، `smpp`، `snpp`، `aws_end_user_messaging`، `amazon_sns`، `telnyx`، `vonage`، `plivo`، `azure_communication_services`، `sinch`، `sip_voice_gateway`، `smtp`، `sendgrid`، `amazon_ses`، `mailgun`، `postmark`، `resend`، `microsoft_graph`، `expo`، `push_relay`، `web_push`، `meta_whatsapp`، `telegram_bot_api`، `slack`، `microsoft_teams`، `mattermost`، `webhook`، `custom_channel`، یا `none` وقتی هیچ چیزی به هیچ‌کدام سپرده نشده است |
+| `notification.provider.config` | `global` برای حساب و تنظیمات خود نصب؛ `project` برای ارائه‌دهندهٔ پیامک و تماس، سرور SMTP، وب‌هوک یا اتصال فضای کاری خود یک پروژه، که رفع خطاهایشان با خود پروژه است |
 | `notification.on_call_page` | `true` برای اعلان یک فراخوان آنکال، در غیر این صورت `false` |
 | `outcome` | `success`، `failure` یا `not_sent`، مانند زیر |
 | `notification.destination` | Slack، Microsoft Teams و Mattermost: `direct_message` به یک شخص، `channel` برای پستی در یک کانال یا گفتگوی گروهی Teams، `incoming_webhook` برای یک وب‌هوک ورودی، مانند وب‌هوک یک مشترک صفحهٔ وضعیت. وب‌هوک‌ها: `status_page_subscriber` برای وب‌هوک خودِ یک مشترک صفحهٔ وضعیت. برای وب‌هوک یک شخص و همهٔ کانال‌های دیگر نمی‌آید |
@@ -121,7 +121,22 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | کانال | ارائه‌دهنده | `outcome` | مدت زمان |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`، `undelivered`، `failed` | تا وقتی Twilio وضعیت را گزارش کند |
+| `sms` | `sms_and_call_gateway` | `delivered`، `undelivered`، `failed` | تا وقتی درگاه وضعیت را گزارش کند |
+| `sms` | `smpp` | `delivered`، `undelivered`، `failed` | تا وقتی سرور SMPP وضعیت را گزارش کند |
+| `sms` | `aws_end_user_messaging` | `delivered`، `undelivered`، `failed` | تا وقتی AWS وضعیت را گزارش کند |
+| `sms` | `telnyx` | `delivered`، `undelivered`، `failed` | تا وقتی Telnyx وضعیت را گزارش کند |
+| `sms` | `vonage` | `delivered`، `undelivered`، `failed` | تا وقتی Vonage وضعیت را گزارش کند |
+| `sms` | `plivo` | `delivered`، `undelivered`، `failed` | تا وقتی Plivo وضعیت را گزارش کند |
+| `sms` | `azure_communication_services` | `delivered`، `undelivered`، `failed` | تا وقتی Azure وضعیت را گزارش کند |
+| `sms` | `sinch` | `delivered`، `undelivered`، `failed` | تا وقتی Sinch وضعیت را گزارش کند |
 | `call` | `twilio` | `answered`، `not_answered`، `failed` | تا وقتی تماس پاسخ داده شد، وگرنه تا وقتی پایان یافت |
+| `call` | `sms_and_call_gateway` | `answered`، `not_answered`، `failed` | تا وقتی درگاه وضعیت را گزارش کند |
+| `call` | `telnyx` | `answered`، `not_answered`، `failed` | تا وقتی Telnyx وضعیت را گزارش کند |
+| `call` | `vonage` | `answered`، `not_answered`، `failed` | تا وقتی Vonage وضعیت را گزارش کند |
+| `call` | `plivo` | `answered`، `not_answered`، `failed` | تا وقتی Plivo وضعیت را گزارش کند |
+| `call` | `azure_communication_services` | `not_answered`، `failed` | تا وقتی Azure وضعیت را گزارش کند |
+| `call` | `sinch` | `answered`، `not_answered`، `failed` | تا وقتی Sinch وضعیت را گزارش کند |
+| `call` | `sip_voice_gateway` | `answered`، `not_answered`، `failed` | تا وقتی درگاه صوتی SIP وضعیت را گزارش کند |
 | `push` | `expo`، `push_relay` | `delivered`، `undelivered`، `failed` | زمان‌سنجی نمی‌شود: رسید می‌گوید آیا Apple یا Google پوش را گرفت، نه اینکه چه زمانی |
 | `whatsapp` | `meta_whatsapp` | `delivered`، `failed` | تا وقتی Meta وضعیت را گزارش کند |
 | `email` | `amazon_ses`، `mailgun`، `postmark`، `resend`، `sendgrid` | `delivered`، `undelivered` | تا وقتی سرویس ایمیل آن را گزارش کند |
@@ -130,7 +145,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 وضعیت‌ها فقط جایی می‌رسند که ارائه‌دهنده بتواند آن‌ها را گزارش کند:
 
-- پیامک و تماس: از راه Twilio، وقتی Twilio بتواند به سرور شما در `HOST` آن برسد (به [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration#۳-دسترسی-شبکه-را-پیکربندی-کنید) نگاه کنید). درگاه پیامک و تماس هیچ وضعیتی گزارش نمی‌کند.
+- پیامک و تماس: از ارائه‌دهنده، وقتی بتواند به سرور شما در `HOST` آن برسد (برای Twilio، به [یکپارچه‌سازی Twilio](/docs/self-hosted/twilio-integration#۳-دسترسی-شبکه-را-پیکربندی-کنید) نگاه کنید)، و از سرور SMPP از راه اتصال خود آن. ارائه‌دهنده‌های قالب HTTP، SNPP و Amazon SNS هیچ وضعیتی گزارش نمی‌کنند، و درگاه پیامک و تماس فقط وقتی آن‌ها را گزارش می‌کند که پیکربندی‌اش `enableStatusCallback` را روی `true` تنظیم کند.
 - WhatsApp: وقتی وب‌هوک Meta برای نصب شما راه‌اندازی شده باشد.
 - پوش: از رسیدهای Expo، که OneUptime حدود 15 دقیقه پس از پوش می‌خواند، از راه رلهٔ پوش هم. نصبی که پوش را فرستاده آن را می‌شمارد.
 - ایمیل: برای ایمیلی که با تنظیمات خود سرور فرستاده شده است، وقتی سرور رویدادهای سرویس ایمیل خود را می‌خواند ([خواندن ایمیل‌های برگشتی و شکایت‌های هرزنامه](/docs/emails/email-providers#خواندن-ایمیلهای-برگشتی-و-شکایتهای-هرزنامه) را ببینید).

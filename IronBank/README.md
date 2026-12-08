@@ -209,8 +209,9 @@ What differs from a stock install:
   rollup work on 26.3. It does not send telemetry through OneUptime's ingest or
   run its dashboards there.
 - **What the chart leaves off by default is not moved.** Turning on `home`,
-  `pgbouncer`, `vllm` or the ClickHouse Keeper pulls from Docker Hub unless you
-  give `image.overrides` an image for it.
+  `pgbouncer`, `vllm`, `sipVoiceGateway` or the ClickHouse Keeper pulls from
+  Docker Hub unless you give `image.overrides` an image for it. The SIP Voice
+  Gateway (`oneuptime/sip-voice-gateway`) has no Iron Bank project yet.
 - **Your own registry.** Each reference in `image.overrides` is used as written,
   so `global.imageRegistry` does not move them. To mirror Registry1, replace
   `registry1.dso.mil/ironbank` in the file with your mirror's path.

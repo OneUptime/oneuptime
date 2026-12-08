@@ -502,3 +502,212 @@ tests:
     asserts:
       - notMatchRegexRaw:
           pattern: 'ssl\.skipVerification is true'
+
+  # --- ClickHouse (standalone & Altinity) and SIP Voice Gateway -------------------------
+  - it: renders no trusted-ca drop-in or mount in standalone ClickHouse, Altinity ClickHouse, or SIP Voice Gateway by default
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+    asserts:
+      - template: templates/clickhouse-configmap.yaml
+        notExists:
+          path: data["trusted-ca.xml"]
+      - template: templates/clickhouse-statefulset.yaml
+        notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+          any: true
+      - template: templates/clickhouse-statefulset.yaml
+        notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+          any: true
+      - template: templates/sip-voice-gateway.yaml
+        documentIndex: 0
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+          any: true
+      - template: templates/sip-voice-gateway.yaml
+        documentIndex: 0
+        notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+          any: true
+      - template: templates/sip-voice-gateway.yaml
+        documentIndex: 0
+        notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+          any: true
+
+  - it: renders no trusted-ca config or volumes in Altinity ClickHouseInstallation by default
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - notExists:
+          path: spec.configuration.files["config.d/trusted-ca.xml"]
+      - notExists:
+          path: spec.templates.podTemplates[0].spec.containers[0].volumeMounts
+      - notExists:
+          path: spec.templates.podTemplates[0].spec.volumes
+
+  - it: mounts ssl.trustedCaBundle.existingConfigMap in standalone ClickHouse with OpenSSL caConfig drop-in
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+    set:
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["trusted-ca.xml"]
+          pattern: '<caConfig>/etc/oneuptime/trusted-ca/ca-certificates\.pem</caConfig>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["trusted-ca.xml"]
+          pattern: '<loadDefaultCAFile>true</loadDefaultCAFile>'
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: clickhouse-config-template
+            mountPath: /etc/clickhouse-server/config.d/trusted-ca.xml
+            subPath: trusted-ca.xml
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: corp-ca
+              items:
+                - key: ca.crt
+                  path: ca-certificates.pem
+              optional: true
+
+  - it: mounts ssl.trustedCaBundle.existingSecret in standalone ClickHouse with custom key
+    templates:
+      - templates/clickhouse-statefulset.yaml
+    set:
+      ssl.trustedCaBundle.existingSecret: corp-ca-secret
+      ssl.trustedCaBundle.key: internal.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            secret:
+              secretName: corp-ca-secret
+              items:
+                - key: internal.pem
+                  path: ca-certificates.pem
+              optional: true
+
+  - it: mounts ssl.trustedCaBundle.pem in standalone ClickHouse, Altinity CHI, and SIP Voice Gateway
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      ssl.trustedCaBundle.pem: |
+        -----BEGIN CERTIFICATE-----
+        MIIBwTCCAWegAwIBAgIUFbL3Y06ZSMRxTw9OQYiR/eZwKSowCgYIKoZIzj0EAwIw
+        NjEVMBMGA1UECgwMRXhhbXBsZSBDb3JwMR0wGwYDVQQDDBRFeGFtcGxlIENvcnAg
+        Um9vdCBDQTAeFw0yNjEyMDQyMjQ5MzlaFw0zNjEyMDEyMjQ5MzlaMDYxFTATBgNV
+        BAoMDEV4YW1wbGUgQ29ycDEdMBsGA1UEAwwURXhhbXBsZSBDb3JwIFJvb3QgQ0Ew
+        WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATUg+3/fWlCnae5fcjyCW9tWv4LBKnq
+        8+FhvPWwPI+EXGje6EZEe3ckM3Em6JsQM3kDzQ1sW1S+fWY8t6NJ1/ORo1MwUTAd
+        BgNVHQ4EFgQUvFq8nqaIZB0YS7QaWPl3bvOylKEwHwYDVR0jBBgwFoAUvFq8nqaI
+        ZB0YS7QaWPl3bvOylKEwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBF
+        AiEA480XUtNgmiRiRWLEVU/uZLaqTRvUcxDvoG5MCe/EUcUCIBeDa99DuL/w33RY
+        e6DnAhRraaO+9Wf1SHuCMJnHr3IA
+        -----END CERTIFICATE-----
+    asserts:
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: ou-trusted-ca-e588877201
+              items:
+                - key: ca-certificates.pem
+                  path: ca-certificates.pem
+              optional: true
+      - template: templates/sip-voice-gateway.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - template: templates/sip-voice-gateway.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      - template: templates/sip-voice-gateway.yaml
+        documentIndex: 0
+        contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: ou-trusted-ca-e588877201
+              items:
+                - key: ca-certificates.pem
+                  path: ca-certificates.pem
+              optional: true
+
+  - it: mounts ssl.trustedCaBundle in Altinity ClickHouseInstallation across existingConfigMap, existingSecret, and pem
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+      ssl.trustedCaBundle.existingSecret: corp-ca-secret
+      ssl.trustedCaBundle.key: bundle.pem
+    asserts:
+      - matchRegex:
+          path: spec.configuration.files["config.d/trusted-ca.xml"]
+          pattern: '<caConfig>/etc/oneuptime/trusted-ca/ca-certificates\.pem</caConfig>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/trusted-ca.xml"]
+          pattern: '<loadDefaultCAFile>true</loadDefaultCAFile>'
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      - contains:
+          path: spec.templates.podTemplates[0].spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            secret:
+              secretName: corp-ca-secret
+              items:
+                - key: bundle.pem
+                  path: ca-certificates.pem
+              optional: true

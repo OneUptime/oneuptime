@@ -5527,24 +5527,54 @@ s3SecretKey
 ((^|[^a-z0-9_])((s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi) *[(] *'([^']|'')*' *, *'([^']|'')*' *,|(s3cluster|icebergs3cluster|deltalakecluster|hudicluster) *[(] *('([^']|'')*'|[^ ,()']+) *, *'([^']|'')*' *, *'([^']|'')*' *,))
 ( *)
 '***REDACTED***'
+s3SessionToken
+((^|[^a-z0-9_])((s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi) *[(] *'([^']|'')*' *, *'([^']|'')*' *, *'([^']|'')*' *,|(s3cluster|icebergs3cluster|deltalakecluster|hudicluster) *[(] *('([^']|'')*'|[^ ,()']+) *, *'([^']|'')*' *, *'([^']|'')*' *, *'([^']|'')*' *,))( *)('[a-z0-9]*([^a-z0-9']|'')([^']|'')*'|'([^']|'')*$)
+((^|[^a-z0-9_])((s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi) *[(] *'([^']|'')*' *, *'([^']|'')*' *, *'([^']|'')*' *,|(s3cluster|icebergs3cluster|deltalakecluster|hudicluster) *[(] *('([^']|'')*'|[^ ,()']+) *, *'([^']|'')*' *, *'([^']|'')*' *, *'([^']|'')*' *,))
+( *)
+'***REDACTED***'
+azureAccountKey
+((^|[^a-z0-9_])((azureblobstorage|azurequeue|icebergazure|deltalakeazure) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|(azureblobstoragecluster|icebergazurecluster|deltalakeazurecluster) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,))( *)('[a-z0-9]*([^a-z0-9']|'')([^']|'')*'|'([^']|'')*$)
+((^|[^a-z0-9_])((azureblobstorage|azurequeue|icebergazure|deltalakeazure) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|(azureblobstoragecluster|icebergazurecluster|deltalakeazurecluster) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,))
+( *)
+'***REDACTED***'
+tableFunctionPassword
+((^|[^a-z0-9_])(database +(if +not +exists +)?('([^']|'')*'|`[^`]*`|[^ ,()'`]+)( +on +cluster +('([^']|'')*'|`[^`]*`|[^ ,()'`]+))? +engine *= *(mysql|materializedmysql|postgresql|materializedpostgresql) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|engine *= *redis *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|externaldistributed *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|(mysql|postgresql|materializedpostgresql|mongodb|redis) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,))( *)('([^']|'')*'|'[^ ,)]*)
+((^|[^a-z0-9_])(database +(if +not +exists +)?('([^']|'')*'|`[^`]*`|[^ ,()'`]+)( +on +cluster +('([^']|'')*'|`[^`]*`|[^ ,()'`]+))? +engine *= *(mysql|materializedmysql|postgresql|materializedpostgresql) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|engine *= *redis *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|externaldistributed *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,|(mysql|postgresql|materializedpostgresql|mongodb|redis) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,))
+( *)
+'***REDACTED***'
+databaseEnginePassword
+((^|[^a-z0-9_])(mysql|materializedmysql|postgresql|materializedpostgresql) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,)( *)'([^']|'')*' *[)]
+((^|[^a-z0-9_])(mysql|materializedmysql|postgresql|materializedpostgresql) *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,)
+( *)
+'***REDACTED***'
+remotePassword
+((^|[^a-z0-9_])remote(secure)? *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^'.]|'')*[.]([^']|'')*'|[^ ,()'.]*[.][^ ,()']*|[^ ,()']+ *[(][^()]*[)]|('([^'.]|'')*'|`[^`.]*`|[^ ,()'`.]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+)) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,)( *)('([^']|'')*'|'[^ ,)]*)
+((^|[^a-z0-9_])remote(secure)? *[(] *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *, *('([^'.]|'')*[.]([^']|'')*'|[^ ,()'.]*[.][^ ,()']*|[^ ,()']+ *[(][^()]*[)]|('([^'.]|'')*'|`[^`.]*`|[^ ,()'`.]+) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+)) *, *('([^']|'')*'|`[^`]*`|[^ ,()'`]+) *,)
+( *)
+'***REDACTED***'
 credentialSetting
-(^|[^a-z0-9_])(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)(( *= *| +)((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
-(^|[^a-z0-9_])(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
-(( *= *| +)((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
+(^|[^a-z0-9_])(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)(( *= *| +)((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
+(^|[^a-z0-9_])(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)
+(( *= *| +)((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
 '***REDACTED***'
 credentialNameSetting
-[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
-[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
-( *= *((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( *= *((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)
+( *= *((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
 '***REDACTED***'
 credentialNameValue
-[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( +((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^b= ,)][^ ,)]*|b[^y ,)][^ ,)]*|by[^ ,)]+)
-[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
-( +((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( +((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^b= ,)][^ ,)]*|b[^y ,)][^ ,)]*|by[^ ,)]+)
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)
+( +((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
 '***REDACTED***'
 awsAccessKey
-akia[0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z]
+(^|[^a-z0-9_]|%[0-9a-f][0-9a-f])akia[0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][a-z0-9_]*
+(^|[^a-z0-9_]|%[0-9a-f][0-9a-f])
 
+***REDACTED***
+azureConnectionStringKey
+(accountkey|sharedaccesssignature|sharedaccesskey) *= *[^ ;'",)]+
+(accountkey|sharedaccesssignature|sharedaccesskey) *= *
 
 ***REDACTED***
 connectionString
@@ -5563,8 +5593,8 @@ bearer
  +
 ***REDACTED***
 jwt
-eyj[a-z0-9_-]+[.][a-z0-9_-]+[.][a-z0-9_-]+
-
+(^|[^a-z0-9_]|%[0-9a-f][0-9a-f])eyj[a-z0-9_-]+[.][a-z0-9_-]+[.][a-z0-9_-]+
+(^|[^a-z0-9_]|%[0-9a-f][0-9a-f])
 
 ***REDACTED-JWT***
 RULES

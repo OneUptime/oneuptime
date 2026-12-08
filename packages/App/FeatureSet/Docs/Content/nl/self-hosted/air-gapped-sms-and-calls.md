@@ -123,7 +123,73 @@ callProvider:
 
 ### Offline neurale Piper-stemmen installeren
 
-De containerimage wordt geleverd met **eSpeak-NG** vooraf geïnstalleerd, zodat spraakoproepen direct werken zonder extra bestanden. Voor natuurlijke neurale spraak offline plaatst u een Piper `.onnx`-modelbestand en het bijbehorende `.onnx.json`-metadatabestand in het volume `/voices` (bijvoorbeeld `en_US-lessac-medium.onnx`). Controleer de gevonden modellen door `GET /voices` op de gatewaycontainer aan te roepen.
+De containerimage bevat zowel de neurale **Piper ONNX**-TTS-binary (`piper`) als **eSpeak-NG** zonder downloads tijdens uitvoering, zodat spraakoproepen direct offline werken. Om van eSpeak-NG over te schakelen op natuurlijke meertalige neurale stemmen (bijvoorbeeld Frans `fr_FR`, Duits `de_DE` of Engels `en_US`), plaatst u bijbehorende `.onnx`- en `.onnx.json`-bestanden in `/voices`:
+
+1. Download de stempakketparen op een staging-host met internettoegang (elk `.onnx`-model vereist zijn bijbehorende `.onnx.json`-metadatabestand):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. Breng `./piper-voices` over naar het air-gapped netwerk en vul een Kubernetes PersistentVolumeClaim waarnaar `sipVoiceGateway.tts.voicesPvcName` verwijst (of kopieer de bestanden naar het Docker Compose-volume `sip-voice-gateway-voices`; kleine stempakketten kunnen ook via een ConfigMap worden gekoppeld):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. Controleer of `GET /voices` op de gatewaycontainer `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, uw modellen in `piperVoices` en een lege `orphanedPiperVoices`-lijst zonder `warning` meldt. OneUptime stuurt de taal van elke oproep (zoals `fr-FR`, `de-DE` of `en-US`) automatisch door naar het bijbehorende stembestand.
+
+### SIP REGISTER-trunkregistratie
+
+Standaard (`SIP_REGISTER_ENABLED=false`) werkt de SIP Voice Gateway als een statische IP-peer-trunk. Voor PBX'en zoals **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** of **FreeSWITCH** die een actieve RFC 3261 `REGISTER`-binding vereisen (of inkomende DID's achter NAT naar een geregistreerd SIP-account routeren), schakelt u trunkregistratie in:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+Stel voor Docker Compose `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` en optioneel `SIP_AUTH_USERNAME` en `SIP_PUBLIC_HOST` in `config.env` in. De actuele registratiestatus (`disabled`, `registering`, `registered`, `failed`), vervaltijd en verminderde gezondheid worden gerapporteerd op `GET /healthz` en `POST /test`, en bij afsluiten stuurt de gateway netjes een afmelding met `Expires: 0`.
+
+### Versleutelde spraakmedia (SDES-SRTP)
+
+Naast SIP over TLS (`transport: tls`) ondersteunt de SIP Voice Gateway **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` en `AES_CM_128_HMAC_SHA1_32`) om G.711-spraakaudio en RFC 4733 DTMF-cijfers end-to-end te versleutelen voor zowel uitgaande oproepen als inkomende B2BUA-bruggen:
+
+- `off` (standaard): onversleutelde `RTP/AVP` voor maximale achterwaartse compatibiliteit.
+- `optional`: biedt opportunistisch SDES-SRTP aan en valt terug op `RTP/AVP` als de tegenpartij geen SRTP ondersteunt.
+- `required`: biedt alleen `RTP/SAVP` aan en weigert onversleutelde peers met `488 Not Acceptable Here`.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+Stel voor Docker Compose `SIP_SRTP_MODE=required` (of `optional`) in `config.env` in. Inline `a=crypto`-hoofdsleutels worden automatisch uit logboeken en foutmeldingen verwijderd.
 
 ## Volgende stappen
 

@@ -48,7 +48,7 @@ Resolution order for each channel:
 | HTTP Template (SMSEagle / Teltonika / Custom) | Yes | Yes | Custom | No | Yes |
 | Native SMPP v3.4 | Yes | No | No | No | Yes |
 | Native SNPP (RFC 1861) | Yes | No | No | No | Yes |
-| SIP Voice Gateway | No | Yes | Yes | No | Yes |
+| SIP Voice Gateway | No | Yes | Yes | Yes | Yes |
 | Custom SMS and Call Gateway | Yes | Yes | Via Action URLs | No | Yes |
 
 ## Configure in the Dashboard

@@ -48,7 +48,7 @@ Opløsningsrækkefølge for hver kanal:
 | HTTP-skabelon (SMSEagle / Teltonika / Brugerdefineret) | Ja | Ja | Brugerdefineret | Nej | Ja |
 | Indbygget SMPP v3.4 | Ja | Nej | Nej | Nej | Ja |
 | Indbygget SNPP (RFC 1861) | Ja | Nej | Nej | Nej | Ja |
-| SIP Voice Gateway | Nej | Ja | Ja | Nej | Ja |
+| SIP Voice Gateway | Nej | Ja | Ja | Ja | Ja |
 | Brugerdefineret SMS- og opkaldsgateway | Ja | Ja | Via handlings-URL'er | Nej | Ja |
 
 ## Konfigurer i dashboardet

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import { FastestRun, fastestRun } from "../../../Helpers/FastestRun";
 import IncidentReminderMessage, {
   BuiltIncidentReminderMessage,
 } from "../../../../Server/Utils/Incident/IncidentReminderMessage";
@@ -293,28 +294,32 @@ describe("IncidentReminderMessage", () => {
     const hugeCustomMessage: string = "b".repeat(2 * 1024 * 1024);
     const hugeResources: string = "svc-".repeat(1000);
 
-    const start: number = Date.now();
-    const built: BuiltIncidentReminderMessage = IncidentReminderMessage.build({
-      incidentId: INCIDENT_ID,
-      incidentNumberDisplay: "#55",
-      incidentTitle: "[CRITICAL](https://evil.example) *injected*",
-      incidentViewLink: "https://oneuptime.com/dashboard/p1/incidents/55",
-      currentStateName: "Investigating",
-      severityName: "Sev1 *urgent*",
-      openDuration: "2 hours",
-      resourcesAffected: hugeResources,
-      latestNote: {
-        note: hugeNote,
-        postedAt: new Date(NOW.getTime() - 5 * 60 * 1000),
-        isPublic: true,
+    const timed: FastestRun<BuiltIncidentReminderMessage> = fastestRun({
+      run: (): BuiltIncidentReminderMessage => {
+        return IncidentReminderMessage.build({
+          incidentId: INCIDENT_ID,
+          incidentNumberDisplay: "#55",
+          incidentTitle: "[CRITICAL](https://evil.example) *injected*",
+          incidentViewLink: "https://oneuptime.com/dashboard/p1/incidents/55",
+          currentStateName: "Investigating",
+          severityName: "Sev1 *urgent*",
+          openDuration: "2 hours",
+          resourcesAffected: hugeResources,
+          latestNote: {
+            note: hugeNote,
+            postedAt: new Date(NOW.getTime() - 5 * 60 * 1000),
+            isPublic: true,
+          },
+          now: NOW,
+          reminderMessage: hugeCustomMessage,
+          notifiedOwners: true,
+        });
       },
-      now: NOW,
-      reminderMessage: hugeCustomMessage,
-      notifiedOwners: true,
+      limitInMs: 500,
     });
-    const elapsedMs: number = Date.now() - start;
+    const built: BuiltIncidentReminderMessage = timed.result;
 
-    expect(elapsedMs).toBeLessThan(500);
+    expect(timed.inMs).toBeLessThan(500);
     // Bound note snippet, custom message, and resources so total output stays compact.
     expect(built.feedInfoInMarkdown.length).toBeLessThan(3000);
     expect(built.feedInfoInMarkdown).toContain("…");

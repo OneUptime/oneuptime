@@ -319,7 +319,7 @@ describe("Incidents → Settings → Linked Alerts", () => {
     expect(screen.getAllByTestId("card")).toHaveLength(1);
   });
 
-  test("says forward switches are on for new projects and reverse auto-resolve is opt-in", async () => {
+  test("says forward switches are on for new projects and reverse auto-resolve is off by default", async () => {
     openPage();
 
     const linkedAlertsCard: HTMLElement = await card();
@@ -333,7 +333,7 @@ describe("Incidents → Settings → Linked Alerts", () => {
         {},
         { timeout: WAIT_TIMEOUT },
       ),
-    ).toHaveTextContent(/This is opt-in/i);
+    ).toHaveTextContent(/Off by default/i);
   });
 
   test("a new project shows both switches on", async () => {
@@ -430,7 +430,7 @@ describe("Incidents → Settings → Linked Alerts", () => {
       screen.getByTestId(
         `${LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID}-row`,
       ),
-    ).toHaveTextContent(/once every alert linked to it is resolved\./);
+    ).toHaveTextContent(/once all its linked alerts are resolved\./);
   });
 
   test("a Project Owner can opt into resolving an incident when all linked alerts are resolved", async () => {

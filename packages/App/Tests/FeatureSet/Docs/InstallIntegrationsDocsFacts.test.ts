@@ -238,6 +238,7 @@ const SOURCES: Record<string, string> = {
   githubApi: `${COMMON_SERVER}/API/GitHubAPI.ts`,
   githubUtil: `${COMMON_SERVER}/Utils/CodeRepository/GitHub/GitHub.ts`,
   githubWebhookEvents: `${COMMON_SERVER}/Utils/CodeRepository/GitHub/GitHubWebhookEvents.ts`,
+  githubWebhookHandler: `${COMMON_SERVER}/Utils/CodeRepository/GitHub/GitHubWebhookHandler.ts`,
   githubConversation: `${COMMON_SERVER}/Utils/CodeRepository/GitHub/GitHubConversation.ts`,
   gitHubConnect: `${DASHBOARD}/Components/Code/GitHubConnect.tsx`,
   navigationItems: `${DASHBOARD}/Utils/NavigationItems.tsx`,
@@ -324,6 +325,12 @@ const SPACES: RegExp = / /g;
 
 // "  IssueComment = "issue_comment"," - a member of the webhook event enum.
 const ENUM_MEMBER_VALUE: RegExp = /[=] "([a-z_]+)",/g;
+
+// The same member, with its name: "IssueComment" and "issue_comment".
+const ENUM_MEMBER_AND_VALUE: RegExp = /(\w+) [=] "([a-z_]+)",/g;
+
+// "GitHubWebhookEvent.IssueComment" - a member of that enum the handler names.
+const NAMED_WEBHOOK_EVENT: RegExp = /GitHubWebhookEvent\.(\w+)/g;
 
 // A section of an object-literal side menu: its title and its links.
 interface MenuSection {
@@ -5313,13 +5320,21 @@ describe("Twilio Integration, against the notification server and the forms", ()
   });
 
   it("every callback in the table checks Twilio's signature, with the account that sent the SMS or placed the call (#9979)", () => {
-    // The incoming-call handlers, with the config of the number called.
+    /*
+     * The incoming-call handlers, with the config of the number called: each
+     * reads the request's signature, Twilio's header first, and has that
+     * config's provider check it (#13346).
+     */
+    const incoming: string = readSource("incomingCallApi");
+
     expect(
-      (
-        readSource("incomingCallApi").match(
-          /req\.headers\["x-twilio-signature"\]/g,
-        ) || []
-      ).length,
+      blockFrom(incoming, "function extractWebhookSignature(", "\n}\n"),
+    ).toContain('(req.headers["x-twilio-signature"] as string) ||');
+    expect(
+      (incoming.match(/= extractWebhookSignature\(req\);/g) || []).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      (incoming.match(/!provider\.validateWebhookSignature\(/g) || []).length,
     ).toBeGreaterThanOrEqual(2);
     // The keypad route, with the account that placed the call.
     expect(readSource("callTimelineApi")).toContain(
@@ -6063,17 +6078,26 @@ describe("Twilio Integration, against the notification server and the forms", ()
         ["SMS", "notificationSmsService"],
         ["Call", "notificationCallService"],
       ] as Array<[string, string]>) {
-        const sender: string = readSource(key);
+        const sender: string = readSource(key).replace(/\s+/g, " ");
 
         expect({
           member,
+          // The Twilio config handed over, or the project's Twilio provider's (#13346).
+          takesHandedOver: sender.includes(
+            "const resolvedCustomTwilioInput: TwilioConfig | undefined = options.customProviderConfig?.providerType === CallAndSmsProviderType.Twilio ? options.customProviderConfig.twilioConfig : options.customTwilioConfig;",
+          ),
           passesOver: new RegExp(
-            `TwilioPhoneNumbers\\.canSend\\(\\s*options\\.customTwilioConfig,\\s*TwilioMessageKind\\.${member},\\s*\\)`,
+            `TwilioPhoneNumbers\\.canSend\\(\\s*resolvedCustomTwilioInput,\\s*TwilioMessageKind\\.${member},\\s*\\)`,
           ).test(sender),
           fallsBack: sender.includes(
             `customTwilioConfig || (await getTwilioConfig(TwilioMessageKind.${member}))`,
           ),
-        }).toEqual({ member, passesOver: true, fallsBack: true });
+        }).toEqual({
+          member,
+          takesHandedOver: true,
+          passesOver: true,
+          fallsBack: true,
+        });
       }
 
       // When no account can send it, the log says the project's config is not used for it, and who can change that.
@@ -6131,12 +6155,23 @@ describe("Twilio Integration, against the notification server and the forms", ()
         "Status pages offer only the configurations that send SMS",
       );
 
-      expect(blockFrom(table, 'title: "Send Test SMS",', "onClick:")).toContain(
-        "return TwilioConfigUses.sendsSms(item.usedFor);",
+      // What a config is used for, and what its provider can send (#13346).
+      expect(
+        blockFrom(table, 'title: "Send Test SMS",', "onClick:").replace(
+          /\s+/g,
+          " ",
+        ),
+      ).toContain(
+        "return ( TwilioConfigUses.sendsSms(item.usedFor) && CallAndSmsProviderTypes.supportsSms( CallAndSmsProviderTypes.toProviderType(item.providerType), ) );",
       );
       expect(
-        blockFrom(table, 'title: "Send Test Call",', "onClick:"),
-      ).toContain("return TwilioConfigUses.makesCalls(item.usedFor);");
+        blockFrom(table, 'title: "Send Test Call",', "onClick:").replace(
+          /\s+/g,
+          " ",
+        ),
+      ).toContain(
+        "return ( TwilioConfigUses.makesCalls(item.usedFor) && CallAndSmsProviderTypes.supportsCall( CallAndSmsProviderTypes.toProviderType(item.providerType), ) );",
+      );
       expect(section).toContain(
         "**Send Test SMS** and **Send Test Call** appear only for what a configuration sends.",
       );
@@ -6260,7 +6295,9 @@ describe("GitHub Integration, against the server and Code Repositories", () => {
       });
 
     expect(known).toEqual([
+      "check_run",
       "check_suite",
+      "deployment_status",
       "installation",
       "installation_repositories",
       "issue_comment",
@@ -6268,28 +6305,86 @@ describe("GitHub Integration, against the server and Code Repositories", () => {
       "pull_request",
       "pull_request_review",
       "pull_request_review_comment",
+      "release",
+      "workflow_run",
     ]);
     expect(interactive).toEqual([
+      "Check run",
       "Check suite",
+      "Deployment status",
       "Issue comment",
       "Issues",
       "Pull request",
       "Pull request review",
       "Pull request review comment",
+      "Release",
+      "Workflow run",
     ]);
 
+    /*
+     * Each event the page subscribes is one the handler acts on: a failed
+     * CI check or workflow run of a fix pull request is repaired (#13283),
+     * and a deployment that ends and a published release are recorded as
+     * changes (#13306).
+     */
+    const memberOf: Map<string, string> = new Map<string, string>(
+      [
+        ...blockFrom(
+          readSource("githubWebhookEvents"),
+          "export enum GitHubWebhookEvent {",
+          "}",
+        ).matchAll(ENUM_MEMBER_AND_VALUE),
+      ].map((match: RegExpExecArray): [string, string] => {
+        return [match[2] as string, match[1] as string];
+      }),
+    );
+    const acted: Array<string> = [
+      ...blockFrom(
+        readSource("githubWebhookHandler"),
+        "public static isInteractiveEvent(",
+        "\n  }\n",
+      ).matchAll(NAMED_WEBHOOK_EVENT),
+    ].map((match: RegExpExecArray): string => {
+      return match[1] as string;
+    });
+
     for (const event of interactive) {
-      expect(known).toContain(event.toLowerCase().replace(SPACES, "_"));
+      const value: string = event.toLowerCase().replace(SPACES, "_");
+
+      expect(known).toContain(value);
+      expect({
+        event,
+        acted: acted.includes(memberOf.get(value) as string),
+      }).toEqual({ event, acted: true });
     }
 
     expect(page).toContain(
       "**Repository synchronisation** — `installation` and `installation_repositories`.",
     );
     expect(known).not.toContain("push");
-    expect(known).not.toContain("workflow_run");
     expect(page).toContain(
-      "Other events (**Push**, **Workflow run**) are acknowledged and ignored",
+      "Other events, such as **Push**, are acknowledged and ignored",
     );
+  });
+
+  it("names the permission GitHub offers each event with, and asks for it only to read", () => {
+    const section: string = sectionOf(page, "### Set the permissions");
+
+    for (const [event, permission] of [
+      ["Check suite", "Checks"],
+      ["Check run", "Checks"],
+      ["Workflow run", "Actions"],
+      ["Deployment status", "Deployments"],
+    ] as Array<[string, string]>) {
+      expect(rowOf(page, `**${event}**`)[1]).toContain(
+        `GitHub offers this event only to an app with the **${permission}** permission`,
+      );
+      expect(rowOf(section, permission)).toBeDefined();
+    }
+
+    // The CI repair and the deploys only read what these two give.
+    expect(rowOf(section, "Actions")[1]).toBe("Read-only");
+    expect(rowOf(section, "Deployments")[1]).toBe("Read-only");
   });
 
   it("the six variables are the server's, and the chart passes each through", () => {

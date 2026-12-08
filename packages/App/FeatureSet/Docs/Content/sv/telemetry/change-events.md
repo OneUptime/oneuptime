@@ -36,6 +36,7 @@ Du behöver inte skicka något för de här. OneUptime registrerar dem utifrån 
 | En molnändring | Aktivitetsloggen för ett anslutet molnkonto registrerar en ändring: AWS CloudTrail, Azures aktivitetslogg eller Google Clouds granskningslogg Admin Activity | `cloud` |
 | En leverantörshändelse | Molnleverantören publicerar en hälsohändelse om kontot: AWS Health, Azure Service Health eller Resource Health, eller Google Cloud Service Health | `cloud-health` |
 | En OpenStack-ändring | Ett OpenStack-molns egna notifieringar säger vad som hände med en av dess delar, eller så gör en sonds läsning av Nova det: se [Livscykelhändelser](/docs/telemetry/openstack#livscykelhändelser) | `openstack` |
+| En GitHub-driftsättning eller -release | Ett repository som är anslutet via GitHub-appen rapporterar att en driftsättning lyckades, misslyckades eller inaktiverades, eller att en release publicerades | `github` |
 
 - **Den första versionen som en tjänst rapporterar är dess utgångsläge, inte en driftsättning.** En tjänst som har körts i månader driftsätts inte i samma ögonblick som OneUptime börjar ta emot dess telemetri.
 - **En återgång till en version som har setts under de senaste 30 dagarna registreras inte,** eftersom den versionen inte är ny. En återgång som OneUptime AI kör registreras som en åtgärd.

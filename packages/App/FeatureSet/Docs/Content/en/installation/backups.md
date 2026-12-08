@@ -151,7 +151,7 @@ Enter the **Storage account** and the **Container**, and choose how to **Sign in
 
 ### Other S3-compatible storage
 
-For Ceph, DigitalOcean Spaces, Hetzner Object Storage and any storage with an S3 API, enter its S3 address as the **Endpoint**, then the **Bucket** and an access key. **Region**, under **More fields**, is needed only when the storage asks for one. Left empty, it is read from the endpoint, or is `us-east-1`.
+For Ceph, DigitalOcean Spaces, Hetzner Object Storage and any storage with an S3 API, enter its S3 address as the **Endpoint**, then the **Bucket** and an access key. **Region**, under **More fields**, is needed only when the storage asks for one. Left empty, it is read from the endpoint, or is `us-east-1`. When an internal Ceph RGW or MinIO endpoint uses an HTTPS certificate signed by a private CA, set `ssl.trustedCaBundle` in Helm or `TRUSTED_CA_CERTIFICATES_FILE` in Docker Compose so both OneUptime and ClickHouse trust it automatically without disabling TLS verification.
 
 ## Schedule and retention
 

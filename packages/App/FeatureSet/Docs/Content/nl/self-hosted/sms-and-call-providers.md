@@ -48,7 +48,7 @@ Volgorde van bepaling voor elk kanaal:
 | HTTP-sjabloon (SMSEagle / Teltonika / Aangepast) | Ja | Ja | Aangepast | Nee | Ja |
 | Native SMPP v3.4 | Ja | Nee | Nee | Nee | Ja |
 | Native SNPP (RFC 1861) | Ja | Nee | Nee | Nee | Ja |
-| SIP Voice Gateway | Nee | Ja | Ja | Nee | Ja |
+| SIP Voice Gateway | Nee | Ja | Ja | Ja | Ja |
 | Aangepaste sms- en belgateway | Ja | Ja | Via actie-URL's | Nee | Ja |
 
 ## Configureren in het dashboard

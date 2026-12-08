@@ -151,7 +151,7 @@ Amazon S3는 저장하는 모든 파일을 암호화하며, OneUptime은 쓰는 
 
 ### 기타 S3 호환 스토리지
 
-Ceph, DigitalOcean Spaces, Hetzner Object Storage 등 S3 API가 있는 스토리지라면, 그 S3 주소를 **엔드포인트**에 입력한 다음 **Bucket**과 액세스 키를 입력합니다. **추가 필드**에 있는 **지역**은 스토리지가 요구할 때만 필요합니다. 비워 두면 엔드포인트에서 읽고, 읽을 수 없으면 `us-east-1`을 사용합니다.
+Ceph, DigitalOcean Spaces, Hetzner Object Storage 등 S3 API가 있는 스토리지라면, 그 S3 주소를 **엔드포인트**에 입력한 다음 **Bucket**과 액세스 키를 입력합니다. **추가 필드**에 있는 **지역**은 스토리지가 요구할 때만 필요합니다. 비워 두면 엔드포인트에서 읽고, 읽을 수 없으면 `us-east-1`을 사용합니다. 내부 Ceph RGW 또는 MinIO 엔드포인트가 사설 CA로 서명된 HTTPS 인증서를 사용하는 경우 Helm에서 `ssl.trustedCaBundle`을 설정하거나 Docker Compose에서 `TRUSTED_CA_CERTIFICATES_FILE`을 설정하면 TLS 검증을 비활성화하지 않고도 OneUptime과 ClickHouse가 자동으로 신뢰합니다.
 
 ## 일정과 보관
 
