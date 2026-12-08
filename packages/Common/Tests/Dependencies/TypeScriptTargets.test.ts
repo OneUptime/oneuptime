@@ -79,6 +79,12 @@ const OWN_TARGETS: ReadonlyArray<string> = [
   "packages/App/FeatureSet/BrowserRecorder/tsconfig.json",
   "packages/App/FeatureSet/MobileRecorder/tsconfig.json",
   "packages/MobileApp/tsconfig.json",
+  /*
+   * The SIP Voice Gateway (#13375): compiled by its own tsc at ES2022 and
+   * run by node, its tests by node --test; it has no models, and imports
+   * nothing of the other packages.
+   */
+  "packages/SipVoiceGateway/tsconfig.json",
 ];
 
 // What the front ends' tsconfigs type-check at.
