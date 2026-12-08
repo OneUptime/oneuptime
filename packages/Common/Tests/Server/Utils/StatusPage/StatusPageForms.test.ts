@@ -21,6 +21,7 @@ import { ExpressRequest } from "../../../../Server/Utils/Express";
 import FormFollowUp from "../../../../Server/Utils/Form/FormFollowUp";
 import StatusPageForms from "../../../../Server/Utils/StatusPage/StatusPageForms";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -158,7 +159,7 @@ describe("StatusPageForms", () => {
         hasReadAccess: false,
         error: authError,
       });
-      const findSpy: jest.SpiedFunction<typeof StatusPageService.findOneById> =
+      const findSpy: SpyInstance<typeof StatusPageService.findOneById> =
         jest.spyOn(StatusPageService, "findOneById");
 
       await expect(
@@ -445,17 +446,16 @@ describe("StatusPageForms", () => {
         .spyOn(StatusPageService, "findOneById")
         .mockResolvedValue(makeStatusPage());
 
-      const submitSpy: jest.SpiedFunction<typeof FormService.submitPublicForm> =
-        jest
-          .spyOn(FormService, "submitPublicForm")
-          .mockResolvedValue({ reference: "INC-42" });
+      const submitSpy: SpyInstance<typeof FormService.submitPublicForm> = jest
+        .spyOn(FormService, "submitPublicForm")
+        .mockResolvedValue({ reference: "INC-42" });
 
       const result: PublicFormSubmissionResult =
         await StatusPageForms.submitForm({
           statusPageId: STATUS_PAGE_ID,
           formId: FORM_ID_A,
           req: fakeReq,
-          request: { data: { title: "Outage" } },
+          request: { data: { answers: { title: "Outage" } } },
           clientIp: "203.0.113.10",
           captchaRemoteIp: "203.0.113.10",
         });
@@ -471,7 +471,7 @@ describe("StatusPageForms", () => {
     });
 
     test("addFollowUpPerson rejects invalid email before taking rate limit permit and gives back permit on failure", async () => {
-      const assertMaySendSpy: jest.SpiedFunction<
+      const assertMaySendSpy: SpyInstance<
         typeof PublicMessageRateLimit.assertMaySend
       > = jest.spyOn(PublicMessageRateLimit, "assertMaySend");
 
@@ -489,7 +489,7 @@ describe("StatusPageForms", () => {
 
       expect(assertMaySendSpy).not.toHaveBeenCalled();
 
-      const giveBack: jest.Mock<() => Promise<void>> = jest.fn(async () => {});
+      const giveBack: Mock<() => Promise<void>> = jest.fn(async () => {});
       assertMaySendSpy.mockResolvedValue({ giveBack });
       jest.spyOn(StatusPageService, "hasReadAccess").mockResolvedValue({
         hasReadAccess: false,
