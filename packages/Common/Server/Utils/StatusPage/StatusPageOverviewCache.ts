@@ -320,6 +320,10 @@ export const HIDING_WRITES: Readonly<
     statusPages: "any",
     monitors: "any",
   },
+  Form: {
+    isEnabled: "off",
+    requireSignIn: "on",
+  },
 };
 
 /*

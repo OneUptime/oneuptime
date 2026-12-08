@@ -233,6 +233,9 @@ export const FormsCopy: {
   followUpsToggle: string;
   followUpsOn: string;
   followUpsOff: string;
+  followUpsShowAllRequestsToggle: string;
+  followUpsShowAllRequestsOn: string;
+  followUpsShowAllRequestsOff: string;
 
   // A record's page: its follow-up.
   followUpRecordTitle: string;
@@ -612,6 +615,11 @@ export const FormsCopy: {
     "Submitters are emailed a private link to what they sent, and are told whenever its state changes. Your team replies from the record's page.",
   followUpsOff:
     "Nothing is sent to the people who submit the form, and nobody can follow what they sent.",
+  followUpsShowAllRequestsToggle: "Let signed-in visitors see all requests",
+  followUpsShowAllRequestsOn:
+    "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.",
+  followUpsShowAllRequestsOff:
+    "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.",
 
   followUpRecordTitle: "Follow-Ups",
   followUpRecordDescription:
