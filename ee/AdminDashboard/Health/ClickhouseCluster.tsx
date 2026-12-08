@@ -36,6 +36,7 @@ import React, {
   useState,
 } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { getFigure } from "Common/UI/Components/EmptyFigure/EmptyFigure";
 
 // How many distributed-DDL / replica / table rows to list before truncating.
 const MAX_ROWS_TO_SHOW: number = 10;
@@ -403,7 +404,7 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
               className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5"
               data-testid="clickhouse-hot-bytes"
             >
-              {bytesToReadable(hotBytes)}
+              {getFigure(bytesToReadable(hotBytes))}
             </div>
           </div>
           <div className="rounded-md border border-gray-200 px-3 py-2">
@@ -414,17 +415,22 @@ const ClickhouseCluster: FunctionComponent = (): ReactElement => {
               className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5"
               data-testid="clickhouse-cold-bytes"
             >
-              {bytesToReadable(coldBytes)}
+              {getFigure(bytesToReadable(coldBytes))}
             </div>
           </div>
           <div className="rounded-md border border-gray-200 px-3 py-2">
             <div className="text-xs text-gray-500">
               {translator.translateText("Cold share")}
             </div>
-            <div className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5">
-              {coldSharePercent !== null
-                ? `${translator.formatNumber(coldSharePercent)}%`
-                : EMPTY_VALUE_MARK}
+            <div
+              className="text-sm font-semibold text-gray-900 tabular-nums mt-0.5"
+              data-testid="clickhouse-cold-share"
+            >
+              {getFigure(
+                coldSharePercent !== null
+                  ? `${translator.formatNumber(coldSharePercent)}%`
+                  : null,
+              )}
             </div>
           </div>
           {cacheTotal !== null ? (
