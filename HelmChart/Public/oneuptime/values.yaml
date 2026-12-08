@@ -4940,6 +4940,13 @@ sipVoiceGateway:
     password: ""
     fromNumber: ""
     localIp: ""
+    # Optional RFC 3261 SIP REGISTER trunk registration for PBXs (Wazo, Asterisk,
+    # FreePBX, 3CX, Cisco CUCM, FreeSWITCH) that require an active registration binding.
+    register:
+      enabled: false
+      expiresSeconds: 300
+      authUsername: ""
+      contactHost: ""
   tts:
     # auto (Piper if .onnx models are mounted, else eSpeak-NG), piper, espeak-ng, or synthetic
     engine: auto

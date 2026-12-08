@@ -5,6 +5,7 @@ import SipClient, {
   SipEndpointConfig,
   SipTransportKind,
 } from "./SipClient";
+import SipRegistrar, { SipRegistrationStatus } from "./SipRegistrar";
 import TtsEngine, { TtsBackendKind, TtsVoicesInfo } from "./TtsEngine";
 
 /*
@@ -27,6 +28,7 @@ export interface SipVoiceGatewayServerConfig {
   piperVoicesDir?: string | undefined;
   inboundSipEnabled?: boolean | undefined;
   inboundSipListenPort?: number | undefined;
+  registrar?: SipRegistrar | undefined;
 }
 
 export interface CallDispatchBody {
@@ -211,8 +213,17 @@ export default class SipVoiceGatewayServer {
 
     if (method === "GET" && pathname === "/healthz") {
       const info: TtsVoicesInfo = this.tts.inspect();
-      sendJson(res, 200, {
-        ok: true,
+      const registration: SipRegistrationStatus = this.config.registrar
+        ? this.config.registrar.getStatus()
+        : {
+            state: "disabled",
+            consecutiveFailures: 0,
+            degraded: false,
+          };
+      const isDegraded: boolean = registration.degraded;
+      sendJson(res, isDegraded ? 503 : 200, {
+        ok: !isDegraded,
+        ...(isDegraded ? { degraded: true } : {}),
         service: "oneuptime-sip-voice-gateway",
         ttsEngine: info.activeEngine,
         piperBinaryAvailable: info.piperBinaryAvailable,
@@ -221,6 +232,7 @@ export default class SipVoiceGatewayServer {
         ...(this.config.inboundSipEnabled && this.config.inboundSipListenPort
           ? { inboundSipPort: this.config.inboundSipListenPort }
           : {}),
+        sipRegistration: registration,
       });
       return;
     }
@@ -273,10 +285,18 @@ export default class SipVoiceGatewayServer {
       const client: SipClient = new SipClient(sipCfg, this.tts);
       const ping: { ok: boolean; statusCode: number; reason: string } =
         await client.pingOptions();
+      const registration: SipRegistrationStatus = this.config.registrar
+        ? this.config.registrar.getStatus()
+        : {
+            state: "disabled",
+            consecutiveFailures: 0,
+            degraded: false,
+          };
       sendJson(res, ping.ok ? 200 : 502, {
         ok: ping.ok,
         statusCode: ping.statusCode,
         message: `SIP OPTIONS ${ping.statusCode} ${ping.reason}`.trim(),
+        sipRegistration: registration,
       });
       return;
     }

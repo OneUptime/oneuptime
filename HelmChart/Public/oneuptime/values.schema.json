@@ -11476,6 +11476,32 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "register": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "expiresSeconds": {
+                                    "type": "integer",
+                                    "minimum": 10,
+                                    "maximum": 86400
+                                },
+                                "authUsername": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "contactHost": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false

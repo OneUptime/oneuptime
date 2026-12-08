@@ -150,6 +150,27 @@ sipVoiceGateway:
 
 3. بررسی کنید که `GET /voices` روی کانتینر درگاه مقادیر `"activeEngine": "piper"` و `"piperBinaryAvailable": true`، مدل‌های شما را در `piperVoices` و فهرست خالی `orphanedPiperVoices` بدون `warning` برمی‌گرداند. OneUptime زبان هر تماس (مانند `fr-FR`، `de-DE` یا `en-US`) را به‌طور خودکار به فایل صوتی متناظر هدایت می‌کند.
 
+### ثبت ترانک با SIP REGISTER
+
+به‌صورت پیش‌فرض (`SIP_REGISTER_ENABLED=false`)، درگاه صوتی SIP به‌صورت ترانک همتای IP ایستا کار می‌کند. برای مراکز تلفن مانند **Wazo Platform**، **Asterisk / FreePBX**، **3CX**، **Cisco CUCM** یا **FreeSWITCH** که به اتصال فعال RFC 3261 `REGISTER` نیاز دارند (یا تماس‌های ورودی DID را پشت NAT به یک حساب SIP ثبت‌شده هدایت می‌کنند)، ثبت ترانک را فعال کنید:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+برای Docker Compose، مقادیر `SIP_REGISTER_ENABLED=true`، `SIP_REGISTER_EXPIRES=300` و به‌صورت اختیاری `SIP_AUTH_USERNAME` و `SIP_PUBLIC_HOST` را در `config.env` تنظیم کنید. وضعیت زنده ثبت (`disabled`، `registering`، `registered`، `failed`)، زمان انقضا و وضعیت افت سلامت در `GET /healthz` و `POST /test` گزارش می‌شود و درگاه هنگام خاموش شدن لغو ثبت منظم با `Expires: 0` ارسال می‌کند.
+
 ## گام‌های بعدی
 
 :::cards

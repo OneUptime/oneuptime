@@ -150,6 +150,27 @@ sipVoiceGateway:
 
 3. सत्यापित करें कि गेटवे कंटेनर पर `GET /voices` बिना किसी `warning` के `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, `piperVoices` में आपके मॉडल और खाली `orphanedPiperVoices` सूची लौटाता है। OneUptime प्रत्येक कॉल की भाषा (जैसे `fr-FR`, `de-DE`, या `en-US`) को स्वतः मेल खाने वाली वॉइस फ़ाइल पर रूट करता है।
 
+### SIP REGISTER ट्रंक पंजीकरण
+
+डिफ़ॉल्ट रूप से (`SIP_REGISTER_ENABLED=false`), SIP वॉइस गेटवे एक स्टैटिक IP-पीयर ट्रंक के रूप में काम करता है। **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM**, या **FreeSWITCH** जैसे PBX के लिए जिन्हें सक्रिय RFC 3261 `REGISTER` बाइंडिंग की आवश्यकता होती है (या जो NAT के पीछे पंजीकृत SIP खाते पर इनबाउंड DID रूट करते हैं), ट्रंक पंजीकरण सक्षम करें:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+Docker Compose के लिए `config.env` में `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300`, और वैकल्पिक रूप से `SIP_AUTH_USERNAME` तथा `SIP_PUBLIC_HOST` सेट करें। लाइव पंजीकरण स्थिति (`disabled`, `registering`, `registered`, `failed`), समाप्ति समय, और अवनत स्वास्थ्य `GET /healthz` तथा `POST /test` पर रिपोर्ट किए जाते हैं, और शटडाउन के समय गेटवे `Expires: 0` के साथ सुचारु डी-रजिस्ट्रेशन भेजता है।
+
 ## अगले कदम
 
 :::cards
