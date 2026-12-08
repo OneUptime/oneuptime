@@ -21,7 +21,9 @@ import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
  * So is a message (scrubSecretsFromMessage, #13393), whose rule for a
  * setting tells a word of a sentence from a value: the shapes a keyword,
  * a separator and a long value that is almost a word make are read in
- * well under two seconds too.
+ * well under two seconds too. And so are the shapes of a ClickHouse
+ * user's password, an S3 call's secret key and a run of keywords (#13399),
+ * and of "Bearer" and what follows it (#13400).
  * ---------------------------------------------------------------------------
  */
 
@@ -45,6 +47,35 @@ const SHAPES: Array<[string, string]> = [
   ["token starts between hyphens", repeat("-eyJ-", LENGTH)],
   ["short token starts after hyphens", repeat("eyJab-", LENGTH)],
   ["token starts run together", repeat("eyJ", LENGTH)],
+  // A user's password and an S3 call's secret key, their quotes never closed (#13399).
+  ["a user's password with no end", "IDENTIFIED BY '" + repeat("a", LENGTH)],
+  [
+    "a user's password of doubled quotes",
+    "IDENTIFIED BY '" + repeat("''", LENGTH),
+  ],
+  ["a type's password, again and again", repeat("x_password BY '", LENGTH)],
+  ["a list's password, again and again", repeat(", BY '", LENGTH)],
+  [
+    "an S3 call's secret key with no end",
+    "s3('a', 'b', '" + repeat("c", LENGTH),
+  ],
+  ["S3 calls run together", repeat("s3('a','b',", LENGTH)],
+  [
+    "a cluster's S3 call with doubled quotes",
+    "s3Cluster(c, 'a', 'b', '" + repeat("''", LENGTH),
+  ],
+  // Keywords after a keyword, and after a name that ends in one.
+  ["a run of keywords", "token " + repeat("secret = ", LENGTH)],
+  [
+    "a name's keyword and a run of keywords",
+    "x_token " + repeat("token ", LENGTH),
+  ],
+  ["a name's keyword and BY, again and again", repeat("x_token by ", LENGTH)],
+  // Bearer and what follows it (#13400).
+  ["Bearer, again and again", repeat("Bearer ", LENGTH)],
+  ["Bearer and a long word", "Bearer " + repeat("a", LENGTH) + "1"],
+  ["Bearer and a word of many parts", "Bearer " + repeat("a-", LENGTH) + "1"],
+  ["Bearer and a token, again and again", repeat("Bearer abcdefgh1 ", LENGTH)],
 ];
 
 // The shapes a keyword, its separator and a value that is almost a word make.
@@ -81,6 +112,10 @@ const MESSAGE_SHAPES: Array<[string, string]> = [
     "the start of a keyword, again and again",
     repeat("secret_access_ke", LENGTH),
   ],
+  // A keyword that ends a longer word, then a space (#13400).
+  ["a name's keyword and opening brackets", "getToken " + repeat("(", LENGTH)],
+  ["a name's keyword and a long word", "getToken " + repeat("a", LENGTH) + "1"],
+  ["names' keywords and spaces", repeat("getToken ", LENGTH)],
 ];
 
 describe("scrubSecretsFromText reads a long text in time in line with its length", () => {
