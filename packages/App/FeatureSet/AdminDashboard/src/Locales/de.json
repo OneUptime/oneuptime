@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "Privater Client-Schlüssel (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Optionaler privater Schlüssel passend zum mTLS-Client-Zertifikat. Wird ruhend verschlüsselt gespeichert.",
   "CA Certificate (PEM)": "CA-Zertifikat (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Optionales CA-Zertifikat, dem für diesen Broker zusätzlich zum vertrauenswürdigen CA-Bundle des Clusters vertraut wird."
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Optionales CA-Zertifikat, dem für diesen Broker zusätzlich zum vertrauenswürdigen CA-Bundle des Clusters vertraut wird.",
+  "Token Authentication": "Token-Authentifizierung",
+  "None (Static Auth)": "Keine (Statische Authentifizierung)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 Client Credentials",
+  "Custom Login Endpoint": "Benutzerdefinierter Login-Endpunkt",
+  "Token Endpoint URL": "Token-Endpunkt-URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 Client-ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 Client-Secret",
+  "OAuth 2.0 Scope": "OAuth 2.0 Scope",
+  "Token HTTP Method": "Token-HTTP-Methode",
+  "Token Content Type": "Token-Content-Type",
+  "Token Request Body Template": "Vorlage für Token-Anfragetext",
+  "Token Response JSON Path": "JSON-Pfad für Token-Antwort",
+  "Token Expiry JSON Path": "JSON-Pfad für Token-Ablaufzeit",
+  "Token Header Name": "Name des Token-Headers",
+  "Token Header Prefix": "Präfix des Token-Headers"
 }

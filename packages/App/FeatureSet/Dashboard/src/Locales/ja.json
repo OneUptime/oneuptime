@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} 個のフラグ",
   "{{count}} regression": "{{count}} 件の悪化",
   "{{count}} regressions": "{{count}} 件の悪化",
-  "{{count}} regressions_one": "{{count}} 件の悪化"
+  "{{count}} regressions_one": "{{count}} 件の悪化",
+  "Token Authentication": "トークン認証",
+  "None (Static Auth)": "なし（静的認証）",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 クライアント認証情報",
+  "Custom Login Endpoint": "カスタムログインエンドポイント",
+  "Token Endpoint URL": "トークンエンドポイント URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 クライアント ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 クライアントシークレット",
+  "OAuth 2.0 Scope": "OAuth 2.0 スコープ",
+  "Token HTTP Method": "トークン HTTP メソッド",
+  "Token Content Type": "トークンのコンテンツタイプ",
+  "Token Request Body Template": "トークンリクエスト本文テンプレート",
+  "Token Response JSON Path": "トークン応答 JSON パス",
+  "Token Expiry JSON Path": "トークン有効期限 JSON パス",
+  "Token Header Name": "トークンヘッダー名",
+  "Token Header Prefix": "トークンヘッダープレフィックス"
 }

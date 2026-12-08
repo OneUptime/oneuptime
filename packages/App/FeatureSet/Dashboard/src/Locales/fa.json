@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} پرچم",
   "{{count}} regression": "{{count}} پسرفت",
   "{{count}} regressions": "{{count}} پسرفت",
-  "{{count}} regressions_one": "{{count}} پسرفت"
+  "{{count}} regressions_one": "{{count}} پسرفت",
+  "Token Authentication": "احراز هویت با توکن",
+  "None (Static Auth)": "هیچ‌کدام (احراز هویت ثابت)",
+  "OAuth 2.0 Client Credentials": "اطلاعات کلاینت OAuth 2.0",
+  "Custom Login Endpoint": "نقطه پایانی ورود سفارشی",
+  "Token Endpoint URL": "نشانی نقطه پایانی توکن",
+  "OAuth 2.0 Client ID": "شناسه کلاینت OAuth 2.0",
+  "OAuth 2.0 Client Secret": "راز کلاینت OAuth 2.0",
+  "OAuth 2.0 Scope": "حوزه OAuth 2.0",
+  "Token HTTP Method": "متد HTTP توکن",
+  "Token Content Type": "نوع محتوای توکن",
+  "Token Request Body Template": "الگوی بدنه درخواست توکن",
+  "Token Response JSON Path": "مسیر JSON پاسخ توکن",
+  "Token Expiry JSON Path": "مسیر JSON انقضای توکن",
+  "Token Header Name": "نام سرآیند توکن",
+  "Token Header Prefix": "پیشوند سرآیند توکن"
 }

@@ -25,6 +25,9 @@ export interface HttpTemplateVariables {
   username: string;
   password: string;
   authToken: string;
+  clientId?: string | undefined;
+  clientSecret?: string | undefined;
+  scope?: string | undefined;
 }
 
 const PLACEHOLDER_PATTERN: RegExp =

@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} флаг",
   "{{count}} regression": "{{count}} ухудшение",
   "{{count}} regressions": "ухудшений: {{count}}",
-  "{{count}} regressions_one": "{{count}} ухудшение"
+  "{{count}} regressions_one": "{{count}} ухудшение",
+  "Token Authentication": "Аутентификация по токену",
+  "None (Static Auth)": "Нет (статическая аутентификация)",
+  "OAuth 2.0 Client Credentials": "Учетные данные клиента OAuth 2.0",
+  "Custom Login Endpoint": "Пользовательский эндпоинт входа",
+  "Token Endpoint URL": "URL эндпоинта токена",
+  "OAuth 2.0 Client ID": "ID клиента OAuth 2.0",
+  "OAuth 2.0 Client Secret": "Секрет клиента OAuth 2.0",
+  "OAuth 2.0 Scope": "Область действия OAuth 2.0",
+  "Token HTTP Method": "HTTP-метод токена",
+  "Token Content Type": "Тип содержимого токена",
+  "Token Request Body Template": "Шаблон тела запроса токена",
+  "Token Response JSON Path": "JSON-путь токена в ответе",
+  "Token Expiry JSON Path": "JSON-путь срока действия токена",
+  "Token Header Name": "Имя заголовка токена",
+  "Token Header Prefix": "Префикс заголовка токена"
 }

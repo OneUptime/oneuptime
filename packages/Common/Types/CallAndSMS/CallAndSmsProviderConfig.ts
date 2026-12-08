@@ -37,6 +37,15 @@ export type HttpTemplateContentType =
   | "application/x-www-form-urlencoded"
   | "text/plain";
 
+export type HttpTemplateTokenAuthMode =
+  | "none"
+  | "oauth2-client-credentials"
+  | "custom-login";
+
+export type HttpTemplateTokenContentType =
+  | "application/x-www-form-urlencoded"
+  | "application/json";
+
 export type SmppBindMode = "transceiver" | "transmitter";
 
 export type SinchRegion = "us" | "eu" | "au" | "br" | "ca";
@@ -66,11 +75,23 @@ export interface HttpTemplateProviderConfig {
   successBodyPattern?: string | undefined;
   timeoutMs?: number | undefined;
   rejectUnauthorized?: boolean | undefined;
+  tokenAuthMode?: HttpTemplateTokenAuthMode | undefined;
+  tokenUrl?: string | undefined;
+  tokenMethod?: HttpTemplateMethod | undefined;
+  tokenContentType?: HttpTemplateTokenContentType | undefined;
+  tokenBodyTemplate?: string | undefined;
+  oauth2Scope?: string | undefined;
+  oauth2ClientId?: string | undefined;
+  tokenResponseJsonPath?: string | undefined;
+  tokenExpiresInJsonPath?: string | undefined;
+  tokenHeaderName?: string | undefined;
+  tokenHeaderPrefix?: string | undefined;
 }
 
 export interface HttpTemplateProviderSecrets {
   authToken?: string | undefined;
   authPassword?: string | undefined;
+  oauth2ClientSecret?: string | undefined;
   customCaPem?: string | undefined;
 }
 
@@ -296,6 +317,14 @@ export const VALID_HTTP_TEMPLATE_AUTH_TYPES: ReadonlyArray<HttpTemplateAuthType>
 export const VALID_HTTP_TEMPLATE_CONTENT_TYPES: ReadonlyArray<HttpTemplateContentType> =
   ["application/json", "application/x-www-form-urlencoded", "text/plain"];
 
+export const VALID_HTTP_TEMPLATE_TOKEN_AUTH_MODES: ReadonlyArray<HttpTemplateTokenAuthMode> =
+  ["none", "oauth2-client-credentials", "custom-login"];
+
+export const VALID_HTTP_TEMPLATE_TOKEN_CONTENT_TYPES: ReadonlyArray<HttpTemplateTokenContentType> =
+  ["application/x-www-form-urlencoded", "application/json"];
+
+const HTTP_HEADER_NAME_PATTERN: RegExp = /^[!#$%&'*+\-.^_`|~0-9a-zA-Z]+$/;
+
 export const VALID_SMPP_BIND_MODES: ReadonlyArray<SmppBindMode> = [
   "transceiver",
   "transmitter",
@@ -503,6 +532,65 @@ export function validateProviderConfiguration(data: {
         )
       ) {
         return `${label}: Content-Type must be application/json, application/x-www-form-urlencoded, or text/plain.`;
+      }
+
+      const tokenAuthMode: string = readStr(config, "tokenAuthMode") || "none";
+
+      if (
+        !(
+          VALID_HTTP_TEMPLATE_TOKEN_AUTH_MODES as ReadonlyArray<string>
+        ).includes(tokenAuthMode)
+      ) {
+        return `${label}: Token Auth Mode must be none, oauth2-client-credentials, or custom-login.`;
+      }
+
+      const tokenUrl: string = readStr(config, "tokenUrl");
+
+      if (tokenUrl && !isValidHttpUrl(tokenUrl)) {
+        return `${label}: Token Endpoint URL must be a valid http:// or https:// URL.`;
+      }
+
+      const tokenMethod: string = readStr(config, "tokenMethod").toUpperCase();
+
+      if (
+        tokenMethod &&
+        !(VALID_HTTP_TEMPLATE_METHODS as ReadonlyArray<string>).includes(
+          tokenMethod,
+        )
+      ) {
+        return `${label}: Token HTTP Method must be POST, GET, or PUT.`;
+      }
+
+      const tokenContentType: string = readStr(config, "tokenContentType");
+
+      if (
+        tokenContentType &&
+        !(
+          VALID_HTTP_TEMPLATE_TOKEN_CONTENT_TYPES as ReadonlyArray<string>
+        ).includes(tokenContentType)
+      ) {
+        return `${label}: Token Content-Type must be application/x-www-form-urlencoded or application/json.`;
+      }
+
+      const tokenHeaderName: string = readStr(config, "tokenHeaderName");
+
+      if (tokenHeaderName && !HTTP_HEADER_NAME_PATTERN.test(tokenHeaderName)) {
+        return `${label}: Token Header Name "${tokenHeaderName}" is not a valid HTTP header name.`;
+      }
+
+      if (tokenAuthMode !== "none") {
+        if (requireCreds && !tokenUrl) {
+          return `${label}: Token Endpoint URL is required when Token Auth Mode is enabled.`;
+        }
+
+        if (
+          requireCreds &&
+          tokenAuthMode === "oauth2-client-credentials" &&
+          (!readStr(config, "oauth2ClientId") ||
+            !readStr(secrets, "oauth2ClientSecret"))
+        ) {
+          return `${label}: OAuth2 Client ID and Client Secret are required for oauth2-client-credentials authentication.`;
+        }
       }
 
       return null;
@@ -803,6 +891,7 @@ export function extractProviderOutboundUrls(
     case CallAndSmsProviderType.HttpTemplate:
       pushIfPresent("url");
       pushIfPresent("callUrl");
+      pushIfPresent("tokenUrl");
       break;
     case CallAndSmsProviderType.SipVoiceGateway:
       pushIfPresent("gatewayUrl");

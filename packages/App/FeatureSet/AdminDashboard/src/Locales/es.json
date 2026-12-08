@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "Clave privada de cliente (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Clave privada opcional correspondiente al certificado de cliente mTLS. Se guarda cifrada en reposo.",
   "CA Certificate (PEM)": "Certificado de CA (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Certificado de CA opcional de confianza para este bróker además del paquete de CA de confianza del clúster."
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Certificado de CA opcional de confianza para este bróker además del paquete de CA de confianza del clúster.",
+  "Token Authentication": "Autenticación con token",
+  "None (Static Auth)": "Ninguna (autenticación estática)",
+  "OAuth 2.0 Client Credentials": "Credenciales de cliente OAuth 2.0",
+  "Custom Login Endpoint": "Endpoint de inicio de sesión personalizado",
+  "Token Endpoint URL": "URL del endpoint de token",
+  "OAuth 2.0 Client ID": "ID de cliente OAuth 2.0",
+  "OAuth 2.0 Client Secret": "Secreto de cliente OAuth 2.0",
+  "OAuth 2.0 Scope": "Ámbito OAuth 2.0",
+  "Token HTTP Method": "Método HTTP del token",
+  "Token Content Type": "Tipo de contenido del token",
+  "Token Request Body Template": "Plantilla del cuerpo de solicitud de token",
+  "Token Response JSON Path": "Ruta JSON de respuesta del token",
+  "Token Expiry JSON Path": "Ruta JSON de caducidad del token",
+  "Token Header Name": "Nombre del encabezado de token",
+  "Token Header Prefix": "Prefijo del encabezado de token"
 }

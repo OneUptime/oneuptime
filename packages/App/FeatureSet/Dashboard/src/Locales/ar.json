@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} علامة",
   "{{count}} regression": "{{count}} تراجع",
   "{{count}} regressions": "حالات التراجع: {{count}}",
-  "{{count}} regressions_one": "{{count}} تراجع"
+  "{{count}} regressions_one": "{{count}} تراجع",
+  "Token Authentication": "مصادقة الرمز المميز",
+  "None (Static Auth)": "بدون (مصادقة ثابتة)",
+  "OAuth 2.0 Client Credentials": "بيانات اعتماد عميل OAuth 2.0",
+  "Custom Login Endpoint": "نقطة نهاية تسجيل دخول مخصصة",
+  "Token Endpoint URL": "رابط نقطة نهاية الرمز المميز",
+  "OAuth 2.0 Client ID": "معرّف عميل OAuth 2.0",
+  "OAuth 2.0 Client Secret": "سر عميل OAuth 2.0",
+  "OAuth 2.0 Scope": "نطاق OAuth 2.0",
+  "Token HTTP Method": "طريقة HTTP للرمز المميز",
+  "Token Content Type": "نوع محتوى الرمز المميز",
+  "Token Request Body Template": "قالب نص طلب الرمز المميز",
+  "Token Response JSON Path": "مسار JSON لاستجابة الرمز المميز",
+  "Token Expiry JSON Path": "مسار JSON لانتهاء صلاحية الرمز المميز",
+  "Token Header Name": "اسم ترويسة الرمز المميز",
+  "Token Header Prefix": "بادئة ترويسة الرمز المميز"
 }

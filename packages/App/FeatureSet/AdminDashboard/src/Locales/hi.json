@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "क्लाइंट निजी कुंजी (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "mTLS क्लाइंट प्रमाणपत्र से मेल खाने वाली वैकल्पिक निजी कुंजी। यह एन्क्रिप्टेड रूप में संग्रहीत होती है।",
   "CA Certificate (PEM)": "CA प्रमाणपत्र (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "क्लस्टर के विश्वसनीय CA बंडल के अतिरिक्त इस ब्रोकर के लिए विश्वसनीय वैकल्पिक CA प्रमाणपत्र।"
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "क्लस्टर के विश्वसनीय CA बंडल के अतिरिक्त इस ब्रोकर के लिए विश्वसनीय वैकल्पिक CA प्रमाणपत्र।",
+  "Token Authentication": "टोकन प्रमाणीकरण",
+  "None (Static Auth)": "कोई नहीं (स्थिर प्रमाणीकरण)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 क्लाइंट क्रेडेंशियल",
+  "Custom Login Endpoint": "कस्टम लॉगिन एंडपॉइंट",
+  "Token Endpoint URL": "टोकन एंडपॉइंट URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 क्लाइंट ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 क्लाइंट सीक्रेट",
+  "OAuth 2.0 Scope": "OAuth 2.0 स्कोप",
+  "Token HTTP Method": "टोकन HTTP विधि",
+  "Token Content Type": "टोकन सामग्री प्रकार",
+  "Token Request Body Template": "टोकन अनुरोध बॉडी टेम्पलेट",
+  "Token Response JSON Path": "टोकन प्रतिक्रिया JSON पथ",
+  "Token Expiry JSON Path": "टोकन समाप्ति JSON पथ",
+  "Token Header Name": "टोकन हेडर नाम",
+  "Token Header Prefix": "टोकन हेडर उपसर्ग"
 }

@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "کلید خصوصی کلاینت (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "کلید خصوصی اختیاری مطابق با گواهی کلاینت mTLS. به‌صورت رمزنگاری‌شده ذخیره می‌شود.",
   "CA Certificate (PEM)": "گواهی CA (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "گواهی CA اختیاری مورد اعتماد برای این کارگزار علاوه بر بسته CA مورد اعتماد کلاستر."
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "گواهی CA اختیاری مورد اعتماد برای این کارگزار علاوه بر بسته CA مورد اعتماد کلاستر.",
+  "Token Authentication": "احراز هویت با توکن",
+  "None (Static Auth)": "هیچ‌کدام (احراز هویت ثابت)",
+  "OAuth 2.0 Client Credentials": "اطلاعات کلاینت OAuth 2.0",
+  "Custom Login Endpoint": "نقطه پایانی ورود سفارشی",
+  "Token Endpoint URL": "نشانی نقطه پایانی توکن",
+  "OAuth 2.0 Client ID": "شناسه کلاینت OAuth 2.0",
+  "OAuth 2.0 Client Secret": "راز کلاینت OAuth 2.0",
+  "OAuth 2.0 Scope": "حوزه OAuth 2.0",
+  "Token HTTP Method": "متد HTTP توکن",
+  "Token Content Type": "نوع محتوای توکن",
+  "Token Request Body Template": "الگوی بدنه درخواست توکن",
+  "Token Response JSON Path": "مسیر JSON پاسخ توکن",
+  "Token Expiry JSON Path": "مسیر JSON انقضای توکن",
+  "Token Header Name": "نام سرآیند توکن",
+  "Token Header Prefix": "پیشوند سرآیند توکن"
 }
