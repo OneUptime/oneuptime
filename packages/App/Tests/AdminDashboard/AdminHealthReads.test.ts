@@ -17,6 +17,10 @@ import {
   InstallationHealthCheck,
   InstallationHealthUncheckedReason,
 } from "Common/Types/InstallationHealth/InstallationHealth";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 /*
  * #12760: every read of /api/admin/health/doctor races a deadline, so a
@@ -145,6 +149,30 @@ describe("the doctor's reads", () => {
         check: InstallationHealthCheck.Queues,
         reason: InstallationHealthUncheckedReason.TimedOut,
         seconds: 6,
+      },
+    ]);
+  });
+
+  test("a read that fails says why in words, the word after a keyword too, with the secret out (#13393)", async () => {
+    const reads: InstallationHealthReads = new InstallationHealthReads();
+
+    const answer: Array<string> = await reads.ask<Array<string>>({
+      check: InstallationHealthCheck.Queues,
+      what: "the queues",
+      read: async (): Promise<Array<string>> => {
+        throw new Error(
+          `${MESSAGE_WITH_A_SECRET}\n    at readQueues (queues.js:1:2)`,
+        );
+      },
+      fallback: [],
+    });
+
+    expect(answer).toEqual([]);
+    expect(reads.getUnchecked()).toEqual([
+      {
+        check: InstallationHealthCheck.Queues,
+        reason: InstallationHealthUncheckedReason.Failed,
+        error: MESSAGE_WITH_A_SECRET_SCRUBBED,
       },
     ]);
   });

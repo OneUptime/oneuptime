@@ -7,6 +7,10 @@ import {
   UNCHECKED_CLICKHOUSE_MUTATIONS,
 } from "Common/Types/InstallationHealth/ClickhouseMutations";
 import { JSONObject } from "Common/Types/JSON";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 /*
  * What the ClickHouse page's "Mutations and merges" card reads (#12791):
@@ -135,6 +139,30 @@ describe("the mutations and merges ClickHouse has", () => {
         failedAt: null,
         failReason: null,
       }),
+    );
+  });
+
+  test("says why a mutation failed in words, the word after a keyword too, with the secret out (#13393)", async () => {
+    jest.spyOn(logger, "debug").mockImplementation((): void => {});
+    standIn({
+      summary: [{ unfinished: "1", failed: "1" }],
+      mutations: [
+        {
+          database: "oneuptime",
+          table: "LogItemV2",
+          mutation_id: "mutation_7.txt",
+          parts_to_do: "12",
+          create_time: "2026-12-04 08:00:00",
+          latest_fail_time: "2026-12-04 09:00:00",
+          latest_fail_reason: MESSAGE_WITH_A_SECRET,
+        },
+      ],
+    });
+
+    const answer: ClickhouseMutationsAnswer = await getClickhouseMutations();
+
+    expect(answer.mutations[0]?.failReason).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
     );
   });
 
