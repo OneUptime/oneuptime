@@ -26899,7 +26899,7 @@
   "Materialized At": "Materialized At",
   "Materialized Path": "Materialized Path",
   "Materialized View": "मैटेरियलाइज़्ड व्यू",
-  "Matrix": "मैट्रिक्स",
+  "Matrix": "Matrix",
   "Matroska video": "Matroska वीडियो",
   "Mattermost": "Mattermost",
   "Mattermost Account": "Mattermost खाता",
@@ -69843,7 +69843,7 @@
   "Matrix is not connected yet!": "Matrix अभी कनेक्ट नहीं है!",
   "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.": "अपने Matrix होमसर्वर को इस प्रोजेक्ट से कनेक्ट करें, फिर यहाँ चुनें कि कौन सी सूचनाएँ किन रूम में पोस्ट की जाएँ।",
   "Connect with Matrix": "Matrix से कनेक्ट करें",
-  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "अपने Matrix रूम (Element, Tchap, BwMessenger, Synapse) में घटनाएँ, अलर्ट और निर्धारित रखरखाव पोस्ट करें, स्वचालित वार रूम बनाएँ, और बॉट कमांड से कार्रवाई करें।",
+  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "अपने Matrix रूम (Element, Tchap, BwMessenger, Synapse) में घटनाएँ, अलर्ट और अनुसूचित रखरखाव पोस्ट करें, स्वचालित वार रूम बनाएँ, और बॉट कमांड से कार्रवाई करें।",
   "OneUptime is connected to Matrix": "OneUptime, Matrix से कनेक्ट है",
   "It posts as {{bot}} on {{server}}: what your notification rules send, and a room for each incident with responders invited. Each member links their Matrix user ID to run commands as themselves.": "यह {{server}} पर {{bot}} के रूप में पोस्ट करता है: आपके सूचना नियमों के संदेश और हर घटना के लिए आमंत्रित सदस्यों वाला एक रूम। प्रत्येक सदस्य अपने नाम से कमांड चलाने के लिए अपना Matrix यूज़र आईडी लिंक करता है।",
   "Your Matrix account is connected": "आपका Matrix खाता कनेक्ट है",
@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "यह प्रोजेक्ट अब उस Matrix होमसर्वर से कनेक्ट नहीं है जिससे लिंक भेजा गया था। कृपया स्वयं को एक नया लिंक भेजें और पुनः प्रयास करें।",
   "Matrix Notification Rules": "Matrix सूचना नियम",
   "Send link again": "लिंक फिर से भेजें",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "अपना Matrix होमसर्वर URL और समर्पित OneUptime बॉट एक्सेस टोकन दर्ज करें। वैकल्पिक Appservice और वेब क्लाइंट सेटिंग्स अधिक फ़ील्ड के अंतर्गत उपलब्ध हैं।"
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "अपना Matrix होमसर्वर URL और समर्पित OneUptime बॉट एक्सेस टोकन दर्ज करें। वैकल्पिक Appservice और वेब क्लाइंट सेटिंग्स अधिक फ़ील्ड के अंतर्गत उपलब्ध हैं।",
+  "ATT&CK matrix": "ATT&CK मैट्रिक्स"
 }

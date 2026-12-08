@@ -153,6 +153,7 @@
   "MQTT",
   "MR !{{number}}",
   "MR {{number}}: {{title}}",
+  "Matrix",
   "Mattermost",
   "Meraki",
   "Microsoft 365 Copilot",

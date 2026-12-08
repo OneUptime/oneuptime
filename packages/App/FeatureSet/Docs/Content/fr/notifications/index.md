@@ -47,7 +47,7 @@ Ouvrez les **Paramètres utilisateur**, à droite de la barre située sous la ba
 | **Alertes & notifications** | **Méthodes de notification**, **Comment me joindre**, **Paramètres de notification** et **Préférences e-mail**, qui règle le nombre d'e-mails que représentent vos nouvelles |
 | **Alertes d'astreinte et appels** | **Journaux d'astreinte** : chaque fois que vous avez été alerté dans ce projet, et ce qui a été envoyé; **Numéros de téléphone entrants** : le numéro auquel une politique d'appels entrants vous appelle |
 | **Profil et calendrier** | **Flux de calendrier** : vos permanences dans votre application de calendrier, et des rappels avant qu'elles commencent; **Champs personnalisés** : les informations que votre projet demande à ses membres |
-| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrice** : votre propre compte, dans chaque espace de travail que le projet a connecté |
+| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrix** : votre propre compte, dans chaque espace de travail que le projet a connecté |
 
 **Premiers pas** et **Alertes & notifications** sont ouvertes ; les autres sections démarrent repliées, et une section s'ouvre d'elle-même quand vous êtes sur l'une de ses pages. **Espace de travail** n'apparaît que si le projet a connecté Slack, Microsoft Teams ou Mattermost.
 

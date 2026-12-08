@@ -1,6 +1,6 @@
 # Matrix
 
-Connetti OneUptime a qualsiasi homeserver Matrix (Synapse, Dendrite, Conduit) e a ecosistemi sovrani come Element, Tchap e BwMessenger. Pubblica incidenti, avvisi, episodi, manutenzioni pianificate, monitor, SLO e aggiornamenti di reperibilità nelle stanze Matrix, crea automaticamente stanze private per ogni incidente e agisci con comandi bot o reazioni.
+Connetti OneUptime a qualsiasi homeserver Matrix (Synapse, Dendrite, Conduit) e a ecosistemi sovrani come Element, Tchap e BwMessenger. Pubblica incidenti, avvisi, episodi, manutenzioni programmate, monitor, SLO e aggiornamenti di reperibilità nelle stanze Matrix, crea automaticamente stanze private per ogni incidente e agisci con comandi bot o reazioni.
 
 :::cards
 - [Connetti Matrix](#connetti-matrix): Crea un account bot sul tuo homeserver e connetti il progetto.
@@ -48,7 +48,7 @@ Invita il bot in ogni stanza Matrix esistente in cui OneUptime deve pubblicare. 
 
 ### Verifica e connetti in OneUptime
 
-Apri **Impostazioni progetto** > **Spazio di lavoro** > **Matrix**. Fai clic su **Testa connessione** per verificare l'URL dell'homeserver (`https://matrix.internal.gov`) e il token tramite `/_matrix/client/v3/account/whoami` senza salvare. Poi fai clic su **Connetti Matrix**, inserisci URL e token ed espandi **Altri campi** se necessario:
+Apri **Impostazioni del progetto** > **Area di lavoro** > **Matrix**. Fai clic su **Testa connessione** per verificare l'URL dell'homeserver (`https://matrix.internal.gov`) e il token tramite `/_matrix/client/v3/account/whoami` senza salvare. Poi fai clic su **Connetti Matrix**, inserisci URL e token ed espandi **Altri campi** se necessario:
 
 - **Visibilità predefinita stanza**: **Privata (solo su invito)** (predefinita) o **Pubblica** per le stanze create automaticamente.
 - **URL client web**: l'URL web di Element, Tchap o BwMessenger (`https://element.internal.gov`) per far aprire i link **Apri in Matrix** nel tuo client invece che su `matrix.to`.
@@ -56,7 +56,7 @@ Apri **Impostazioni progetto** > **Spazio di lavoro** > **Matrix**. Fai clic su 
 
 ### Aggiungi una regola di notifica
 
-Vai su **Incidenti** > **Spazio di lavoro** > **Matrix** (o Avvisi, Monitor, Reperibilità, Manutenzioni, Eventi di sicurezza o SLO) e crea una regola. Vedi [Regole di notifica](#regole-di-notifica).
+Vai su **Incidenti** > **Area di lavoro** > **Matrix** (o Avvisi, Monitor, Reperibilità, Manutenzioni, Eventi di sicurezza o SLO) e crea una regola. Vedi [Regole di notifica](#regole-di-notifica).
 :::
 
 Il token del bot e il `hs_token` Appservice sono cifrati solo sul server OneUptime e non vengono mai esposti al browser.
@@ -68,7 +68,7 @@ Per eseguire comandi (`!ack`, `!resolve`, `!note`) a tuo nome ed essere invitato
 :::steps
 ### Richiedi un link di verifica
 
-Apri **Impostazioni utente** > **Spazio di lavoro** > **Matrix**, fai clic su **Connetti il tuo account Matrix** e inserisci il tuo ID completo (`@alice:matrix.internal.gov`).
+Apri **Impostazioni utente** > **Area di lavoro** > **Matrix**, fai clic su **Connetti il tuo account Matrix** e inserisci il tuo ID completo (`@alice:matrix.internal.gov`).
 
 ### Apri il link dai tuoi messaggi diretti Matrix
 
@@ -79,10 +79,10 @@ Ogni link è monouso, vincolato alla sessione browser che lo ha richiesto e scad
 
 ## Regole di notifica
 
-Le regole Matrix supportano tutti e sette i prodotti sotto **Spazio di lavoro** > **Matrix**: **Incidenti**, **Avvisi**, **Manutenzioni pianificate**, **Monitor**, **Reperibilità**, **Eventi di sicurezza** e **SLO**. Vedi [Regole di notifica](/docs/workspace-connections/slack#regole-di-notifica).
+Le regole Matrix supportano tutti e sette i prodotti sotto **Area di lavoro** > **Matrix**: **Incidenti**, **Avvisi**, **Manutenzione programmata**, **Monitor**, **Reperibilità**, **Eventi di sicurezza** e **SLO**. Vedi [Regole di notifica](/docs/workspace-connections/slack#regole-di-notifica).
 
 - **Stanze esistenti**: inserisci nomi di stanza, alias (`#ops:matrix.internal.gov`) o ID canonici (`!roomid:matrix.internal.gov`) separati da virgole.
-- **Stanze incidenti automatiche**: OneUptime crea una stanza per ogni incidente, avviso, episodio o manutenzione, invita i referenti collegati e aggiunge il pulsante **Apri in Matrix** e la scheda **Stanza Matrix**.
+- **Stanze incidenti automatiche**: OneUptime crea una stanza per ogni incidente, avviso, episodio o evento di manutenzione, invita i referenti collegati e aggiunge il pulsante **Apri in Matrix** e la scheda **Stanza Matrix**.
 - **Messaggi formattati**: OneUptime pubblica testo semplice (`body`) e HTML sanitizzato `org.matrix.custom.html` (`formatted_body`), neutralizzando `@room` nei testi citati.
 
 ## Comandi bot e Appservice
@@ -104,7 +104,7 @@ In qualsiasi stanza Matrix collegata a un incidente, avviso o episodio:
 
 ### Registrazione Appservice su Synapse
 
-Genera `as_token` e `hs_token` casuali, salva il file su Synapse e inserisci lo stesso `hs_token` in **Altri campi** sotto **Impostazioni progetto** > **Spazio di lavoro** > **Matrix**:
+Genera `as_token` e `hs_token` casuali, salva il file su Synapse e inserisci lo stesso `hs_token` in **Altri campi** sotto **Impostazioni del progetto** > **Area di lavoro** > **Matrix**:
 
 ```yaml title="oneuptime-appservice.yaml"
 id: oneuptime-matrix
@@ -138,10 +138,10 @@ app_service_config_files:
 
 | Sintomo | Soluzione |
 | --- | --- |
-| **Testa connessione** fallisce con `401` / `M_UNKNOWN_TOKEN` | Rigenera il token del bot sull'homeserver e riconnetti in **Impostazioni progetto** > **Spazio di lavoro** > **Matrix**. |
+| **Testa connessione** fallisce con `401` / `M_UNKNOWN_TOKEN` | Rigenera il token del bot sull'homeserver e riconnetti in **Impostazioni del progetto** > **Area di lavoro** > **Matrix**. |
 | L'invio fallisce con `403` / `M_FORBIDDEN` | Invita il bot nella stanza e verifica i livelli di permesso per inviare messaggi e invitare utenti. |
 | Errore di certificato TLS sull'homeserver interno | Aggiungi la CA interna in `ssl.trustedCaBundle` (Helm) o `NODE_EXTRA_CA_CERTS` (Docker Compose) e riavvia OneUptime. |
-| I comandi (`!ack`, `!resolve`, `!note`) non rispondono | Verifica che `url` e `hs_token` coincidano, che Synapse raggiunga OneUptime in HTTPS e che l'utente abbia collegato il proprio ID in **Impostazioni utente** > **Spazio di lavoro** > **Matrix**. |
+| I comandi (`!ack`, `!resolve`, `!note`) non rispondono | Verifica che `url` e `hs_token` coincidano, che Synapse raggiunga OneUptime in HTTPS e che l'utente abbia collegato il proprio ID in **Impostazioni utente** > **Area di lavoro** > **Matrix**. |
 | Impossibile decifrare i messaggi | Le stanze gestite direttamente dal bot devono essere non cifrate oppure passare attraverso un proxy E2EE come Pantalaimon. |
 
 ## Passaggi successivi

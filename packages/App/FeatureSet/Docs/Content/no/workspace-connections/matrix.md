@@ -82,7 +82,7 @@ Hver lenke fungerer én gang, er bundet til nettleserøkten og utløper etter 15
 Matrix-varslingsregler fungerer i alle syv produktene under **Arbeidsområde** > **Matrix**: **Hendelser**, **Varsler**, **Planlagt vedlikehold**, **Monitorer**, **Vaktordning**, **Sikkerhetshendelser** og **SLO-er**. Se [Varslingsregler](/docs/workspace-connections/slack#varslingsregler).
 
 - **Eksisterende rom**: skriv inn romnavn, aliaser (`#ops:matrix.internal.gov`) eller rom-ID-er (`!roomid:matrix.internal.gov`) adskilt med komma.
-- **Automatiske hendelsesrom**: OneUptime oppretter et rom per hendelse, varsel, episode eller vedlikehold, inviterer tilknyttede deltakere og viser **Åpne i Matrix** og **Matrix-rom**-kortet.
+- **Automatiske hendelsesrom**: OneUptime oppretter et rom per hendelse, varsel, episode eller vedlikeholdshendelse, inviterer tilknyttede deltakere og viser **Åpne i Matrix** og **Matrix-rom**-kortet.
 - **Formaterte meldinger**: OneUptime sender ren tekst (`body`) og renset `org.matrix.custom.html` (`formatted_body`) og nøytraliserer `@room` i sitert tekst.
 
 ## Botkommandoer og Appservice

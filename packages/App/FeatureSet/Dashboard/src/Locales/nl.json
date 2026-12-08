@@ -69853,7 +69853,7 @@
   "OneUptime sent a link to {{userId}} in Matrix. Open it in this browser to finish connecting. It works once, for 15 minutes.": "OneUptime heeft een link gestuurd naar {{userId}} in Matrix. Open deze in deze browser om het verbinden te voltooien. Deze werkt één keer, gedurende 15 minuten.",
   "Send a link to your Matrix account": "Stuur een link naar je Matrix-account",
   "Matrix is not connected to this project yet": "Matrix is nog niet met dit project verbonden",
-  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "Een projectbeheerder verbindt het onder Projectinstellingen → Werkruimte → Matrix. Daarna kun je hier je eigen Matrix-account verbinden.",
+  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "Een Projectbeheerder verbindt het onder Projectinstellingen → Werkruimte → Matrix. Daarna kun je hier je eigen Matrix-account verbinden.",
   "Optional room visibility, web client link target, and Appservice HS token for inbound bot commands.": "Optionele kamerzichtbaarheid, webclient-linkdoel en Appservice HS-token voor inkomende botcommando's.",
   "Connection succeeded as {{bot}} ({{rooms}} joined rooms).": "Verbinding geslaagd als {{bot}} ({{rooms}} gekoppelde kamers).",
   "Disconnect Matrix Account": "Matrix-account loskoppelen",
@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Dit project is niet meer verbonden met de Matrix-homeserver waarvan de link is verstuurd. Stuur jezelf een nieuwe link en probeer het opnieuw.",
   "Matrix Notification Rules": "Matrix-meldingsregels",
   "Send link again": "Link opnieuw versturen",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Voer de URL van je Matrix-homeserver en het toegangstoken van je toegewijde OneUptime-bot in. Optionele Appservice- en webclientinstellingen staan onder Meer velden."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Voer de URL van je Matrix-homeserver en het toegangstoken van je toegewijde OneUptime-bot in. Optionele Appservice- en webclientinstellingen staan onder Meer velden.",
+  "ATT&CK matrix": "ATT&CK-matrix"
 }

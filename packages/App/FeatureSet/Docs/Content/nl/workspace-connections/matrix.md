@@ -82,7 +82,7 @@ Elke link werkt één keer, is gebonden aan de browsersessie en verloopt na 15 m
 Matrix-meldingsregels werken in alle zeven producten onder **Werkruimte** > **Matrix**: **Incidenten**, **Waarschuwingen**, **Gepland onderhoud**, **Monitors**, **Piket**, **Beveiligingsgebeurtenissen** en **SLO's**. Zie [Meldingsregels](/docs/workspace-connections/slack#meldingsregels).
 
 - **Bestaande kamers**: vul kamernamen, aliassen (`#ops:matrix.internal.gov`) of kamer-ID's (`!roomid:matrix.internal.gov`) in, gescheiden door komma's.
-- **Automatische incidentkamers**: OneUptime maakt per incident, waarschuwing, episode of onderhoud een kamer aan, nodigt gekoppelde leden uit en toont **Openen in Matrix** en de kaart **Matrix-kamer**.
+- **Automatische incidentkamers**: OneUptime maakt per incident, waarschuwing, episode of onderhoudsgebeurtenis een kamer aan, nodigt gekoppelde leden uit en toont **Openen in Matrix** en de kaart **Matrix-kamer**.
 - **Opgemaakte berichten**: OneUptime plaatst platte tekst (`body`) en opgeschoonde `org.matrix.custom.html` (`formatted_body`) en neutraliseert `@room` in geciteerde teksten.
 
 ## Botcommando's en Appservice

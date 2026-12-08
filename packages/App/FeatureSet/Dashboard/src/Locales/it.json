@@ -26899,7 +26899,7 @@
   "Materialized At": "Materialized At",
   "Materialized Path": "Materialized Path",
   "Materialized View": "Vista materializzata",
-  "Matrix": "Matrice",
+  "Matrix": "Matrix",
   "Matroska video": "video Matroska",
   "Mattermost": "Mattermost",
   "Mattermost Account": "Account Mattermost",
@@ -69843,7 +69843,7 @@
   "Matrix is not connected yet!": "Matrix non è ancora connesso!",
   "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.": "Connetti il tuo homeserver Matrix a questo progetto, poi scegli qui quali notifiche vengono pubblicate in quali stanze.",
   "Connect with Matrix": "Connetti con Matrix",
-  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Pubblica incidenti, avvisi e manutenzioni pianificate nelle tue stanze Matrix (Element, Tchap, BwMessenger, Synapse), crea automaticamente stanze dedicate e agisci con i comandi del bot.",
+  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Pubblica incidenti, avvisi e manutenzioni programmate nelle tue stanze Matrix (Element, Tchap, BwMessenger, Synapse), crea automaticamente stanze dedicate e agisci con i comandi del bot.",
   "OneUptime is connected to Matrix": "OneUptime è connesso a Matrix",
   "It posts as {{bot}} on {{server}}: what your notification rules send, and a room for each incident with responders invited. Each member links their Matrix user ID to run commands as themselves.": "Pubblica come {{bot}} su {{server}}: ciò che inviano le tue regole di notifica e una stanza per ogni incidente con i referenti invitati. Ogni membro collega il proprio ID utente Matrix per eseguire comandi a proprio nome.",
   "Your Matrix account is connected": "Il tuo account Matrix è connesso",
@@ -69853,7 +69853,7 @@
   "OneUptime sent a link to {{userId}} in Matrix. Open it in this browser to finish connecting. It works once, for 15 minutes.": "OneUptime ha inviato un link a {{userId}} su Matrix. Aprilo in questo browser per completare la connessione. È valido una sola volta per 15 minuti.",
   "Send a link to your Matrix account": "Invia un link al tuo account Matrix",
   "Matrix is not connected to this project yet": "Matrix non è ancora connesso a questo progetto",
-  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "Un amministratore del progetto lo connette in Impostazioni progetto → Spazio di lavoro → Matrix. Poi potrai connettere qui il tuo account Matrix.",
+  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "Un Amministratore del progetto lo collega in Impostazioni del progetto → Area di lavoro → Matrix. Poi potrai collegare qui il tuo account Matrix.",
   "Optional room visibility, web client link target, and Appservice HS token for inbound bot commands.": "Visibilità stanza, URL del client web e token HS Appservice opzionali per i comandi bot in ingresso.",
   "Connection succeeded as {{bot}} ({{rooms}} joined rooms).": "Connessione riuscita come {{bot}} ({{rooms}} stanze a cui partecipa).",
   "Disconnect Matrix Account": "Disconnetti account Matrix",
@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Questo progetto non è più connesso all'homeserver Matrix da cui è stato inviato il link. Inviati un nuovo link e riprova.",
   "Matrix Notification Rules": "Regole di notifica Matrix",
   "Send link again": "Invia di nuovo il link",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Inserisci l'URL del tuo homeserver Matrix e il token di accesso del bot dedicato OneUptime. Le impostazioni opzionali di Appservice e client web sono in Altri campi."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Inserisci l'URL del tuo homeserver Matrix e il token di accesso del bot dedicato OneUptime. Le impostazioni opzionali di Appservice e client web sono in Altri campi.",
+  "ATT&CK matrix": "Matrice ATT&CK"
 }
