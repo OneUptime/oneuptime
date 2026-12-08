@@ -88,6 +88,15 @@ const COMMON_ROOT: string = path.resolve(__dirname, "..", "..");
  * which no sign-in page shows one. Those are a module of their own
  * (RecordLocks), which only the pages that show records import.
  *
+ * An error nobody explained, which every form can meet, names the steps of
+ * this install (#12793), and read the kind of install from the server's
+ * setup checklist, which declared it: the sign-in pages loaded the whole
+ * checklist with every check it reads - what the server can send, its
+ * Slack and Microsoft Teams apps (#12944), its backups - and went over
+ * their ceilings with it in 18.5.0. The kind of install is a module of its
+ * own (Types/ServerSetup/ServerInstallKind), and the checklist is not built
+ * from these modules at all.
+ *
  * Built here as the frontends build (the shared esbuild config, for
  * production), with these modules as the entry, and read from esbuild's
  * metafile (Helpers/FirstLoadBuild): the first load is the entry's file and
@@ -433,6 +442,21 @@ const LEFT_OUT: ReadonlyArray<LeftOut> = [
   {
     name: "the server's answer for who owns a record, which those locks weigh",
     path: "Types/RecordAccess/RecordOwnership.ts",
+    isLoadedWhenNeeded: false,
+  },
+  {
+    name: "the server's setup checklist, which an error's words no longer read the kind of install from",
+    path: "Types/ServerSetup/ServerSetupChecklist.ts",
+    isLoadedWhenNeeded: false,
+  },
+  {
+    name: "what the server can send, which the checklist reads",
+    path: "Types/ServerSending/ServerSendingStatus.ts",
+    isLoadedWhenNeeded: false,
+  },
+  {
+    name: "the health of the server's Slack and Microsoft Teams apps, which the checklist reads (#12944)",
+    path: "Types/Workspace/WorkspaceAppHealth.ts",
     isLoadedWhenNeeded: false,
   },
 ];
