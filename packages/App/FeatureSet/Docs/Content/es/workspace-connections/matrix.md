@@ -48,7 +48,7 @@ Invita al bot a todas las salas Matrix existentes en las que OneUptime deba publ
 
 ### Probar y conectar en OneUptime
 
-Abre **Configuración del proyecto** > **Espacio de trabajo** > **Matrix**. Haz clic en **Probar conexión** para validar tu URL de servidor (por ejemplo `https://matrix.internal.gov`) y el token mediante `/_matrix/client/v3/account/whoami` sin guardar. Luego haz clic en **Conectar Matrix**, introduce la URL y el token y despliega **Más campos** si deseas configurar:
+Abre **Ajustes del proyecto** > **Espacio de trabajo** > **Matrix**. Haz clic en **Probar conexión** para validar tu URL de servidor (por ejemplo `https://matrix.internal.gov`) y el token mediante `/_matrix/client/v3/account/whoami` sin guardar. Luego haz clic en **Conectar Matrix**, introduce la URL y el token y despliega **Más campos** si deseas configurar:
 
 - **Visibilidad predeterminada de sala**: **Privada (solo con invitación)** (predeterminada) o **Pública** para salas de incidentes automáticas.
 - **URL del cliente web**: la URL web de Element, Tchap o BwMessenger (como `https://element.internal.gov`) para que **Abrir en Matrix** abra tu cliente en lugar de `matrix.to`.
@@ -68,7 +68,7 @@ Para ejecutar comandos (`!ack`, `!resolve`, `!note`) en tu nombre y recibir invi
 :::steps
 ### Solicitar un enlace de verificación
 
-Ve a **Configuración de usuario** > **Espacio de trabajo** > **Matrix**, haz clic en **Conecta tu cuenta de Matrix** e introduce tu ID completo (por ejemplo `@alice:matrix.internal.gov`).
+Ve a **Ajustes de usuario** > **Espacio de trabajo** > **Matrix**, haz clic en **Conecta tu cuenta de Matrix** e introduce tu ID completo (por ejemplo `@alice:matrix.internal.gov`).
 
 ### Abrir el enlace desde tus mensajes directos de Matrix
 
@@ -104,7 +104,7 @@ En cualquier sala Matrix vinculada a un incidente, alerta o episodio:
 
 ### Registro Appservice en Synapse
 
-Genera un `as_token` y un `hs_token` aleatorios, guarda el archivo en tu servidor Synapse e introduce el mismo `hs_token` en **Más campos** dentro de **Configuración del proyecto** > **Espacio de trabajo** > **Matrix**:
+Genera un `as_token` y un `hs_token` aleatorios, guarda el archivo en tu servidor Synapse e introduce el mismo `hs_token` en **Más campos** dentro de **Ajustes del proyecto** > **Espacio de trabajo** > **Matrix**:
 
 ```yaml title="oneuptime-appservice.yaml"
 id: oneuptime-matrix
@@ -138,10 +138,10 @@ app_service_config_files:
 
 | Qué ocurre | Qué hacer |
 | --- | --- |
-| **Probar conexión** falla con `401` / `M_UNKNOWN_TOKEN` | Regenera el token del bot en tu servidor Matrix y vuelve a conectar en **Configuración del proyecto** > **Espacio de trabajo** > **Matrix**. |
+| **Probar conexión** falla con `401` / `M_UNKNOWN_TOKEN` | Regenera el token del bot en tu servidor Matrix y vuelve a conectar en **Ajustes del proyecto** > **Espacio de trabajo** > **Matrix**. |
 | Los envíos fallan con `403` / `M_FORBIDDEN` | Invita al bot a la sala de destino y verifica los niveles de permisos para enviar mensajes e invitar usuarios. |
 | Error de certificado TLS en servidor interno | Añade tu certificado CA interno a `ssl.trustedCaBundle` (Helm) o `NODE_EXTRA_CA_CERTS` (Docker Compose) y reinicia OneUptime. |
-| Los comandos (`!ack`, `!resolve`, `!note`) no responden | Verifica que `url` y `hs_token` coincidan, que Synapse alcance OneUptime por HTTPS y que el usuario haya vinculado su ID Matrix en **Configuración de usuario** > **Espacio de trabajo** > **Matrix**. |
+| Los comandos (`!ack`, `!resolve`, `!note`) no responden | Verifica que `url` y `hs_token` coincidan, que Synapse alcance OneUptime por HTTPS y que el usuario haya vinculado su ID Matrix en **Ajustes de usuario** > **Espacio de trabajo** > **Matrix**. |
 | Los mensajes no se pueden descifrar | Las salas de incidentes gestionadas directamente por el bot deben estar sin cifrar o usar un proxy E2EE como Pantalaimon. |
 
 ## Próximos pasos

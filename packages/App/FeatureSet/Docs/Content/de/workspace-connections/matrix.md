@@ -48,7 +48,7 @@ Lade den Bot in jeden bestehenden Matrix-Raum ein, in den OneUptime posten soll.
 
 ### In OneUptime testen und verbinden
 
-Öffne **Projekteinstellungen** > **Workspace** > **Matrix**. Klicke auf **Verbindung testen**, um deine Homeserver-URL (z. B. `https://matrix.internal.gov`) und das Bot-Token über `/_matrix/client/v3/account/whoami` ohne Speichern zu prüfen. Klicke anschließend auf **Matrix verbinden**, gib URL und Token ein und klappe bei Bedarf **Weitere Felder** auf:
+Öffne **Projekteinstellungen** > **Arbeitsbereich** > **Matrix**. Klicke auf **Verbindung testen**, um deine Homeserver-URL (z. B. `https://matrix.internal.gov`) und das Bot-Token über `/_matrix/client/v3/account/whoami` ohne Speichern zu prüfen. Klicke anschließend auf **Matrix verbinden**, gib URL und Token ein und klappe bei Bedarf **Weitere Felder** auf:
 
 - **Standard-Raumsichtbarkeit**: **Privat (nur auf Einladung)** (Standard) oder **Öffentlich** für automatisch erstellte Vorfallsräume.
 - **Web-Client-URL**: deine Element-, Tchap- oder BwMessenger-Web-URL (z. B. `https://element.internal.gov`), damit **In Matrix öffnen** direkt deinen Client statt `matrix.to` öffnet.
@@ -56,7 +56,7 @@ Lade den Bot in jeden bestehenden Matrix-Raum ein, in den OneUptime posten soll.
 
 ### Benachrichtigungsregel anlegen
 
-Öffne **Vorfälle** > **Workspace** > **Matrix** (oder Alarme, Monitore, Bereitschaft, Geplante Wartungen, Sicherheitsereignisse oder SLOs) und erstelle eine Regel. Siehe [Benachrichtigungsregeln](#benachrichtigungsregeln).
+Öffne **Vorfälle** > **Arbeitsbereich** > **Matrix** (oder Alarme, Monitore, Bereitschaft, Geplante Wartungen, Sicherheitsereignisse oder SLOs) und erstelle eine Regel. Siehe [Benachrichtigungsregeln](#benachrichtigungsregeln).
 :::
 
 Das Bot-Zugriffstoken und das Appservice-`hs_token` werden ausschließlich verschlüsselt auf dem OneUptime-Server gespeichert und niemals an den Browser zurückgegeben.
@@ -68,7 +68,7 @@ Um Bot-Befehle (`!ack`, `!resolve`, `!note`) im eigenen Namen auszuführen und a
 :::steps
 ### Bestätigungslink anfordern
 
-Öffne **Benutzereinstellungen** > **Workspace** > **Matrix**, klicke auf **Verbinde dein Matrix-Konto** und gib deine vollständige Matrix-Benutzer-ID ein (z. B. `@alice:matrix.internal.gov`).
+Öffne **Benutzereinstellungen** > **Arbeitsbereich** > **Matrix**, klicke auf **Verbinde dein Matrix-Konto** und gib deine vollständige Matrix-Benutzer-ID ein (z. B. `@alice:matrix.internal.gov`).
 
 ### Link aus deiner Matrix-Direktnachricht öffnen
 
@@ -79,7 +79,7 @@ Jeder Bestätigungslink ist einmalig nutzbar, an die aktuelle Browser-Sitzung ge
 
 ## Benachrichtigungsregeln
 
-Matrix-Benachrichtigungsregeln funktionieren in allen sieben Produkten unter **Workspace** > **Matrix**: **Vorfälle** (inkl. Episoden und Zusammenfassungen), **Alarme** (inkl. Episoden und Zusammenfassungen), **Geplante Wartungen**, **Monitore**, **Bereitschaft**, **Sicherheitsereignisse** und **SLOs**. Details zu Bedingungen und Filtern findest du unter [Benachrichtigungsregeln](/docs/workspace-connections/slack#benachrichtigungsregeln).
+Matrix-Benachrichtigungsregeln funktionieren in allen sieben Produkten unter **Arbeitsbereich** > **Matrix**: **Vorfälle** (inkl. Episoden und Zusammenfassungen), **Alarme** (inkl. Episoden und Zusammenfassungen), **Geplante Wartungen**, **Monitore**, **Bereitschaft**, **Sicherheitsereignisse** und **SLOs**. Details zu Bedingungen und Filtern findest du unter [Benachrichtigungsregeln](/docs/workspace-connections/slack#benachrichtigungsregeln).
 
 - **Bestehende Räume**: gib Raumnamen, Raum-Aliase (`#ops:matrix.internal.gov`) oder Raum-IDs (`!roomid:matrix.internal.gov`) durch Kommas getrennt an.
 - **Automatische Vorfallsräume**: OneUptime legt pro Vorfall, Alarm, Episode oder Wartungsereignis einen Raum mit der gewählten Standardsichtbarkeit an, lädt verknüpfte Einsatzkräfte ein und zeigt **In Matrix öffnen** sowie die **Matrix-Raum**-Mitgliederkarte auf der Detailseite.
@@ -104,7 +104,7 @@ In jedem Matrix-Raum, der mit einem Vorfall, Alarm oder einer Episode verknüpft
 
 ### Synapse-Appservice-Registrierung
 
-Erzeuge ein zufälliges `as_token` und `hs_token`, speichere die Registrierungsdatei auf deinem Synapse-Host und trage dasselbe `hs_token` unter **Weitere Felder** in **Projekteinstellungen** > **Workspace** > **Matrix** ein:
+Erzeuge ein zufälliges `as_token` und `hs_token`, speichere die Registrierungsdatei auf deinem Synapse-Host und trage dasselbe `hs_token` unter **Weitere Felder** in **Projekteinstellungen** > **Arbeitsbereich** > **Matrix** ein:
 
 ```yaml title="oneuptime-appservice.yaml"
 id: oneuptime-matrix
@@ -138,10 +138,10 @@ app_service_config_files:
 
 | Symptom | Lösung |
 | --- | --- |
-| **Verbindung testen** schlägt mit `401` / `M_UNKNOWN_TOKEN` fehl | Erstelle ein neues Zugriffstoken für den Bot und verbinde das Projekt unter **Projekteinstellungen** > **Workspace** > **Matrix** erneut. |
+| **Verbindung testen** schlägt mit `401` / `M_UNKNOWN_TOKEN` fehl | Erstelle ein neues Zugriffstoken für den Bot und verbinde das Projekt unter **Projekteinstellungen** > **Arbeitsbereich** > **Matrix** erneut. |
 | Nachrichten schlagen mit `403` / `M_FORBIDDEN` fehl | Lade den Bot in den Zielraum ein und prüfe die Power-Levels, damit der Bot `m.room.message` senden und Benutzer einladen darf. |
 | TLS-Zertifikatsfehler am internen Homeserver | Hinterlege dein internes CA-Zertifikat in `ssl.trustedCaBundle` (Helm) oder `NODE_EXTRA_CA_CERTS` (Docker Compose) und starte OneUptime neu. |
-| Bot-Befehle (`!ack`, `!resolve`, `!note`) reagieren nicht | Prüfe, ob Appservice-`url` und `hs_token` übereinstimmen, Synapse OneUptime per HTTPS erreicht und die Einsatzkraft ihr Matrix-Konto unter **Benutzereinstellungen** > **Workspace** > **Matrix** verbunden hat. |
+| Bot-Befehle (`!ack`, `!resolve`, `!note`) reagieren nicht | Prüfe, ob Appservice-`url` und `hs_token` übereinstimmen, Synapse OneUptime per HTTPS erreicht und die Einsatzkraft ihr Matrix-Konto unter **Benutzereinstellungen** > **Arbeitsbereich** > **Matrix** verbunden hat. |
 | Nachrichten sind nicht entschlüsselbar | Vorfallsräume müssen ohne E2EE betrieben werden oder der Datenverkehr muss über einen E2EE-Proxy wie Pantalaimon laufen. |
 
 ## Nächste Schritte
