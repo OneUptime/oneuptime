@@ -7534,7 +7534,7 @@
   "Token Authentication": "トークン認証",
   "None (Static Auth)": "なし（静的認証）",
   "OAuth 2.0 Client Credentials": "OAuth 2.0 クライアント認証情報",
-  "Custom Login Endpoint": "カスタムログインエンドポイント",
+  "Custom Sign-In Endpoint": "カスタムログインエンドポイント",
   "Token Endpoint URL": "トークンエンドポイント URL",
   "OAuth 2.0 Client ID": "OAuth 2.0 クライアント ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0 クライアントシークレット",

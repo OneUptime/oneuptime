@@ -69825,7 +69825,7 @@
   "Token Authentication": "Token Authentication",
   "None (Static Auth)": "None (Static Auth)",
   "OAuth 2.0 Client Credentials": "OAuth 2.0 Client Credentials",
-  "Custom Login Endpoint": "Custom Login Endpoint",
+  "Custom Sign-In Endpoint": "Custom Sign-In Endpoint",
   "Token Endpoint URL": "Token Endpoint URL",
   "OAuth 2.0 Client ID": "OAuth 2.0 Client ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0 Client Secret",

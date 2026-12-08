@@ -69825,7 +69825,7 @@
   "Token Authentication": "Tokenauthenticatie",
   "None (Static Auth)": "Geen (statische authenticatie)",
   "OAuth 2.0 Client Credentials": "OAuth 2.0-clientgegevens",
-  "Custom Login Endpoint": "Aangepast inlogeindpunt",
+  "Custom Sign-In Endpoint": "Aangepast inlogeindpunt",
   "Token Endpoint URL": "Token-eindpunt-URL",
   "OAuth 2.0 Client ID": "OAuth 2.0-client-ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0-clientgeheim",

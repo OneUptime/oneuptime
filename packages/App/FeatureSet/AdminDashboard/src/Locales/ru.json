@@ -7534,7 +7534,7 @@
   "Token Authentication": "Аутентификация по токену",
   "None (Static Auth)": "Нет (статическая аутентификация)",
   "OAuth 2.0 Client Credentials": "Учетные данные клиента OAuth 2.0",
-  "Custom Login Endpoint": "Пользовательский эндпоинт входа",
+  "Custom Sign-In Endpoint": "Пользовательский эндпоинт входа",
   "Token Endpoint URL": "URL эндпоинта токена",
   "OAuth 2.0 Client ID": "ID клиента OAuth 2.0",
   "OAuth 2.0 Client Secret": "Секрет клиента OAuth 2.0",

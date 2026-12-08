@@ -7534,7 +7534,7 @@
   "Token Authentication": "مصادقة الرمز المميز",
   "None (Static Auth)": "بدون (مصادقة ثابتة)",
   "OAuth 2.0 Client Credentials": "بيانات اعتماد عميل OAuth 2.0",
-  "Custom Login Endpoint": "نقطة نهاية تسجيل دخول مخصصة",
+  "Custom Sign-In Endpoint": "نقطة نهاية تسجيل دخول مخصصة",
   "Token Endpoint URL": "رابط نقطة نهاية الرمز المميز",
   "OAuth 2.0 Client ID": "معرّف عميل OAuth 2.0",
   "OAuth 2.0 Client Secret": "سر عميل OAuth 2.0",

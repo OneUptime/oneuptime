@@ -7534,7 +7534,7 @@
   "Token Authentication": "Token-autentisering",
   "None (Static Auth)": "Ingen (statisk autentisering)",
   "OAuth 2.0 Client Credentials": "OAuth 2.0-klientlegitimasjon",
-  "Custom Login Endpoint": "Tilpasset innloggingsendepunkt",
+  "Custom Sign-In Endpoint": "Tilpasset innloggingsendepunkt",
   "Token Endpoint URL": "Token-endepunkt-URL",
   "OAuth 2.0 Client ID": "OAuth 2.0-klient-ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0-klienthemmelighet",

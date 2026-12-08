@@ -7534,7 +7534,7 @@
   "Token Authentication": "टोकन प्रमाणीकरण",
   "None (Static Auth)": "कोई नहीं (स्थिर प्रमाणीकरण)",
   "OAuth 2.0 Client Credentials": "OAuth 2.0 क्लाइंट क्रेडेंशियल",
-  "Custom Login Endpoint": "कस्टम लॉगिन एंडपॉइंट",
+  "Custom Sign-In Endpoint": "कस्टम लॉगिन एंडपॉइंट",
   "Token Endpoint URL": "टोकन एंडपॉइंट URL",
   "OAuth 2.0 Client ID": "OAuth 2.0 क्लाइंट ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0 क्लाइंट सीक्रेट",
