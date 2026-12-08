@@ -440,3 +440,42 @@ describe("every root script that reads config.env reads it through the loader", 
     }
   });
 });
+
+describe("config.example.env, as the CI steps that still use xargs read it", () => {
+  /*
+   * packages/Common/test-setup.sh and steps of the test and release
+   * workflows still run `export $(grep -v '^#' config.env | xargs)`. It splits
+   * a value at its spaces, quoted or not, and export refuses a word that is no
+   * variable name: NGINX_SSL_PROTOCOLS=TLSv1.2 TLSv1.3 (#13473) left every
+   * value of config.env unread there, and Common Test set nothing up. So the
+   * template holds no value that stops it.
+   */
+  test("exports through `export $(grep -v '^#' config.env | xargs)`", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "xargs-config-"));
+    fs.writeFileSync(path.join(folder, "config.env"), TEMPLATE);
+
+    try {
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          "export $(grep -v '^#' config.env | xargs) && printenv DATABASE_USERNAME DATABASE_PASSWORD DATABASE_NAME",
+        ],
+        { cwd: folder, encoding: "utf8", env: { PATH: process.env.PATH } },
+      );
+      const settings = readSettings(TEMPLATE);
+
+      expect({ status: result.status, stderr: result.stderr }).toEqual({
+        status: 0,
+        stderr: "",
+      });
+      expect(result.stdout.trim().split("\n")).toEqual([
+        settings.get("DATABASE_USERNAME"),
+        settings.get("DATABASE_PASSWORD"),
+        settings.get("DATABASE_NAME"),
+      ]);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
