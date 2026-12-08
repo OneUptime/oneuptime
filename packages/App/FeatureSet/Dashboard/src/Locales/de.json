@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "Ein Formular unter Formulare erstellen",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulare, die eine Anmeldung erfordern, werden nur angemeldeten Besuchern auf privaten Statusseiten angezeigt.",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktivierte Formulare bleiben verknüpft, werden Besuchern aber erst wieder angezeigt, wenn Einreichungen annehmen wieder aktiviert wird.",
-  "Show All Requests to Signed-In Visitors": "Angemeldeten Besuchern alle Anfragen anzeigen"
+  "Show All Requests to Signed-In Visitors": "Angemeldeten Besuchern alle Anfragen anzeigen",
+  "Show Related Incidents on Episodes": "Zugehörige Vorfälle bei Episoden anzeigen",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "Besucher sehen die einzelnen Vorfälle einer Episode unter ihr und auf ihrer Seite aufgelistet.",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Besucher sehen bei einer Episode nur die betroffenen Ressourcen, nicht ihre einzelnen Vorfälle."
 }

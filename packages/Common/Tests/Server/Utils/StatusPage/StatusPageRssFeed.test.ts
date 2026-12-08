@@ -499,6 +499,30 @@ describe("StatusPageRssFeed.buildItems: incidents as the page lays them out", ()
     ).toEqual(["Incident: Search is slow"]);
   });
 
+  test("grouped with related incidents hidden (incidentIds only): folds grouped incidents without naming them in the description", () => {
+    const items: Array<StatusPageRssItem> = itemsFor({
+      incidents: [lone, website, api],
+      episodes: [
+        {
+          ...separateOutage,
+          incidentIds: ["incident-api", "incident-website"],
+        },
+      ],
+      incidentListMode: StatusPageIncidentListMode.GroupedByEpisode,
+    });
+
+    expect(titles(items)).toEqual([
+      "Incident: Infrastructure Outage",
+      "Incident: Search is slow",
+    ]);
+
+    const outage: StatusPageRssItem = items[0]!;
+    expect(outage.description).toBe("Several services are down.");
+    expect(outage.description).not.toContain("Related incidents");
+    expect(outage.description).not.toContain("Website Monitor Outage");
+    expect(outage.description).not.toContain("API Monitor Outage");
+  });
+
   test("grouped: an episode with no description of its own says only what it holds", () => {
     const items: Array<StatusPageRssItem> = itemsFor({
       incidents: [website],

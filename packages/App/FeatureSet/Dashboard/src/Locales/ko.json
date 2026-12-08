@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "양식에서 양식 만들기",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "로그인이 필요한 양식은 비공개 상태 페이지에 로그인한 방문자에게만 표시됩니다.",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "비활성화된 양식은 연결된 상태로 유지되지만 제출 수락을 다시 켤 때까지 방문자에게 표시되지 않습니다.",
-  "Show All Requests to Signed-In Visitors": "로그인한 방문자에게 모든 요청 표시"
+  "Show All Requests to Signed-In Visitors": "로그인한 방문자에게 모든 요청 표시",
+  "Show Related Incidents on Episodes": "에피소드에 관련 인시던트 표시",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "방문자에게 에피소드의 개별 인시던트가 카드 아래 및 상세 페이지에 나열되어 표시됩니다.",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "방문자에게 에피소드의 개별 인시던트가 아닌 영향을 받는 리소스만 표시됩니다."
 }

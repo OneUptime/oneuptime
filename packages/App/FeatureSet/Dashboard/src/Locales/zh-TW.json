@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "在表單中建立表單",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "需要登入的表單僅會顯示給私有狀態頁上已登入的訪客。",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "已停用的表單會保持關聯，但在重新開啟「接受提交」之前不會向訪客顯示。",
-  "Show All Requests to Signed-In Visitors": "向已登入訪客顯示所有請求"
+  "Show All Requests to Signed-In Visitors": "向已登入訪客顯示所有請求",
+  "Show Related Incidents on Episodes": "在片段上顯示相關事件",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "訪客會在片段下方及其詳細頁面上看到該片段包含的各個事件。",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "訪客在片段上只會看到受影響的資源，而不會看到其各個事件。"
 }

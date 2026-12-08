@@ -1380,6 +1380,7 @@ import { AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000 } from ".
 import { AddMqttToCustomNotificationChannel1809346000000 } from "./1809346000000-AddMqttToCustomNotificationChannel";
 import { AddStatusPageFormsAndAllRequestsVisibility1809347000000 } from "./1809347000000-AddStatusPageFormsAndAllRequestsVisibility";
 import { AddFormSubmissionStatusPageIndexAndKey1809347010000 } from "./1809347010000-AddFormSubmissionStatusPageIndexAndKey";
+import { AddShowRelatedIncidentsOnEpisodesToStatusPage1809348000000 } from "./1809348000000-AddShowRelatedIncidentsOnEpisodesToStatusPage";
 
 export default [
   InitialMigration,
@@ -2764,4 +2765,5 @@ export default [
   AddMqttToCustomNotificationChannel1809346000000,
   AddStatusPageFormsAndAllRequestsVisibility1809347000000,
   AddFormSubmissionStatusPageIndexAndKey1809347010000,
+  AddShowRelatedIncidentsOnEpisodesToStatusPage1809348000000,
 ];

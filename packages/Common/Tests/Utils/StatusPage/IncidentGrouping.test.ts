@@ -1,7 +1,9 @@
 import StatusPageIncidentGrouping, {
+  EPISODE_INCIDENT_IDS_KEY,
   EPISODE_INCIDENTS_KEY,
   GROUP_INCIDENTS_BY_EPISODE_COLUMN,
   INCIDENT_LIST_MODE_RESPONSE_KEY,
+  SHOW_RELATED_INCIDENTS_ON_EPISODES_COLUMN,
   StatusPageIncidentListCards,
   StatusPageIncidentListMode,
   StatusPageIncidentListSwitches,
@@ -471,5 +473,76 @@ describe("StatusPageIncidentGrouping - an episode's incidents as the API sends t
     expect(
       StatusPageIncidentGrouping.getEpisodeIncidentsFromJson(null),
     ).toEqual([]);
+  });
+
+  test("reads ids from incidentIds when incidents is omitted (related incidents hidden)", () => {
+    const json: JSONObject = {
+      _id: "episode-1",
+      [EPISODE_INCIDENT_IDS_KEY]: ["Incident-A", "incident-b", "INCIDENT-A"],
+    };
+
+    expect(EPISODE_INCIDENT_IDS_KEY).toBe("incidentIds");
+    expect(
+      StatusPageIncidentGrouping.getEpisodeIncidentsFromJson(json),
+    ).toEqual([]);
+    expect(
+      StatusPageIncidentGrouping.getEpisodeIncidentIdsFromJson(json),
+    ).toEqual(["incident-a", "incident-b"]);
+  });
+});
+
+describe("StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes", () => {
+  test("true when both lists are shown and the switch is on or omitted", () => {
+    expect(SHOW_RELATED_INCIDENTS_ON_EPISODES_COLUMN).toBe(
+      "showRelatedIncidentsOnEpisodes",
+    );
+    expect(
+      StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes({
+        showIncidentsOnStatusPage: true,
+        showEpisodesOnStatusPage: true,
+        groupIncidentsByEpisode: true,
+        showRelatedIncidentsOnEpisodes: true,
+      }),
+    ).toBe(true);
+    expect(
+      StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes({
+        showIncidentsOnStatusPage: true,
+        showEpisodesOnStatusPage: true,
+        groupIncidentsByEpisode: false,
+      }),
+    ).toBe(true);
+  });
+
+  test("false when switched off or when either list is hidden", () => {
+    expect(
+      StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes({
+        showIncidentsOnStatusPage: true,
+        showEpisodesOnStatusPage: true,
+        groupIncidentsByEpisode: true,
+        showRelatedIncidentsOnEpisodes: false,
+      }),
+    ).toBe(false);
+    expect(
+      StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes({
+        showIncidentsOnStatusPage: true,
+        showEpisodesOnStatusPage: true,
+        groupIncidentsByEpisode: false,
+        showRelatedIncidentsOnEpisodes: false,
+      }),
+    ).toBe(false);
+    expect(
+      StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes({
+        showIncidentsOnStatusPage: false,
+        showEpisodesOnStatusPage: true,
+        showRelatedIncidentsOnEpisodes: true,
+      }),
+    ).toBe(false);
+    expect(
+      StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes({
+        showIncidentsOnStatusPage: true,
+        showEpisodesOnStatusPage: false,
+        showRelatedIncidentsOnEpisodes: true,
+      }),
+    ).toBe(false);
   });
 });

@@ -70,7 +70,7 @@ flowchart TB
 
 **ページが返すインシデント。** インシデントのエンドポイントは、ページのモニターのインシデントから、ほかのステータスページに限定されたものを除き、さらにページがそのページに限定されたインシデントだけを表示する設定なら、このページに限定されていないインシデントもすべて除いたものを返します ([対象者ごとのステータス ページ](/docs/status-pages/one-status-page-per-audience) を参照)。インシデントがどのページに限定されているかは、応答には一切含まれません。
 
-**ページによるインシデントの並べ方。** 概要と、インシデントおよびエピソードの一覧は、ページのモードを `incidentListMode` で示します: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、またはどちらも表示しないページの概要では `None` です。ページがインシデントとエピソードの両方を表示している間は、`episodes` と `activeEpisodes` の各エピソードに `incidents` が付きます。そのエピソードのインシデントのうちページが表示するものが新しい順に並び、それぞれに `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState`、`monitors` が付きます。このとき、ID で読み取ったインシデントには `partOfEpisodes` が付きます。そのインシデントが含まれる各エピソードで、それぞれ `_id` と `title` を持ちます。エピソードごとにまとめる場合、つまり **インシデントをエピソードごとにまとめて表示** がオンの場合は、ページはエピソードを 1 枚のカードとして描いてそのインシデントをインシデントのカードから外し、該当するインシデントが 1 つもないエピソードは一覧から除かれます。それでも `incidents` と `activeIncidents` にはページが表示するすべてのインシデントが含まれるので、エピソードを無視するクライアントも取りこぼしません。インシデントやエピソードが `monitors` を示すときは、どこでもページ自身のモニターだけです。
+**ページによるインシデントの並べ方。** 概要と、インシデントおよびエピソードの一覧は、ページのモードを `incidentListMode` で示します: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、またはどちらも表示しないページの概要では `None` です。ページがインシデントとエピソードの両方を表示している間は、`episodes` と `activeEpisodes` の各エピソードに `incidents` が付きます。そのエピソードのインシデントのうちページが表示するものが新しい順に並び、それぞれに `_id`、`title`、`declaredAt`、`incidentSeverity`、`currentIncidentState`、`monitors` が付きます。このとき、ID で読み取ったインシデントには `partOfEpisodes` が付きます。そのインシデントが含まれる各エピソードで、それぞれ `_id` と `title` を持ちます。エピソードごとにまとめる場合、つまり **インシデントをエピソードごとにまとめて表示** がオンの場合は、ページはエピソードを 1 枚のカードとして描いてそのインシデントをインシデントのカードから外し、該当するインシデントが 1 つもないエピソードは一覧から除かれます。それでも `incidents` と `activeIncidents` にはページが表示するすべてのインシデントが含まれるので、エピソードを無視するクライアントも取りこぼしません。インシデントやエピソードが `monitors` を示すときは、どこでもページ自身のモニターだけです。**エピソードに関連インシデントを表示** がオフのときは `incidents` は省略され（エピソードに個別インシデントのタイトルは含まれません）、**インシデントをエピソードごとにまとめて表示** がオンの間は代わりに `incidentIds` が含まれるため、読み取り側は引き続きそれらのインシデントをエピソードカードにまとめることができます。
 
 ## 概要を読む
 
@@ -145,8 +145,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorStatusTimelines` | 稼働率バーの期間におけるページのモニターのステータス変化。新しい順に最大 10,000 件。これを除いた概要を求めると含まれません。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | ページが表示する未解決のインシデント、その公開メモと状態の変化、そしてプロジェクトのインシデントの状態。 |
 | `timelineIncidents` | 稼働率バーの期間内のインシデント (解決済みを含む)。バーのツールチップ用です。 |
-| `timelineEpisodes` | エピソードは表示するがインシデントは表示しないページで、稼働率バーのツールチップと各日のダイアログが代わりに一覧するもの: バーの期間内のインシデントが属する各エピソードで、そのインシデントのうちページが単独でも表示するものそれぞれについて、`declaredAt` とページの `monitors` だけが付きます。ほかのページではすべて空です。 |
-| `activeEpisodes`、`episodePublicNotes`、`episodeStateTimelines` | インシデントのエピソードについての同じもの。各エピソードには `monitors` (表示されるインシデントがあるページのモニター) が付き、ページがインシデントも表示している間は `incidents` も付きます。 |
+| `timelineEpisodes` | エピソードのみを表示しインシデントを表示しないページ、または **エピソードに関連インシデントを表示** をオフにしてインシデントをエピソードごとにまとめて表示するページで、稼働率バーのツールチップと日別ダイアログにグループ化されたインシデントの代わりに表示される内容です。バーの期間内のインシデントに対応する各エピソードについて、ページが単独で表示するインシデントごとの `declaredAt` とページの `monitors` のみを含みます。その他のページでは空です。 |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | インシデントエピソードに関する同様のデータです。各エピソードには表示対象インシデントが属するページのモニターである `monitors` が含まれ、ページがインシデントも表示している間は `incidents`（**エピソードに関連インシデントを表示** がオフでグループ化されている場合は `incidentIds`）が含まれます。 |
 | `incidentListMode` | ページがインシデントとエピソードをどう並べるか: `GroupedByEpisode`、`Separate`、`IncidentsOnly`、`EpisodesOnly`、`None` のいずれか。 |
 | `scheduledMaintenanceEvents`、`scheduledMaintenanceEventsPublicNotes`、`scheduledMaintenanceStateTimelines`、`scheduledMaintenanceStates` | これから始まる、または進行中のメンテナンスイベントと、その公開メモと状態の変化。 |
 | `timelineScheduledMaintenanceEvents` | 稼働率バーの期間内の、開始済みのメンテナンスイベント (進行中または終了済み)。バーのツールチップと各日のダイアログ用です。ページが表示し、そのモニターのいずれかを含むイベントだけで、それぞれページのモニターだけが付きます。 |

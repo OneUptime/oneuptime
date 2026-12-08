@@ -198,6 +198,7 @@ import StatusPageEpisodeIncidents, {
   ShownEpisodeOfIncident,
 } from "../Utils/StatusPage/StatusPageEpisodeIncidents";
 import StatusPageIncidentGrouping, {
+  EPISODE_INCIDENT_IDS_KEY,
   EPISODE_INCIDENTS_KEY,
   PART_OF_EPISODES_RESPONSE_KEY,
   StatusPageIncidentListMode,
@@ -5848,20 +5849,29 @@ export default class StatusPageAPI extends BaseAPI<
    * page shows are on (StatusPageEpisodeIncidents), what its card names its
    * resources from - never a monitor only a hidden, private or out-of-scope
    * incident of it is on, nor one the page does not list. While the page
-   * shows incidents too, grouped or not, each carries those incidents
-   * (EPISODE_INCIDENTS_KEY), serialized as every incident the page shows is:
-   * grouped, its card lists them, and either way its own page does (#9181).
+   * shows incidents too, grouped or not, and showRelatedIncidentsOnEpisodes
+   * is on, each carries those incidents (EPISODE_INCIDENTS_KEY), serialized
+   * as every incident the page shows is: grouped, its card lists them, and
+   * either way its own page does (#9181). When grouped with
+   * showRelatedIncidentsOnEpisodes off, it omits EPISODE_INCIDENTS_KEY (no
+   * incident titles or details) and carries only EPISODE_INCIDENT_IDS_KEY so
+   * lists and the RSS feed still fold those incidents into the episode card.
    */
   private serializeEpisodesForStatusPage(data: {
     episodes: Array<IncidentEpisode>;
     incidentsByEpisode: Map<string, Array<Incident>>;
     incidentListMode: StatusPageIncidentListMode;
+    showRelatedIncidentsOnEpisodes: boolean;
     monitorsOnStatusPage: Array<ObjectID>;
   }): JSONArray {
     const listsIncidents: boolean =
       StatusPageIncidentGrouping.linksIncidentsAndEpisodes(
         data.incidentListMode,
-      );
+      ) && data.showRelatedIncidentsOnEpisodes;
+
+    const includesIncidentIdsOnly: boolean =
+      !listsIncidents &&
+      StatusPageIncidentGrouping.isGroupedByEpisode(data.incidentListMode);
 
     const episodesJson: JSONArray = BaseModel.toJSONArray(
       data.episodes,
@@ -5893,6 +5903,18 @@ export default class StatusPageAPI extends BaseAPI<
             );
           },
         });
+      } else if (includesIncidentIdsOnly) {
+        episodeObj[EPISODE_INCIDENT_IDS_KEY] = incidents
+          .map((incident: Incident): string => {
+            return (
+              incident.id?.toString() ||
+              incident._id?.toString() ||
+              ""
+            ).trim();
+          })
+          .filter((id: string): boolean => {
+            return Boolean(id);
+          });
       }
     }
 
@@ -5955,6 +5977,7 @@ export default class StatusPageAPI extends BaseAPI<
         // With the two below, how the page lists them (IncidentGrouping).
         showEpisodesOnStatusPage: true,
         groupIncidentsByEpisode: true,
+        showRelatedIncidentsOnEpisodes: true,
         // Read by IncidentStatusPageScope to decide which incidents it shows.
         onlyShowScopedIncidents: true,
       },
@@ -6319,6 +6342,7 @@ export default class StatusPageAPI extends BaseAPI<
         // With the two below, how the page lists them (IncidentGrouping).
         showIncidentsOnStatusPage: true,
         groupIncidentsByEpisode: true,
+        showRelatedIncidentsOnEpisodes: true,
         // Read by IncidentStatusPageScope to decide which incidents it shows.
         onlyShowScopedIncidents: true,
       },
@@ -6726,6 +6750,8 @@ export default class StatusPageAPI extends BaseAPI<
       episodes: episodes,
       incidentsByEpisode: incidentsByEpisode,
       incidentListMode: incidentListMode,
+      showRelatedIncidentsOnEpisodes:
+        StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes(statusPage),
       monitorsOnStatusPage: monitorsOnStatusPage,
     });
 
@@ -6835,6 +6861,7 @@ export default class StatusPageAPI extends BaseAPI<
         showEpisodesOnStatusPage: true,
         // With the two above, how the page lists them (IncidentGrouping).
         groupIncidentsByEpisode: true,
+        showRelatedIncidentsOnEpisodes: true,
         showScheduledMaintenanceEventsOnStatusPage: true,
         showUptimeHistoryInDays: true,
         /*
@@ -7898,6 +7925,10 @@ export default class StatusPageAPI extends BaseAPI<
             episodes: activeEpisodes,
             incidentsByEpisode: incidentsByEpisode,
             incidentListMode: incidentListMode,
+            showRelatedIncidentsOnEpisodes:
+              StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes(
+                statusPage,
+              ),
             monitorsOnStatusPage: monitorsOnStatusPage,
           });
         }
@@ -8293,18 +8324,57 @@ export default class StatusPageAPI extends BaseAPI<
     /*
      * A page that shows episodes but not incidents names no incident, so
      * its uptime history's day details list, for each incident of the day,
-     * the episode it belongs to (#10767). They said "No incidents" on a day
-     * that had them. See getTimelineEpisodes.
+     * the episode it belongs to (#10767). When grouped by episode with
+     * related incidents hidden, grouped incidents are likewise replaced by
+     * their visible episode in the uptime history's day details so internal
+     * incident titles never surface there either, while standalone incidents
+     * stay in timelineIncidents.
      */
-    const timelineEpisodes: JSONArray =
-      incidentListMode === StatusPageIncidentListMode.EpisodesOnly
-        ? await this.getTimelineEpisodes({
-            statusPage: statusPage,
-            monitorsOnStatusPage: monitorsOnStatusPage,
-            startDate: startDate,
-            endDate: endDate,
-          })
-        : [];
+    const showRelatedIncidentsOnEpisodes: boolean =
+      StatusPageIncidentGrouping.showsRelatedIncidentsOnEpisodes(statusPage);
+
+    let timelineEpisodes: JSONArray = [];
+    if (incidentListMode === StatusPageIncidentListMode.EpisodesOnly) {
+      timelineEpisodes = await this.getTimelineEpisodes({
+        statusPage: statusPage,
+        monitorsOnStatusPage: monitorsOnStatusPage,
+        startDate: startDate,
+        endDate: endDate,
+      });
+    } else if (
+      StatusPageIncidentGrouping.isGroupedByEpisode(incidentListMode) &&
+      !showRelatedIncidentsOnEpisodes &&
+      timelineIncidents.length > 0
+    ) {
+      const groupedTimeline: {
+        episodes: JSONArray;
+        groupedIncidentIds: Set<string>;
+      } = await this.getTimelineEpisodesFromIncidents({
+        statusPage: statusPage,
+        monitorsOnStatusPage: monitorsOnStatusPage,
+        incidents: timelineIncidents,
+      });
+
+      timelineEpisodes = groupedTimeline.episodes;
+
+      if (groupedTimeline.groupedIncidentIds.size > 0) {
+        timelineIncidents = timelineIncidents.filter(
+          (incident: Incident): boolean => {
+            const incidentId: string = (
+              incident.id?.toString() ||
+              incident._id?.toString() ||
+              ""
+            )
+              .trim()
+              .toLowerCase();
+
+            return (
+              !incidentId || !groupedTimeline.groupedIncidentIds.has(incidentId)
+            );
+          },
+        );
+      }
+    }
 
     /*
      * The scheduled maintenance of the uptime history, for its tooltips and
@@ -8538,11 +8608,38 @@ export default class StatusPageAPI extends BaseAPI<
       return [];
     }
 
+    const result: {
+      episodes: JSONArray;
+      groupedIncidentIds: Set<string>;
+    } = await this.getTimelineEpisodesFromIncidents({
+      statusPage: data.statusPage,
+      monitorsOnStatusPage: data.monitorsOnStatusPage,
+      incidents: incidents,
+    });
+
+    return result.episodes;
+  }
+
+  private async getTimelineEpisodesFromIncidents(data: {
+    statusPage: StatusPage;
+    monitorsOnStatusPage: Array<ObjectID>;
+    incidents: Array<Incident>;
+  }): Promise<{
+    episodes: JSONArray;
+    groupedIncidentIds: Set<string>;
+  }> {
+    if (data.incidents.length === 0 || data.monitorsOnStatusPage.length === 0) {
+      return {
+        episodes: [],
+        groupedIncidentIds: new Set<string>(),
+      };
+    }
+
     const members: Array<IncidentEpisodeMember> =
       await IncidentEpisodeMemberService.findBy({
         query: {
           incidentId: QueryHelper.any(
-            incidents.map((incident: Incident): ObjectID => {
+            data.incidents.map((incident: Incident): ObjectID => {
               return incident.id!;
             }),
           ),
@@ -8572,7 +8669,10 @@ export default class StatusPageAPI extends BaseAPI<
     }
 
     if (episodeIds.length === 0) {
-      return [];
+      return {
+        episodes: [],
+        groupedIncidentIds: new Set<string>(),
+      };
     }
 
     const episodes: Array<IncidentEpisode> =
@@ -8609,39 +8709,68 @@ export default class StatusPageAPI extends BaseAPI<
         },
       });
 
-    return episodes.map((episode: IncidentEpisode): JSONObject => {
-      const episodeId: string = episode.id!.toString().toLowerCase();
+    const groupedIncidentIds: Set<string> = new Set<string>();
 
-      const incidentsOfEpisode: Array<Incident> = incidents.filter(
-        (incident: Incident): boolean => {
-          const incidentId: string = incident.id!.toString().toLowerCase();
+    const episodesJson: JSONArray = episodes.map(
+      (episode: IncidentEpisode): JSONObject => {
+        const episodeId: string = episode.id!.toString().toLowerCase();
 
-          return members.some((member: IncidentEpisodeMember): boolean => {
-            return (
-              member.incidentEpisodeId?.toString().toLowerCase() ===
-                episodeId &&
-              member.incidentId?.toString().toLowerCase() === incidentId
-            );
-          });
-        },
-      );
+        const incidentsOfEpisode: Array<Incident> = data.incidents.filter(
+          (incident: Incident): boolean => {
+            const incidentId: string = (
+              incident.id?.toString() ||
+              incident._id?.toString() ||
+              ""
+            )
+              .trim()
+              .toLowerCase();
 
-      return {
-        ...BaseModel.toJSON(episode, IncidentEpisode),
-        [EPISODE_INCIDENTS_KEY]: this.serializeIncidentsForStatusPage(
-          incidentsOfEpisode,
-          data.monitorsOnStatusPage,
-        ).map((item: unknown): JSONObject => {
-          const json: JSONObject = item as JSONObject;
+            return members.some((member: IncidentEpisodeMember): boolean => {
+              return (
+                member.incidentEpisodeId?.toString().toLowerCase() ===
+                  episodeId &&
+                member.incidentId?.toString().toLowerCase() === incidentId
+              );
+            });
+          },
+        );
 
-          // When and where, never which: no id or title of the incident.
-          return {
-            declaredAt: json["declaredAt"] || null,
-            monitors: json["monitors"] || [],
-          };
-        }),
-      };
-    });
+        for (const incident of incidentsOfEpisode) {
+          const incidentId: string = (
+            incident.id?.toString() ||
+            incident._id?.toString() ||
+            ""
+          )
+            .trim()
+            .toLowerCase();
+
+          if (incidentId) {
+            groupedIncidentIds.add(incidentId);
+          }
+        }
+
+        return {
+          ...BaseModel.toJSON(episode, IncidentEpisode),
+          [EPISODE_INCIDENTS_KEY]: this.serializeIncidentsForStatusPage(
+            incidentsOfEpisode,
+            data.monitorsOnStatusPage,
+          ).map((item: unknown): JSONObject => {
+            const json: JSONObject = item as JSONObject;
+
+            // When and where, never which: no id or title of the incident.
+            return {
+              declaredAt: json["declaredAt"] || null,
+              monitors: json["monitors"] || [],
+            };
+          }),
+        };
+      },
+    );
+
+    return {
+      episodes: episodesJson,
+      groupedIncidentIds: groupedIncidentIds,
+    };
   }
 
   @CaptureSpan()
