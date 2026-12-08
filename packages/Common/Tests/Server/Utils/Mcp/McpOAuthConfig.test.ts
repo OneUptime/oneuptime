@@ -351,20 +351,56 @@ describe("McpOAuthConfig: the two switches", () => {
     expect(bothOff.isClientIdMetadataDocumentEnabled()).toBe(false);
   });
 
-  const NOT_TRUE: Array<[string, string]> = [
-    ["false", "false"],
-    ["an empty string", ""],
+  /*
+   * Each switch is read as every other one is (#12876): true in any case,
+   * with the space around it ignored.
+   */
+  const READ_AS_TRUE: Array<[string, string]> = [
     ["TRUE", "TRUE"],
     ["True", "True"],
-    ["1", "1"],
-    ["yes", "yes"],
-    ["on", "on"],
     ["true with a leading space", " true"],
     ["true with a trailing space", "true "],
   ];
 
+  /*
+   * And false, unset, or what is no true or false - kept at its default,
+   * and named on the Health page (#12876).
+   */
+  const NOT_TRUE: Array<[string, string]> = [
+    ["false", "false"],
+    ["FALSE", "FALSE"],
+    ["an empty string", ""],
+    ["1", "1"],
+    ["yes", "yes"],
+    ["on", "on"],
+  ];
+
+  test.each(READ_AS_TRUE)(
+    "true in any case disables: %s turns OAuth off",
+    (_label: string, value: string) => {
+      const config: ConfigClass = loadConfig({
+        ...HOSTED,
+        DISABLE_MCP_OAUTH: value,
+      });
+
+      expect(config.isEnabled()).toBe(false);
+    },
+  );
+
+  test.each(READ_AS_TRUE)(
+    "true in any case disables: %s turns metadata documents off",
+    (_label: string, value: string) => {
+      const config: ConfigClass = loadConfig({
+        ...HOSTED,
+        DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS: value,
+      });
+
+      expect(config.isClientIdMetadataDocumentEnabled()).toBe(false);
+    },
+  );
+
   test.each(NOT_TRUE)(
-    'only the exact string "true" disables: %s leaves OAuth on',
+    "only true disables: %s leaves OAuth on",
     (_label: string, value: string) => {
       const config: ConfigClass = loadConfig({
         ...HOSTED,
@@ -376,7 +412,7 @@ describe("McpOAuthConfig: the two switches", () => {
   );
 
   test.each(NOT_TRUE)(
-    'only the exact string "true" disables: %s leaves metadata documents on',
+    "only true disables: %s leaves metadata documents on",
     (_label: string, value: string) => {
       const config: ConfigClass = loadConfig({
         ...HOSTED,
