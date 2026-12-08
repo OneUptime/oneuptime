@@ -40804,7 +40804,6 @@
   "Require TLS": "اشتراط TLS",
   "Require TLS for every connection to the store.": "اشترط TLS لكل اتصال بالمخزن.",
   "Require Two Approvals for Riskier Fixes": "اشتراط موافقتين على الإصلاحات الأكثر خطورة",
-  "Require Two-Factor Authentication for Master Admins": "اشتراط المصادقة الثنائية للمسؤولين الرئيسيين",
   "Require Unique Names": "اشتراط أسماء فريدة",
   "Require a Secret": "اشتراط سر",
   "Require a Secret on Every Request?": "اشتراط سر في كل طلب؟",

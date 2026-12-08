@@ -40804,7 +40804,6 @@
   "Require TLS": "الزام TLS",
   "Require TLS for every connection to the store.": "TLS را برای همه اتصال‌ها به مخزن الزامی کنید.",
   "Require Two Approvals for Riskier Fixes": "الزام دو تأیید برای اصلاح‌های پرخطرتر",
-  "Require Two-Factor Authentication for Master Admins": "الزامی کردن احراز هویت دو مرحله‌ای برای مدیران اصلی",
   "Require Unique Names": "الزام نام‌های یکتا",
   "Require a Secret": "الزامی کردن راز",
   "Require a Secret on Every Request?": "راز در هر درخواست الزامی شود؟",

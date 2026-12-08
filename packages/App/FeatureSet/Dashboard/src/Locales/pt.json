@@ -40804,7 +40804,6 @@
   "Require TLS": "Exigir TLS",
   "Require TLS for every connection to the store.": "Exija TLS para todas as conexões com o repositório.",
   "Require Two Approvals for Riskier Fixes": "Exigir duas aprovações para correções mais arriscadas",
-  "Require Two-Factor Authentication for Master Admins": "Exigir autenticação de dois fatores para administradores mestres",
   "Require Unique Names": "Exigir nomes únicos",
   "Require a Secret": "Exigir um segredo",
   "Require a Secret on Every Request?": "Exigir um segredo em toda requisição?",

@@ -40804,7 +40804,6 @@
   "Require TLS": "TLS vereisen",
   "Require TLS for every connection to the store.": "Vereis TLS voor elke verbinding met de opslag.",
   "Require Two Approvals for Riskier Fixes": "Twee goedkeuringen vereisen voor riskantere oplossingen",
-  "Require Two-Factor Authentication for Master Admins": "Tweefactorauthenticatie vereisen voor hoofdbeheerders",
   "Require Unique Names": "Unieke namen vereisen",
   "Require a Secret": "Geheim vereisen",
   "Require a Secret on Every Request?": "Bij elke aanvraag een geheim vereisen?",

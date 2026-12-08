@@ -40804,7 +40804,6 @@
   "Require TLS": "TLS 필수",
   "Require TLS for every connection to the store.": "저장소에 대한 모든 연결에 TLS를 필수로 설정하세요.",
   "Require Two Approvals for Riskier Fixes": "위험이 큰 수정에 두 번의 승인 필요",
-  "Require Two-Factor Authentication for Master Admins": "마스터 관리자에게 2단계 인증 필수",
   "Require Unique Names": "고유한 이름 요구",
   "Require a Secret": "시크릿 필수",
   "Require a Secret on Every Request?": "모든 요청에 시크릿을 필수로 할까요?",

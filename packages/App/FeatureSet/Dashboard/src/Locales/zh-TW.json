@@ -40804,7 +40804,6 @@
   "Require TLS": "要求 TLS",
   "Require TLS for every connection to the store.": "要求所有連線到資料儲存區的連線都使用 TLS。",
   "Require Two Approvals for Riskier Fixes": "風險較高的修正需要兩次核准",
-  "Require Two-Factor Authentication for Master Admins": "要求主要管理員使用雙重驗證",
   "Require Unique Names": "要求名稱唯一",
   "Require a Secret": "要求密鑰",
   "Require a Secret on Every Request?": "要求每個請求都攜帶密鑰？",

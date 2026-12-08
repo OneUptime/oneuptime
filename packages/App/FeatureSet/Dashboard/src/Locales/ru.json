@@ -40804,7 +40804,6 @@
   "Require TLS": "Требовать TLS",
   "Require TLS for every connection to the store.": "Требуйте TLS для всех подключений к хранилищу.",
   "Require Two Approvals for Riskier Fixes": "Требовать двух одобрений для более рискованных исправлений",
-  "Require Two-Factor Authentication for Master Admins": "Требовать двухфакторную аутентификацию от главных администраторов",
   "Require Unique Names": "Требовать уникальные названия",
   "Require a Secret": "Требовать секрет",
   "Require a Secret on Every Request?": "Требовать секрет в каждом запросе?",
