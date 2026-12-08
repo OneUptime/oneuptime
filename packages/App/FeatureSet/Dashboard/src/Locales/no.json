@@ -69724,5 +69724,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Kunngjøring: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Kunngjøring: {{announcementTitle}}",
+  "Widen Time Range": "Utvid tidsrom",
+  "{{count}} exception was last seen outside this time range.": "{{count}} unntak ble sist sett utenfor dette tidsrommet.",
+  "{{count}} exceptions were last seen outside this time range.": "{{count}} unntak ble sist sett utenfor dette tidsrommet.",
+  "{{count}} exceptions were last seen outside this time range._one": "{{count}} unntak ble sist sett utenfor dette tidsrommet."
 }

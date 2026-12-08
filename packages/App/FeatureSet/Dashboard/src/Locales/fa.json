@@ -69724,5 +69724,9 @@
   "≤ 400 ms": "تا ۴۰۰ میلی‌ثانیه",
   "≤ 50 ms": "تا ۵۰ میلی‌ثانیه",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 اطلاعیه به‌روزرسانی شد: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 اطلاعیه: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 اطلاعیه: {{announcementTitle}}",
+  "Widen Time Range": "گسترش بازهٔ زمانی",
+  "{{count}} exception was last seen outside this time range.": "{{count}} استثنا آخرین بار بیرون از این بازهٔ زمانی دیده شد.",
+  "{{count}} exceptions were last seen outside this time range.": "{{count}} استثنا آخرین بار بیرون از این بازهٔ زمانی دیده شدند.",
+  "{{count}} exceptions were last seen outside this time range._one": "{{count}} استثنا آخرین بار بیرون از این بازهٔ زمانی دیده شد."
 }

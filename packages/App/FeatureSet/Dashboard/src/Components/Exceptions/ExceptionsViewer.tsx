@@ -174,6 +174,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { APP_API_URL } from "Common/UI/Config";
 import { JSONObject } from "Common/Types/JSON";
 import Timezone from "Common/Types/Timezone";
+import OneUptimeDate from "Common/Types/Date";
 import {
   getExplorerBarMinutes,
   getHistogramRequestTimezone,
@@ -198,6 +199,7 @@ import {
   runExceptionAssignment,
 } from "./ExceptionRowActions";
 import ExceptionAssignModal from "./ExceptionAssignModal";
+import ExceptionsOutsideWindowEmptyState from "./ExceptionsOutsideWindowEmptyState";
 import {
   EXCEPTION_LIST_STATS_ROUTE,
   ExceptionListStatsById,
@@ -239,6 +241,12 @@ import {
 } from "../../Utils/ExceptionSplitPairs";
 import { EveryMatch } from "Common/UI/Components/BulkUpdate/BulkSelectAll";
 import { writeTelemetryViewerUrlState } from "../../Utils/TelemetryViewerUrlState";
+import {
+  asksForCoveringTimeRange,
+  getCoveringTimeRange,
+  getWindowlessExceptionsQuery,
+  readOldestLastSeenAt,
+} from "../../Utils/ExceptionsCoveringTimeRange";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
 import {
@@ -461,6 +469,11 @@ interface InitialUrlState {
   savedViewId: string | null;
   // Whether the link named a window: the list writes one on every change.
   hasRange: boolean;
+  /*
+   * `range=all`: the link asks for a window covering every exception the
+   * list matches, as a count's link does (ExceptionsCoveringTimeRange).
+   */
+  asksForCoveringRange: boolean;
 }
 
 /*
@@ -514,7 +527,8 @@ function readInitialUrlState(): InitialUrlState {
   // Whether the window above came from the link rather than the default.
   let hasRange: boolean = false;
   const rangeRaw: string | null = params.get("range");
-  if (rangeRaw) {
+  const asksForCoveringRange: boolean = asksForCoveringTimeRange(rangeRaw);
+  if (rangeRaw && !asksForCoveringRange) {
     const knownRanges: Array<string> = Object.values(TimeRange);
     if (knownRanges.includes(rangeRaw)) {
       const matched: TimeRange = rangeRaw as TimeRange;
@@ -585,6 +599,7 @@ function readInitialUrlState(): InitialUrlState {
     sort,
     savedViewId,
     hasRange,
+    asksForCoveringRange,
   };
 }
 
@@ -751,6 +766,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         sort: DEFAULT_EXCEPTION_LIST_SORT,
         savedViewId: null,
         hasRange: false,
+        asksForCoveringRange: false,
       };
     }
 
@@ -907,6 +923,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>(
     initialUrlState.timeRange,
   );
+  /*
+   * Finding a window that covers every exception the list matches
+   * (ExceptionsCoveringTimeRange, #13131): asked for by a count's link
+   * (`range=all`), or by Widen Time Range in the empty state. The reads
+   * wait for it, so the list reads once, in that window.
+   */
+  const [isFindingCoveringRange, setIsFindingCoveringRange] = useState<boolean>(
+    initialUrlState.asksForCoveringRange,
+  );
+  /*
+   * How many exceptions the list matches outside its window, counted when
+   * it comes back empty: the empty state says so (#13131). Zero otherwise.
+   */
+  const [countOutsideWindow, setCountOutsideWindow] = useState<number>(0);
   const [histogramBuckets, setHistogramBuckets] = useState<
     Array<HistogramBucket>
   >([]);
@@ -994,6 +1024,14 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
       return;
     }
 
+    /*
+     * Until the covering window is found, the address keeps `range=all`:
+     * the placeholder window is not one the list reads.
+     */
+    if (isFindingCoveringRange) {
+      return;
+    }
+
     const params: URLSearchParams = new URLSearchParams();
     if (submittedSearch) {
       params.set("search", submittedSearch);
@@ -1051,6 +1089,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     });
   }, [
     hostOwnsView,
+    isFindingCoveringRange,
     submittedSearch,
     activeFilters,
     timeRange,
@@ -1815,6 +1854,59 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   ]);
 
   /*
+   * The list's query without its window (ExceptionsCoveringTimeRange): what
+   * the covering window is found for, and what the empty state counts
+   * outside the window. Keyed by value: the window changing alone leaves it.
+   */
+  const windowlessQuery: Query<TelemetryException> = useMemo(() => {
+    return getWindowlessExceptionsQuery(query);
+  }, [query]);
+  const windowlessQueryKey: string = useMemo((): string => {
+    return JSON.stringify(windowlessQuery);
+  }, [windowlessQuery]);
+  const windowlessQueryRef: React.MutableRefObject<Query<TelemetryException>> =
+    useRef<Query<TelemetryException>>(windowlessQuery);
+  windowlessQueryRef.current = windowlessQuery;
+
+  /*
+   * Find the window that covers every exception the list matches: when the
+   * oldest of them was last seen, and the shortest preset reaching back to
+   * it (getCoveringTimeRange). Failing that, the list keeps the window it
+   * has, and reads in it.
+   */
+  useEffect(() => {
+    if (!isFindingCoveringRange || isWaitingForServiceNames) {
+      return;
+    }
+
+    let isCancelled: boolean = false;
+
+    readOldestLastSeenAt(windowlessQueryRef.current)
+      .then((oldestLastSeenAt: Date | null): void => {
+        if (isCancelled) {
+          return;
+        }
+
+        setTimeRange(
+          getCoveringTimeRange({
+            oldestLastSeenAt,
+            now: OneUptimeDate.getCurrentDate(),
+          }),
+        );
+        setIsFindingCoveringRange(false);
+      })
+      .catch((): void => {
+        if (!isCancelled) {
+          setIsFindingCoveringRange(false);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isFindingCoveringRange, isWaitingForServiceNames, windowlessQueryKey]);
+
+  /*
    * With Split by a scrub rule on, the chart and the facet counts read the
    * split exceptions' occurrences only, by their fingerprints
    * (readSplitExceptionFingerprints): read once, the first time it is on.
@@ -1929,7 +2021,10 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    * moment later with the answer. Now each goes out once, with it.
    */
   const holdsReads: boolean =
-    isWaitingForServiceNames || isResolvingScope || isResolvingSplitScope;
+    isWaitingForServiceNames ||
+    isResolvingScope ||
+    isResolvingSplitScope ||
+    isFindingCoveringRange;
 
   /*
    * How many of the list's exceptions a scrub rule split - the list's own
@@ -1989,6 +2084,60 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   const projectHasExceptions: boolean | null = useProjectHasExceptions(
     isUnnarrowedEmptyList,
   );
+
+  /*
+   * An empty list whose window is all that hides what it matches: the list
+   * reads by `lastSeenAt` in the window, so the same query without it counts
+   * what lies outside (#13131). Not for a view its host scopes to a moment
+   * (an incident's), nor one an instance scope narrows: there the window
+   * picks the occurrences, not a clause the query could drop.
+   */
+  const isEmptyInItsWindow: boolean =
+    !hostOwnsView &&
+    !instanceScopeKey &&
+    hasListAnswered &&
+    !isLoading &&
+    !holdsReads &&
+    !error &&
+    // None at all in the window: a page past the last is empty too.
+    totalCount === 0 &&
+    exceptions.length === 0;
+
+  useEffect(() => {
+    if (!isEmptyInItsWindow) {
+      setCountOutsideWindow(0);
+      return;
+    }
+
+    let isCancelled: boolean = false;
+
+    ModelAPI.count<TelemetryException>({
+      modelType: TelemetryException,
+      query: windowlessQueryRef.current,
+    })
+      .then((count: number): void => {
+        if (!isCancelled) {
+          setCountOutsideWindow(count);
+        }
+      })
+      .catch((): void => {
+        // Best effort: the empty state then says what it always did.
+        if (!isCancelled) {
+          setCountOutsideWindow(0);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [isEmptyInItsWindow, windowlessQueryKey]);
+
+  // Widen Time Range: the window covering every exception the list matches.
+  const widenToCoveringRange: () => void = useCallback((): void => {
+    setCountOutsideWindow(0);
+    setPage(1);
+    setIsFindingCoveringRange(true);
+  }, []);
 
   /*
    * The addresses the search also matched by the project's IP Address Hash
@@ -3093,6 +3242,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     initialUrlState.search.length > 0 ||
     initialUrlState.filters.length > 0 ||
     initialUrlState.timeRange.range !== TimeRange.PAST_ONE_DAY ||
+    initialUrlState.asksForCoveringRange ||
     initialUrlState.status !== null ||
     initialUrlState.classScope !== null ||
     initialUrlState.assignedToMe ||
@@ -3439,6 +3589,11 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           <TelemetryFirstStepsEmptyState
             signal={TelemetryFirstStepsSignal.Exceptions}
             timeRange={timeRange}
+          />
+        ) : countOutsideWindow > 0 ? (
+          <ExceptionsOutsideWindowEmptyState
+            countOutsideWindow={countOutsideWindow}
+            onWiden={widenToCoveringRange}
           />
         ) : undefined
       }

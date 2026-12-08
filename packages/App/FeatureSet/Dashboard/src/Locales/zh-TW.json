@@ -69724,5 +69724,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 公告：{{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 公告：{{announcementTitle}}",
+  "Widen Time Range": "擴大時間範圍",
+  "{{count}} exception was last seen outside this time range.": "有 {{count}} 個例外最後一次出現在此時間範圍之外。",
+  "{{count}} exceptions were last seen outside this time range.": "有 {{count}} 個例外最後一次出現在此時間範圍之外。",
+  "{{count}} exceptions were last seen outside this time range._one": "有 {{count}} 個例外最後一次出現在此時間範圍之外。"
 }

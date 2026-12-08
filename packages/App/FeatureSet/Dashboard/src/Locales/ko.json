@@ -69724,5 +69724,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 공지사항: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 공지사항: {{announcementTitle}}",
+  "Widen Time Range": "시간 범위 넓히기",
+  "{{count}} exception was last seen outside this time range.": "예외 {{count}}개가 이 시간 범위 밖에서 마지막으로 발견되었습니다.",
+  "{{count}} exceptions were last seen outside this time range.": "예외 {{count}}개가 이 시간 범위 밖에서 마지막으로 발견되었습니다.",
+  "{{count}} exceptions were last seen outside this time range._one": "예외 {{count}}개가 이 시간 범위 밖에서 마지막으로 발견되었습니다."
 }

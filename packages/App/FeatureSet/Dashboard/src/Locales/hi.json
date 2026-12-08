@@ -69724,5 +69724,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 घोषणा: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 घोषणा: {{announcementTitle}}",
+  "Widen Time Range": "समय सीमा बढ़ाएँ",
+  "{{count}} exception was last seen outside this time range.": "{{count}} अपवाद आख़िरी बार इस समय सीमा के बाहर देखा गया।",
+  "{{count}} exceptions were last seen outside this time range.": "{{count}} अपवाद आख़िरी बार इस समय सीमा के बाहर देखे गए।",
+  "{{count}} exceptions were last seen outside this time range._one": "{{count}} अपवाद आख़िरी बार इस समय सीमा के बाहर देखा गया।"
 }

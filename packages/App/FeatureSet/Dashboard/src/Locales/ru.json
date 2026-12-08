@@ -69724,5 +69724,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Объявление: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Объявление: {{announcementTitle}}",
+  "Widen Time Range": "Расширить период",
+  "{{count}} exception was last seen outside this time range.": "Исключений, в последний раз замеченных вне этого периода: {{count}}.",
+  "{{count}} exceptions were last seen outside this time range.": "Исключений, в последний раз замеченных вне этого периода: {{count}}.",
+  "{{count}} exceptions were last seen outside this time range._one": "Исключений, в последний раз замеченных вне этого периода: {{count}}."
 }

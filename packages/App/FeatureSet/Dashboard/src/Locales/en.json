@@ -69724,5 +69724,9 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Announcement: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Announcement: {{announcementTitle}}",
+  "Widen Time Range": "Widen Time Range",
+  "{{count}} exception was last seen outside this time range.": "{{count}} exception was last seen outside this time range.",
+  "{{count}} exceptions were last seen outside this time range.": "{{count}} exceptions were last seen outside this time range.",
+  "{{count}} exceptions were last seen outside this time range._one": "{{count}} exception was last seen outside this time range."
 }
