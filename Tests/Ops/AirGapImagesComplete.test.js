@@ -561,6 +561,50 @@ describeWithHelm("air-gap.sh lists every image the chart can run", () => {
       `${pinned.repository}:${pinned.tag}`,
     );
   });
+
+  test("lists sip-voice-gateway, clamav, and clickhouse images for a sovereign air-gapped profile with cold tiering and ClamAV private mirror", () => {
+    const listed = airGapImages({
+      sipVoiceGateway: { enabled: true },
+      clamav: {
+        enabled: true,
+        privateMirror: "https://clamav-mirror.internal.gov",
+      },
+      clickhouse: {
+        tieredStorage: {
+          enabled: true,
+          type: "s3",
+          s3: {
+            endpoint: "https://ceph-rgw.internal.local/clickhouse/",
+            useEnvironmentCredentials: false,
+            existingSecret: { name: "clickhouse-s3-creds" },
+          },
+        },
+      },
+      ssl: {
+        trustedCaBundle: {
+          existingConfigMap: "internal-root-ca",
+        },
+      },
+      enterpriseLicense: {
+        offlineToken: {
+          existingSecret: { name: "offline-license-secret" },
+        },
+      },
+    });
+
+    expect(
+      listed.some((ref) => {
+        return ref.startsWith("oneuptime/sip-voice-gateway:");
+      }),
+    ).toBe(true);
+    expect(listed).toContain("clamav/clamav:1.4");
+    expect(
+      listed.some((ref) => {
+        return ref.startsWith("clickhouse/clickhouse-server:");
+      }),
+    ).toBe(true);
+    expect(listed.filter(isFloating)).toEqual([]);
+  });
 });
 
 // --- What the kubectl Jobs' image has to carry -----------------------------------
