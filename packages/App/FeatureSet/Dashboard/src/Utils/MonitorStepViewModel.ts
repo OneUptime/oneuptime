@@ -13,6 +13,11 @@ import { MonitorStepExternalStatusPageMonitorUtil } from "Common/Types/Monitor/M
 import { MonitorStepLogMonitorUtil } from "Common/Types/Monitor/MonitorStepLogMonitor";
 import { MonitorStepMetricMonitorUtil } from "Common/Types/Monitor/MonitorStepMetricMonitor";
 import { MonitorStepProbeStatusMonitorUtil } from "Common/Types/Monitor/MonitorStepProbeStatusMonitor";
+import MonitorStepCronJobMonitor, {
+  CRON_JOB_MONITOR_DEFAULT_GRACE_PERIOD_IN_MINUTES,
+  CRON_JOB_MONITOR_DEFAULT_SCHEDULE,
+} from "Common/Types/Monitor/MonitorStepCronJobMonitor";
+import { describeCronSchedule } from "Common/Utils/CronScheduleText";
 import { MonitorStepTraceMonitorUtil } from "Common/Types/Monitor/MonitorStepTraceMonitor";
 import MonitorStepLlmMonitor, {
   LlmBadAnswerRule,
@@ -566,6 +571,8 @@ export default class MonitorStepViewModel {
         return MonitorStepViewModel.getIoTRows(data);
       case MonitorType.ProbeStatus:
         return MonitorStepViewModel.getProbeStatusRows(data);
+      case MonitorType.CronJob:
+        return MonitorStepViewModel.getCronJobRows(data);
       default:
         // Manual, Server, Incoming Request/Email, Profiles: no step config.
         return [];
@@ -1690,6 +1697,65 @@ export default class MonitorStepViewModel {
         ),
         placeholder: "No probes picked",
       },
+    ]);
+  }
+
+  /*
+   * The schedule in words, on its own timezone's wall clock ("Every day at
+   * 02:00 (Europe/Oslo)"), as the form and the overview say it; the
+   * expression itself when it has no words. Titles and descriptions are the
+   * form's.
+   */
+  private static getCronJobRows(
+    data: MonitorStepType,
+  ): Array<MonitorStepViewRow> {
+    const config: MonitorStepCronJobMonitor | undefined = data.cronJobMonitor;
+    const schedule: string | undefined = toText(config?.schedule);
+
+    return compact([
+      {
+        key: "schedule",
+        title: "Schedule",
+        description:
+          "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.",
+        valueType: MonitorStepViewValueType.Text,
+        value: schedule
+          ? describeCronSchedule(
+              schedule,
+              getGlobalTranslator(),
+              config?.timezone,
+            ) || schedule
+          : undefined,
+        placeholder: CRON_JOB_MONITOR_DEFAULT_SCHEDULE,
+      },
+      {
+        key: "timezone",
+        title: "Timezone",
+        description: "The timezone the schedule is read in. Defaults to UTC.",
+        valueType: MonitorStepViewValueType.Text,
+        value: toText(config?.timezone) || "UTC",
+        placeholder: "UTC",
+      },
+      {
+        key: "gracePeriodInMinutes",
+        title: "Grace Period (minutes)",
+        description:
+          "How long after its scheduled time a run may still report in before it counts as missed.",
+        valueType: MonitorStepViewValueType.Number,
+        value:
+          config?.gracePeriodInMinutes ??
+          CRON_JOB_MONITOR_DEFAULT_GRACE_PERIOD_IN_MINUTES,
+        placeholder: String(CRON_JOB_MONITOR_DEFAULT_GRACE_PERIOD_IN_MINUTES),
+      },
+      optional({
+        key: "maxDurationInMinutes",
+        title: "Max Duration (minutes)",
+        description:
+          "How long a run may take, from its start ping to its finish. Leave empty for no limit.",
+        valueType: MonitorStepViewValueType.Number,
+        value: config?.maxDurationInMinutes,
+        placeholder: "No limit",
+      }),
     ]);
   }
 

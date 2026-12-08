@@ -36,6 +36,8 @@ import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
 import ObjectID from "Common/Types/ObjectID";
 import Port from "Common/Types/Port";
+import Timezone from "Common/Types/Timezone";
+import { MonitorStepCronJobMonitorUtil } from "Common/Types/Monitor/MonitorStepCronJobMonitor";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
 import MonitorStepMetricQueries, {
   MonitorStepMetricReads,
@@ -489,6 +491,15 @@ function buildStepForMonitorType(monitorType: MonitorType): MonitorStep {
           },
           metricViewConfig: METRIC_VIEW_CONFIG,
           rollingTime: RollingTime.Past10Minutes,
+        },
+      });
+    case MonitorType.CronJob:
+      return buildStep({
+        cronJobMonitor: {
+          schedule: "0 2 * * *",
+          timezone: Timezone.EuropeOslo,
+          gracePeriodInMinutes: 10,
+          maxDurationInMinutes: 30,
         },
       });
     case MonitorType.ProbeStatus:
@@ -2712,5 +2723,39 @@ describe("MonitorStepViewModel.getRows — a Security Events monitor's watchlist
   it("a monitor that reads no watchlist shows no row for them", () => {
     expect(watchlistRow([])).toBeUndefined();
     expect(watchlistRow(undefined)).toBeUndefined();
+  });
+});
+
+describe("MonitorStepViewModel.getRows — Cron Job monitors", () => {
+  it("shows the schedule in words on its timezone's clock, the grace period and the max duration", () => {
+    expect(
+      getRows(MonitorType.CronJob).map((row: MonitorStepViewRow) => {
+        return [row.key, row.title, row.value];
+      }),
+    ).toEqual([
+      ["schedule", "Schedule", "Every day at 02:00 (Europe/Oslo)"],
+      ["timezone", "Timezone", "Europe/Oslo"],
+      ["gracePeriodInMinutes", "Grace Period (minutes)", 10],
+      ["maxDurationInMinutes", "Max Duration (minutes)", 30],
+    ]);
+  });
+
+  it("a step left at its defaults shows the hourly schedule in UTC, the default grace period, and no max duration", () => {
+    const rows: Array<MonitorStepViewRow> = MonitorStepViewModel.getRows({
+      monitorStep: buildStep({
+        cronJobMonitor: MonitorStepCronJobMonitorUtil.getDefault(),
+      }),
+      monitorType: MonitorType.CronJob,
+    });
+
+    expect(
+      rows.map((row: MonitorStepViewRow) => {
+        return [row.key, row.value];
+      }),
+    ).toEqual([
+      ["schedule", "Every hour, on the hour"],
+      ["timezone", "UTC"],
+      ["gracePeriodInMinutes", 5],
+    ]);
   });
 });
