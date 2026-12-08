@@ -274,7 +274,7 @@ function openSipTransport(
         }
 
         if (config.customCaPem) {
-          tlsOpts.ca = config.customCaPem;
+          tlsOpts.ca = [...tls.rootCertificates, config.customCaPem];
         }
 
         sock = tls.connect(tlsOpts, () => {

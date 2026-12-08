@@ -195,7 +195,7 @@ IMAGE_REGISTRY=registry.example.com
 | DNS 监视器的 DNSSEC 检查 | 没有设置自己 DNS 服务器的 DNS 监视器会向 `8.8.8.8` 检查 DNSSEC。 | 为每个 DNS 监视器设置你自己的 DNS 服务器。 |
 | 域名监视器 | 它们从通过 IANA 找到的各注册局 RDAP 服务器读取注册数据。 | 不使用域名监视器。 |
 | MCP 登录 | 用地址指明其元数据的 MCP 客户端，会从该地址读取元数据。 | 设置 `mcpOAuth.disableClientIdMetadataDocuments: true`。 |
-| 证书 | 当你开启 `ssl.provision` 时，安装会为它自己的地址向 Let's Encrypt 申请证书；对于没有上传证书的状态页自有域名，也会如此。 | 用你自己的证书为它自己的地址提供服务，证书来自 `ssl.certificate.existingSecret`（参见[使用你自己的证书](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)），并为每个状态页的域名上传证书。 |
+| 证书 | 当你开启 `ssl.provision` 时，安装会为它自己的地址向 Let's Encrypt 申请证书；对于没有上传证书的状态页自有域名，也会如此。 | 用你自己的证书为它自己的地址提供服务，证书来自 `ssl.certificate.existingSecret`（参见[使用你自己的证书](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)），并为每个状态页的域名上传证书。 要在不禁用 TLS 验证的情况下让 OneUptime、ClickHouse S3/Ceph/MinIO 备份和冷分层以及 SIP Voice Gateway 信任内部 PKI CA，请在 Helm 中设置 `ssl.trustedCaBundle` 或在 Docker Compose 中设置 `TRUSTED_CA_CERTIFICATES_FILE`。 |
 | 恶意软件扫描 | 开启 `clamav.enabled` 后，chart 的 ClamAV 在启动时从 `database.clamav.net` 下载特征库，并保持其更新。 | chart 的 ClamAV 目前还没有设置特征库镜像源的选项。请运行你自己的 ClamAV 守护进程，用隔离网络内的镜像源保持其更新，并把 `clamav.host` 设为它的地址。 |
 | 集成 | 电子邮件、短信和电话、Slack 和 Microsoft Teams、托管的 AI 模型：每一项都只在你设置之后才会连接。 | 使用你自己的邮件服务器、[短信和电话网关](/docs/self-hosted/sms-and-call-gateway)以及[你自己运行的模型](/docs/ai/llm-provider)。 |
 

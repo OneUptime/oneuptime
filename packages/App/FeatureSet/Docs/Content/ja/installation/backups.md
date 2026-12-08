@@ -151,7 +151,7 @@ Amazon S3 は保存するすべてのファイルを暗号化し、OneUptime は
 
 ### その他の S3 互換ストレージ
 
-Ceph、DigitalOcean Spaces、Hetzner Object Storage など、S3 API を備えたストレージでは、その S3 アドレスを **エンドポイント** に入力し、続いて **バケット** とアクセスキーを入力します。**その他の項目** にある **リージョン** は、ストレージが要求する場合にのみ必要です。空欄の場合はエンドポイントから読み取られ、読み取れなければ `us-east-1` になります。
+Ceph、DigitalOcean Spaces、Hetzner Object Storage など、S3 API を備えたストレージでは、その S3 アドレスを **エンドポイント** に入力し、続いて **バケット** とアクセスキーを入力します。**その他の項目** にある **リージョン** は、ストレージが要求する場合にのみ必要です。空欄の場合はエンドポイントから読み取られ、読み取れなければ `us-east-1` になります。 内部の Ceph RGW または MinIO エンドポイントがプライベート CA によって署名された HTTPS 証明書を使用している場合は、Helm で `ssl.trustedCaBundle` を設定するか Docker Compose で `TRUSTED_CA_CERTIFICATES_FILE` を設定すると、TLS 検証を無効にすることなく OneUptime と ClickHouse の両方が自動的に信頼します。
 
 ## スケジュールと保持
 
