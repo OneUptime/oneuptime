@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "هنوز هیچ فرمی در این پروژه ایجاد نشده است.",
   "Create a form in Forms": "ایجاد فرم در بخش فرم‌ها",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "فرم‌هایی که نیاز به ورود دارند فقط برای بازدیدکنندگان واردشده در صفحات وضعیت خصوصی نمایش داده می‌شوند.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "فرم‌های غیرفعال همچنان متصل می‌مانند اما تا زمانی که پذیرش ارسال‌ها دوباره روشن نشود به بازدیدکنندگان نمایش داده نمی‌شوند."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "فرم‌های غیرفعال همچنان متصل می‌مانند اما تا زمانی که پذیرش ارسال‌ها دوباره روشن نشود به بازدیدکنندگان نمایش داده نمی‌شوند.",
+  "Show All Requests to Signed-In Visitors": "نمایش همه درخواست‌ها به بازدیدکنندگان واردشده"
 }

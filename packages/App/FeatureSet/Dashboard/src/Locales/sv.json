@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "Inga formulär har skapats i det här projektet ännu.",
   "Create a form in Forms": "Skapa ett formulär i Formulär",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulär som kräver inloggning visas bara för inloggade besökare på privata statussidor.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Inaktiverade formulär förblir kopplade men visas inte för besökare förrän Ta emot svar slås på igen."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Inaktiverade formulär förblir kopplade men visas inte för besökare förrän Ta emot svar slås på igen.",
+  "Show All Requests to Signed-In Visitors": "Visa alla förfrågningar för inloggade besökare"
 }

@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "Der er ikke oprettet nogen formularer i dette projekt endnu.",
   "Create a form in Forms": "Opret en formular i Formularer",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formularer, der kræver login, vises kun for indloggede besøgende på private statussider.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktiverede formularer forbliver tilknyttet, men vises ikke for besøgende, før Modtager indsendelser slås til igen."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktiverede formularer forbliver tilknyttet, men vises ikke for besøgende, før Modtager indsendelser slås til igen.",
+  "Show All Requests to Signed-In Visitors": "Vis alle anmodninger for indloggede besøgende"
 }

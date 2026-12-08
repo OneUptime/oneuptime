@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "Er zijn nog geen formulieren aangemaakt in dit project.",
   "Create a form in Forms": "Maak een formulier aan in Formulieren",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulieren waarvoor aanmelden vereist is, verschijnen alleen voor ingelogde bezoekers op privé-statuspagina's.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Uitgeschakelde formulieren blijven gekoppeld maar worden niet aan bezoekers getoond totdat Inzendingen accepteren weer wordt ingeschakeld."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Uitgeschakelde formulieren blijven gekoppeld maar worden niet aan bezoekers getoond totdat Inzendingen accepteren weer wordt ingeschakeld.",
+  "Show All Requests to Signed-In Visitors": "Alle verzoeken tonen aan ingelogde bezoekers"
 }

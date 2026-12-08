@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "В этом проекте пока не создано ни одной формы.",
   "Create a form in Forms": "Создать форму в разделе «Формы»",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Формы, требующие входа, отображаются только вошедшим посетителям на приватных страницах статуса.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Отключённые формы остаются привязанными, но не отображаются посетителям, пока снова не включён приём отправок."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Отключённые формы остаются привязанными, но не отображаются посетителям, пока снова не включён приём отправок.",
+  "Show All Requests to Signed-In Visitors": "Показывать все запросы вошедшим посетителям"
 }

@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "لم يتم إنشاء أي نماذج في هذا المشروع بعد.",
   "Create a form in Forms": "أنشئ نموذجًا في النماذج",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "النماذج التي تتطلب تسجيل الدخول تظهر فقط للزوار المسجلين في صفحات الحالة الخاصة.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "تظل النماذج المعطلة مرفقة ولكنها لا تظهر للزوار حتى يتم إعادة تفعيل قبول الإرسالات."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "تظل النماذج المعطلة مرفقة ولكنها لا تظهر للزوار حتى يتم إعادة تفعيل قبول الإرسالات.",
+  "Show All Requests to Signed-In Visitors": "عرض جميع الطلبات للزوار المسجلين"
 }

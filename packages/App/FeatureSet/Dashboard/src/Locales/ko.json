@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "이 프로젝트에는 아직 생성된 양식이 없습니다.",
   "Create a form in Forms": "양식에서 양식 만들기",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "로그인이 필요한 양식은 비공개 상태 페이지에 로그인한 방문자에게만 표시됩니다.",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "비활성화된 양식은 연결된 상태로 유지되지만 제출 수락을 다시 켤 때까지 방문자에게 표시되지 않습니다."
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "비활성화된 양식은 연결된 상태로 유지되지만 제출 수락을 다시 켤 때까지 방문자에게 표시되지 않습니다.",
+  "Show All Requests to Signed-In Visitors": "로그인한 방문자에게 모든 요청 표시"
 }

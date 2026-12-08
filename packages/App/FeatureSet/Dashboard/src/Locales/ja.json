@@ -69934,5 +69934,6 @@
   "No forms have been created in this project yet.": "このプロジェクトにはまだフォームが作成されていません。",
   "Create a form in Forms": "フォームで新規作成する",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "サインインが必要なフォームは、プライベートステータスページにサインインした訪問者にのみ表示されます。",
-  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "無効化されたフォームは関連付けられたままですが、送信の受付を再びオンにするまで訪問者には表示されません。"
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "無効化されたフォームは関連付けられたままですが、送信の受付を再びオンにするまで訪問者には表示されません。",
+  "Show All Requests to Signed-In Visitors": "サインイン済み訪問者にすべてのリクエストを表示"
 }
