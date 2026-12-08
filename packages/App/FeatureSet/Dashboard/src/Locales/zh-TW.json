@@ -69780,7 +69780,6 @@
   "Alert Incident Rule ID": "警示事件規則 ID",
   "Alerts affecting the same network device, host, cluster or service attach to the same open incident, even across different monitors.": "影響同一網路裝置、主機、叢集或服務的警示會關聯至同一個開啟中的事件，即使來自不同的監控項目。",
   "Alerts affecting the same network device, host, cluster or service go into the same episode, even across different monitors.": "影響同一網路裝置、主機、叢集或服務的警示會歸入同一個警示群組，即使來自不同的監控項目。",
-  "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.": "當關聯至某個開啟中事件的所有警示皆已解決時，自動解決該事件。此功能為選用項目，因為解決事件也可能更新狀態頁並通知訂閱者。",
   "Enable Grouping Time Window": "啟用分組時間視窗",
   "Group By Affected Resource": "依受影響資源分組",
   "Group Matching Alerts Into Existing Open Incident": "將符合的警示歸入現有開啟中事件",
@@ -69813,5 +69812,6 @@
   "View alerts linked to this incident": "檢視關聯至此事件的警示",
   "View linked alerts": "檢視關聯警示",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "開啟後，僅當新警示在上一次關聯警示的時間視窗內抵達時，才會加入該開啟中事件。",
-  "{{count}} Alerts": "{{count}} 則警示"
+  "{{count}} Alerts": "{{count}} 則警示",
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "當事件關聯的所有警示皆已解決時，解決該事件。預設關閉，因為解決事件可能會更新狀態頁並通知訂閱者。"
 }

@@ -69780,7 +69780,6 @@
   "Alert Incident Rule ID": "알림 인시던트 규칙 ID",
   "Alerts affecting the same network device, host, cluster or service attach to the same open incident, even across different monitors.": "동일한 네트워크 장치, 호스트, 클러스터 또는 서비스에 영향을 주는 알림은 서로 다른 모니터에서 발생하더라도 동일한 열린 인시던트에 연결됩니다.",
   "Alerts affecting the same network device, host, cluster or service go into the same episode, even across different monitors.": "동일한 네트워크 장치, 호스트, 클러스터 또는 서비스에 영향을 주는 알림은 서로 다른 모니터에서 발생하더라도 동일한 에피소드로 묶입니다.",
-  "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.": "연결된 모든 알림이 해결되면 열린 인시던트를 자동으로 해결합니다. 인시던트 해결 시 상태 페이지 업데이트와 구독자 알림이 함께 발생할 수 있으므로 선택 사항으로 제공됩니다.",
   "Enable Grouping Time Window": "그룹화 시간 창 활성화",
   "Group By Affected Resource": "영향을 받는 리소스별 그룹화",
   "Group Matching Alerts Into Existing Open Incident": "일치하는 알림을 기존 열린 인시던트로 그룹화",
@@ -69813,5 +69812,6 @@
   "View alerts linked to this incident": "이 인시던트에 연결된 알림 보기",
   "View linked alerts": "연결된 알림 보기",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "켜져 있으면 마지막으로 연결된 알림의 시간 창 내에 도착한 알림만 열린 인시던트에 합쳐집니다.",
-  "{{count}} Alerts": "알림 {{count}}개"
+  "{{count}} Alerts": "알림 {{count}}개",
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "연결된 모든 경고가 해결되면 인시던트를 해결합니다. 인시던트 해결 시 상태 페이지 업데이트와 구독자 알림이 함께 발생할 수 있으므로 기본적으로 꺼져 있습니다."
 }
