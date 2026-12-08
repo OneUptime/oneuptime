@@ -101,7 +101,7 @@ Chaque attribut prend l'une de quelques valeurs fixes, jamais un projet, une per
 | Attribut | Valeurs |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, ou `none` quand rien n'a été remis à un fournisseur |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `unified_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, ou `none` quand rien n'a été remis à un fournisseur |
 | `notification.provider.config` | `global` pour le compte et les paramètres de l'installation ; `project` pour le propre fournisseur de SMS et d'appels, le serveur SMTP, le webhook ou la connexion à l'espace de travail d'un projet, dont les échecs relèvent du projet |
 | `notification.on_call_page` | `true` pour une notification d'une alerte d'astreinte, sinon `false` |
 | `outcome` | `success`, `failure` ou `not_sent`, comme ci-dessous |

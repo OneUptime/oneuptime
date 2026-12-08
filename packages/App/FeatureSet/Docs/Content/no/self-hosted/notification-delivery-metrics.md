@@ -101,7 +101,7 @@ Hver attributt har én av noen få faste verdier, aldri et prosjekt, en person, 
 | Attributt | Verdier |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, eller `none` når ingenting ble gitt til noen |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `unified_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, eller `none` når ingenting ble gitt til noen |
 | `notification.provider.config` | `global` for installasjonens egen konto og innstillinger; `project` for et prosjekts egen SMS- og anropsleverandør, SMTP-server, webhook eller arbeidsområdetilkobling, der det er prosjektets sak å rette feilene |
 | `notification.on_call_page` | `true` for en varsling fra en vakttilkalling, ellers `false` |
 | `outcome` | `success`, `failure` eller `not_sent`, som nedenfor |

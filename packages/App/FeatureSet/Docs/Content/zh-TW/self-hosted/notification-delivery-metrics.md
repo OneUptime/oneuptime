@@ -101,7 +101,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | 屬性 | 值 |
 | --- | --- |
 | `notification.channel` | `email`、`sms`、`call`、`whatsapp`、`telegram`、`push`、`webhook`、`slack`、`microsoft_teams`、`mattermost`、`custom_channel` |
-| `notification.provider` | `twilio`、`sms_and_call_gateway`、`http_template`、`smpp`、`snpp`、`aws_end_user_messaging`、`amazon_sns`、`telnyx`、`vonage`、`plivo`、`azure_communication_services`、`sinch`、`sip_voice_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`webhook`、`custom_channel`，或在什麼都沒有交出時為 `none` |
+| `notification.provider` | `twilio`、`sms_and_call_gateway`、`http_template`、`smpp`、`snpp`、`aws_end_user_messaging`、`amazon_sns`、`telnyx`、`vonage`、`plivo`、`azure_communication_services`、`sinch`、`sip_voice_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`unified_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`webhook`、`custom_channel`，或在什麼都沒有交出時為 `none` |
 | `notification.provider.config` | 安裝自己的帳戶和設定為 `global`；專案自己的簡訊和電話提供者、SMTP 伺服器、Webhook 或工作區連線為 `project`，其故障由專案自行修正 |
 | `notification.on_call_page` | 待命呼叫的通知為 `true`，否則為 `false` |
 | `outcome` | `success`、`failure` 或 `not_sent`，見下文 |

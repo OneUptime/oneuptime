@@ -43,7 +43,10 @@ export function getPushDevicePlatform(deviceType: unknown): PushDevicePlatform {
     return PushDevicePlatform.IOS;
   }
 
-  if (deviceType === PushDeviceType.Android) {
+  if (
+    deviceType === PushDeviceType.Android ||
+    deviceType === PushDeviceType.UnifiedPush
+  ) {
     return PushDevicePlatform.Android;
   }
 

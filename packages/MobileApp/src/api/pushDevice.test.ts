@@ -144,6 +144,24 @@ describe("registerPushDevice carries the critical alert opt-in", () => {
     expect("previousDeviceToken" in lastBody()).toBe(false);
   });
 
+  test("sends explicit unifiedpush deviceType when provided", async () => {
+    const unifiedPushToken: string = JSON.stringify({
+      endpoint: "https://ntfy.corp.internal/up-device-1",
+      keys: { p256dh: "pub", auth: "sec" },
+    });
+
+    await registerPushDevice({
+      deviceToken: unifiedPushToken,
+      projectId: "project-1",
+      deviceType: "unifiedpush",
+      isCriticalAlertEnabled: true,
+    });
+
+    expect(lastBody()["deviceType"]).toBe("unifiedpush");
+    expect(lastBody()["deviceToken"]).toBe(unifiedPushToken);
+    expect(lastBody()["isCriticalAlertEnabled"]).toBe(true);
+  });
+
   test('an "already registered" response is still treated as success', async () => {
     postSpy().mockRejectedValue({
       response: {

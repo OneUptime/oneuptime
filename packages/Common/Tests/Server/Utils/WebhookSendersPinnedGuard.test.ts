@@ -111,6 +111,8 @@ const SENDERS: Record<string, string> = {
     "every call to a Matrix homeserver",
   "packages/Common/Server/Utils/Mcp/McpEventBroadcaster.ts":
     "outbound MCP closed-loop agent event webhooks",
+  "packages/Common/Server/Utils/PushNotification/UnifiedPushSender.ts":
+    "a UnifiedPush distributor endpoint",
 };
 
 // The Enterprise Edition's, held where ee/ is checked out (EE_PRESENT).
