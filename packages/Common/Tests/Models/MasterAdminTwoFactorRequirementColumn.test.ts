@@ -103,7 +103,9 @@ describe("the AddGlobalConfigRequireTwoFactorAuthForMasterAdmins migration", () 
     const { up, down } = migrationHalves();
 
     expect(up.match(/queryRunner\.query\(/g)).toHaveLength(1);
-    expect(down).toContain(`ALTER TABLE "GlobalConfig" DROP COLUMN "${COLUMN}"`);
+    expect(down).toContain(
+      `ALTER TABLE "GlobalConfig" DROP COLUMN "${COLUMN}"`,
+    );
   });
 
   test("is registered, so it runs", () => {
