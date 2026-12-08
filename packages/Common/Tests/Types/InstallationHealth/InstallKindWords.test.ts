@@ -1169,7 +1169,7 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
       });
     }
 
-    expect(sentences).toHaveLength(11 + 4 + 7);
+    expect(sentences).toHaveLength(11 + 4 + 10);
 
     for (const sentence of sentences) {
       expectQuickstartWords(sentence);
@@ -1612,6 +1612,58 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
         WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SigningSecretRefused]
           .fix,
       ]);
+    }
+  });
+
+  /*
+   * #13405: a Microsoft Teams app's fix that sets its settings and restarts
+   * OneUptime - an app Entra ID cannot find, a sign-in it refuses, Teams'
+   * messages for another app ID - names the quickstart's .env and up -d
+   * there. No Slack or Teams app's fix tells the quickstart to restart
+   * OneUptime without saying how; every other install reads the fix it
+   * read before.
+   */
+  test("on the quickstart, no Slack or Teams app's fix restarts OneUptime without its .env and up -d", () => {
+    const fixOn: (
+      problem: WorkspaceAppProblem,
+      installKind: ServerInstallKind | undefined,
+    ) => string = (
+      problem: WorkspaceAppProblem,
+      installKind: ServerInstallKind | undefined,
+    ): string => {
+      return getInstallKindWords({
+        installKind: installKind,
+        both: WORKSPACE_APP_PROBLEM_WORDS[problem].fix,
+        byInstallKind: INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem],
+      });
+    };
+
+    const restartsOneUptime: RegExp = /restart OneUptime/i;
+
+    for (const problem of Object.values(WorkspaceAppProblem)) {
+      const fix: string = fixOn(problem, QUICKSTART);
+
+      expect({ problem, restarts: restartsOneUptime.test(fix) }).toEqual({
+        problem,
+        restarts: false,
+      });
+
+      if (INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem]) {
+        expect(fix).toContain(".env beside compose.quickstart.yml");
+        expect(fix).toContain("docker compose -f compose.quickstart.yml up -d");
+      }
+    }
+
+    for (const problem of [
+      WorkspaceAppProblem.AppNotFound,
+      WorkspaceAppProblem.SignInRefused,
+      WorkspaceAppProblem.BotAppIdMismatch,
+    ]) {
+      for (const installKind of NOT_QUICKSTART) {
+        expect(fixOn(problem, installKind)).toBe(
+          WORKSPACE_APP_PROBLEM_WORDS[problem].fix,
+        );
+      }
     }
   });
 
