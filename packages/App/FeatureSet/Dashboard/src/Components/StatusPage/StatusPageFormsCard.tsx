@@ -120,6 +120,13 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
   const planLocked: boolean = isPlanLockedForForms();
   const isDisabled: boolean = !updateGate.isAllowed || planLocked;
 
+  /*
+   * The project's forms come last, so they win: read on the Form itself,
+   * they carry whether each form takes submissions and asks its visitors to
+   * sign in, which the notices below read. For a reader the forms list is
+   * refused to (no Form read, or a plan below Growth), an attached form
+   * shows its name only, and no notice.
+   */
   const knownForms: Map<string, Form> = useMemo((): Map<string, Form> => {
     const map: Map<string, Form> = new Map();
 
@@ -379,12 +386,19 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
           ModelAPI.getItem<StatusPage>({
             modelType: StatusPage,
             id: props.statusPageId,
+            /*
+             * Which forms the page attaches, by id and name: all a
+             * relation reads of a form, for every reader of the status
+             * page. Whether a form takes submissions and asks its visitors
+             * to sign in are the form's own, kept to who may read forms
+             * (a status page role may not): the server refuses the whole
+             * read if they are asked for here, so they come from the
+             * forms list below, read on the Form itself.
+             */
             select: {
               forms: {
                 _id: true,
                 name: true,
-                isEnabled: true,
-                requireSignIn: true,
               },
             },
           }),
