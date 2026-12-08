@@ -303,6 +303,14 @@ jest.mock("Common/Server/Services/ProjectSCIMService", () => {
       mayHoldPresentedKeysAsWritten: async (): Promise<boolean> => {
         return false;
       },
+      /*
+       * The model, as the real service gives it: the table a token's hash
+       * is kept in, which a rotation of ENCRYPTION_SECRET (#12875) asks of
+       * every connection found.
+       */
+      getModel: (): ProjectSCIM => {
+        return new ProjectSCIM();
+      },
       findOneBy: async (args: {
         query: Record<string, unknown>;
       }): Promise<ProjectSCIM | null> => {
@@ -322,6 +330,10 @@ jest.mock("Common/Server/Services/StatusPageSCIMService", () => {
       // The connection's token is kept as its hash (#9012), and every one is.
       mayHoldPresentedKeysAsWritten: async (): Promise<boolean> => {
         return false;
+      },
+      // The model, as the real service gives it (#12875).
+      getModel: (): StatusPageSCIM => {
+        return new StatusPageSCIM();
       },
       findOneBy: async (args: {
         query: Record<string, unknown>;
