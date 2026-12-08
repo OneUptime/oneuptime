@@ -35,7 +35,36 @@ import type { Mock, SpyInstance } from "jest-mock";
  *   - A probe that cannot reach the internet is emailed about, with a
  *     subject naming it and what is wrong, once a day: the replicas that
  *     start after the first are not.
+ *   - On OneUptime's cloud (BILLING_ENABLED=true) nobody is emailed about a
+ *     probe at all: these emails are a self-hosted server's.
  */
+
+/*
+ * Which server this is: a self-hosted one, unless a test says OneUptime's
+ * cloud. Not whatever config.env says of billing, which CI's test-setup.sh
+ * turns on.
+ *
+ * A getter, as the route reads IsBillingEnabled off the module at each
+ * report; defineProperty, as a getter in the spread would be read once
+ * (SignupMasterAdminElection.test.ts says why).
+ */
+let mockBillingEnabled: boolean = false;
+
+jest.mock("Common/Server/EnvironmentConfig", () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    "Common/Server/EnvironmentConfig",
+  ) as Record<string, unknown>;
+
+  const mocked: Record<string, unknown> = { ...actual, __esModule: true };
+
+  Object.defineProperty(mocked, "IsBillingEnabled", {
+    get: (): boolean => {
+      return mockBillingEnabled;
+    },
+  });
+
+  return mocked;
+});
 
 jest.mock("Common/Server/Utils/Express", () => {
   return {
@@ -262,6 +291,7 @@ function sent(): Array<{ to: string; subject: string; vars: JSONObject }> {
 beforeEach(() => {
   jest.clearAllMocks();
   claimed = new Set();
+  mockBillingEnabled = false;
 
   // The day's email of each probe, as Valkey holds it.
   claimTodaysEmail = jest
@@ -372,5 +402,27 @@ describe("a probe that cannot reach the internet", () => {
     expect(sent()[0]!.subject).toBe(
       "ACTION REQUIRED: Probe Office cannot connect on port 80",
     );
+  });
+});
+
+describe("on OneUptime's cloud", () => {
+  test("nobody is emailed about a probe that cannot reach the internet, a project's or a global one", async () => {
+    mockBillingEnabled = true;
+
+    probeService.findOneBy.mockResolvedValue(customProbe() as never);
+    await report({
+      isPingCheckOffline: true,
+      isWebsiteCheckOffline: true,
+      isPortCheckOffline: true,
+      hostname: "office-1",
+    });
+
+    probeService.findOneBy.mockResolvedValue(globalProbe() as never);
+    await report({ isWebsiteCheckOffline: true, hostname: "fra-1" });
+
+    expect(mailService.sendMail).not.toHaveBeenCalled();
+    expect(claimTodaysEmail).not.toHaveBeenCalled();
+    // The probe is still told its report was received.
+    expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledTimes(2);
   });
 });
