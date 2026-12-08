@@ -132,6 +132,7 @@ describe("WorkspaceUtil.getMessageBlocksByMarkdown", () => {
         markdown: "📄 posted **private note**",
       });
 
+    // Matrix too, since #13453: every workspace type is sent the message.
     expect(
       blocks.map((b: MessageBlocksByWorkspaceType) => {
         return b.workspaceType;
@@ -140,8 +141,10 @@ describe("WorkspaceUtil.getMessageBlocksByMarkdown", () => {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ]);
 
+    // Each, Matrix's too, is the one markdown block, as written.
     for (const entry of blocks) {
       expect(entry.messageBlocks).toHaveLength(1);
       expect((entry.messageBlocks[0] as WorkspacePayloadMarkdown).text).toBe(

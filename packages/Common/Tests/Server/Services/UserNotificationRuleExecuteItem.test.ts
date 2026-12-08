@@ -2154,8 +2154,8 @@ describe("WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue
         },
       );
 
-    // Read for each of the three workspaces, as before.
-    expect(incidentChannels).toHaveBeenCalledTimes(3);
+    // Read for each of the four workspaces, as before: Matrix too, since #13453.
+    expect(incidentChannels).toHaveBeenCalledTimes(4);
     incidentChannels.mockClear();
 
     const handedIn: Array<{ id?: ObjectID | null | undefined }> =

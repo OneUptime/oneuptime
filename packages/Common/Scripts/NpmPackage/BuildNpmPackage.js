@@ -103,6 +103,8 @@ const LEFT_OUT = Object.freeze({
  * language, which only a frontend sets up.
  */
 const PINNED_LEFT_OUT = Object.freeze({
+  "Types/Mcp/McpClosedLoopEvent":
+    "the MCP closed-loop events OneUptime's MCP server streams and signs, their secrets hidden with the support bundles' rules; new in 18.5.0 and never published (Server/Utils/SecretPatternRules)",
   "Types/Workspace/NotificationRules/NotificationRuleCondition":
     "the workspace notification rule forms' choices, as dropdown options (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/NotificationRuleConditionMatch":

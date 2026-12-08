@@ -34,8 +34,9 @@ import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/
  *   AI               whether OneUptime AI triages each new case (Settings),
  *                    as the Incidents' and Alerts' menus have it; the
  *                    triage itself is on each case's AI card
- *   Workspace        the Slack and Microsoft Teams channels cases are
- *                    posted to (SECURITY_EVENTS_WORKSPACE_PAGES)
+ *   Workspace        the Slack, Microsoft Teams, Mattermost and Matrix
+ *                    channels cases are posted to
+ *                    (SECURITY_EVENTS_WORKSPACE_PAGES)
  *   Connections      where events come from and where they are sent:
  *                    Connections, and the Setup Guide
  *   Settings         how the project's cases are kept: its own Case
@@ -430,11 +431,12 @@ export const SECURITY_EVENTS_MENU: Array<SecurityEventsMenuSection> = [
 /*
  * THE WORKSPACE SECTION.
  *
- * The rules that post security cases to Slack and Microsoft Teams channels
- * (and Teams chats), one page per workspace, and the page that connects one.
- * The section is drawn as every product's Workspace section is
- * (useWorkspaceSideMenuSection): an entry for each workspace the project has
- * connected - "Slack", "Microsoft Teams", "Mattermost" - or, with none, one
+ * The rules that post security cases to Slack, Microsoft Teams, Mattermost
+ * and Matrix channels (and Teams chats), one page per workspace, and the
+ * page that connects one. The section is drawn as every product's Workspace
+ * section is (useWorkspaceSideMenuSection): an entry for each workspace the
+ * project has connected - "Slack", "Microsoft Teams", "Mattermost",
+ * "Matrix" - or, with none, one
  * entry to the page that connects them, "Connect a workspace"; folded, as
  * every Workspace section is, and open by itself on its own pages. It is not
  * in SECURITY_EVENTS_MENU, whose entries every project has: which of these it
@@ -466,9 +468,9 @@ export const SECURITY_EVENTS_WORKSPACE_PAGES: SecurityEventsWorkspacePages = {
 export const SECURITY_EVENTS_WORKSPACE_SECTION_BEFORE: string = "Connections";
 
 /*
- * The kinds of rule the Slack, Microsoft Teams and Mattermost pages hold, a
- * card each, one under the other: the rules that post security cases, then
- * the rules that post what hunts find.
+ * The kinds of rule the Slack, Microsoft Teams, Mattermost and Matrix pages
+ * hold, a card each, one under the other: the rules that post security
+ * cases, then the rules that post what hunts find.
  */
 export const SECURITY_EVENTS_WORKSPACE_EVENT_TYPES: ReadonlyArray<NotificationRuleEventType> =
   [
@@ -478,8 +480,9 @@ export const SECURITY_EVENTS_WORKSPACE_EVENT_TYPES: ReadonlyArray<NotificationRu
 
 /*
  * Where each Workspace page is, as its breadcrumbs say it. Slack, Microsoft
- * Teams and Mattermost are named as their entries are; the page that
- * connects one shows them all, so it is the section's own page, named once.
+ * Teams, Mattermost and Matrix are named as their entries are; the page
+ * that connects one shows them all, so it is the section's own page, named
+ * once.
  */
 const WORKSPACE_PAGE_TRAILS: Array<[PageMap, Array<string>]> = [
   [
@@ -499,12 +502,16 @@ const WORKSPACE_PAGE_TRAILS: Array<[PageMap, Array<string>]> = [
     ["Security Events", SECURITY_EVENTS_WORKSPACE_SECTION_TITLE, "Mattermost"],
   ],
   [
+    SECURITY_EVENTS_WORKSPACE_PAGES.matrix,
+    ["Security Events", SECURITY_EVENTS_WORKSPACE_SECTION_TITLE, "Matrix"],
+  ],
+  [
     SECURITY_EVENTS_WORKSPACE_PAGES.connect,
     ["Security Events", SECURITY_EVENTS_WORKSPACE_SECTION_TITLE],
   ],
 ];
 
-// The Workspace section's pages: Slack, Microsoft Teams, Mattermost, and the one that connects one.
+// The Workspace section's pages: Slack, Microsoft Teams, Mattermost, Matrix, and the one that connects one.
 export function getSecurityEventsWorkspacePages(): Array<PageMap> {
   return WORKSPACE_PAGE_TRAILS.map(
     ([page]: [PageMap, Array<string>]): PageMap => {

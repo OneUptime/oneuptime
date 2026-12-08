@@ -100,6 +100,8 @@ const READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   Slack: "a product name",
   "Microsoft Teams": "a product name",
   Mattermost: "a product name",
+  // A channel notifications are delivered by, beside the three above (#13453).
+  Matrix: "a product name",
   // Where outage notifications go (Settings > Email, ServerAlertDestinationsCard).
   PagerDuty: "a product name",
   Opsgenie: "a product name",
