@@ -268,6 +268,12 @@ const ALL_KNOWN_TEST_ROUTES: ReadonlyArray<KnownTestRoute> = [
     why: "Reports which bot this deployment is configured as.",
   },
   {
+    file: "packages/Common/Server/API/MatrixAPI.ts",
+    path: "/matrix/test",
+    rule: "check",
+    why: "Asks a Matrix homeserver whose bot account an access token typed into the connect form is, and how many rooms it has joined, as whoever may connect the project to Matrix (what /matrix/connect asks, as Mattermost's /mattermost/teams does); keeps nothing and sends nobody a message.",
+  },
+  {
     file: "packages/App/FeatureSet/Telemetry/API/ProbeIngest/VMwareCollection.ts",
     path: "/probe/vmware/test",
     rule: "check",
