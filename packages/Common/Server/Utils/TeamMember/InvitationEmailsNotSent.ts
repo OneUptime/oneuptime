@@ -90,6 +90,8 @@ export const RECORD_COLUMNS: ReadonlyArray<string> = [
   "onCallDutyPolicyEscalationRuleId",
   "onCallDutyPolicyScheduleId",
   "teamId",
+  // The on-call page's notification an email was sent for (#13086).
+  "userOnCallLogTimelineId",
 ];
 
 export default class InvitationEmailsNotSent {
