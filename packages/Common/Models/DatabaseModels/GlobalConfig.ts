@@ -155,6 +155,34 @@ export default class GlobalConfig extends GlobalConfigModel {
   })
   public disableMagicLinkLogin?: boolean = undefined;
 
+  /*
+   * Whether signing in as a master admin requires two-factor authentication
+   * (#13125, Types/Accounts/MasterAdminTwoFactorRequirement): off, as on
+   * every server until a master admin turns it on in Admin Dashboard >
+   * Settings > Authentication. On, a master admin's sign-in with a password
+   * or an emailed link asks for a second step, as Require Two-Factor
+   * Authentication does for one user, and one with none set up sets one up
+   * before it is let in. Accounts single sign-on made are left out.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Boolean,
+    title: "Require Two-Factor Authentication for Master Admins",
+    description:
+      "When enabled, master admins who sign in with a password or an emailed link must use two-factor authentication, and one with none set up sets it up while signing in. Accounts single sign-on made are left out.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    default: false,
+  })
+  public requireTwoFactorAuthForMasterAdmins?: boolean = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [],

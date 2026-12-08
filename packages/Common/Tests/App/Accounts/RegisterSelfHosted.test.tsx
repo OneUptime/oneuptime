@@ -47,6 +47,7 @@ import {
   SETUP_TOKEN_MISC_DATA_KEY,
   SETUP_TOKEN_QUERY_PARAM,
 } from "../../../Types/Accounts/FirstAdminSetup";
+import { SIGN_UP_TWO_FACTOR_REQUIRED_FIELD } from "../../../Types/Accounts/MasterAdminTwoFactorRequirement";
 
 jest.mock("../../../UI/Config", () => {
   return {
@@ -610,5 +611,99 @@ describe("fetchIsAwaitingFirstAccount", () => {
     giveHeldAnswer?.(true);
 
     await expect(asking).resolves.toBe(true);
+  });
+});
+
+/*
+ * #13125: a sign-up the server answers with the account and no session,
+ * because the new account must use two-factor authentication - the first
+ * admin of a server that requires it of every master admin. The page signs
+ * nobody in: it sends its person to sign in with their new password, where
+ * they take their second step, or set one up.
+ */
+describe("a new account that must use two-factor authentication", () => {
+  test("the first admin is not signed in here: the page sends them to sign in, with their address", async () => {
+    answer = "yes";
+    setupQuery = SETUP_TOKEN;
+    jest
+      .spyOn(ModelAPI, "createOrUpdate")
+      .mockImplementation(async (): Promise<ModelAPIHttpResponse<User>> => {
+        const response: ModelAPIHttpResponse<User> =
+          new ModelAPIHttpResponse<User>(
+            200,
+            {
+              _id: "33333333-3333-4333-8333-333333333333",
+              email: "ada@example.com",
+              name: "Ada Lovelace",
+            },
+            {},
+          );
+        response.miscData = { [SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]: true };
+        return response;
+      });
+
+    await renderPage();
+    await signUp();
+
+    const shown: HTMLElement = await screen.findByTestId(
+      "register-two-factor-required",
+    );
+
+    expect(LoginUtil.login).not.toHaveBeenCalled();
+    expect(shown).toHaveTextContent(english.register.twoFactorRequiredTitle);
+    expect(shown).toHaveTextContent(english.register.twoFactorRequiredMessage);
+    expect(
+      screen.getByRole("link", {
+        name: english.register.twoFactorRequiredSignIn,
+      }),
+    ).toHaveAttribute("href", "/accounts/login?email=ada%40example.com");
+    expect(screen.queryByTestId("password")).toBeNull();
+  });
+
+  test("an account the server signs in is signed in here, as before", async () => {
+    answer = "yes";
+    setupQuery = SETUP_TOKEN;
+    await renderPage();
+    await signUp();
+
+    await waitFor(() => {
+      expect(LoginUtil.login).toHaveBeenCalledTimes(1);
+    });
+    expect(jest.mocked(LoginUtil.login).mock.calls[0]![0]).toMatchObject({
+      token: "signup-session",
+    });
+    expect(screen.queryByTestId("register-two-factor-required")).toBeNull();
+  });
+
+  test("in German too", async () => {
+    answer = "yes";
+    setupQuery = SETUP_TOKEN;
+    jest
+      .spyOn(ModelAPI, "createOrUpdate")
+      .mockImplementation(async (): Promise<ModelAPIHttpResponse<User>> => {
+        const response: ModelAPIHttpResponse<User> =
+          new ModelAPIHttpResponse<User>(
+            200,
+            { email: "ada@example.com", name: "Ada Lovelace" },
+            {},
+          );
+        response.miscData = { [SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]: true };
+        return response;
+      });
+    await renderPage();
+    await signUp();
+    await screen.findByTestId("register-two-factor-required");
+
+    await act(async () => {
+      await i18n.changeLanguage("de");
+    });
+
+    expect(
+      screen.getByTestId("register-two-factor-required"),
+    ).toHaveTextContent("Ihr Konto ist bereit");
+    expect(screen.getByRole("link", { name: "Anmelden" })).toHaveAttribute(
+      "href",
+      "/accounts/login?email=ada%40example.com",
+    );
   });
 });

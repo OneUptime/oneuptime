@@ -97,6 +97,10 @@ const AUTHENTICATION: string = readCode(
 const INVITE_SUGGESTIONS: string = readCode(
   "Pages/Settings/Authentication/InviteSuggestionsCard.tsx",
 );
+// Two-factor authentication required of every master admin (#13125).
+const MASTER_ADMIN_TWO_FACTOR: string = readCode(
+  "Pages/Settings/Authentication/MasterAdminTwoFactorCard.tsx",
+);
 const SINGLE_SIGN_ON: string = readCode("Pages/Settings/SSO/Index.tsx");
 const USER_SETTINGS: string = readCode("Pages/Users/View/Settings.tsx");
 const PROJECT_SUPPORT: string = readCode("Pages/Projects/View/Support.tsx");
@@ -117,6 +121,16 @@ describe("Settings > Authentication", () => {
     expect(INVITE_SUGGESTIONS).toContain(
       'modelId={ObjectID.getZeroObjectID()} column="suggestServerAccountsWhenInviting" modelAPI={AdminModelAPI}',
     );
+    expect(
+      AUTHENTICATION.split("<MasterAdminTwoFactorCard />").length - 1,
+    ).toBe(1);
+    expect(
+      MASTER_ADMIN_TWO_FACTOR.split("<ModelSwitchCard<GlobalConfig>").length -
+        1,
+    ).toBe(1);
+    expect(MASTER_ADMIN_TWO_FACTOR).toContain(
+      'modelId={ObjectID.getZeroObjectID()} column="requireTwoFactorAuthForMasterAdmins" modelAPI={AdminModelAPI}',
+    );
     expect(AUTHENTICATION).toContain(
       "const globalConfigId: ObjectID = ObjectID.getZeroObjectID();",
     );
@@ -136,10 +150,13 @@ describe("Settings > Authentication", () => {
     );
   });
 
-  test("in the order sign up, sign-in links, project creation, invite suggestions; Require SSO is not here", () => {
+  test("in the order sign up, sign-in links, master admins' two-factor authentication, project creation, invite suggestions; Require SSO is not here", () => {
     const signUp: number = AUTHENTICATION.indexOf('column="disableSignup"');
     const signInLinks: number = AUTHENTICATION.indexOf(
       'column="disableMagicLinkLogin"',
+    );
+    const masterAdminTwoFactor: number = AUTHENTICATION.indexOf(
+      "<MasterAdminTwoFactorCard />",
     );
     const projects: number = AUTHENTICATION.indexOf(
       'column="disableUserProjectCreation"',
@@ -150,10 +167,11 @@ describe("Settings > Authentication", () => {
 
     expect(signUp).toBeGreaterThan(-1);
     expect(signUp).toBeLessThan(signInLinks);
-    expect(signInLinks).toBeLessThan(projects);
+    expect(signInLinks).toBeLessThan(masterAdminTwoFactor);
+    expect(masterAdminTwoFactor).toBeLessThan(projects);
     expect(projects).toBeLessThan(inviteSuggestions);
     expect(AUTHENTICATION).not.toContain('column="requireSsoForLogin"');
-    // None of the page's own asks; Invite Suggestions does (below).
+    // None of the page's own asks; Invite Suggestions and two-factor do (below).
     expect(AUTHENTICATION).not.toContain("getConfirmation=");
   });
 
@@ -182,6 +200,32 @@ describe("Settings > Authentication", () => {
 
     expect(copy).toContain(
       "return isTurningOn ? TURN_ON_INVITE_SUGGESTIONS_CONFIRMATION : undefined;",
+    );
+  });
+
+  /*
+   * #13125: on = required of every master admin, over a column that says
+   * so (not a disable column), asked before it turns on - master admins
+   * without it are signed out then - and drawn in every edition.
+   */
+  test("two-factor authentication for master admins reads on = required, asks before it turns on, and is drawn everywhere", () => {
+    expect(MASTER_ADMIN_TWO_FACTOR).toMatch(
+      /column="requireTwoFactorAuthForMasterAdmins" (?!isInverted)/,
+    );
+    expect(MASTER_ADMIN_TWO_FACTOR).toContain(
+      "getConfirmation={getMasterAdminTwoFactorSwitchConfirmation}",
+    );
+    expect(MASTER_ADMIN_TWO_FACTOR).toContain(
+      "dataTestId={MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID}",
+    );
+    expect(MASTER_ADMIN_TWO_FACTOR).not.toContain("BILLING_ENABLED");
+
+    const copy: string = readCode(
+      "Pages/Settings/Authentication/AuthenticationSwitchesCopy.ts",
+    );
+
+    expect(copy).toContain(
+      "return isTurningOn ? TURN_ON_MASTER_ADMIN_TWO_FACTOR_CONFIRMATION : undefined;",
     );
   });
 
@@ -282,6 +326,7 @@ describe("the locale keys these pages ask for", () => {
   const asked: Array<string> = [
     ...keysAskedFor(AUTHENTICATION, "settings.authentication"),
     ...keysAskedFor(INVITE_SUGGESTIONS, "settings.authentication"),
+    ...keysAskedFor(MASTER_ADMIN_TWO_FACTOR, "settings.authentication"),
     ...keysAskedFor(USER_SETTINGS, "userView"),
     ...keysAskedFor(PROJECT_SUPPORT, "projectSupport"),
   ];
@@ -301,6 +346,11 @@ describe("the locale keys these pages ask for", () => {
     "pages.settings.authentication.inviteSuggestionsSwitchTitle",
     "pages.settings.authentication.inviteSuggestionsSwitchOnDescription",
     "pages.settings.authentication.inviteSuggestionsSwitchOffDescription",
+    "pages.settings.authentication.masterAdminTwoFactorCardTitle",
+    "pages.settings.authentication.masterAdminTwoFactorCardDescription",
+    "pages.settings.authentication.masterAdminTwoFactorSwitchTitle",
+    "pages.settings.authentication.masterAdminTwoFactorSwitchOnDescription",
+    "pages.settings.authentication.masterAdminTwoFactorSwitchOffDescription",
     "pages.userView.masterAdminSwitchTitle",
     "pages.userView.masterAdminSwitchOnDescription",
     "pages.userView.masterAdminSwitchOffDescription",

@@ -1371,6 +1371,7 @@ import { AddMultiProviderSmsAndCall1809330020000 } from "./1809330020000-AddMult
 import { IndexSmsAndCallProviderIds1809330030000 } from "./1809330030000-IndexSmsAndCallProviderIds";
 import { AddOnCallNotificationToEmailLog1809341000000 } from "./1809341000000-AddOnCallNotificationToEmailLog";
 import { AddOnCallNotificationToEmailLogIndexAndKey1809341010000 } from "./1809341010000-AddOnCallNotificationToEmailLogIndexAndKey";
+import { AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000 } from "./1809342000000-AddGlobalConfigRequireTwoFactorAuthForMasterAdmins";
 
 export default [
   InitialMigration,
@@ -2746,4 +2747,5 @@ export default [
   IndexSmsAndCallProviderIds1809330030000,
   AddOnCallNotificationToEmailLog1809341000000,
   AddOnCallNotificationToEmailLogIndexAndKey1809341010000,
+  AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000,
 ];

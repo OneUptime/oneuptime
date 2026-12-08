@@ -110,7 +110,7 @@ Um stattdessen ein Zertifikat bereitzustellen, das Sie schon haben, lassen Sie `
 
 ## Den Server fertig einrichten
 
-Die Seite **Server-Einrichtung** des Admin Dashboards unter `/admin/setup` listet auf, was ein neuer Server braucht, das Wichtigste zuerst. E-Mail, HTTPS und wer sich registrieren darf, sind Pflicht. Zwei-Faktor-Authentifizierung für jeden Master-Administrator, SMS und Anrufe, eine globale Sonde, Backups und Update-Prüfungen werden empfohlen: Jeder Master-Administrator aktiviert die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard, und bis dahin nennen die Checkliste und die Seite OneUptime-Zustand alle, die das noch nicht getan haben. Jeder Punkt hat eine Schaltfläche, die die Stelle öffnet, an der er eingestellt wird, und `npm start` gibt am Ende die Adresse dieser Seite aus.
+Die Seite **Server-Einrichtung** des Admin Dashboards unter `/admin/setup` listet auf, was ein neuer Server braucht, das Wichtigste zuerst. E-Mail, HTTPS und wer sich registrieren darf, sind Pflicht. Zwei-Faktor-Authentifizierung für jeden Master-Administrator, SMS und Anrufe, eine globale Sonde, Backups und Update-Prüfungen werden empfohlen: Jeder Master-Administrator aktiviert die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard, und bis dahin nennen die Checkliste und die Seite OneUptime-Zustand alle, die das noch nicht getan haben. Oder schreiben Sie sie unter **Einstellungen > Authentifizierung** für jeden Master-Administrator vor: Dann hakt die Checkliste den Punkt ab, und jeder von ihnen richtet sie bei der nächsten Anmeldung ein. Jeder Punkt hat eine Schaltfläche, die die Stelle öffnet, an der er eingestellt wird, und `npm start` gibt am Ende die Adresse dieser Seite aus.
 
 :::steps
 ### E-Mail einrichten

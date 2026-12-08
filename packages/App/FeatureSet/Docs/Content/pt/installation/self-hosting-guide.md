@@ -110,7 +110,7 @@ Abra o link de cadastro que contém o token de configuração do seu servidor e 
 
 ## Terminar de configurar o servidor
 
-A página **Configuração do servidor** do Admin Dashboard, em `/admin/setup`, lista o que um servidor novo precisa, o mais importante primeiro. E-mail, HTTPS e quem pode se cadastrar são obrigatórios. Autenticação de dois fatores para cada administrador principal, SMS e chamadas, uma sonda global, backups e verificações de atualização são recomendados: cada administrador principal ativa a autenticação de dois fatores no próprio perfil, no Dashboard, e, até lá, a lista e a página Integridade do OneUptime nomeiam quem ainda não o fez. Cada item tem um botão que abre o lugar onde ele é configurado, e `npm start` termina mostrando o endereço desta página.
+A página **Configuração do servidor** do Admin Dashboard, em `/admin/setup`, lista o que um servidor novo precisa, o mais importante primeiro. E-mail, HTTPS e quem pode se cadastrar são obrigatórios. Autenticação de dois fatores para cada administrador principal, SMS e chamadas, uma sonda global, backups e verificações de atualização são recomendados: cada administrador principal ativa a autenticação de dois fatores no próprio perfil, no Dashboard, e, até lá, a lista e a página Integridade do OneUptime nomeiam quem ainda não o fez. Ou exija-a de todos os administradores principais em **Configurações > Autenticação**: a lista então a marca como concluída, e cada um a configura no próximo login. Cada item tem um botão que abre o lugar onde ele é configurado, e `npm start` termina mostrando o endereço desta página.
 
 :::steps
 ### Configurar o e-mail
