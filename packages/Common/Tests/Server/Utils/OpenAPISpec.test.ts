@@ -1707,11 +1707,12 @@ describe("OpenAPI specification", () => {
       // The secrets the spec also writes as format: password.
       passwords: Array<string>;
       /*
-       * Whether a read answers the credentials. A project's mail
-       * credentials are write-only (#8989): written on create and update,
+       * The secrets a read answers. A project's mail credentials are
+       * write-only (#8989), and so are the secrets of a call and SMS
+       * provider other than Twilio (#13311): written on create and update,
        * never read back.
        */
-      readsCredentialsBack: boolean;
+      readBack: Array<string>;
     }
 
     const TWILIO: Channel = {
@@ -1719,9 +1720,10 @@ describe("OpenAPI specification", () => {
       tag: "Call and SMS Config",
       crudApiPath: "/call-sms-config",
       resource: "call_and_sms_config",
-      secrets: ["twilioAuthToken"],
-      passwords: ["twilioAuthToken"],
-      readsCredentialsBack: true,
+      // Twilio's auth token, and any other provider's secrets (#13311).
+      secrets: ["providerSecrets", "twilioAuthToken"],
+      passwords: ["providerSecrets", "twilioAuthToken"],
+      readBack: ["twilioAuthToken"],
     };
 
     const MAIL: Channel = {
@@ -1748,7 +1750,7 @@ describe("OpenAPI specification", () => {
         "resendApiKey",
         "sendgridApiKey",
       ],
-      readsCredentialsBack: false,
+      readBack: [],
     };
 
     const CHANNELS: Array<Channel> = [TWILIO, MAIL];
@@ -1872,13 +1874,22 @@ describe("OpenAPI specification", () => {
       expect(description).not.toContain("SMTP");
     });
 
-    // The schemas a credential is in: a write-only one's are the writes'.
-    function holdsCredentials(channel: Channel, kind: string): boolean {
-      return (
-        channel.readsCredentialsBack ||
-        kind === "CreateSchema" ||
-        kind === "UpdateSchema"
-      );
+    /*
+     * The credentials a schema holds: the writes' hold every one, and the
+     * others only those read back.
+     */
+    function credentialsIn(
+      channel: Channel,
+      kind: string,
+      credentials: Array<string>,
+    ): Array<string> {
+      if (kind === "CreateSchema" || kind === "UpdateSchema") {
+        return credentials;
+      }
+
+      return credentials.filter((credential: string): boolean => {
+        return channel.readBack.includes(credential);
+      });
     }
 
     it.each(CHANNELS)(
@@ -1903,11 +1914,11 @@ describe("OpenAPI specification", () => {
 
           expect([kind, secrets]).toEqual([
             kind,
-            holdsCredentials(channel, kind) ? channel.secrets : [],
+            credentialsIn(channel, kind, channel.secrets),
           ]);
           expect([kind, passwords]).toEqual([
             kind,
-            holdsCredentials(channel, kind) ? channel.passwords : [],
+            credentialsIn(channel, kind, channel.passwords),
           ]);
         }
       },
@@ -1942,9 +1953,11 @@ describe("OpenAPI specification", () => {
 
         const dataSource: TerraformDataSource = getDataSource(channel);
 
-        for (const name of getSnakeNames(channel.secrets)) {
+        for (const secret of channel.secrets) {
+          const name: string = StringUtils.toLegacySnakeCase(secret);
+
           // A lookup reads no write-only credential.
-          if (!channel.readsCredentialsBack) {
+          if (!channel.readBack.includes(secret)) {
             expect([name, dataSource.schema[name]]).toEqual([name, undefined]);
             continue;
           }
@@ -1966,21 +1979,23 @@ describe("OpenAPI specification", () => {
      * A credential is written on create and on every update that changes it,
      * so a token changed in the configuration is sent. One that is read back
      * lets a refresh compare what the server holds; a write-only one (a
-     * project's mail credentials, #8989) is never answered, and the provider
-     * keeps the value configured.
+     * project's mail credentials, #8989, a call and SMS provider's secrets,
+     * #13311) is never answered, and the provider keeps the value configured.
      */
     it.each(CHANNELS)(
       "writes each credential of $resource on create and update, and reads back only what is not write-only",
       (channel: Channel) => {
         const resource: TerraformResource = getResource(channel);
 
-        for (const name of getSnakeNames(channel.secrets)) {
+        for (const secret of channel.secrets) {
+          const name: string = StringUtils.toLegacySnakeCase(secret);
+
           expect([
             name,
             Boolean(resource.operationSchemas?.create?.[name]),
             Boolean(resource.operationSchemas?.update?.[name]),
             Boolean(resource.operationSchemas?.read?.[name]),
-          ]).toEqual([name, true, true, channel.readsCredentialsBack]);
+          ]).toEqual([name, true, true, channel.readBack.includes(secret)]);
         }
       },
     );
