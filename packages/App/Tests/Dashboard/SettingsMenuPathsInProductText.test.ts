@@ -885,3 +885,49 @@ describe("Microsoft Teams is named as the product, never as the bare Teams", () 
     }
   });
 });
+
+/*
+ * A chat workspace's entry - in both menus' Workspace section, its
+ * breadcrumbs, a record's tab - is the product's name, which every language
+ * writes as English does: it is on the Dashboard's list of what reads the
+ * same in every language. The Matrix integration (#13453) took the key
+ * "Matrix", which the ATT&CK Coverage page's toggle had worded as a
+ * mathematical matrix, so fourteen languages drew Project Settings →
+ * Workspace → Matriz, Matrice, マトリクス or 矩阵. The toggle has a key of
+ * its own now, "ATT&CK matrix".
+ */
+describe("each chat workspace is called by its product's name, in every language", () => {
+  test("each one's name is on the list of what reads the same in every language", () => {
+    const sameAsEnglish: Array<string> = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          PACKAGES_ROOT,
+          "App/FeatureSet/Dashboard/i18n/SameAsEnglish.json",
+        ),
+        "utf8",
+      ),
+    ) as Array<string>;
+
+    expect(MENUS.chatWorkspaces).toContain("Matrix");
+
+    for (const workspace of MENUS.chatWorkspaces) {
+      expect({ workspace, listed: sameAsEnglish.includes(workspace) }).toEqual({
+        workspace,
+        listed: true,
+      });
+    }
+  });
+
+  test("every language draws each one as written", () => {
+    for (const language of LANGUAGES) {
+      const locale: Record<string, unknown> = readLocale(language);
+
+      expect({
+        language,
+        drawn: MENUS.chatWorkspaces.map((workspace: string): string => {
+          return drawnTitle(locale, workspace);
+        }),
+      }).toEqual({ language, drawn: [...MENUS.chatWorkspaces] });
+    }
+  });
+});

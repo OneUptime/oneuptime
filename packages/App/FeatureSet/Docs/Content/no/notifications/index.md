@@ -47,7 +47,7 @@ De er atskilt med vilje. Å slå på alle kanaler i **Varslingsinnstillinger** t
 | **Varsler og varslinger** | **Varslingsmetoder**, **Slik når man meg**, **Varslingsinnstillinger** og **E-postinnstillinger**, der du bestemmer hvor mange e-poster oppdateringene dine blir til |
 | **Tilkallinger og anrop** | **Vaktlogger**: hver gang du ble tilkalt i dette prosjektet, og hva som ble sendt; **Innkommende telefonnumre**: nummeret en policy for innkommende anrop ringer deg på |
 | **Profil og kalender** | **Kalenderfeed**: vaktene dine i kalenderappen din, og påminnelser før de starter; **Egendefinerte felt**: opplysninger prosjektet ditt ber medlemmene om |
-| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrise**: din egen konto, i hvert arbeidsområde prosjektet har koblet til |
+| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: din egen konto, i hvert arbeidsområde prosjektet har koblet til |
 
 **Kom i gang** og **Varsler og varslinger** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene dens. **Arbeidsområde** vises bare når prosjektet har koblet til Slack, Microsoft Teams eller Mattermost.
 
