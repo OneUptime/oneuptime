@@ -127,7 +127,9 @@ import StatusPageTimelineEpisodes, {
   TIMELINE_EPISODES_RESPONSE_KEY,
 } from "Common/Utils/StatusPage/TimelineEpisodes";
 import {
+  getEpisodeIncidentIds,
   getEpisodeIncidents,
+  readEpisodeIncidentIds,
   readEpisodeIncidents,
   readIncidentListMode,
 } from "../../Utils/IncidentGrouping";
@@ -244,6 +246,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
     useState<StatusPageIncidentListMode>(StatusPageIncidentListMode.Separate);
   const [activeEpisodeIncidents, setActiveEpisodeIncidents] = useState<
     Dictionary<Array<Incident>>
+  >({});
+  const [activeEpisodeIncidentIds, setActiveEpisodeIncidentIds] = useState<
+    Dictionary<Array<string>>
   >({});
   // The project's incident states: which timeline rows show the resolved check.
   const [incidentStates, setIncidentStates] = useState<Array<IncidentState>>(
@@ -752,6 +757,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
       setActiveEpisodes(activeEpisodes);
       setIncidentListMode(readIncidentListMode(data));
       setActiveEpisodeIncidents(readEpisodeIncidents(rawEpisodesArray));
+      setActiveEpisodeIncidentIds(readEpisodeIncidentIds(rawEpisodesArray));
       setEpisodePublicNotes(episodePublicNotes);
       setEpisodeStateTimelines(episodeStateTimelines);
       setIncidentStates(incidentStates);
@@ -2239,12 +2245,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
         return incident.id?.toString() || incident._id;
       },
       getEpisodeIncidentIds: (episode: IncidentEpisode): Array<string> => {
-        return getEpisodeIncidents(
-          activeEpisodeIncidents,
+        return getEpisodeIncidentIds(
+          activeEpisodeIncidentIds,
           episode.id?.toString() || episode._id,
-        ).map((incident: Incident): string => {
-          return (incident.id?.toString() || incident._id || "").toString();
-        });
+        );
       },
     });
 

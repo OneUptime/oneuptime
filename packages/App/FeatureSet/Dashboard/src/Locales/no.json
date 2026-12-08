@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "Opprett et skjema i Skjemaer",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Skjemaer som krever pålogging vises bare for innloggede besøkende på private statussider.",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktiverte skjemaer forblir tilknyttet, men vises ikke for besøkende før Godtar innsendinger slås på igjen.",
-  "Show All Requests to Signed-In Visitors": "Vis alle forespørsler til innloggede besøkende"
+  "Show All Requests to Signed-In Visitors": "Vis alle forespørsler til innloggede besøkende",
+  "Show Related Incidents on Episodes": "Vis relaterte hendelser på episoder",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "Besøkende ser en episodes enkelthendelser oppført under den og på siden dens.",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Besøkende ser bare de berørte ressursene på en episode, ikke enkelthendelsene."
 }

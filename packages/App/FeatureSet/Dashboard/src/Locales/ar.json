@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "أنشئ نموذجًا في النماذج",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "النماذج التي تتطلب تسجيل الدخول تظهر فقط للزوار المسجلين في صفحات الحالة الخاصة.",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "تظل النماذج المعطلة مرفقة ولكنها لا تظهر للزوار حتى يتم إعادة تفعيل قبول الإرسالات.",
-  "Show All Requests to Signed-In Visitors": "عرض جميع الطلبات للزوار المسجلين"
+  "Show All Requests to Signed-In Visitors": "عرض جميع الطلبات للزوار المسجلين",
+  "Show Related Incidents on Episodes": "عرض الحوادث ذات الصلة في الحلقات",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "يرى الزوار الحوادث الفردية للحلقة مُدرجة تحتها وفي صفحتها.",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "يرى الزوار الموارد المتأثرة فقط في الحلقة، وليس حوادثها الفردية."
 }

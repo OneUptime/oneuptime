@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "Create a form in Forms",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Forms that require sign-in only appear to signed-in visitors on private status pages.",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.",
-  "Show All Requests to Signed-In Visitors": "Show All Requests to Signed-In Visitors"
+  "Show All Requests to Signed-In Visitors": "Show All Requests to Signed-In Visitors",
+  "Show Related Incidents on Episodes": "Show Related Incidents on Episodes",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "Visitors see an episode's individual incidents listed under it and on its page.",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Visitors see only the affected resources on an episode, not its individual incidents."
 }

@@ -70,7 +70,7 @@ flowchart TB
 
 **페이지가 반환하는 인시던트.** 인시던트 엔드포인트는 페이지 모니터의 인시던트에서 다른 상태 페이지로 한정된 것을 빼고, 페이지가 자신에게 한정된 인시던트만 보여 주도록 설정되어 있다면 이 페이지로 한정되지 않은 인시던트도 모두 뺀 것을 반환합니다([대상별 상태 페이지](/docs/status-pages/one-status-page-per-audience) 참고). 인시던트가 어떤 페이지로 한정되어 있는지는 응답에 절대 포함되지 않습니다.
 
-**페이지가 인시던트를 배치하는 방식.** 개요와 인시던트 및 에피소드 목록은 페이지의 모드를 `incidentListMode`에 담습니다. 값은 `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` 중 하나이며, 둘 다 표시하지 않는 페이지의 개요에서는 `None`입니다. 페이지가 인시던트와 에피소드를 모두 표시하는 동안에는 `episodes`와 `activeEpisodes`의 각 에피소드에 `incidents`가 붙습니다. 그 에피소드의 인시던트 중 페이지가 보여 주는 것이 최신순으로 담기며, 각각 `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState`, `monitors`가 붙습니다. 이때 ID로 읽은 인시던트에는 `partOfEpisodes`가 붙습니다. 그 인시던트가 속한 각 에피소드이며, 각각 `_id`와 `title`을 가집니다. 에피소드별로 묶는 경우, 즉 **인시던트를 에피소드별로 묶어 표시**가 켜져 있으면 페이지는 에피소드를 카드 하나로 그리고 그 인시던트를 인시던트 카드에서 빼며, 그런 인시던트가 하나도 없는 에피소드는 목록에서 빠집니다. `incidents`와 `activeIncidents`에는 여전히 페이지가 보여 주는 모든 인시던트가 담기므로, 에피소드를 무시하는 클라이언트도 놓치는 인시던트가 없습니다. 인시던트나 에피소드가 `monitors`를 나타내는 곳에서는 어디서든 페이지 자체의 모니터만 담깁니다.
+**페이지가 인시던트를 배치하는 방식.** 개요와 인시던트 및 에피소드 목록은 페이지의 모드를 `incidentListMode`에 담습니다. 값은 `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` 중 하나이며, 둘 다 표시하지 않는 페이지의 개요에서는 `None`입니다. 페이지가 인시던트와 에피소드를 모두 표시하는 동안에는 `episodes`와 `activeEpisodes`의 각 에피소드에 `incidents`가 붙습니다. 그 에피소드의 인시던트 중 페이지가 보여 주는 것이 최신순으로 담기며, 각각 `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState`, `monitors`가 붙습니다. 이때 ID로 읽은 인시던트에는 `partOfEpisodes`가 붙습니다. 그 인시던트가 속한 각 에피소드이며, 각각 `_id`와 `title`을 가집니다. 에피소드별로 묶는 경우, 즉 **인시던트를 에피소드별로 묶어 표시**가 켜져 있으면 페이지는 에피소드를 카드 하나로 그리고 그 인시던트를 인시던트 카드에서 빼며, 그런 인시던트가 하나도 없는 에피소드는 목록에서 빠집니다. `incidents`와 `activeIncidents`에는 여전히 페이지가 보여 주는 모든 인시던트가 담기므로, 에피소드를 무시하는 클라이언트도 놓치는 인시던트가 없습니다. 인시던트나 에피소드가 `monitors`를 나타내는 곳에서는 어디서든 페이지 자체의 모니터만 담깁니다. **에피소드에 관련 인시던트 표시**가 꺼져 있으면 `incidents`가 생략되며(에피소드에 개별 인시던트 제목이 전송되지 않음), **인시던트를 에피소드별로 묶어 표시**가 켜져 있는 동안 각 에피소드는 대신 `incidentIds`를 포함해 소비자가 해당 인시던트를 계속 에피소드 카드로 묶을 수 있게 합니다.
 
 ## 개요 읽기
 
@@ -145,8 +145,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorStatusTimelines` | 가동률 막대 기간 동안 페이지 모니터의 상태 변경. 최신순, 최대 10,000개. 이것을 뺀 개요를 요청하면 빠집니다. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | 페이지가 보여 주는 해결되지 않은 인시던트, 그 공개 메모와 상태 변경, 프로젝트의 인시던트 상태. |
 | `timelineIncidents` | 가동률 막대 기간 안의 인시던트(해결된 것 포함). 막대의 툴팁에 쓰입니다. |
-| `timelineEpisodes` | 에피소드는 표시하지만 인시던트는 표시하지 않는 페이지에서, 가동률 막대의 툴팁과 각 날짜의 대화 상자가 대신 나열하는 것. 막대 기간 안의 인시던트가 속한 각 에피소드이며, 그 인시던트 중 페이지가 단독으로도 보여 줄 인시던트마다 `declaredAt`과 페이지의 `monitors`만 붙습니다. 다른 페이지에서는 모두 비어 있습니다. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | 인시던트 에피소드에 대한 같은 데이터. 각 에피소드에는 `monitors`(표시되는 인시던트가 있는 페이지의 모니터)가 붙고, 페이지가 인시던트도 표시하는 동안에는 `incidents`도 붙습니다. |
+| `timelineEpisodes` | 인시던트는 표시하지 않고 에피소드만 표시하는 페이지, 또는 **에피소드에 관련 인시던트 표시**를 끄고 인시던트를 에피소드별로 묶어 표시하는 페이지에서 가동 시간 막대의 툴팁과 일별 대화 상자가 묶인 인시던트 대신 나열하는 항목입니다. 막대 기간 내 인시던트의 각 에피소드에 대해 페이지가 단독으로 표시할 각 인시던트의 `declaredAt`과 페이지의 `monitors`만 포함합니다. 그 외 모든 페이지에서는 비어 있습니다. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | 인시던트 에피소드에 대한 동일한 정보입니다. 각 에피소드는 표시된 인시던트가 속한 페이지의 모니터인 `monitors`를 포함하며, 페이지가 인시던트도 표시하는 동안 `incidents`(**에피소드에 관련 인시던트 표시**가 꺼진 묶음 모드에서는 `incidentIds`)를 포함합니다. |
 | `incidentListMode` | 페이지가 인시던트와 에피소드를 배치하는 방식: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` 또는 `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | 앞으로 있거나 진행 중인 유지 관리 이벤트와 그 공개 메모, 상태 변경. |
 | `timelineScheduledMaintenanceEvents` | 가동률 막대 기간 안의, 이미 시작된 유지 관리 이벤트(진행 중이거나 지난 것). 막대의 툴팁과 각 날짜의 대화 상자에 쓰입니다. 페이지가 보여 주고 페이지의 모니터 중 하나를 포함하는 이벤트만이며, 각각 페이지의 모니터만 붙습니다. |

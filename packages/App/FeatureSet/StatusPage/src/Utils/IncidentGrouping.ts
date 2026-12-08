@@ -104,6 +104,56 @@ export const getEpisodeIncidents: (
   );
 };
 
+/*
+ * The ids of the incidents each episode of an answer holds, keyed by its
+ * lower-cased id: from episode.incidents when related incidents are listed,
+ * or from episode.incidentIds when grouped by episode with related incidents
+ * hidden. Used to fold grouped incidents into their episode card without
+ * displaying their titles.
+ */
+export const readEpisodeIncidentIds: (
+  episodes: JSONArray | null | undefined,
+) => Dictionary<Array<string>> = (
+  episodes: JSONArray | null | undefined,
+): Dictionary<Array<string>> => {
+  const incidentIdsByEpisode: Dictionary<Array<string>> = {};
+
+  for (const value of episodes || []) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      continue;
+    }
+
+    const episode: JSONObject = value as JSONObject;
+    const episodeId: string = String(episode["_id"] || "")
+      .trim()
+      .toLowerCase();
+    const ids: Array<string> =
+      StatusPageIncidentGrouping.getEpisodeIncidentIdsFromJson(episode);
+
+    if (!episodeId || ids.length === 0) {
+      continue;
+    }
+
+    incidentIdsByEpisode[episodeId] = ids;
+  }
+
+  return incidentIdsByEpisode;
+};
+
+// The ids of the incidents an episode holds, by its id in any case.
+export const getEpisodeIncidentIds: (
+  incidentIdsByEpisode: Dictionary<Array<string>>,
+  episodeId: string | null | undefined,
+) => Array<string> = (
+  incidentIdsByEpisode: Dictionary<Array<string>>,
+  episodeId: string | null | undefined,
+): Array<string> => {
+  return (
+    incidentIdsByEpisode[(episodeId || "").toString().trim().toLowerCase()] ||
+    []
+  );
+};
+
 // The episodes an incident's own answer says it is part of.
 export const readPartOfEpisodes: (
   answer: JSONObject | null | undefined,

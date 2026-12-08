@@ -1,5 +1,7 @@
 import {
+  getEpisodeIncidentIds,
   getEpisodeIncidents,
+  readEpisodeIncidentIds,
   readEpisodeIncidents,
   readIncidentListMode,
   readPartOfEpisodes,
@@ -97,6 +99,48 @@ describe("readEpisodeIncidents", () => {
       expect(readEpisodeIncidents(value as Array<JSONObject>)).toEqual({});
     },
   );
+});
+
+describe("readEpisodeIncidentIds", () => {
+  test("reads ids from incidents when shown, and from incidentIds when related incidents are hidden", () => {
+    const answer: Array<JSONObject> = [
+      {
+        _id: "E-1",
+        incidents: [{ _id: "I-1", title: "Website down" }, { _id: "i-2" }],
+      },
+      {
+        _id: "E-2",
+        incidentIds: ["I-3", "i-4", "I-3"],
+      },
+      { _id: "e-3", incidentIds: [] },
+      { _id: "e-4" },
+    ];
+
+    const read: Dictionary<Array<string>> = readEpisodeIncidentIds(answer);
+
+    expect(read).toEqual({
+      "e-1": ["i-1", "i-2"],
+      "e-2": ["i-3", "i-4"],
+    });
+    expect(getEpisodeIncidentIds(read, "E-2")).toEqual(["i-3", "i-4"]);
+    expect(getEpisodeIncidentIds(read, " e-2 ")).toEqual(["i-3", "i-4"]);
+    expect(getEpisodeIncidentIds(read, "e-3")).toEqual([]);
+    expect(getEpisodeIncidentIds(read, undefined)).toEqual([]);
+  });
+
+  test("an episode with incidentIds only leaves readEpisodeIncidents empty so no related incidents render", () => {
+    const answer: Array<JSONObject> = [
+      {
+        _id: "e-1",
+        incidentIds: ["i-1", "i-2"],
+      },
+    ];
+
+    expect(readEpisodeIncidents(answer)).toEqual({});
+    expect(readEpisodeIncidentIds(answer)).toEqual({
+      "e-1": ["i-1", "i-2"],
+    });
+  });
 });
 
 describe("readPartOfEpisodes", () => {

@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "フォームで新規作成する",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "サインインが必要なフォームは、プライベートステータスページにサインインした訪問者にのみ表示されます。",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "無効化されたフォームは関連付けられたままですが、送信の受付を再びオンにするまで訪問者には表示されません。",
-  "Show All Requests to Signed-In Visitors": "サインイン済み訪問者にすべてのリクエストを表示"
+  "Show All Requests to Signed-In Visitors": "サインイン済み訪問者にすべてのリクエストを表示",
+  "Show Related Incidents on Episodes": "エピソードに関連インシデントを表示",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "訪問者には、エピソードの個々のインシデントがその下および詳細ページに一覧表示されます。",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "訪問者には、エピソードの影響を受けるリソースのみが表示され、個々のインシデントは表示されません。"
 }

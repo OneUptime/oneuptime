@@ -69935,5 +69935,8 @@
   "Create a form in Forms": "Maak een formulier aan in Formulieren",
   "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulieren waarvoor aanmelden vereist is, verschijnen alleen voor ingelogde bezoekers op privé-statuspagina's.",
   "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Uitgeschakelde formulieren blijven gekoppeld maar worden niet aan bezoekers getoond totdat Inzendingen accepteren weer wordt ingeschakeld.",
-  "Show All Requests to Signed-In Visitors": "Alle verzoeken tonen aan ingelogde bezoekers"
+  "Show All Requests to Signed-In Visitors": "Alle verzoeken tonen aan ingelogde bezoekers",
+  "Show Related Incidents on Episodes": "Gerelateerde incidenten bij episodes weergeven",
+  "Visitors see an episode's individual incidents listed under it and on its page.": "Bezoekers zien de afzonderlijke incidenten van een episode eronder en op de pagina ervan vermeld.",
+  "Visitors see only the affected resources on an episode, not its individual incidents.": "Bezoekers zien alleen de getroffen resources bij een episode, niet de afzonderlijke incidenten."
 }
