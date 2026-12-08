@@ -52,8 +52,8 @@ SERVICE_NAME="oneuptime-openstack-traces"
 # archive held to a sha256 kept here rather than one fetched from the same release.
 # Tests/Ops/OpenStackAgentTraces.test.js holds these to install.sh, so bump them together.
 COLLECTOR_VERSION="0.166.0"
-COLLECTOR_SHA256_AMD64="bd6e73d94bf3359ad6fac25529a8ee308adb9b0b8a0e8af034ed3891fbe5aa33"
-COLLECTOR_SHA256_ARM64="376420729c862230807bc89811d07d10031eaeca3f6481fe371a2bdcefd2c8fa"
+COLLECTOR_SHA256_AMD64="928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391"
+COLLECTOR_SHA256_ARM64="595e0f99e24d6e161f6fb4a0deea28ac18c4b93c5a4ee482fd3c0f85cbf15582"
 
 # ----------------------------------------------------------------------------
 # .env quoting: see install.sh, whose helpers these are
