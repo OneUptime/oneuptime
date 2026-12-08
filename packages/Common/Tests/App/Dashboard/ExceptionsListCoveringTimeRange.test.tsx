@@ -524,7 +524,10 @@ describe("an empty list says what its window hides (#13131)", () => {
     expect(oldestReads()).toHaveLength(1);
     expect(address().get("range")).toBe(TimeRange.PAST_ONE_WEEK);
     expect(viewerProps.timeRange).toEqual({ range: TimeRange.PAST_ONE_WEEK });
-    const lastWindow: InBetween<Date> = windowOfListRead(listReads().at(-1)!);
+    const reads: Array<ListArgs> = listReads();
+    const lastWindow: InBetween<Date> = windowOfListRead(
+      reads[reads.length - 1]!,
+    );
     expect(lastWindow.startValue.getTime()).toBeLessThanOrEqual(
       daysAgo(5).getTime(),
     );

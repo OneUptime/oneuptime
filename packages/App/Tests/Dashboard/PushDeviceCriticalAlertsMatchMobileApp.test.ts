@@ -572,9 +572,10 @@ describe("the card shows a status because the server leaves nothing to change he
     expect(api).toContain(
       "const isCriticalAlert: boolean = isTestNotificationCritical(device);",
     );
+    // Any phone: an Android phone on UnifiedPush (#13455) as much as Expo's.
     expect(compact(api)).toContain(
       compact(
-        "isExpoPushDeviceType(device.deviceType) && Boolean(device.isCriticalAlertEnabled)",
+        "isMobilePushDeviceType(device.deviceType) && Boolean(device.isCriticalAlertEnabled)",
       ),
     );
     expect(api).toContain("testMessage.isCriticalAlert = isCriticalAlert;");
