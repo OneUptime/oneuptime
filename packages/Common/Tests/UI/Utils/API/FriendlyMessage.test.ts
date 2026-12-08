@@ -16,7 +16,20 @@ import {
   UNEXPLAINED_ERROR_MESSAGES,
   UnexplainedErrorKind,
 } from "../../../../Types/Exception/UnexplainedError";
-import { describe, expect, test } from "@jest/globals";
+import { describe, expect, jest, test } from "@jest/globals";
+
+/*
+ * A page of a server somebody runs, whatever config.env says of billing,
+ * which Common Test's test-setup.sh turns on: the sentences below are said
+ * to that reader (ErrorReader's isCloud is BILLING_ENABLED).
+ */
+jest.mock("../../../../UI/Config", () => {
+  return {
+    __esModule: true,
+    ...(jest.requireActual("../../../../UI/Config") as Record<string, unknown>),
+    BILLING_ENABLED: false,
+  };
+});
 
 /*
  * API.getFriendlyMessage is what about 2,000 places in the Dashboard,
