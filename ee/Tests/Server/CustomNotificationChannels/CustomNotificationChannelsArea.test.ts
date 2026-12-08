@@ -34,11 +34,13 @@ import AddCustomChannelToEveryonesRules from "../../../Server/CustomNotification
 import { ENTERPRISE_AREAS } from "../../../Server/Index";
 import EnterpriseArea from "../../../Server/Types/EnterpriseArea";
 import JobDictionary from "App/FeatureSet/Workers/Utils/JobDictionary";
+import RunLockUnavailableError from "App/FeatureSet/Workers/Utils/RunLockUnavailableError";
 import EnterpriseLoader, {
   ENTERPRISE_OWNED_JOB_NAMES,
 } from "App/Utils/EnterpriseLoader";
 import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
 import Semaphore, {
+  SemaphoreLockTimeoutError,
   SemaphoreMutex,
 } from "Common/Server/Infrastructure/Semaphore";
 import CustomNotificationChannelService, {
@@ -310,11 +312,35 @@ describe("a run of the job", () => {
 
   test("a run already in flight (the lock is taken): skipped, with nothing run and nothing released", async () => {
     spyOnTheRun();
-    lock.mockRejectedValue(new Error("lock is held"));
+    // What Semaphore.lock throws when another run holds the lock.
+    lock.mockRejectedValue(new SemaphoreLockTimeoutError("lock is held"));
 
     try {
       await expect(runJob()).resolves.toBeUndefined();
 
+      expect(run).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  /*
+   * Any other reason the lock cannot be taken - Valkey not reached - fails
+   * the run, naming the job and its lock (#13050): it used to end as a run
+   * that went fine, with nothing done.
+   */
+  test("a lock that cannot be taken at all (Valkey not reached): the run fails, saying why, with nothing run and nothing released", async () => {
+    spyOnTheRun();
+    lock.mockRejectedValue(new Error("Redis client is not connected"));
+
+    try {
+      const failure: Promise<void> = runJob();
+
+      await expect(failure).rejects.toBeInstanceOf(RunLockUnavailableError);
+      await expect(failure).rejects.toThrow(
+        `${JOB_NAME}: could not take the run's lock in Valkey, so this run did none of its work: Redis client is not connected`,
+      );
       expect(run).not.toHaveBeenCalled();
       expect(release).not.toHaveBeenCalled();
     } finally {
