@@ -1,6 +1,6 @@
 # OneUptime 健康状况
 
-OneUptime 每 5 分钟检查一次自身：它的数据库、后台任务、探测器、地址和设置。需要关注的问题列在 Admin Dashboard 中 **OneUptime 健康状况** 的顶部，最严重的排在最前。在服务器上，Docker Compose 的 `npm run doctor` 以及 Kubernetes 的 `helm test` 和 `diagnose.sh` 会输出同样的发现。每个发现都链接到本页上对应的小节，或者链接到完整介绍它的指南。
+OneUptime 每 5 分钟检查一次自身：它的数据库、后台任务、探测器、地址和设置。需要关注的问题列在 Admin Dashboard 中 **OneUptime 健康状况** 的顶部，最严重的排在最前。在服务器上，Docker Compose 的 `npm run doctor`、独立快速开始的 `docker compose -f compose.quickstart.yml run --rm doctor` 以及 Kubernetes 的 `helm test` 和 `diagnose.sh` 会输出同样的发现。每个发现都链接到本页上对应的小节，或者链接到完整介绍它的指南。
 
 :::cards
 - [开始之前](#开始之前): 发现列在哪里，以及本页使用的命令。
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab 独立快速开始
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+请在 `compose.quickstart.yml` 所在的文件夹中运行这些命令。doctor 使用 OneUptime 自己的镜像运行，因此既不需要仓库，也不需要 Node.js：参见[独立快速开始](/docs/installation/docker-compose#独立快速开始无需克隆无需-nodejs)。
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix
