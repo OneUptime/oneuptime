@@ -10112,6 +10112,22 @@ async function handleApi(method, options) {
     return ok({});
   }
 
+  /*
+   * Where each step's pull request to the code stands (POST
+   * /auto-remediation/declared-code-changes, DeclaredCodeChanges.list),
+   * read by a step whose change the code that declares its object puts
+   * back (#13281): ?fixes=rolled-back's kubectl fix, which its Helm
+   * release's next upgrade undoes. Nobody asked for one and OneUptime AI
+   * opened none, so there is none - the server's answer for a fix with no
+   * Code task - and the step as it ran offers it.
+   */
+  if (
+    method === "POST" &&
+    url.endsWith("/auto-remediation/declared-code-changes")
+  ) {
+    return ok({ changes: [] });
+  }
+
   // An incident call's transcript routes (?calls=).
   const callTranscriptAnswer = handleCallTranscriptApi(method, url, body);
 
