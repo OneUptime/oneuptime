@@ -34,6 +34,11 @@ export enum WorkspaceOAuthFlow {
    * the Mattermost one (MattermostAPI).
    */
   MattermostUserSignIn = "MattermostUserSignIn",
+  /*
+   * Connecting a person's Matrix account: the bot sends the Matrix user a
+   * direct message with a browser-bound single-use link (MatrixAPI).
+   */
+  MatrixUserSignIn = "MatrixUserSignIn",
   // Installing the GitHub App, which connects its repositories to a project.
   GitHubAppInstall = "GitHubAppInstall",
   /*

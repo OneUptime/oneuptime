@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "JSON-sökväg för tokensvar",
   "Token Expiry JSON Path": "JSON-sökväg för tokenutgång",
   "Token Header Name": "Namn på token-huvud",
-  "Token Header Prefix": "Prefix för token-huvud"
+  "Token Header Prefix": "Prefix för token-huvud",
+  "Matrix": "Matrix"
 }

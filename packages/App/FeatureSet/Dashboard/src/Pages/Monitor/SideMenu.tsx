@@ -48,6 +48,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
       slack: PageMap.MONITORS_WORKSPACE_CONNECTION_SLACK,
       microsoftTeams: PageMap.MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
       mattermost: PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST,
+      matrix: PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX,
       connect: PageMap.MONITORS_WORKSPACE_CONNECTIONS,
     });
 

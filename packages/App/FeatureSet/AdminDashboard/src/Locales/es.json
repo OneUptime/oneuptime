@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "Ruta JSON de respuesta del token",
   "Token Expiry JSON Path": "Ruta JSON de caducidad del token",
   "Token Header Name": "Nombre del encabezado de token",
-  "Token Header Prefix": "Prefijo del encabezado de token"
+  "Token Header Prefix": "Prefijo del encabezado de token",
+  "Matrix": "Matrix"
 }

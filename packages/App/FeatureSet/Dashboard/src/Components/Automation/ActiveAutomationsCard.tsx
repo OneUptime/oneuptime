@@ -46,6 +46,7 @@ const ENTITY_COPY: Record<
     slackPage: PageMap;
     teamsPage: PageMap;
     mattermostPage: PageMap;
+    matrixPage: PageMap;
   }
 > = {
   [ActiveAutomationEntityType.Incident]: {
@@ -55,6 +56,7 @@ const ENTITY_COPY: Record<
     slackPage: PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK,
     teamsPage: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermostPage: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrixPage: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
   },
   [ActiveAutomationEntityType.Alert]: {
     description: translationKey(
@@ -63,6 +65,7 @@ const ENTITY_COPY: Record<
     slackPage: PageMap.ALERTS_WORKSPACE_CONNECTION_SLACK,
     teamsPage: PageMap.ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermostPage: PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrixPage: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
   },
   [ActiveAutomationEntityType.Monitor]: {
     description: translationKey(
@@ -71,6 +74,7 @@ const ENTITY_COPY: Record<
     slackPage: PageMap.MONITORS_WORKSPACE_CONNECTION_SLACK,
     teamsPage: PageMap.MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermostPage: PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrixPage: PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX,
   },
   [ActiveAutomationEntityType.ScheduledMaintenance]: {
     description: translationKey(
@@ -81,6 +85,8 @@ const ENTITY_COPY: Record<
       PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
     mattermostPage:
       PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+    matrixPage:
+      PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX,
   },
 };
 
@@ -245,7 +251,9 @@ const ActiveAutomationsCard: FunctionComponent<ComponentProps> = (
                   ? entityConfig.teamsPage
                   : rule.workspaceType === WorkspaceType.Mattermost
                     ? entityConfig.mattermostPage
-                    : entityConfig.slackPage;
+                    : rule.workspaceType === WorkspaceType.Matrix
+                      ? entityConfig.matrixPage
+                      : entityConfig.slackPage;
 
               return {
                 id: rule._id?.toString() || "",

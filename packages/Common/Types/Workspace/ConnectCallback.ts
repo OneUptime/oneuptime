@@ -26,6 +26,7 @@ export enum ConnectProvider {
   Slack = "slack",
   MicrosoftTeams = "microsoft-teams",
   Mattermost = "mattermost",
+  Matrix = "matrix",
   GitHub = "github",
   /*
    * The one-click Connect of a video call provider. All three start from, and
@@ -92,6 +93,8 @@ export enum ConnectCallbackError {
   TeamsOtherAccount = "teams-other-account",
   // Mattermost sign-in: the project is no longer connected to the Mattermost team the link was sent from.
   MattermostNotConnected = "mattermost-not-connected",
+  // Matrix sign-in: the project is no longer connected to Matrix.
+  MatrixNotConnected = "matrix-not-connected",
   // GitHub: no installation came back (an owner may still have to approve it).
   GitHubNoInstallation = "github-no-installation",
   // GitHub: no authorization code came back, so the installation cannot be verified.
@@ -254,6 +257,8 @@ export default class ConnectCallbackUtil {
         return ConnectProvider.MicrosoftTeams;
       case WorkspaceType.Mattermost:
         return ConnectProvider.Mattermost;
+      case WorkspaceType.Matrix:
+        return ConnectProvider.Matrix;
       case WorkspaceType.Slack:
       default:
         return ConnectProvider.Slack;
@@ -284,6 +289,8 @@ export default class ConnectCallbackUtil {
         return `${settings}/microsoft-teams-integration`;
       case ConnectProvider.Mattermost:
         return `${settings}/mattermost-integration`;
+      case ConnectProvider.Matrix:
+        return `${settings}/matrix-integration`;
       // Code's first page, where the repositories are.
       case ConnectProvider.GitHub:
         return "/code";

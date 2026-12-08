@@ -44,6 +44,10 @@ const MATTERMOST_USERNAME: RegExp = /^[a-z][a-z0-9._-]{0,21}$/i;
 // A Mattermost username character: what a mention reads on to.
 const MATTERMOST_USERNAME_CHARACTER: RegExp = /[a-z0-9._-]/i;
 
+// A Matrix user ID: @localpart:homeserver
+const MATRIX_USER_ID: RegExp =
+  /^@[A-Za-z0-9._=-]{1,200}:[A-Za-z0-9.-]+(?::\d{1,5})?$/;
+
 export default class WorkspaceMentions {
   /*
    * The mention of a person in a workspace, by the account they connected
@@ -85,6 +89,14 @@ export default class WorkspaceMentions {
 
       return MATTERMOST_USER_ID.test(id) && MATTERMOST_USERNAME.test(username)
         ? { text: `@${username}`, workspaceUserId: id, name: username }
+        : null;
+    }
+
+    if (data.workspaceType === WorkspaceType.Matrix) {
+      const displayName: string = (data.name || "").trim() || id;
+
+      return MATRIX_USER_ID.test(id)
+        ? { text: id, workspaceUserId: id, name: displayName }
         : null;
     }
 

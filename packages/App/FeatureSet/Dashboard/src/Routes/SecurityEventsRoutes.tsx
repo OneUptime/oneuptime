@@ -60,6 +60,7 @@ import SecurityBlocklistFeedViewPage from "../Pages/SecurityEvents/BlocklistFeed
 import SecurityEventsWorkspaceConnectionSlackPage from "../Pages/SecurityEvents/WorkspaceConnectionSlack";
 import SecurityEventsWorkspaceConnectionMicrosoftTeamsPage from "../Pages/SecurityEvents/WorkspaceConnectionMicrosoftTeams";
 import SecurityEventsWorkspaceConnectionMattermostPage from "../Pages/SecurityEvents/WorkspaceConnectionMattermost";
+import SecurityEventsWorkspaceConnectionMatrixPage from "../Pages/SecurityEvents/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 import SecurityEventsAISettingsPage from "../Pages/SecurityEvents/AISettings";
 import SecurityCasePrioritiesPage from "../Pages/SecurityEvents/Settings/CasePriorities";
@@ -498,6 +499,23 @@ const SecurityEventsRoutes: FunctionComponent<ComponentProps> = (
         <PageRoute
           path={
             SecurityEventsRoutePath[
+              PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX
+            ] || ""
+          }
+          element={
+            <SecurityEventsWorkspaceConnectionMatrixPage
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX
+                ] as Route
+              }
+            />
+          }
+        />
+        <PageRoute
+          path={
+            SecurityEventsRoutePath[
               PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTIONS
             ] || ""
           }
@@ -510,6 +528,7 @@ const SecurityEventsRoutes: FunctionComponent<ComponentProps> = (
               mattermostPage={
                 PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST
               }
+              matrixPage={PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX}
             />
           }
         />

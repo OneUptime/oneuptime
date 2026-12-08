@@ -10,8 +10,12 @@ import MicrosoftTeamsRefusal, {
 import MattermostRefusal, {
   MattermostAnswer,
 } from "./Mattermost/MattermostRefusal";
+import MatrixRefusal, { MatrixAnswer } from "./Matrix/MatrixRefusal";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import WorkspaceRefusal, {
+  MATRIX_FORBIDDEN_REFUSAL,
+  MATRIX_NOT_CONNECTED_REFUSAL,
+  MATRIX_NOT_FOUND_REFUSAL,
   MATTERMOST_CHANNEL_ARCHIVED_REFUSAL,
   MATTERMOST_NOT_CONNECTED_REFUSAL,
   MICROSOFT_TEAMS_APP_DISABLED_REFUSAL,
@@ -20,6 +24,7 @@ import WorkspaceRefusal, {
   MICROSOFT_TEAMS_MISSING_PERMISSION_REFUSAL,
   MICROSOFT_TEAMS_NOT_CONNECTED_REFUSAL,
   MICROSOFT_TEAMS_NOT_FOUND_REFUSAL,
+  MatrixRefusalFamily,
   MattermostRefusalFamily,
   MicrosoftTeamsRefusalFamily,
 } from "../../../Utils/Workspace/WorkspaceRefusal";
@@ -293,6 +298,42 @@ export default class WorkspacePostRefusalUtil {
     };
   }
 
+  public static ofMatrix(error: unknown): WorkspacePostRefusal | null {
+    const answer: MatrixAnswer | null = MatrixRefusal.getAnswer(error);
+
+    if (!answer) {
+      return null;
+    }
+
+    const family: MatrixRefusalFamily | undefined =
+      WorkspaceRefusal.getMatrixFamily(answer);
+
+    const scope: WorkspacePostRefusalScope | null =
+      answer.statusCode === 401 || family === MATRIX_NOT_CONNECTED_REFUSAL
+        ? WorkspacePostRefusalScope.Connection
+        : answer.statusCode === 403 ||
+            answer.statusCode === 404 ||
+            family === MATRIX_FORBIDDEN_REFUSAL ||
+            family === MATRIX_NOT_FOUND_REFUSAL
+          ? WorkspacePostRefusalScope.Channel
+          : null;
+
+    if (!scope) {
+      return null;
+    }
+
+    const code: string = [String(answer.statusCode), answer.errcode]
+      .filter((part: string): boolean => {
+        return part !== "";
+      })
+      .join(" ");
+
+    return {
+      scope: scope,
+      code: code.substring(0, MAX_CODE_LENGTH),
+    };
+  }
+
   // What a failed call of a workspace says, by its kind.
   public static of(data: {
     workspaceType: WorkspaceType;
@@ -305,6 +346,8 @@ export default class WorkspacePostRefusalUtil {
         return WorkspacePostRefusalUtil.ofMicrosoftTeams(data.error);
       case WorkspaceType.Mattermost:
         return WorkspacePostRefusalUtil.ofMattermost(data.error);
+      case WorkspaceType.Matrix:
+        return WorkspacePostRefusalUtil.ofMatrix(data.error);
       default:
         return null;
     }

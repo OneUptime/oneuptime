@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "Chemin JSON de la réponse du jeton",
   "Token Expiry JSON Path": "Chemin JSON d'expiration du jeton",
   "Token Header Name": "Nom de l'en-tête du jeton",
-  "Token Header Prefix": "Préfixe de l'en-tête du jeton"
+  "Token Header Prefix": "Préfixe de l'en-tête du jeton",
+  "Matrix": "Matrix"
 }

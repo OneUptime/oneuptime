@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "مسیر JSON پاسخ توکن",
   "Token Expiry JSON Path": "مسیر JSON انقضای توکن",
   "Token Header Name": "نام سرآیند توکن",
-  "Token Header Prefix": "پیشوند سرآیند توکن"
+  "Token Header Prefix": "پیشوند سرآیند توکن",
+  "Matrix": "Matrix"
 }

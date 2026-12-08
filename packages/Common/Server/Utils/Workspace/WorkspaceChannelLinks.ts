@@ -4,6 +4,7 @@ import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentEpisode from "../../../Models/DatabaseModels/IncidentEpisode";
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import WorkspaceProjectAuthToken, {
+  MatrixMiscData,
   MattermostMiscData,
   MicrosoftTeamsMiscData,
   SlackMiscData,
@@ -236,6 +237,11 @@ export default class WorkspaceChannelLinks {
         return channel.workspaceType === WorkspaceType.Mattermost;
       },
     );
+    const hasMatrix: boolean = channels.some(
+      (channel: NotificationRuleWorkspaceChannel) => {
+        return channel.workspaceType === WorkspaceType.Matrix;
+      },
+    );
 
     const slackTeamId: string | null = hasSlack
       ? await WorkspaceChannelLinks.getSlackTeamId(data.projectId)
@@ -248,6 +254,12 @@ export default class WorkspaceChannelLinks {
       "miscData" | "workspaceProjectId"
     > | null = hasMattermost
       ? await WorkspaceChannelLinks.getMattermostConnection(data.projectId)
+      : null;
+    const matrix: Pick<
+      WorkspaceProjectAuthToken,
+      "miscData" | "workspaceProjectId"
+    > | null = hasMatrix
+      ? await WorkspaceChannelLinks.getMatrixConnection(data.projectId)
       : null;
 
     const getChannelUrl: (
@@ -274,6 +286,20 @@ export default class WorkspaceChannelLinks {
         });
       }
 
+      if (channel.workspaceType === WorkspaceType.Matrix) {
+        const matrixMisc: MatrixMiscData | undefined = matrix?.miscData as
+          | MatrixMiscData
+          | undefined;
+
+        return matrix
+          ? WorkspaceChannelLinkUtil.getMatrixChannelUrl({
+              roomId: channel.id,
+              homeserverUrl: matrixMisc?.homeserverUrl,
+              webClientUrl: matrixMisc?.webClientUrl,
+            })
+          : null;
+      }
+
       // On the server, in the team the channel is in (MattermostTeams).
       return mattermost
         ? WorkspaceChannelLinkUtil.getMattermostChannelUrl({
@@ -295,6 +321,7 @@ export default class WorkspaceChannelLinks {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ]) {
       for (const channel of channels) {
         if (channel.workspaceType !== workspaceType) {
@@ -389,6 +416,26 @@ export default class WorkspaceChannelLinks {
         await WorkspaceProjectAuthTokenService.getProjectAuth({
           projectId: projectId,
           workspaceType: WorkspaceType.Mattermost,
+        });
+
+      return projectAuth?.miscData ? projectAuth : null;
+    } catch (err) {
+      logger.error(err);
+      return null;
+    }
+  }
+
+  public static async getMatrixConnection(
+    projectId: ObjectID,
+  ): Promise<Pick<
+    WorkspaceProjectAuthToken,
+    "miscData" | "workspaceProjectId"
+  > | null> {
+    try {
+      const projectAuth: WorkspaceProjectAuthToken | null =
+        await WorkspaceProjectAuthTokenService.getProjectAuth({
+          projectId: projectId,
+          workspaceType: WorkspaceType.Matrix,
         });
 
       return projectAuth?.miscData ? projectAuth : null;

@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "JSON-путь токена в ответе",
   "Token Expiry JSON Path": "JSON-путь срока действия токена",
   "Token Header Name": "Имя заголовка токена",
-  "Token Header Prefix": "Префикс заголовка токена"
+  "Token Header Prefix": "Префикс заголовка токена",
+  "Matrix": "Matrix"
 }

@@ -447,6 +447,7 @@ export interface SecurityEventsWorkspacePages {
   slack: PageMap;
   microsoftTeams: PageMap;
   mattermost: PageMap;
+  matrix: PageMap;
   // The page a project with nothing connected is sent to.
   connect: PageMap;
 }
@@ -457,6 +458,7 @@ export const SECURITY_EVENTS_WORKSPACE_PAGES: SecurityEventsWorkspacePages = {
   slack: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_SLACK,
   microsoftTeams: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
   mattermost: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+  matrix: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX,
   connect: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTIONS,
 };
 

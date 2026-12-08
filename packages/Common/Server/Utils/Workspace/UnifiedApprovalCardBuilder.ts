@@ -14,9 +14,13 @@ import {
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
-import FeedMarkdown, { mdText } from "../../../Utils/Markdown/FeedMarkdown";
+import FeedMarkdown, {
+  MarkdownText,
+  mdText,
+} from "../../../Utils/Markdown/FeedMarkdown";
 import TokenSigningKey from "../TokenSigningKey";
 import SlackUtil from "./Slack/Slack";
+import MatrixMarkdown from "./Matrix/MatrixMarkdown";
 
 /*
  * UNIFIED APPROVAL CARD BUILDER (Issue #13219).
@@ -103,10 +107,16 @@ export interface MattermostApprovalCard {
   };
 }
 
+export interface MatrixApprovalCard {
+  body: string;
+  formattedBody: string;
+}
+
 export type UnifiedApprovalChannelCard =
   | { workspaceType: WorkspaceType.Slack; card: SlackApprovalCard }
   | { workspaceType: WorkspaceType.MicrosoftTeams; card: TeamsAdaptiveCard }
-  | { workspaceType: WorkspaceType.Mattermost; card: MattermostApprovalCard };
+  | { workspaceType: WorkspaceType.Mattermost; card: MattermostApprovalCard }
+  | { workspaceType: WorkspaceType.Matrix; card: MatrixApprovalCard };
 
 const RISK_HEX_COLORS: Readonly<Record<UnifiedApprovalRiskLevel, string>> = {
   [UnifiedApprovalRiskLevel.Critical]: "#dc2626",
@@ -1015,6 +1025,52 @@ export default class UnifiedApprovalCardBuilder {
           workspaceType: WorkspaceType.Mattermost,
           card: UnifiedApprovalCardBuilder.buildMattermostCard(item, options),
         };
+      case WorkspaceType.Matrix: {
+        const mattermostCard: MattermostApprovalCard =
+          UnifiedApprovalCardBuilder.buildMattermostCard(item, options);
+        const attachment: MattermostApprovalAttachment | undefined =
+          mattermostCard.props.attachments[0];
+        const parts: Array<MarkdownText> = [];
+
+        if (attachment?.title) {
+          parts.push(mdText`**${attachment.title}**`);
+        } else if (mattermostCard.text) {
+          parts.push(mdText`${mattermostCard.text}`);
+        }
+
+        if (attachment?.text) {
+          parts.push(mdText`${attachment.text}`);
+        }
+
+        for (const field of attachment?.fields || []) {
+          parts.push(mdText`**${field.title}:** ${field.value}`);
+        }
+
+        if (attachment?.title_link) {
+          parts.push(
+            FeedMarkdown.link("View in OneUptime", attachment.title_link),
+          );
+        }
+
+        const rendered: { body: string; formattedBody: string } =
+          MatrixMarkdown.renderPieces(
+            [
+              {
+                kind: "markdown",
+                text: FeedMarkdown.join(parts, "\n\n").toString(),
+              },
+            ],
+            mattermostCard.text,
+          );
+
+        return {
+          workspaceType: WorkspaceType.Matrix,
+          card: {
+            body: rendered.body,
+            formattedBody: rendered.formattedBody,
+          },
+        };
+      }
     }
   }
 }

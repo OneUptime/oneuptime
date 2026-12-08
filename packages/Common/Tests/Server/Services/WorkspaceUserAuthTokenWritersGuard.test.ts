@@ -66,6 +66,8 @@ const SIGN_IN_CALLBACKS: Record<string, number> = {
   "packages/Common/Server/API/MicrosoftTeamsAPI.ts": 1,
   // The callback of the link the bot sends a member's Mattermost account.
   "packages/Common/Server/API/MattermostAPI.ts": 1,
+  // The callback of the link the bot sends a member's Matrix account.
+  "packages/Common/Server/API/MatrixAPI.ts": 1,
 };
 
 const REFRESH_CALL: RegExp =

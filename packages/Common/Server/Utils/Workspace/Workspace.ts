@@ -9,6 +9,7 @@ import SlackWorkspace from "./Slack/Slack";
 import SlackUserNames from "./Slack/SlackUserNames";
 import MicrosoftTeamsUtil from "./MicrosoftTeams/MicrosoftTeams";
 import MattermostUtil from "./Mattermost/Mattermost";
+import MatrixUtil from "./Matrix/Matrix";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import { MarkdownText, mdText } from "../../../Utils/Markdown/FeedMarkdown";
@@ -259,6 +260,19 @@ export default class WorkspaceUtil {
       }
     }
 
+    if (data.workspaceType === WorkspaceType.Matrix) {
+      const displayName: unknown =
+        data.workspaceUserToken.miscData?.["displayName"];
+
+      if (typeof displayName === "string" && displayName.trim()) {
+        return displayName.trim();
+      }
+
+      if (data.workspaceUserToken.workspaceUserId?.trim()) {
+        return data.workspaceUserToken.workspaceUserId.trim();
+      }
+    }
+
     const askWorkspace: () => Promise<string | null> = async (): Promise<
       string | null
     > => {
@@ -320,6 +334,10 @@ export default class WorkspaceUtil {
 
     if (workspaceType === WorkspaceType.Mattermost) {
       return MattermostUtil;
+    }
+
+    if (workspaceType === WorkspaceType.Matrix) {
+      return MatrixUtil;
     }
 
     throw new BadDataException(

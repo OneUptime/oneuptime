@@ -30,12 +30,18 @@ describe("getWorkspaceTypeDisplayName", () => {
     );
   });
 
-  test("Mattermost is stored as its own value", () => {
+  test("renders Matrix as-is", () => {
+    expect(getWorkspaceTypeDisplayName(WorkspaceType.Matrix)).toBe("Matrix");
+  });
+
+  test("Mattermost and Matrix are stored as their own values", () => {
     expect(WorkspaceType.Mattermost).toBe("Mattermost");
+    expect(WorkspaceType.Matrix).toBe("Matrix");
     expect(Object.values(WorkspaceType)).toEqual([
       "Slack",
       "MicrosoftTeams",
       "Mattermost",
+      "Matrix",
     ]);
   });
 

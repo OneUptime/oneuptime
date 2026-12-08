@@ -21,6 +21,7 @@ const CONNECTION_PAGES: Readonly<Record<WorkspaceType, string>> = {
   [WorkspaceType.Slack]: "settings/slack-integration",
   [WorkspaceType.MicrosoftTeams]: "settings/microsoft-teams-integration",
   [WorkspaceType.Mattermost]: "settings/mattermost-integration",
+  [WorkspaceType.Matrix]: "settings/matrix-integration",
 };
 
 export interface WorkspaceBrokenEmail {
@@ -72,7 +73,8 @@ export default class WorkspaceBrokenNotice {
      * Microsoft Teams by installing the app.
      */
     const cause: string =
-      data.workspaceType === WorkspaceType.Mattermost
+      data.workspaceType === WorkspaceType.Mattermost ||
+      data.workspaceType === WorkspaceType.Matrix
         ? `This usually means the access token of ${productName}'s bot was revoked in ${workspace}, or the bot account was deactivated. Create a new access token for the bot, then connect ${workspace} again in Project Settings > Workspace > ${workspace}`
         : `This usually means the ${productName} app was removed from ${workspace}, or its access was revoked. Connect ${workspace} again in Project Settings > Workspace > ${workspace}`;
 
