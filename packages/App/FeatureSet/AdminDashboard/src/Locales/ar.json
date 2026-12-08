@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "شهادة عميل اختيارية لبروتوكول TLS المتبادل (mTLS) مع الوسيط.",
   "Client Private Key (PEM)": "المفتاح الخاص للعميل (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "مفتاح خاص اختياري يطابق شهادة عميل mTLS. يُحفظ مشفّراً في التخزين.",
   "CA Certificate (PEM)": "شهادة المرجع المصدق (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "شهادة مرجع مصدق اختيارية موثوقة لهذا الوسيط بالإضافة إلى حزمة شهادات CA الموثوقة للمجموعة.",

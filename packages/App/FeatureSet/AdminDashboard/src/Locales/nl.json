@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "Optioneel clientcertificaat voor wederzijdse TLS (mTLS) met de broker.",
   "Client Private Key (PEM)": "Privésleutel van client (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Optionele privésleutel die bij het mTLS-clientcertificaat hoort. Wordt versleuteld opgeslagen.",
   "CA Certificate (PEM)": "CA-certificaat (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Optioneel CA-certificaat dat voor deze broker wordt vertrouwd naast de vertrouwde CA-bundel van het cluster.",

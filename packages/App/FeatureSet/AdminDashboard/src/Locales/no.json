@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "Valgfritt klientsertifikat for gjensidig TLS (mTLS) med megleren.",
   "Client Private Key (PEM)": "Privat klientnøkkel (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Valgfri privat nøkkel som samsvarer med mTLS-klientsertifikatet. Lagres kryptert.",
   "CA Certificate (PEM)": "CA-sertifikat (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Valgfritt CA-sertifikat som stoles på for denne megleren i tillegg til klyngens klarerte CA-pakke.",

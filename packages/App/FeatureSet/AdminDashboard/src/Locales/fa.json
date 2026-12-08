@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "گواهی کلاینت اختیاری برای TLS متقابل (mTLS) با بروکر.",
   "Client Private Key (PEM)": "کلید خصوصی کلاینت (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "کلید خصوصی اختیاری مطابق با گواهی کلاینت mTLS. به‌صورت رمزنگاری‌شده ذخیره می‌شود.",
   "CA Certificate (PEM)": "گواهی CA (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "گواهی CA اختیاری مورد اعتماد برای این بروکر علاوه بر بسته CA مورد اعتماد کلاستر.",

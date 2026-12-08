@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "Certificato client facoltativo per TLS reciproco (mTLS) con il broker.",
   "Client Private Key (PEM)": "Chiave privata client (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Chiave privata facoltativa corrispondente al certificato client mTLS. Conservata crittografata a riposo.",
   "CA Certificate (PEM)": "Certificato CA (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Certificato CA facoltativo attendibile per questo broker oltre al bundle CA attendibile del cluster.",

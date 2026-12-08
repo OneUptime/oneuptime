@@ -104,10 +104,9 @@ const CUSTOM_CHANNELS_FILES: ReadonlyArray<string> = [
 
 /*
  * The page's words a translation keeps as written: its placeholders' example
- * values - an app's name, an MQTT username (#13445) - and the PEM headers a
- * certificate or a key starts with, which no language translates. Each is an
- * entry of every Admin locale that reads as written, as
- * AdminOwnPagesStringsLocales holds it (ENTERPRISE_READ_AS_WRITTEN).
+ * values - an app's name, an MQTT client identifier's prefix (#13445) - and
+ * the PEM headers a certificate or a key starts with, which no language
+ * translates.
  */
 const CUSTOM_CHANNELS_AS_WRITTEN: ReadonlyArray<string> = [
   "CorpoApp",

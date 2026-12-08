@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "Необязательный клиентский сертификат для взаимного TLS (mTLS) с брокером.",
   "Client Private Key (PEM)": "Закрытый ключ клиента (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Необязательный закрытый ключ для клиентского сертификата mTLS. Хранится в зашифрованном виде.",
   "CA Certificate (PEM)": "Сертификат ЦС (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Необязательный сертификат ЦС, которому доверяет этот брокер в дополнение к доверенному пакету ЦС кластера.",

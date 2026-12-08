@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "ब्रोकर के साथ पारस्परिक TLS (mTLS) के लिए वैकल्पिक क्लाइंट प्रमाणपत्र।",
   "Client Private Key (PEM)": "क्लाइंट निजी कुंजी (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "mTLS क्लाइंट प्रमाणपत्र से मेल खाने वाली वैकल्पिक निजी कुंजी। यह एन्क्रिप्टेड रूप में संग्रहीत होती है।",
   "CA Certificate (PEM)": "CA प्रमाणपत्र (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "क्लस्टर के विश्वसनीय CA बंडल के अतिरिक्त इस ब्रोकर के लिए विश्वसनीय वैकल्पिक CA प्रमाणपत्र।",

@@ -7530,7 +7530,6 @@
   "-----BEGIN CERTIFICATE-----": "-----BEGIN CERTIFICATE-----",
   "Optional client certificate for mutual TLS (mTLS) with the broker.": "브로커와의 상호 TLS(mTLS)를 위한 선택적 클라이언트 인증서입니다.",
   "Client Private Key (PEM)": "클라이언트 개인 키 (PEM)",
-  "-----BEGIN PRIVATE KEY-----": "-----BEGIN PRIVATE KEY-----",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "mTLS 클라이언트 인증서와 일치하는 선택적 개인 키입니다. 저장 시 암호화됩니다.",
   "CA Certificate (PEM)": "CA 인증서 (PEM)",
   "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "클러스터 신뢰 CA 번들에 추가로 이 브로커에서 신뢰할 선택적 CA 인증서입니다.",

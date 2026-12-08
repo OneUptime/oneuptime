@@ -477,8 +477,6 @@ const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   "oneuptime-notifier": "an example MQTT username, typed over",
   "-----BEGIN CERTIFICATE-----":
     "the PEM header a certificate starts with, pasted as written",
-  "-----BEGIN PRIVATE KEY-----":
-    "the PEM header a private key starts with, pasted as written",
   "email@yourcompany.com": "an example address, typed over",
   // Settings > Help and Support's link field (#10864-#10866).
   "https://help.yourcompany.com": "an example link, typed over",
