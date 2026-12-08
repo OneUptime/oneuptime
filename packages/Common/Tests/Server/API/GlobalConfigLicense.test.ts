@@ -173,6 +173,12 @@ const MASTER_ADMIN_ONLY_KEYS: Array<string> = [
   "canAddMoreUsers",
   "currentUserCount",
   "currentVersion",
+  /*
+   * Where the license token came from - database, env or file - and the
+   * environment it licenses, for the declarative and non-production
+   * licenses (#13458).
+   */
+  "environment",
   "instanceId",
   "instances",
   "isSeatLimitEnforced",
@@ -187,6 +193,7 @@ const MASTER_ADMIN_ONLY_KEYS: Array<string> = [
   "seatsInUse",
   "seatsRemaining",
   "token",
+  "tokenSource",
   "userCountUpdatedAt",
   "userLimit",
 ].sort();
