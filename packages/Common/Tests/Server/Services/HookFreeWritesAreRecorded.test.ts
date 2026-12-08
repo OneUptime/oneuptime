@@ -690,6 +690,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/Activation/TelemetryMilestoneBackfill.ts": {
     "(module) ProjectMilestone": Why.Migration,
   },
+  /*
+   * A runbook step approved or skipped from the unified approvals (#13304),
+   * and its pause put back when its run cannot be queued to resume: a
+   * compare-and-set, recorded as the person's once it holds.
+   */
+  "packages/Common/Server/Utils/Approval/UnifiedApprovalService.ts": {
+    "RunbookStepApprovalAdapter.decide RunbookExecution": Why.Recorded,
+  },
   // Each commitment as the provider reports it, kept as each read arrives (#11011).
   "packages/Common/Server/Utils/CloudConnection/CloudCommitmentWriter.ts": {
     "CloudCommitmentWriter.write CloudCommitment": Why.Reported,
