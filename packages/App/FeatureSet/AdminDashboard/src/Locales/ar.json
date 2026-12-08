@@ -3812,7 +3812,7 @@
   "Cache tier": "طبقة الذاكرة المؤقتة",
   "Storage policies": "سياسات التخزين",
   "{{stored}} stored": "{{stored}} مُخزَّنة",
-  "{{count}} active parts": "{{count}} أجزاء نشطة",
+  "{{count}} active parts": "{{count}} من الأجزاء النشطة",
   "{{count}} active parts_one": "{{count}} جزء نشط",
   "move at {{percent}}% free": "النقل عند {{percent}}% مساحة حرة",
   "{{used}} / {{total}} local": "{{used}} / {{total}} محلي",

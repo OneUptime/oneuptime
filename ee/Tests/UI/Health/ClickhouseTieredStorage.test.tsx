@@ -195,4 +195,55 @@ describe("ClickhouseCluster tiered storage UI", () => {
     expect(screen.getByText("object_storage")).toBeInTheDocument();
     expect(screen.getByText("hot_to_cold · cold")).toBeInTheDocument();
   });
+
+  it("renders EmptyFigure for cold share when hot and cold storage have zero bytes", async () => {
+    const payload: JSONObject = {
+      connected: true,
+      clusterName: "oneuptime",
+      clusters: [],
+      distributedDdlQueue: { unfinished: 0, byStatus: [], items: [] },
+      unhealthyReplicas: [],
+      keeperConnection: [],
+      tieredStorage: {
+        hasObjectStorage: true,
+        hotBytesInBytes: 0,
+        coldBytesInBytes: 0,
+        cacheUsedInBytes: null,
+        cacheTotalInBytes: null,
+        disks: [
+          {
+            host: "chi-oneuptime-0-0",
+            name: "cold_s3",
+            type: "s3",
+            tier: "cold",
+            path: "https://s3.internal/clickhouse/",
+            cachePath: null,
+            bytesOnDisk: 0,
+            activeParts: 0,
+            freeInBytes: null,
+            totalInBytes: null,
+            keepFreeInBytes: 0,
+          },
+        ],
+        policies: [],
+        warnings: [],
+      },
+    };
+
+    jest
+      .spyOn(API, "get")
+      .mockResolvedValue(
+        new HTTPResponse<JSONObject>(200, payload, {}) as never,
+      );
+
+    render(<ClickhouseCluster />);
+
+    expect(
+      await screen.findByTestId("clickhouse-tiered-storage"),
+    ).toBeInTheDocument();
+    const coldShare: HTMLElement = screen.getByTestId("clickhouse-cold-share");
+    expect(
+      coldShare.querySelector('[data-testid="empty-figure"]'),
+    ).not.toBeNull();
+  });
 });
