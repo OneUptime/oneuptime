@@ -1,4 +1,4 @@
-import { sha256Hex } from "../AutoRemediation/RemediationPlanFingerprint";
+import { sha256Hex } from "../../Utils/DataSecurity/Sha256Hex";
 import { JSONObject } from "../JSON";
 import WorkspaceType from "../Workspace/WorkspaceType";
 

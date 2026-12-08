@@ -139,6 +139,15 @@ const ATTRIBUTE_SOURCE_DIRECTORIES: Array<string> = [
 const TYPESCRIPT_FILE: RegExp = /\.tsx?$/;
 const TEST_FILE: RegExp = /\.test\.tsx?$/;
 
+/*
+ * ee/ is checked out only where the Enterprise Edition is: App Test runs
+ * without it, and the Enterprise Edition Test runs these tests with it. Some
+ * attributes the catalog names - billing.event.type, billing.product,
+ * marketplace.provider - only ee/Server writes, so whether every attribute
+ * named is written is read where ee/ is there.
+ */
+const ENTERPRISE_PRESENT: boolean = fs.existsSync(path.join(REPO_ROOT, "ee"));
+
 function readRepoFile(relative: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relative), "utf8");
 }
@@ -728,30 +737,34 @@ describe("the metrics catalog", () => {
     expect(listed.length).toBe(instrumentsByName().size);
   });
 
-  it("names only attributes OneUptime's code writes", () => {
-    const written: Set<string> = readNamesInSource();
-    const named: Array<string> = Array.from(
-      new Set(
-        catalog().flatMap((row: CatalogRow): Array<string> => {
-          return row.attributes;
+  (ENTERPRISE_PRESENT ? it : it.skip)(
+    "names only attributes OneUptime's code writes",
+    () => {
+      const written: Set<string> = readNamesInSource();
+      const named: Array<string> = Array.from(
+        new Set(
+          catalog().flatMap((row: CatalogRow): Array<string> => {
+            return row.attributes;
+          }),
+        ),
+      );
+
+      expect(named.length).toBeGreaterThan(50);
+      expect(
+        named.filter((attribute: string): boolean => {
+          return !written.has(attribute);
         }),
-      ),
-    );
+      ).toEqual([]);
 
-    expect(named.length).toBeGreaterThan(50);
-    expect(
-      named.filter((attribute: string): boolean => {
-        return !written.has(attribute);
-      }),
-    ).toEqual([]);
-
-    for (const row of catalog()) {
-      expect({
-        metric: row.metric,
-        attributesOnce: row.attributes.length === new Set(row.attributes).size,
-      }).toEqual({ metric: row.metric, attributesOnce: true });
-    }
-  });
+      for (const row of catalog()) {
+        expect({
+          metric: row.metric,
+          attributesOnce:
+            row.attributes.length === new Set(row.attributes).size,
+        }).toEqual({ metric: row.metric, attributesOnce: true });
+      }
+    },
+  );
 
   it("names, of the attributes that name a record, only the ones it says it does", () => {
     const byProject: Array<string> = catalog()

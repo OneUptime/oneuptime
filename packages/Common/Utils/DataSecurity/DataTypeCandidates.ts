@@ -1,4 +1,4 @@
-import { sha256Hex } from "../../Types/AutoRemediation/RemediationPlanFingerprint";
+import { sha256Hex } from "./Sha256Hex";
 import {
   fieldNameWords,
   MAX_FIELD_SHAPES,

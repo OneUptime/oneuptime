@@ -1,4 +1,4 @@
-import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { ServerInstallKind } from "../ServerSetup/ServerInstallKind";
 
 /*
  * WORDS FOR THIS INSTALL ONLY (#12793).

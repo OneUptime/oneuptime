@@ -53,6 +53,7 @@ import WorkspaceAppHealthUtil, {
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnerHeartbeats,
 } from "../Runner/GlobalRunnerHeartbeats";
+import { ServerInstallKind } from "./ServerInstallKind";
 
 /*
  * WHAT A NEW SELF-HOSTED SERVER NEEDS, AND WHERE EACH STANDS.
@@ -173,19 +174,13 @@ export interface ServerSetupCheckDefinition {
 }
 
 /*
- * How this server was installed, as far as it can tell (Server/Utils/
- * ServerSetup/ServerInstallKind): which steps a guide can send its admin to.
- * A guide whose steps differ by install - backups: `npm run backup` exists
- * on the Docker Compose server only - is picked by it, and never guessed:
- * while it is unknown, the page offers both, each named.
+ * How this server was installed, as far as it can tell: which steps a guide
+ * can send its admin to. It lives in ServerInstallKind, which imports
+ * nothing, so an error explanation every frontend draws names the steps of
+ * this install without loading the checklist; it is exported from here as
+ * before.
  */
-export enum ServerInstallKind {
-  DockerCompose = "docker-compose",
-  // The standalone compose.quickstart.yml: Docker Compose without the npm scripts (#12839).
-  DockerComposeQuickstart = "docker-compose-quickstart",
-  Kubernetes = "kubernetes",
-  Unknown = "unknown",
-}
+export { ServerInstallKind } from "./ServerInstallKind";
 
 /*
  * The guides: docs pages the server serves itself (/docs/...), every one of
