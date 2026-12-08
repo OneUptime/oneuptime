@@ -17,6 +17,7 @@ flowchart TB
 - **標籤規則** 和 **擁有者規則**，適用於所有具有這些規則的資源：監測器、事件、事件片段、警示、警示片段、維護事件、狀態頁面、服務、主機、Kubernetes 叢集、Docker 主機、Docker Swarm 叢集、Podman 主機、Proxmox 叢集、OpenStack 雲端、VMware vCenter、XCP-ng 資源池、Ceph 叢集、儲存陣列、資料庫、資料儲存區、資料表、管道、佇列、IoT 裝置群、無伺服器函式、雲端資源、RUM 應用程式、儀表板、待命策略、待命排程、來電策略、工作流程、運行手冊、網路設備和 SLO。
 - **隱私規則**，適用於事件、警示、事件片段和警示片段。
 - 狀態頁面上的 **監測器規則**。每次儲存規則時，它們都會重新同步頁面；執行它會立即重新同步。
+- **Monitor Group Rules** on a status page, where the project has monitor groups turned on. Like monitor rules, they re-sync the page whenever a rule is saved; running one re-syncs it on demand.
 - SLO 上的 **監測器規則**。每次儲存規則時，它們都會重新同步 SLO；執行它會立即重新同步 SLO 的監測器。請參閱 [監測器與監測器規則](/docs/slo/monitor-rules)。
 
 執行動作而非描述資源的規則（**待命規則**、**Runbook 規則**、**AI 規則** 和 **分組規則**）無法對既有紀錄執行。執行它們會為已經結束的事件呼叫人員、執行運行手冊、啟動修復或重新組織片段。

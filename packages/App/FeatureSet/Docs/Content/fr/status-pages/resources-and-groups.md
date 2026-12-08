@@ -9,6 +9,7 @@ Une ressource est une ligne de votre page de statut : un moniteur ou un groupe d
 - [Ajouter un moniteur](#ajouter-un-moniteur): Mettre un moniteur sur la page, avec le nom que lisent les visiteurs.
 - [Groupes](#groupes): Diviser la page en sections, et les imbriquer.
 - [Règles de moniteurs](#ajouter-des-moniteurs-automatiquement-avec-des-règles-de-moniteurs): Laisser une règle ajouter pour vous chaque moniteur correspondant.
+- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
 - [Importer des groupes depuis un CSV](#importer-des-groupes-depuis-un-csv): Construire une hiérarchie profonde en une fois.
 :::
 
@@ -241,6 +242,30 @@ La règle s'exécute immédiatement sur chaque moniteur existant, et la liste mo
 :::
 
 Ensuite, une règle s'exécute de nouveau pour un moniteur chaque fois qu'un moniteur est créé ou que ses étiquettes, son nom ou sa description changent. Une règle ne retire que les ressources qu'elle a ajoutées : la désactiver ou la supprimer les retire de la page, et un moniteur que vous avez ajouté à la main n'est jamais touché. Un moniteur déjà sur la page n'est jamais ajouté deux fois.
+
+## Add monitor groups automatically with monitor group rules
+
+Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+
+:::steps
+### Open Monitor Group Rules
+
+Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+
+### Say which monitor groups it matches
+
+On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+
+### Pick the group
+
+On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+
+### Save the rule
+
+The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+:::
+
+After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
 
 ## Importer des groupes depuis un CSV
 

@@ -9,6 +9,7 @@
 - [新增監測器](#新增監測器): 用訪客讀到的名稱把監測器放到頁面上。
 - [群組](#群組): 把頁面拆分為區塊，並相互巢狀。
 - [監測器規則](#用監測器規則自動新增監測器): 讓規則替您新增每個符合的監測器。
+- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
 - [從 CSV 匯入群組](#從-csv-匯入群組): 一次建立很深的階層。
 :::
 
@@ -241,6 +242,30 @@ flowchart TB
 :::
 
 此後，每當有監測器被建立，或某個監測器的標籤、名稱或描述變更，規則都會針對該監測器再次執行。規則只會移除它自己新增的資源：關閉或刪除規則會把這些資源從頁面上移除，而您手動新增的監測器永遠不會被更動。已經在頁面上的監測器永遠不會被新增兩次。
+
+## Add monitor groups automatically with monitor group rules
+
+Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+
+:::steps
+### Open Monitor Group Rules
+
+Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+
+### Say which monitor groups it matches
+
+On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+
+### Pick the group
+
+On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+
+### Save the rule
+
+The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+:::
+
+After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
 
 ## 從 CSV 匯入群組
 

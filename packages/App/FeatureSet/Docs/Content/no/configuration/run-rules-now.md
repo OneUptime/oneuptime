@@ -17,6 +17,7 @@ flowchart TB
 - **Etikettregler** og **Eierregler**, for hver ressurs som har dem: monitorer, hendelser, hendelsesepisoder, varsler, varselepisoder, vedlikeholdshendelser, statussider, tjenester, verter, Kubernetes-klynger, Docker-verter, Docker Swarm-klynger, Podman-verter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, XCP-ng-pooler, Ceph-klynger, lagringsmatriser, databaser, datalagre, tabeller, pipelines, køer, IoT-flåter, serverløse funksjoner, skyressurser, RUM-applikasjoner, dashbord, vaktpolicyer, vaktplaner, policyer for innkommende anrop, arbeidsflyter, runbooks, nettverksenheter og SLO-er.
 - **Personvernregler**, for hendelser, varsler, hendelsesepisoder og varselepisoder.
 - **Monitorregler** på en statusside. De synkroniserer allerede siden på nytt hver gang en regel lagres; å kjøre en synkroniserer den med en gang.
+- **Monitor Group Rules** on a status page, where the project has monitor groups turned on. Like monitor rules, they re-sync the page whenever a rule is saved; running one re-syncs it on demand.
 - **Monitorregler** på en SLO. De synkroniserer allerede SLO-en på nytt hver gang en regel lagres; å kjøre en synkroniserer SLO-ens monitorer med en gang. Se [Monitorer og monitorregler](/docs/slo/monitor-rules).
 
 Regler som utfører en handling i stedet for å beskrive en ressurs (**Vaktregler**, **Runbook-regler**, **AI-regler** og **Grupperingsregler**), kan ikke kjøres på eksisterende poster. Å kjøre dem ville tilkalle folk, kjøre runbooks, starte rettinger eller omorganisere episoder for hendelser som allerede er over.

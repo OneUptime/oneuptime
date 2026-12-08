@@ -9,6 +9,7 @@
 - [모니터 추가](#모니터-추가): 방문자가 읽을 이름으로 모니터를 페이지에 올립니다.
 - [그룹](#그룹): 페이지를 섹션으로 나누고 중첩합니다.
 - [모니터 규칙](#모니터-규칙으로-모니터-자동-추가): 일치하는 모든 모니터를 규칙이 대신 추가하게 합니다.
+- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
 - [CSV에서 그룹 가져오기](#csv에서-그룹-가져오기): 깊은 계층 구조를 한 번에 만듭니다.
 :::
 
@@ -241,6 +242,30 @@ flowchart TB
 :::
 
 그 후에는 모니터가 만들어지거나 레이블, 이름, 설명이 바뀔 때마다 그 모니터에 대해 규칙이 다시 실행됩니다. 규칙은 자신이 추가한 리소스만 제거합니다. 규칙을 끄거나 삭제하면 그 리소스들이 페이지에서 빠지지만, 직접 추가한 모니터는 절대 건드리지 않습니다. 이미 페이지에 있는 모니터가 두 번 추가되는 일은 없습니다.
+
+## Add monitor groups automatically with monitor group rules
+
+Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+
+:::steps
+### Open Monitor Group Rules
+
+Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+
+### Say which monitor groups it matches
+
+On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+
+### Pick the group
+
+On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+
+### Save the rule
+
+The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+:::
+
+After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
 
 ## CSV에서 그룹 가져오기
 
