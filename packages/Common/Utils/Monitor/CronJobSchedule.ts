@@ -90,15 +90,18 @@ export default class CronJobSchedule {
   }
 
   /*
-   * How long the run took, or has been going, when that is over the max
-   * duration; null when it is not or no max is set. A finished run that
-   * took too long counts until the next run finishes in time.
+   * The run that went over the max duration, or null when none did or no
+   * max is set. A run still going counts once its elapsed time is over the
+   * max (isOngoing). A finished run that took too long counts until the
+   * next run finishes in time: while the next one is going, within the max
+   * so far, the previous run's duration (which a start ping keeps) still
+   * counts.
    */
-  public static getTooLongDurationInSeconds(data: {
+  public static getTooLongRun(data: {
     state: CronJobRunState | undefined | null;
     config: MonitorStepCronJobMonitor;
     now: Date;
-  }): number | null {
+  }): { durationInSeconds: number; isOngoing: boolean } | null {
     if (!CronJobSchedule.hasMaxDuration(data.config)) {
       return null;
     }
@@ -111,14 +114,25 @@ export default class CronJobSchedule {
         (data.now.getTime() - startedAt) / 1000,
       );
 
-      return elapsed > maxInSeconds ? elapsed : null;
+      if (elapsed > maxInSeconds) {
+        return { durationInSeconds: elapsed, isOngoing: true };
+      }
     }
 
     const lastDuration: number | undefined = data.state?.lastDurationInSeconds;
 
     return lastDuration !== undefined && lastDuration > maxInSeconds
-      ? lastDuration
+      ? { durationInSeconds: lastDuration, isOngoing: false }
       : null;
+  }
+
+  // How long the too long run took, or has been going; see getTooLongRun.
+  public static getTooLongDurationInSeconds(data: {
+    state: CronJobRunState | undefined | null;
+    config: MonitorStepCronJobMonitor;
+    now: Date;
+  }): number | null {
+    return CronJobSchedule.getTooLongRun(data)?.durationInSeconds ?? null;
   }
 
   public static isLastRunFailed(

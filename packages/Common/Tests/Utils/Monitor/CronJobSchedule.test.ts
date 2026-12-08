@@ -1,4 +1,8 @@
-import { CronJobRunResult } from "../../../Types/Monitor/CronJobMonitor/CronJobRunState";
+import CronJobRunState, {
+  CronJobPingEvent,
+  CronJobRunResult,
+  CronJobRunStateUtil,
+} from "../../../Types/Monitor/CronJobMonitor/CronJobRunState";
 import MonitorStepCronJobMonitor from "../../../Types/Monitor/MonitorStepCronJobMonitor";
 import Timezone from "../../../Types/Timezone";
 import CronJobSchedule from "../../../Utils/Monitor/CronJobSchedule";
@@ -229,7 +233,7 @@ describe("CronJobSchedule", () => {
       ).toBeNull();
     });
 
-    test("a finished run that took too long counts until the next run", () => {
+    test("a finished run that took too long counts after it ends", () => {
       expect(
         CronJobSchedule.getTooLongDurationInSeconds({
           state: { lastDurationInSeconds: 45 * 60, isRunning: false },
@@ -237,6 +241,98 @@ describe("CronJobSchedule", () => {
           now: at("2026-01-01T05:00:00Z"),
         }),
       ).toBe(45 * 60);
+    });
+
+    test("a run that took too long counts until the next run finishes in time", () => {
+      const ping: (
+        state: CronJobRunState,
+        event: CronJobPingEvent,
+        iso: string,
+      ) => CronJobRunState = (
+        state: CronJobRunState,
+        event: CronJobPingEvent,
+        iso: string,
+      ): CronJobRunState => {
+        return CronJobRunStateUtil.applyPing({
+          state: state,
+          event: event,
+          receivedAt: at(iso),
+        });
+      };
+
+      // A run overruns: 45 minutes, over the 30 minute max.
+      const overran: CronJobRunState = ping(
+        ping(
+          CronJobRunStateUtil.getEmpty(),
+          CronJobPingEvent.Start,
+          "2026-01-01T03:00:00Z",
+        ),
+        CronJobPingEvent.Success,
+        "2026-01-01T03:45:00Z",
+      );
+
+      expect(
+        CronJobSchedule.getTooLongRun({
+          state: overran,
+          config: nightly,
+          now: at("2026-01-01T04:00:00Z"),
+        }),
+      ).toEqual({ durationInSeconds: 45 * 60, isOngoing: false });
+
+      // The next run starts: still too long, by the previous run.
+      const nextStarted: CronJobRunState = ping(
+        overran,
+        CronJobPingEvent.Start,
+        "2026-01-02T03:00:00Z",
+      );
+
+      expect(
+        CronJobSchedule.getTooLongRun({
+          state: nextStarted,
+          config: nightly,
+          now: at("2026-01-02T03:10:00Z"),
+        }),
+      ).toEqual({ durationInSeconds: 45 * 60, isOngoing: false });
+
+      // It overruns too while still going: its own elapsed time counts.
+      expect(
+        CronJobSchedule.getTooLongRun({
+          state: nextStarted,
+          config: nightly,
+          now: at("2026-01-02T03:40:00Z"),
+        }),
+      ).toEqual({ durationInSeconds: 40 * 60, isOngoing: true });
+
+      // It finishes within the max: clear.
+      const nextFinished: CronJobRunState = ping(
+        nextStarted,
+        CronJobPingEvent.Success,
+        "2026-01-02T03:20:00Z",
+      );
+
+      expect(
+        CronJobSchedule.getTooLongDurationInSeconds({
+          state: nextFinished,
+          config: nightly,
+          now: at("2026-01-02T03:30:00Z"),
+        }),
+      ).toBeNull();
+    });
+
+    test("without start pings no run is too long", () => {
+      const finished: CronJobRunState = CronJobRunStateUtil.applyPing({
+        state: undefined,
+        event: CronJobPingEvent.Success,
+        receivedAt: at("2026-01-01T03:45:00Z"),
+      });
+
+      expect(
+        CronJobSchedule.getTooLongRun({
+          state: finished,
+          config: nightly,
+          now: at("2026-01-01T04:00:00Z"),
+        }),
+      ).toBeNull();
     });
 
     test("without a max duration nothing is too long", () => {
