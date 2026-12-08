@@ -657,6 +657,7 @@ import MonitorLabelRule from "./MonitorLabelRule";
 import StatusPageOwnerRule from "./StatusPageOwnerRule";
 import StatusPageLabelRule from "./StatusPageLabelRule";
 import StatusPageMonitorRule from "./StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "./StatusPageMonitorGroupRule";
 import HostOwnerRule from "./HostOwnerRule";
 import HostLabelRule from "./HostLabelRule";
 import ServiceOwnerRule from "./ServiceOwnerRule";
@@ -1024,6 +1025,7 @@ const AllModelTypes: Array<{
   StatusPageOwnerRule,
   StatusPageLabelRule,
   StatusPageMonitorRule,
+  StatusPageMonitorGroupRule,
   HostOwnerRule,
   HostLabelRule,
   ServiceOwnerRule,

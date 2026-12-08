@@ -70,6 +70,7 @@ import React, {
   useState,
 } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { getUnresolvedExceptionsListQuery } from "../../Utils/ExceptionsCoveringTimeRange";
 
 /*
  * What is wrong in the project right now, by name: the open incidents, the
@@ -823,6 +824,8 @@ export const getAttentionGroups: (
         },
       ),
       viewAll: PageMap.EXCEPTIONS_UNRESOLVED,
+      // Every one counted, whenever last seen, of every class (#13131).
+      viewAllQuery: getUnresolvedExceptionsListQuery(),
     },
     {
       key: AttentionGroupKey.AiInsights,

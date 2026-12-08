@@ -1,70 +1,70 @@
-# Air-Gapped Installation
+# エアギャップ環境へのインストール
 
-Install OneUptime on a Kubernetes cluster that has no route to the internet, or on a server of its own with [Docker Compose](#docker-compose). You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
+インターネットへの経路がない Kubernetes クラスターに、または [Docker Compose](#docker-compose) で専用のサーバーに、OneUptime をインストールします。リリースのイメージと署名付きの Helm チャートを持ち込み、チャートを自分のレジストリに向け、Enterprise Edition のライセンスをオフラインで有効化します。イメージとチャートはほかのどのインストールとも同じです: エアギャップ専用のエディションはありません。
 
 :::cards
-- [Bring the release across](#bring-the-release-across): One script saves every image and the chart, and loads them into your registry.
-- [Install from your registry](#install-from-your-registry): The values that point the chart inward.
-- [License the Enterprise Edition offline](#license-the-enterprise-edition-offline): A signed token, verified inside the install.
-- [What still reaches out](#what-still-reaches-out): Every connection left, and what to use instead.
-- [Docker Compose](#docker-compose): Install and update a single server from a bundle, or from your own registry.
+- [リリースを持ち込む](#リリースを持ち込む): 一つのスクリプトがすべてのイメージとチャートを保存し、自分のレジストリに読み込みます。
+- [自分のレジストリからインストールする](#自分のレジストリからインストールする): チャートをエアギャップの内側に向ける値。
+- [Enterprise Edition のライセンスをオフラインで有効化する](#enterprise-edition-のライセンスをオフラインで有効化する): インストールの中で検証される、署名付きのトークン。
+- [それでも外部に接続するもの](#それでも外部に接続するもの): 残るすべての接続と、代わりに使うもの。
+- [Docker Compose](#docker-compose): バンドルから、または自分のレジストリから、1 台のサーバーをインストール、アップデートします。
 :::
 
-## Before you begin
+## 始める前に
 
-- **A connected machine** that reaches the internet, with [Helm 3](https://helm.sh/docs/intro/install/) and one of `crane`, `skopeo` or `docker` to copy images.
-- **A registry inside the gap** that your cluster pulls from, and a Kubernetes pull secret for it if it asks for credentials.
-- **A machine inside the gap** that reaches that registry, with the same image tool, and `helm` and `kubectl` for the cluster.
+- **インターネットに接続されたマシン**: [Helm 3](https://helm.sh/docs/intro/install/) と、イメージをコピーするための `crane`、`skopeo`、`docker` のいずれかがあるもの。
+- **エアギャップ内のレジストリ**: クラスターがイメージを取得するレジストリと、認証情報を求める場合はそのための Kubernetes のプルシークレット。
+- **エアギャップ内のマシン**: そのレジストリに到達でき、同じイメージツールと、クラスター用の `helm` と `kubectl` があるもの。
 
-## Bring the release across
+## リリースを持ち込む
 
 :::steps
-### Download the script
+### スクリプトをダウンロードする
 
-On the connected machine, download the script every OneUptime serves, OneUptime Cloud among them:
+インターネットに接続されたマシンで、OneUptime Cloud を含め、どの OneUptime も配信しているスクリプトをダウンロードします:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/air-gapped -o air-gap.sh
 ```
 
-### See what the release runs
+### リリースが動かすものを確認する
 
 ```bash
 bash air-gap.sh images --version 14.0.102
 ```
 
-It downloads the release's chart and prints every image it runs: OneUptime's own, and the PostgreSQL, ClickHouse and Valkey images the chart deploys. Add `--values values.yaml` so the images of anything your values turn on, such as PgBouncer, vLLM or the database operators, are listed too, and `--edition enterprise` for the Enterprise Edition.
+リリースのチャートをダウンロードし、それが動かすすべてのイメージを表示します: OneUptime 自身のものと、チャートがデプロイする PostgreSQL、ClickHouse、Valkey のイメージです。PgBouncer、vLLM、データベースのオペレーターなど、値でオンにするもののイメージも一覧に含めるには `--values values.yaml` を、Enterprise Edition には `--edition enterprise` を追加します。
 
-### Check the signatures
+### 署名を確認する
 
-While Sigstore can still be reached, check that each image and the chart are the ones OneUptime published: see [Supply Chain Security](/docs/self-hosted/supply-chain-security).
+Sigstore にまだ到達できるうちに、各イメージとチャートが OneUptime の公開したものであることを確認します: [サプライチェーンセキュリティ](/docs/self-hosted/supply-chain-security) を参照してください。
 
-### Save the bundle
+### バンドルを保存する
 
 ```bash
 bash air-gap.sh save --version 14.0.102 --values values.yaml
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the chart with its signature, `diagnose.sh`, which checks the install once it runs, and `SHA256SUMS`, a checksum for every file. It saves `linux/amd64` images; add `--platform linux/arm64` for an Arm cluster.
+フォルダー `oneuptime-air-gap-14.0.102` を書き出します: ファイルにしたすべてのイメージ、署名付きのチャート、インストールが動き出してからそれを確認する `diagnose.sh`、そしてすべてのファイルのチェックサムである `SHA256SUMS` です。保存するのは `linux/amd64` のイメージです。Arm のクラスターには `--platform linux/arm64` を追加します。
 
-### Carry the folder across
+### フォルダーを持ち込む
 
-Copy the whole folder into the gap, the way your network allows. Nothing in it needs the internet on the other side.
+ネットワークが許す方法で、フォルダー全体をエアギャップの内側にコピーします。その中のものは、向こう側でインターネットを必要としません。
 
-### Push it into your registry
+### 自分のレジストリにプッシュする
 
-On the machine inside the gap:
+エアギャップ内のマシンで:
 
 ```bash
 bash air-gap.sh push --bundle oneuptime-air-gap-14.0.102 --registry registry.example.com
 ```
 
-It checks every file against `SHA256SUMS` first and stops, pushing nothing, if one differs. Then it pushes every image under your registry with the same name and tag, and prints the values that point the chart at it. Add `--insecure` if `crane` or `skopeo` should reach a registry with a certificate they do not trust.
+まずすべてのファイルを `SHA256SUMS` と照合し、一つでも異なれば何もプッシュせずに止まります。次に、すべてのイメージを同じ名前とタグで自分のレジストリの下にプッシュし、チャートをそこに向ける値を表示します。`crane` や `skopeo` に、信頼していない証明書を持つレジストリへ接続させる場合は、`--insecure` を追加します。
 :::
 
-## Install from your registry
+## 自分のレジストリからインストールする
 
-These values move every image to your registry with one setting, `global.imageRegistry`, and turn off each connection OneUptime makes on its own:
+次の値は、一つの設定 `global.imageRegistry` ですべてのイメージを自分のレジストリに移し、OneUptime が自ら行う各接続をオフにします:
 
 ```yaml title="values.yaml"
 global:
@@ -86,17 +86,17 @@ webhooks:
   allowPrivateNetwork: true
 ```
 
-| Setting | What it does |
+| 設定 | 何をするか |
 | --- | --- |
-| `global.imageRegistry` | Takes OneUptime's images (the Runner's among them, which the chart's kubectl Jobs also run), and the PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images, from your registry under the names `air-gap.sh push` used. |
-| `image.tag` | Pins the release you carried across. |
-| `imagePullSecrets` | Gives every pod the chart runs the pull secret for your registry. |
-| `updateCheck.disabled` | Stops the daily check for new releases and security advisories against GitHub's API. See [Update and Security Checks](/docs/self-hosted/update-checks). |
-| `instanceCheckIn.disabled` | Stops the daily check-in with `oneuptime.com`, and the sign-up form's offer of release emails from it. |
-| `dnsConfig.nameservers` | Leaves out the public resolvers probes fall back to, so every lookup stays on your own DNS. |
-| `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Lets monitors and webhooks reach private addresses, which every address inside the gap is. See [Private Network Access](/docs/self-hosted/private-network-access). |
+| `global.imageRegistry` | OneUptime のイメージ (チャートの kubectl の Job も動かす Runner のイメージを含む) と、PostgreSQL、ClickHouse、Valkey、PgBouncer、vLLM のイメージを、`air-gap.sh push` が使った名前で自分のレジストリから取得します。 |
+| `image.tag` | 持ち込んだリリースに固定します。 |
+| `imagePullSecrets` | チャートが動かすすべての Pod に、自分のレジストリ用のプルシークレットを渡します。 |
+| `updateCheck.disabled` | GitHub の API に対する、新しいリリースとセキュリティアドバイザリの毎日の確認を止めます。[アップデートとセキュリティの確認](/docs/self-hosted/update-checks) を参照してください。 |
+| `instanceCheckIn.disabled` | `oneuptime.com` への毎日のチェックインを止め、サインアップフォームにそこからのリリースメールの案内を表示しなくなります。 |
+| `dnsConfig.nameservers` | プローブがフォールバックする公開リゾルバーを外し、すべての名前解決を自分の DNS にとどめます。 |
+| `probes.one.allowPrivateNetworkMonitors`、`webhooks.allowPrivateNetwork` | モニターと Webhook がプライベートアドレスに到達できるようにします。エアギャップ内のアドレスはすべてプライベートアドレスです。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。 |
 
-For the Enterprise Edition, add `type: enterprise-edition` under `image`. Then install from the chart in the bundle:
+Enterprise Edition の場合は、`image` の下に `type: enterprise-edition` を追加します。その後、バンドル内のチャートからインストールします:
 
 ```bash
 helm install oneuptime oneuptime-air-gap-14.0.102/chart/oneuptime-14.0.102.tgz \
@@ -104,47 +104,47 @@ helm install oneuptime oneuptime-air-gap-14.0.102/chart/oneuptime-14.0.102.tgz \
 ```
 
 > [!NOTE]
-> `global.imageRegistry` leaves an image whose name already includes a registry as it is, such as CloudNativePG's `ghcr.io/cloudnative-pg/postgresql`. `air-gap.sh push` lists those images: set the value that names each one, such as `postgresOperator.cnpg.imageName`, to its copy in your registry. The operators the chart can install (KEDA, CloudNativePG and Altinity's ClickHouse operator) take their registry from their own values.
+> `global.imageRegistry` は、CloudNativePG の `ghcr.io/cloudnative-pg/postgresql` のように、名前にすでにレジストリを含むイメージをそのままにします。`air-gap.sh push` はそれらのイメージを一覧表示します: `postgresOperator.cnpg.imageName` など、各イメージを指定する値を、自分のレジストリにあるそのコピーに設定してください。チャートがインストールできるオペレーター (KEDA、CloudNativePG、Altinity の ClickHouse オペレーター) は、それぞれ自身の値からレジストリを取得します。
 
-## License the Enterprise Edition offline
+## Enterprise Edition のライセンスをオフラインで有効化する
 
-An Enterprise Edition install with no route out activates with a signed license token instead of a license key. A master admin reads the **instance ID** on **Admin Dashboard > Settings > License**, and OneUptime issues a token for that instance. The install verifies the token against the signing keys built into the release and never contacts OneUptime. See [Offline activation](/docs/self-hosted/enterprise#オフラインでの有効化-ネットワークから隔離されたインストール).
+外部への経路がない Enterprise Edition のインストールは、ライセンスキーの代わりに、署名付きのライセンストークンで有効化します。マスター管理者が **Admin Dashboard > 設定 > ライセンス** で **インスタンス ID** を確認し、OneUptime がそのインスタンス用のトークンを発行します。インストールは、リリースに組み込まれた署名鍵でトークンを検証し、OneUptime に接続することはありません。[オフラインでの有効化](/docs/self-hosted/enterprise#オフラインでの有効化-ネットワークから隔離されたインストール) を参照してください。
 
-## Upgrade
+## アップグレード
 
-Upgrades take the same path. Save the next release's bundle with `air-gap.sh save --version`, carry it across, push it, change `image.tag`, and read that release's notes in [Upgrading](/docs/installation/upgrading) before you run `helm upgrade` with the new chart. The chart runs the database migrations in a job of its own, inside your cluster.
+アップグレードも同じ経路をたどります。次のリリースのバンドルを `air-gap.sh save --version` で保存して持ち込み、プッシュして `image.tag` を変更します。新しいチャートで `helm upgrade` を実行する前に、[アップグレード](/docs/installation/upgrading) でそのリリースのノートを読んでください。チャートは、データベースのマイグレーションをクラスター内の専用の Job で実行します。
 
 ## Docker Compose
 
-A server that runs OneUptime with [Docker Compose](/docs/installation/docker-compose) takes each release across in a bundle of its own: every image its compose files run, the databases' and the backups' among them, and the release's files, which `npm start` and `npm run update` run. The same script saves it on the connected machine and loads it on the server. On the connected machine it needs git and an image tool, not Helm; the server needs what every Docker Compose install needs: Docker with Docker Compose, git and Node.js.
+[Docker Compose](/docs/installation/docker-compose) で OneUptime を動かすサーバーは、各リリースを専用のバンドルで持ち込みます: compose ファイルが動かすすべてのイメージ (データベースとバックアップのものを含む) と、`npm start` と `npm run update` が実行するリリースのファイルです。同じスクリプトが、インターネットに接続されたマシンでバンドルを保存し、サーバーでそれを読み込みます。インターネットに接続されたマシンには、Helm ではなく git とイメージツールが必要です。サーバーに必要なのは、どの Docker Compose のインストールにも必要なものです: Docker Compose を含む Docker、git、Node.js。
 
 :::steps
-### Save the release
+### リリースを保存する
 
-On the connected machine:
+インターネットに接続されたマシンで:
 
 ```bash
 bash air-gap.sh save --compose --version 14.0.102
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the release's files as a git repository that holds that one release, and `SHA256SUMS`. Add `--edition enterprise` for the Enterprise Edition, and `--platform linux/arm64` for an Arm server. `--source` takes the release's files from your own copy of the OneUptime repository instead of GitHub.
+フォルダー `oneuptime-air-gap-14.0.102` を書き出します: ファイルにしたすべてのイメージ、そのリリースだけを含む git リポジトリとしてのリリースのファイル、そして `SHA256SUMS` です。Enterprise Edition には `--edition enterprise` を、Arm のサーバーには `--platform linux/arm64` を追加します。`--source` を付けると、リリースのファイルを GitHub ではなく、自分の OneUptime リポジトリのコピーから取得します。
 
-### Carry it across
+### サーバーに持ち込む
 
-Copy the whole folder to the server, the way your network allows.
+ネットワークが許す方法で、フォルダー全体をサーバーにコピーします。
 
-### Install it
+### インストールする
 
-On the server:
+サーバーで:
 
 ```bash
 bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```
 
-It checks every file against `SHA256SUMS` first, and stops, changing nothing, if one differs. Then it loads every image into Docker under the name the compose files run it by, checks the release's files out into the new folder `oneuptime`, and writes its `config.env`, with `APP_TAG` set to the release. Set `HOST` there and the settings below, then start OneUptime: `cd oneuptime && npm start`.
+まずすべてのファイルを `SHA256SUMS` と照合し、一つでも異なれば何も変更せずに止まります。次に、すべてのイメージを compose ファイルが使う名前で Docker に読み込み、リリースのファイルを新しいフォルダー `oneuptime` にチェックアウトして、`APP_TAG` をそのリリースに設定した `config.env` を書き出します。そこで `HOST` と下記の設定を行ってから、OneUptime を起動します: `cd oneuptime && npm start`。
 :::
 
-These settings in `config.env` turn off each connection OneUptime makes on its own, as the chart's values above do:
+`config.env` の次の設定は、上記のチャートの値と同じように、OneUptime が自ら行う各接続をオフにします:
 
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
@@ -153,73 +153,73 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-The connections that are left are the ones under [What still reaches out](#what-still-reaches-out). Their settings are in `config.env` too: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` for MCP sign-in, and `CLAMAV_HOST` for a ClamAV daemon of your own.
+残る接続は、[それでも外部に接続するもの](#それでも外部に接続するもの) にあるものです。その設定も `config.env` にあります: MCP のサインインには `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`、自分の ClamAV デーモンには `CLAMAV_HOST` です。
 
-### Update from a bundle
+### バンドルからアップデートする
 
-Save the next release the same way, carry its folder across, and run in the install's folder:
+次のリリースも同じ方法で保存し、そのフォルダーを持ち込んで、インストールのフォルダーで次を実行します:
 
 ```bash
 ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update
 ```
 
-Before it changes anything, `npm run update` checks every file of the bundle against `SHA256SUMS`, and that the bundle holds the edition this install runs, for this server's processor. It then takes the release's files from the bundle instead of GitHub, through the checks every update makes: the major-version guard, the backup and the room on the disk. It loads the images into Docker before the files move, skips `docker compose pull`, sets `APP_TAG` to the release and starts it. Read the release's notes in [Upgrading](/docs/installation/upgrading) first, and move one major version at a time, with a bundle for each. `npm run rollback` goes back the same way, from the bundle of the release it goes back to: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.102 npm run rollback`.
+`npm run update` は、何かを変更する前に、バンドルのすべてのファイルを `SHA256SUMS` と照合し、このインストールが動かすエディションをこのサーバーのプロセッサー向けにバンドルが含んでいることを確認します。その後、どのアップデートでも行う確認 (メジャーバージョンのガード、バックアップ、ディスクの空き容量) を経て、GitHub ではなくバンドルからリリースのファイルを取得します。ファイルを入れ替える前にイメージを Docker に読み込み、`docker compose pull` を省き、`APP_TAG` をそのリリースに設定して起動します。先に [アップグレード](/docs/installation/upgrading) でそのリリースのノートを読み、メジャーバージョンは一つずつ、それぞれのバンドルで上げてください。`npm run rollback` も同じように、戻る先のリリースのバンドルから戻します: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.102 npm run rollback`。
 
-When `npm run update` cannot reach GitHub and has no bundle, it says so, and how to update from one, and changes nothing.
+`npm run update` は、GitHub に到達できずバンドルもない場合、そう伝えてバンドルからアップデートする方法を示し、何も変更しません。
 
-### Use your own registry
+### 自分のレジストリを使う
 
-To pull from a registry inside the gap instead, push the bundle into it, as for the chart:
+代わりにエアギャップ内のレジストリからプルするには、チャートの場合と同じように、バンドルをそこにプッシュします:
 
 ```bash
 bash air-gap.sh push --bundle oneuptime-air-gap-14.0.102 --registry registry.example.com
 ```
 
-Then set `IMAGE_REGISTRY` in `config.env` to the registry, as `push` prints it:
+次に、`push` が表示するとおりに、`config.env` の `IMAGE_REGISTRY` にそのレジストリを設定します:
 
 ```bash title="config.env"
 IMAGE_REGISTRY=registry.example.com
 ```
 
-Docker Compose then pulls every image from it, the databases' too, under the names Docker Hub gives them, such as `registry.example.com/oneuptime/app:14.0.102` and `registry.example.com/postgres:15`. `backup.sh`, `restore.sh` and the off-site backup copy take theirs from it as well. A registry with a path, such as `registry.example.com:5000/oneuptime`, works the same way. Empty, the images come from Docker Hub.
+すると Docker Compose は、データベースのものも含めすべてのイメージを、`registry.example.com/oneuptime/app:14.0.102` や `registry.example.com/postgres:15` のように Docker Hub での名前で、そこからプルします。`backup.sh`、`restore.sh`、オフサイトのバックアップコピーも、そこからイメージを取得します。`registry.example.com:5000/oneuptime` のようにパスを含むレジストリも、同じように使えます。空の場合、イメージは Docker Hub から取得されます。
 
-The release's files still come across in its bundle: `ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update` takes them from it and loads its images under your registry's names too, so nothing is pulled. With a mirror of the OneUptime repository inside the gap as the install's `origin`, `npm run update` takes the files from the mirror and pulls the images from your registry, once you have pushed the release there.
+リリースのファイルは、引き続きバンドルで持ち込みます: `ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update` はファイルをバンドルから取得し、そのイメージも自分のレジストリの名前で読み込むため、何もプルしません。エアギャップ内にある OneUptime リポジトリのミラーをインストールの `origin` にしている場合、リリースをレジストリにプッシュしておけば、`npm run update` はファイルをミラーから取得し、イメージを自分のレジストリからプルします。
 
-## What still reaches out
+## それでも外部に接続するもの
 
-With the values above, OneUptime makes no connection out of your network on its own. What is left reaches out only when someone sets it up or uses it:
+上記の値を使うと、OneUptime が自らネットワークの外へ接続することはありません。残るものは、誰かが設定するか使うときにだけ外部に接続します:
 
-| Connection | When | Inside the gap |
+| 接続 | いつ | エアギャップ内では |
 | --- | --- | --- |
-| Mobile app push | Someone signs in to the OneUptime mobile app on this server: push goes through OneUptime's push relay at `oneuptime.com`, or Expo with your own token. | Page people by email, webhook or a chat server on your network instead. See [Push Notifications](/docs/self-hosted/push-notifications). |
-| DNSSEC checks of DNS monitors | A DNS monitor with no DNS server of its own checks DNSSEC against `8.8.8.8`. | Give each DNS monitor your own DNS server. |
-| Domain monitors | They read registration data from the registries' RDAP servers, found through IANA. | Leave domain monitors out. |
-| MCP sign-in | An MCP client that names its metadata by an address is read from that address. | Set `mcpOAuth.disableClientIdMetadataDocuments: true`. |
-| Certificates | The install orders a certificate from Let's Encrypt for its own address when you turn on `ssl.provision`, and for a status page's own domain that has none uploaded. | Serve its own address with your own certificate, from `ssl.certificate.existingSecret` (see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)), and upload a certificate for each status page's domain. |
-| Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | The chart's ClamAV has no setting for a signature mirror yet. Run a ClamAV daemon of your own, kept up to date from a mirror inside the gap, and set `clamav.host` to its address. |
-| Integrations | Email, SMS and calls, Slack and Microsoft Teams, hosted AI models: each only once you set it up. | Use your own mail server, an [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway) and a [model you run](/docs/ai/llm-provider). |
+| モバイルアプリのプッシュ | 誰かがこのサーバーで OneUptime のモバイルアプリにサインインしたとき: プッシュは `oneuptime.com` にある OneUptime のプッシュリレーか、自分のトークンを使った Expo を経由します。 | 代わりに、メール、Webhook、ネットワーク内のチャットサーバーで人を呼び出します。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。 |
+| DNS モニターの DNSSEC チェック | 独自の DNS サーバーを指定していない DNS モニターは、`8.8.8.8` に対して DNSSEC をチェックします。 | 各 DNS モニターに自分の DNS サーバーを指定します。 |
+| ドメインモニター | IANA を通じて見つけたレジストリの RDAP サーバーから、登録データを読み取ります。 | ドメインモニターは使いません。 |
+| MCP のサインイン | アドレスでメタデータを示す MCP クライアントについて、そのアドレスからメタデータを読み取ります。 | `mcpOAuth.disableClientIdMetadataDocuments: true` を設定します。 |
+| 証明書 | `ssl.provision` をオンにすると、インストールは自身のアドレス用の証明書を Let's Encrypt に注文します。証明書をアップロードしていない、ステータスページ独自のドメイン用にも注文します。 | 自身のアドレスは `ssl.certificate.existingSecret` から自分の証明書で提供し ([独自の証明書を使う](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) を参照)、各ステータスページのドメイン用の証明書をアップロードします。 |
+| マルウェアスキャン | `clamav.enabled` のとき、チャートの ClamAV は起動時に `database.clamav.net` からシグネチャをダウンロードし、最新の状態に保ちます。 | チャートの ClamAV には、シグネチャのミラーを指定する設定がまだありません。エアギャップ内のミラーから最新の状態に保った自分の ClamAV デーモンを動かし、`clamav.host` にそのアドレスを設定します。 |
+| 連携 | メール、SMS と電話、Slack と Microsoft Teams、ホスト型の AI モデル: どれも設定したときだけです。 | 自分のメールサーバー、[SMS・通話ゲートウェイ](/docs/self-hosted/sms-and-call-gateway)、[自分で動かすモデル](/docs/ai/llm-provider) を使います。 |
 
-[Connections out of your network](/docs/self-hosted/architecture#ネットワークの外への接続) lists every connection a self-hosted install makes, with the page for each.
+[ネットワークの外への接続](/docs/self-hosted/architecture#ネットワークの外への接続) には、セルフホストのインストールが行うすべての接続が、それぞれのページとともに一覧されています。
 
-## Troubleshooting
+## トラブルシューティング
 
-:::details push stops with "does not match SHA256SUMS"
-A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches. `load` and `npm run update` stop the same way, before they load an image or change a file.
+:::details push が「does not match SHA256SUMS」で止まる
+ファイルが持ち込む途中で変わりました。フォルダーをもう一度コピーしてください。`push` は、すべてのファイルが一致するまで何もプッシュしません。`load` と `npm run update` も同じように、イメージを読み込んだりファイルを変更したりする前に止まります。
 :::
 
-:::details Pods stay in ImagePullBackOff
-Check that `imagePullSecrets` names a secret that exists in the release's namespace, and that `kubectl describe pod` shows an image under your registry. An image that still names another registry is one `global.imageRegistry` leaves as written: see the note under [Install from your registry](#install-from-your-registry).
+:::details Pod が ImagePullBackOff のままになる
+`imagePullSecrets` がリリースの名前空間に存在する Secret を指定していること、そして `kubectl describe pod` が自分のレジストリの下のイメージを示していることを確認します。まだ別のレジストリを示しているイメージは、`global.imageRegistry` が書かれたとおりに残すものです: [自分のレジストリからインストールする](#自分のレジストリからインストールする) の注記を参照してください。
 :::
 
-:::details Something else does not work
-Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#インストールを確認する).
+:::details それ以外のものが動かない
+`kubectl` がクラスターに到達できるコンピューターで、バンドルの `diagnose.sh` を実行します: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`。Pod、データベース、利用者が開くアドレスを確認し、何を直すべきかを示します。[インストールを確認する](/docs/installation/kubernetes#インストールを確認する) を参照してください。
 :::
 
-## Next steps
+## 次のステップ
 
 :::cards
-- [Supply Chain Security](/docs/self-hosted/supply-chain-security): Check every image and the chart before they cross.
-- [Hardening Guide](/docs/self-hosted/hardening): Lock the install down for a regulated network.
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): What OneUptime covers, and what stays yours.
-- [Enterprise Edition](/docs/self-hosted/enterprise): Editions, licensing and offline activation.
+- [サプライチェーンセキュリティ](/docs/self-hosted/supply-chain-security): すべてのイメージとチャートを、持ち込む前に確認します。
+- [ハードニングガイド](/docs/self-hosted/hardening): 規制のあるネットワーク向けにインストールを堅牢化します。
+- [NIST SP 800-53 の管理策マッピング](/docs/self-hosted/nist-800-53): OneUptime が対応するものと、自分の責任として残るもの。
+- [エンタープライズ版](/docs/self-hosted/enterprise): エディション、ライセンス、オフラインでの有効化。
 :::

@@ -34,6 +34,11 @@ import { CreatedRecordType } from "../Utils/RecordCreatedFollowUp/RecordCreatedF
 import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+  EpisodeOpenState,
+  getEpisodeOpenState,
+} from "../Utils/Episode/EpisodeMembershipLock";
 import { Red500 } from "../../Types/BrandColors";
 import IncidentFeedService from "./IncidentFeedService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
@@ -46,6 +51,7 @@ import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import { GroupingOptions } from "../../Utils/StartingStage";
 import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
+import AffectedResourceGroupingKey from "../Utils/Rules/AffectedResourceGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
@@ -149,6 +155,7 @@ const GROUPING_RULE_SELECT: Select<IncidentGroupingRule> = {
   groupByIncidentLabels: true,
   groupByMonitorLabels: true,
   groupByConnectedServices: true,
+  groupByAffectedResource: true,
   // Time settings
   enableTimeWindow: true,
   timeWindowMinutes: true,
@@ -750,16 +757,48 @@ class IncidentGroupingEngineServiceClass {
           connectedServiceIds,
         );
 
-      if (existingEpisode && existingEpisode.id) {
-        // Add incident to existing episode
-        await this.addIncidentToEpisode(
-          incident,
-          existingEpisode.id,
-          IncidentEpisodeMemberAddedBy.Rule,
-          rule.id!,
-          postAfterRelease,
-        );
+      /*
+       * Joined holding the episode's membership lock, once it is read open
+       * again there (EpisodeMembershipLock, #13294): an episode the
+       * auto-resolve jobs (IncidentEpisode:AutoResolve and the inactivity job)
+       * resolved since it was found is not joined, to sit open in a
+       * resolved episode. The incident then goes on as if there were no open
+       * episode: it reopens it, if the rule reopens episodes, or opens a
+       * new one.
+       */
+      const joinedExistingEpisode: boolean =
+        Boolean(existingEpisode && existingEpisode.id) &&
+        (await EpisodeMembershipLock.run({
+          kind: EpisodeMembershipLockKind.Incident,
+          episodeId: existingEpisode!.id!,
+          work: async (): Promise<boolean> => {
+            const episodeState: EpisodeOpenState =
+              await this.readEpisodeOpenState(
+                incident.projectId!,
+                existingEpisode!.id!,
+              );
 
+            if (episodeState !== EpisodeOpenState.Open) {
+              logger.debug(
+                `Episode ${existingEpisode!.id} is ${episodeState} since incident ${incident.id} found it open: not joined`,
+                { projectId: incident.projectId?.toString() } as LogAttributes,
+              );
+              return false;
+            }
+
+            await this.addIncidentToEpisode(
+              incident,
+              existingEpisode!.id!,
+              IncidentEpisodeMemberAddedBy.Rule,
+              rule.id!,
+              postAfterRelease,
+            );
+
+            return true;
+          },
+        }));
+
+      if (existingEpisode && existingEpisode.id && joinedExistingEpisode) {
         // Update episode severity if incident has higher severity
         if (incident.incidentSeverityId) {
           await IncidentEpisodeService.updateEpisodeSeverity(
@@ -823,24 +862,62 @@ class IncidentGroupingEngineServiceClass {
               connectedServiceIds,
             );
 
-          if (recentlyResolvedEpisode && recentlyResolvedEpisode.id) {
-            // Reopen the episode
-            await IncidentEpisodeService.reopenEpisode(
-              recentlyResolvedEpisode.id,
-              undefined,
-              true,
-              EPISODE_REOPENED_BY_NEW_INCIDENT,
-            );
+          /*
+           * Reopened and joined under the episode's membership lock, as one
+           * step: IncidentEpisode:AutoResolve, which resolves an open episode whose
+           * incidents are all resolved, never finds it reopened without this
+           * incident in it - so it never resolves it again, and the incident with
+           * it, seconds after the incident was created (EpisodeMembershipLock,
+           * #13294).
+           */
+          const reopenedEpisodeState: EpisodeOpenState | null =
+            recentlyResolvedEpisode && recentlyResolvedEpisode.id
+              ? await EpisodeMembershipLock.run({
+                  kind: EpisodeMembershipLockKind.Incident,
+                  episodeId: recentlyResolvedEpisode.id,
+                  work: async (): Promise<EpisodeOpenState> => {
+                    const episodeState: EpisodeOpenState =
+                      await this.readEpisodeOpenState(
+                        incident.projectId!,
+                        recentlyResolvedEpisode.id!,
+                      );
 
-            // Add incident to reopened episode
-            await this.addIncidentToEpisode(
-              incident,
-              recentlyResolvedEpisode.id,
-              IncidentEpisodeMemberAddedBy.Rule,
-              rule.id!,
-              postAfterRelease,
-            );
+                    if (episodeState === EpisodeOpenState.Missing) {
+                      return episodeState;
+                    }
 
+                    /*
+                     * Still resolved: reopened for it. Reopened another way
+                     * since it was found: just joined.
+                     */
+                    if (episodeState === EpisodeOpenState.Resolved) {
+                      await IncidentEpisodeService.reopenEpisode(
+                        recentlyResolvedEpisode.id!,
+                        undefined,
+                        true,
+                        EPISODE_REOPENED_BY_NEW_INCIDENT,
+                      );
+                    }
+
+                    await this.addIncidentToEpisode(
+                      incident,
+                      recentlyResolvedEpisode.id!,
+                      IncidentEpisodeMemberAddedBy.Rule,
+                      rule.id!,
+                      postAfterRelease,
+                    );
+
+                    return episodeState;
+                  },
+                })
+              : null;
+
+          if (
+            recentlyResolvedEpisode &&
+            recentlyResolvedEpisode.id &&
+            reopenedEpisodeState &&
+            reopenedEpisodeState !== EpisodeOpenState.Missing
+          ) {
             // Update episode severity if incident has higher severity
             if (incident.incidentSeverityId) {
               await IncidentEpisodeService.updateEpisodeSeverity(
@@ -854,7 +931,7 @@ class IncidentGroupingEngineServiceClass {
               grouped: true,
               episodeId: recentlyResolvedEpisode.id,
               isNewEpisode: false,
-              wasReopened: true,
+              wasReopened: reopenedEpisodeState === EpisodeOpenState.Resolved,
             };
           }
         }
@@ -1045,6 +1122,15 @@ class IncidentGroupingEngineServiceClass {
         ConnectedServices.getGroupingKeyPart({
           services: services,
           monitorId: incident.monitors?.[0]?.id,
+          groupsByMonitor: Boolean(rule.groupByMonitor),
+        }),
+      );
+    }
+
+    if (rule.groupByAffectedResource) {
+      parts.push(
+        await AffectedResourceGroupingKey.getKeyPartForIncident({
+          incident: incident,
           groupsByMonitor: Boolean(rule.groupByMonitor),
         }),
       );
@@ -1260,6 +1346,34 @@ class IncidentGroupingEngineServiceClass {
       });
 
     return episode;
+  }
+
+  /*
+   * Whether the episode is open, resolved or gone, read again under its
+   * membership lock (EpisodeMembershipLock): what the rule found a moment
+   * ago, before the lock, may have changed since.
+   */
+  @CaptureSpan()
+  private async readEpisodeOpenState(
+    projectId: ObjectID,
+    episodeId: ObjectID,
+  ): Promise<EpisodeOpenState> {
+    const episode: IncidentEpisode | null =
+      await IncidentEpisodeService.findOneBy({
+        query: {
+          _id: episodeId,
+          projectId: projectId,
+        },
+        select: {
+          _id: true,
+          resolvedAt: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+    return getEpisodeOpenState(episode);
   }
 
   @CaptureSpan()
@@ -1742,6 +1856,9 @@ class IncidentGroupingEngineServiceClass {
     }
     if (rule.groupByConnectedServices) {
       groupByParts.push("Connected Services");
+    }
+    if (rule.groupByAffectedResource) {
+      groupByParts.push("Affected Resource");
     }
 
     const groupByDescription: string =

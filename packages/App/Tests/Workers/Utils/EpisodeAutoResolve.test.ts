@@ -56,6 +56,7 @@ import runEpisodeAutoResolve, {
   getEpisodeMemberCountsSql,
 } from "../../../FeatureSet/Workers/Utils/EpisodeAutoResolve";
 import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
+import InMemoryEpisodeLocks from "./InMemoryEpisodeLocks";
 
 const NOW: Date = new Date("2026-11-14T10:00:00.000Z");
 const RESOLVED_ORDER: number = 3;
@@ -113,6 +114,13 @@ class FakeDatabase {
   public mostWritesInFlight: number = 0;
   public writeDelay: (() => Promise<void>) | null = null;
   public failResolveOf: Set<string> = new Set();
+
+  // The episodes' membership locks (EpisodeMembershipLock), in memory.
+  public locks: InMemoryEpisodeLocks = new InMemoryEpisodeLocks();
+  // Each write, and whether its episode's lock was held for it.
+  public writesUnderLock: Array<{ what: string; locked: boolean }> = [];
+  // Called after each aggregate query, with the episode ids it counted.
+  public afterCount: ((episodeIds: Array<string>) => void) | null = null;
 
   /*
    * A project's states: created, acknowledged, resolved (order 3) and one
@@ -318,12 +326,18 @@ class FakeDatabase {
           });
         });
 
+        this.afterCount?.(episodeIds);
+
         return rows;
       },
       setAllMembersResolvedAt: async (data: {
         episodeId: ObjectID;
         at: Date | null;
       }): Promise<void> => {
+        this.writesUnderLock.push({
+          what: `stamp ${data.episodeId.toString()}`,
+          locked: this.locks.isHeld(data.episodeId),
+        });
         await this.write(() => {
           this.stamps.push({
             episodeId: data.episodeId.toString(),
@@ -338,6 +352,10 @@ class FakeDatabase {
         });
       },
       resolveEpisode: async (episodeId: ObjectID): Promise<void> => {
+        this.writesUnderLock.push({
+          what: `resolve ${episodeId.toString()}`,
+          locked: this.locks.isHeld(episodeId),
+        });
         await this.write(() => {
           if (this.failResolveOf.has(episodeId.toString())) {
             throw new Error(`could not resolve ${episodeId.toString()}`);
@@ -352,7 +370,23 @@ class FakeDatabase {
           episode!.resolvedAt = NOW;
         });
       },
+      withEpisodeLock: <T>(
+        episodeId: ObjectID,
+        work: () => Promise<T>,
+      ): Promise<T> => {
+        return this.locks.withLock(episodeId, work);
+      },
     };
+  }
+
+  // A new member, open (below the resolved state), added to the episode.
+  public addOpenMember(episodeId: ObjectID, projectId: ObjectID): void {
+    const recordId: string = `${episodeId.toString()}-new-record`;
+    this.members.push({ episodeId: episodeId.toString(), recordId });
+    this.records.set(recordId, {
+      id: recordId,
+      stateId: this.stateIdOf(projectId, 1),
+    });
   }
 }
 
@@ -922,5 +956,258 @@ describe("decideEpisodeAutoResolve", () => {
         now: NOW,
       }),
     ).toEqual({ resolve: true });
+  });
+});
+
+/*
+ * #13294: the grouping engine reopens a resolved episode and adds the new
+ * incident (alert) to it in two steps. A job run between them found an open
+ * episode whose members were all resolved, and resolved it - and the
+ * episode's resolve moved the new member, in it by then, to resolved,
+ * seconds after it was created. Now an episode is counted again, and
+ * written, holding its membership lock - the one the engine holds for its
+ * steps.
+ */
+describe("an episode is counted again, and written, holding its membership lock (#13294)", () => {
+  test("every resolve and every stamp is written holding the episode's lock, after a count of that episode alone", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    db.addProject(project);
+    db.addEpisode({
+      id: id("eeeeeeee", 1),
+      projectId: project,
+      memberOrders: [RESOLVED_ORDER],
+    });
+
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
+
+    expect(db.resolved).toEqual([id("eeeeeeee", 1).toString()]);
+    expect(db.writesUnderLock).toEqual([
+      { what: `stamp ${id("eeeeeeee", 1).toString()}`, locked: true },
+      { what: `resolve ${id("eeeeeeee", 1).toString()}`, locked: true },
+    ]);
+    expect(db.locks.events).toEqual([
+      `lock ${id("eeeeeeee", 1).toString()}`,
+      `unlock ${id("eeeeeeee", 1).toString()}`,
+    ]);
+
+    // The page's count, then the episode's own, with its resolved order.
+    expect(db.aggregateQueries).toHaveLength(2);
+    expect(db.aggregateQueries[1]!.params).toEqual([
+      [id("eeeeeeee", 1).toString()],
+      [RESOLVED_ORDER],
+    ]);
+    expect(db.aggregateQueries[1]!.sql).toBe(
+      getEpisodeMemberCountsSql(db.kind().tables),
+    );
+  });
+
+  test("an episode with nothing to write takes no lock and is not counted again", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    db.addProject(project);
+    db.addEpisode({
+      id: id("eeeeeeee", 1),
+      projectId: project,
+      memberOrders: [1, RESOLVED_ORDER],
+    });
+
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
+
+    expect(db.locks.events).toEqual([]);
+    expect(db.aggregateQueries).toHaveLength(1);
+  });
+
+  test("a member added after the page was counted keeps the episode open: it is never resolved with it", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    const episodeId: ObjectID = id("eeeeeeee", 1);
+    db.addProject(project);
+    // Just reopened: its old members all resolved.
+    db.addEpisode({
+      id: episodeId,
+      projectId: project,
+      memberOrders: [RESOLVED_ORDER, RESOLVED_ORDER],
+    });
+
+    // The engine adds the new incident just after the page is counted.
+    let counted: number = 0;
+    db.afterCount = (): void => {
+      counted++;
+      if (counted === 1) {
+        db.addOpenMember(episodeId, project);
+      }
+    };
+
+    const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
+      kind: db.kind(),
+      report,
+    });
+
+    expect(result.episodesResolved).toBe(0);
+    expect(db.resolved).toEqual([]);
+    expect(db.episodes[0]!.resolvedAt).toBeNull();
+    // Never stamped "every member resolved" either: one is not.
+    expect(db.stamps).toEqual([]);
+    expect(report.hasFailed()).toBe(false);
+  });
+
+  test("a stamp of an episode found with an open member under the lock is cleared, and the episode is not resolved", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    const rule: ObjectID = id("rrrrrrrr", 1);
+    const episodeId: ObjectID = id("eeeeeeee", 1);
+    db.addProject(project);
+    db.rules.set(rule.toString(), {
+      enableResolveDelay: true,
+      resolveDelayMinutes: 10,
+    });
+    // Every member resolved long ago: the delay has passed.
+    db.addEpisode({
+      id: episodeId,
+      projectId: project,
+      groupingRuleId: rule,
+      memberOrders: [RESOLVED_ORDER],
+      allMembersResolvedAt: new Date("2026-11-14T09:00:00.000Z"),
+    });
+
+    let counted: number = 0;
+    db.afterCount = (): void => {
+      counted++;
+      if (counted === 1) {
+        db.addOpenMember(episodeId, project);
+      }
+    };
+
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
+
+    expect(db.resolved).toEqual([]);
+    expect(db.stamps).toEqual([{ episodeId: episodeId.toString(), at: null }]);
+  });
+
+  test("a job that reaches an episode the grouping engine is reopening waits for it, then finds the new member and leaves the episode open", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    const episodeId: ObjectID = id("eeeeeeee", 1);
+    db.addProject(project);
+    db.addEpisode({
+      id: episodeId,
+      projectId: project,
+      memberOrders: [RESOLVED_ORDER],
+    });
+
+    // The engine holds the episode's lock: reopened, the incident not in yet.
+    let engineMayAdd: () => void = (): void => {};
+    const engineGate: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        engineMayAdd = resolve;
+      },
+    );
+    const engine: Promise<void> = db.locks.withLock(
+      episodeId,
+      async (): Promise<void> => {
+        await engineGate;
+        db.addOpenMember(episodeId, project);
+      },
+    );
+
+    const job: Promise<EpisodeAutoResolveResult> = runEpisodeAutoResolve({
+      kind: db.kind(),
+      report,
+    });
+
+    // The job counted the page - every member resolved - and waits.
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 20);
+    });
+    expect(db.aggregateQueries).toHaveLength(1);
+    expect(db.writesUnderLock).toEqual([]);
+
+    engineMayAdd();
+    await engine;
+    const result: EpisodeAutoResolveResult = await job;
+
+    expect(result.episodesResolved).toBe(0);
+    expect(db.resolved).toEqual([]);
+    expect(db.stamps).toEqual([]);
+    expect(db.episodes[0]!.resolvedAt).toBeNull();
+  });
+
+  test("an episode whose members are all still resolved under the lock is resolved, as before", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    const episodeId: ObjectID = id("eeeeeeee", 1);
+    db.addProject(project);
+    db.addEpisode({
+      id: episodeId,
+      projectId: project,
+      memberOrders: [RESOLVED_ORDER],
+    });
+
+    // Something else held the lock for a moment, and changed nothing.
+    const other: Promise<void> = db.locks.withLock(
+      episodeId,
+      async (): Promise<void> => {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 10);
+        });
+      },
+    );
+
+    const result: EpisodeAutoResolveResult = await runEpisodeAutoResolve({
+      kind: db.kind(),
+      report,
+    });
+    await other;
+
+    expect(result.episodesResolved).toBe(1);
+    expect(db.resolved).toEqual([episodeId.toString()]);
+  });
+
+  test("an episode whose members were all removed meanwhile is left as it is", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    const episodeId: ObjectID = id("eeeeeeee", 1);
+    db.addProject(project);
+    db.addEpisode({
+      id: episodeId,
+      projectId: project,
+      memberOrders: [RESOLVED_ORDER],
+    });
+
+    let counted: number = 0;
+    db.afterCount = (): void => {
+      counted++;
+      if (counted === 1) {
+        for (const member of db.members) {
+          member.deleted = true;
+        }
+      }
+    };
+
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
+
+    expect(db.resolved).toEqual([]);
+    expect(db.stamps).toEqual([]);
+  });
+
+  test("an episode whose resolve fails gives its lock back, and the others go on", async () => {
+    const project: ObjectID = id("aaaaaaaa", 1);
+    db.addProject(project);
+    db.addEpisode({
+      id: id("eeeeeeee", 1),
+      projectId: project,
+      memberOrders: [RESOLVED_ORDER],
+    });
+    db.addEpisode({
+      id: id("eeeeeeee", 2),
+      projectId: project,
+      memberOrders: [RESOLVED_ORDER],
+    });
+    db.failResolveOf.add(id("eeeeeeee", 1).toString());
+
+    await runEpisodeAutoResolve({ kind: db.kind(), report });
+
+    expect(db.resolved).toEqual([id("eeeeeeee", 2).toString()]);
+    expect(db.locks.isHeld(id("eeeeeeee", 1))).toBe(false);
+    expect(
+      db.locks.events.filter((event: string) => {
+        return event === `unlock ${id("eeeeeeee", 1).toString()}`;
+      }),
+    ).toHaveLength(1);
+    expect(report.hasFailed()).toBe(true);
   });
 });

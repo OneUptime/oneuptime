@@ -1333,5 +1333,25 @@ describe("product-aware empty state and non-monitor signals (#11668)", () => {
     expect(screen.getByTestId("home-attention-total")).toHaveTextContent(
       "6 open",
     );
+
+    /*
+     * #13131: the count has no time limit and no class lens, so View all
+     * asks the Exceptions list for a window covering every one, of every
+     * class - its default window and lens hid the older ones and the user
+     * errors.
+     */
+    const exceptionsViewAll: string = linkOf(
+      screen.getByTestId(
+        `home-attention-group-${AttentionGroupKey.Exceptions}-view-all`,
+      ),
+    );
+    expect(exceptionsViewAll.split("?")[0]).toBe(
+      routeOf(PageMap.EXCEPTIONS_UNRESOLVED),
+    );
+    const exceptionsViewAllParams: URLSearchParams = new URLSearchParams(
+      exceptionsViewAll.split("?")[1],
+    );
+    expect(exceptionsViewAllParams.get("range")).toBe("all");
+    expect(exceptionsViewAllParams.get("class")).toBe("all");
   });
 });

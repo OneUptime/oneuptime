@@ -14,7 +14,9 @@ import MonitorGroupResource from "../../Models/DatabaseModels/MonitorGroupResour
 import MonitorStatus from "../../Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "../../Models/DatabaseModels/MonitorStatusTimeline";
 import DeleteBy from "../Types/Database/DeleteBy";
-import { OnDelete } from "../Types/Database/Hooks";
+import { OnCreate, OnDelete, OnUpdate } from "../Types/Database/Hooks";
+import StatusPageMonitorGroupRuleEngineService from "./StatusPageMonitorGroupRuleEngineService";
+import logger, { LogAttributes } from "../Utils/Logger";
 import StatusPageResourceService from "./StatusPageResourceService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import FrozenMonitorResources, {
@@ -42,6 +44,70 @@ import UptimeDailyAggregateUtil, {
 export class Service extends ProjectReferencesService<MonitorGroup> {
   public constructor() {
     super(MonitorGroup);
+  }
+
+  /*
+   * Status page monitor group rules (#13167) match a monitor group by its
+   * name and labels, so a new monitor group, or one whose name or labels
+   * change, can go onto a status page or come off one. A sync failing never
+   * fails the monitor group's own write.
+   */
+  @CaptureSpan()
+  protected override async onCreateSuccess(
+    _onCreate: OnCreate<MonitorGroup>,
+    createdItem: MonitorGroup,
+  ): Promise<MonitorGroup> {
+    if (createdItem.id) {
+      await this.syncStatusPageRulesQuietly({
+        monitorGroupId: createdItem.id,
+        projectId: createdItem.projectId,
+      });
+    }
+
+    return createdItem;
+  }
+
+  @CaptureSpan()
+  protected override async onUpdateSuccess(
+    onUpdate: OnUpdate<MonitorGroup>,
+    updatedItemIds: Array<ObjectID>,
+  ): Promise<OnUpdate<MonitorGroup>> {
+    /*
+     * `!== undefined`: clearing every label arrives as `[]`, the very edit
+     * that takes the group off every label-driven rule's page.
+     */
+    if (
+      onUpdate.updateBy.data.labels !== undefined ||
+      onUpdate.updateBy.data.name !== undefined
+    ) {
+      for (const monitorGroupId of updatedItemIds) {
+        await this.syncStatusPageRulesQuietly({
+          monitorGroupId: monitorGroupId,
+          projectId: onUpdate.updateBy.props.tenantId as ObjectID | undefined,
+        });
+      }
+    }
+
+    return onUpdate;
+  }
+
+  private async syncStatusPageRulesQuietly(data: {
+    monitorGroupId: ObjectID;
+    projectId?: ObjectID | undefined;
+  }): Promise<void> {
+    try {
+      await StatusPageMonitorGroupRuleEngineService.syncRulesForMonitorGroup({
+        monitorGroupId: data.monitorGroupId,
+        projectId: data.projectId,
+      });
+    } catch (error) {
+      logger.error(
+        `Syncing status page monitor group rules failed for monitor group ${data.monitorGroupId.toString()}: ${error}`,
+        {
+          projectId: data.projectId?.toString(),
+        } as LogAttributes,
+      );
+    }
   }
 
   @CaptureSpan()

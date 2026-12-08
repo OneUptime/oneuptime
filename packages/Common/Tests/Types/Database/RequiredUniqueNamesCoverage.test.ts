@@ -167,6 +167,7 @@ const LEFT_OUT: Readonly<Record<string, LeftOut>> = {
   ServiceLevelObjectiveMonitorRule: LeftOut.PartOfAnotherRecord,
   StatusPageFooterLink: LeftOut.PartOfAnotherRecord,
   StatusPageHeaderLink: LeftOut.PartOfAnotherRecord,
+  StatusPageMonitorGroupRule: LeftOut.PartOfAnotherRecord,
   StatusPageMonitorRule: LeftOut.PartOfAnotherRecord,
   StatusPageResource: LeftOut.PartOfAnotherRecord,
   TracePipelineProcessor: LeftOut.PartOfAnotherRecord,

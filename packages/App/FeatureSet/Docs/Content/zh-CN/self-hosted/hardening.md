@@ -1,19 +1,19 @@
-# Hardening Guide
+# 加固指南
 
-Lock a self-hosted OneUptime down for a regulated or air-gapped network: run its containers with the least privilege they need, keep its traffic inside your boundary, and turn on the controls that security reviews ask for. Each section names the setting that does it.
+为受监管或离线隔离的网络加固自托管的 OneUptime：以容器所需的最小权限运行它们，让流量留在你的边界之内，并开启安全审查要求的控制措施。每一节都会指出实现它的设置。
 
-There is no DISA STIG for OneUptime. This guide follows what STIG and SRG reviews commonly ask of an application on Kubernetes, and says where a requirement is met by your platform rather than by OneUptime. Your assessor decides what your authorization needs.
+OneUptime 没有 DISA STIG。本指南遵循 STIG 和 SRG 审查通常对 Kubernetes 上的应用提出的要求，并指出哪些要求由你的平台而不是 OneUptime 满足。你的授权需要什么，由你的评估人员决定。
 
 :::cards
-- [Least privilege](#run-the-containers-with-least-privilege): Security contexts, and which containers run as root and why.
-- [Network](#keep-traffic-inside-your-boundary): No connection out on its own, and network policies.
-- [Identity](#control-who-signs-in): Single sign-on for everyone, two factors, session limits.
-- [FIPS 140](#cryptography-and-fips-140): What OneUptime's images use, and where a validated module goes.
+- [最小权限](#以最小权限运行容器): 安全上下文，以及哪些容器以 root 运行及其原因。
+- [网络](#让流量留在你的边界之内): 不自行向外连接，以及网络策略。
+- [身份](#控制谁可以登录): 所有人使用单点登录、双因素身份验证、会话限制。
+- [FIPS 140](#加密与-fips-140): OneUptime 的镜像使用什么，以及经过验证的模块应放在哪里。
 :::
 
-## Run the containers with least privilege
+## 以最小权限运行容器
 
-The App, the worker and the telemetry writer run as the image's `node` user, UID 1000. Tell Kubernetes so, and take away what they never use:
+应用、worker 和遥测写入器以镜像中的 `node` 用户（UID 1000）运行。把这一点告诉 Kubernetes，并拿走它们从不使用的权限：
 
 ```yaml title="values.yaml"
 app:
@@ -29,89 +29,89 @@ app:
         - ALL
 ```
 
-Set the same under `worker` and `telemetryWriter` when you run them. Each service takes its own `podSecurityContext` and `containerSecurityContext`; the top-level ones apply to every service that sets none. Try the settings on a staging cluster first, with your own admission policies.
+运行 `worker` 和 `telemetryWriter` 时，也在它们下面设置同样的内容。每个服务都接受自己的 `podSecurityContext` 和 `containerSecurityContext`；顶层的设置适用于没有设置这些值的每个服务。请先在预发布集群上结合你自己的准入策略试用这些设置。
 
-Two containers start as root, on purpose:
+有两个容器有意以 root 身份启动：
 
-| Container | Why | What limits it |
+| 容器 | 原因 | 限制它的是什么 |
 | --- | --- | --- |
-| Probe | It runs each synthetic browser check as a different low-privilege user, which only root can switch to. | `probeContainerSecurityContext` by default: no privilege escalation, every capability dropped but the six it needs, and the `RuntimeDefault` seccomp profile. |
-| Ingress gateway (nginx) | It is the one entry point that serves the install. | Your network policies and the Kubernetes Pod Security level you enforce on its namespace. |
+| 探测器 | 它以不同的低权限用户运行每个合成浏览器检查，而只有 root 才能切换到这些用户。 | 默认的 `probeContainerSecurityContext`：不允许权限提升，除它需要的六项能力外丢弃所有能力，并使用 `RuntimeDefault` seccomp 配置文件。 |
+| 入口网关（nginx） | 它是为安装提供服务的唯一入口。 | 你的网络策略，以及你在它的命名空间上强制执行的 Kubernetes Pod 安全级别。 |
 
-## Keep traffic inside your boundary
+## 让流量留在你的边界之内
 
-- **No connection out on its own.** With the values in [Air-Gapped Installation](/docs/installation/air-gapped#install-from-your-registry), OneUptime makes no connection out of your network until someone sets up an integration. [Connections out of your network](/docs/self-hosted/architecture#从你的网络向外的连接) lists each one.
-- **Network policies.** The chart creates no `NetworkPolicy`. Write your own: allow traffic into the ingress gateway only, allow the services to reach each other, the databases and your DNS, and deny all other egress. Then allow egress for each integration you set up, such as your mail server.
-- **Private addresses.** Decide what monitors, webhooks and workflows may reach inside your network. See [Private Network Access](/docs/self-hosted/private-network-access).
+- **不自行向外连接。** 使用[离线（气隙）安装](/docs/installation/air-gapped#从你的镜像仓库安装)中的 values 后，在有人设置集成之前，OneUptime 不会建立任何连出你网络的连接。[从你的网络向外的连接](/docs/self-hosted/architecture#从你的网络向外的连接)列出了每一个连接。
+- **网络策略。** chart 不创建任何 `NetworkPolicy`。请自己编写：只允许流量进入入口网关，允许各服务互相访问以及访问数据库和你的 DNS，并拒绝其他所有出站流量。然后为你设置的每个集成放行出站流量，例如你的邮件服务器。
+- **私有地址。** 决定监视器、Webhook 和工作流可以访问你网络内的哪些地址。请参阅[私有网络访问](/docs/self-hosted/private-network-access)。
 
-## Encrypt traffic in transit
+## 加密传输中的流量
 
-- Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构).
-- Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#ssl-证书).
+- 在你的负载均衡器或 Ingress 上，用来自你自己的证书颁发机构的证书终止安装地址的 TLS。只有在你开启 `ssl.provision` 时，安装才会向 Let's Encrypt 申请证书。
+- 保持 `ssl.skipVerification` 关闭。它会关闭安装发出的每个调用的证书检查；请改用 `ssl.trustedCaBundle` 信任你的内部证书颁发机构。请参阅[信任你自己的证书颁发机构](/docs/self-hosted/private-network-access#信任你自己的证书颁发机构)。
+- 为每个使用自有域名的状态页上传证书：没有证书时，安装会向 Let's Encrypt 申请。请参阅[状态页证书](/docs/status-pages/branding-and-domains#ssl-证书)。
 
-## Hold up under a crowd
+## 应对访问高峰
 
-A status page draws its biggest crowd while something is down, when the app is busiest. The ingress gateway takes that load off the app:
+状态页的访问高峰出现在出故障的时候，而这时应用也最忙。入口网关会替应用分担这些负载：
 
-- **The status page micro-cache.** The gateway keeps what the app answers about a status page that is open to everyone, for the seconds the app allows, answers the next visitors itself, and keeps serving it while the app restarts or fails. It keeps nothing of a private page, a page behind a password or single sign-on, or a page with an IP allowlist, and nothing asked for with an `Authorization` header. The one exception is a page's embedded status badge, which anyone with its link may see: a badge you turn off, or whose token you regenerate, still shows at its old link for up to 3 minutes. It is on by default: `NGINX_STATUS_PAGE_PROXY_CACHE=false` in `config.env`, or `nginx.statusPageProxyCache.enabled: false` in the Helm chart, turns it off.
-- **The pages' own files.** The gateway also keeps the scripts, stylesheets and fonts of OneUptime's pages whose names change with their content, which the app lets anyone keep for a year, so a crowd's first visits load them from the gateway, even while the app restarts.
-- **A rate limit per visitor address.** `NGINX_EDGE_RATE_LIMIT=true` in `config.env`, or `nginx.edgeRateLimit.enabled: true` in the Helm chart, holds each visitor address to 60 requests a second on the public status page and dashboard APIs, and 120 more at once, and answers `429` past that. `NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND` and `NGINX_EDGE_RATE_LIMIT_BURST`, or `requestsPerSecond` and `burst`, change the numbers. Turn it on only where the gateway sees each visitor's own address: behind a proxy or load balancer that hides it, every visitor shares one limit. See [Visitor addresses](/docs/installation/docker-compose#访问者地址), and `nginx.service.externalTrafficPolicy` in the Helm chart.
+- **状态页微缓存。** 对于向所有人开放的状态页，网关会在应用允许的秒数内保存应用的应答，由自己应答接下来的访问者，并在应用重启或出错时继续提供它。对于私有页面、受密码或单点登录保护的页面、设有 IP 允许列表的页面，以及带 `Authorization` 标头的请求，它不保存任何内容。唯一的例外是页面的嵌入式状态徽章，任何拥有其链接的人都可以查看：你关闭的徽章，或重新生成了令牌的徽章，仍会在旧链接上显示最多 3 分钟。它默认开启：在 `config.env` 中设置 `NGINX_STATUS_PAGE_PROXY_CACHE=false`，或在 Helm chart 中设置 `nginx.statusPageProxyCache.enabled: false`，即可关闭它。
+- **页面自身的文件。** 网关还会保存 OneUptime 页面中名称随内容变化的脚本、样式表和字体，应用允许任何人把它们保存一年，因此访问高峰中的首次访问会从网关加载它们，即使应用正在重启也是如此。
+- **按访问者地址限速。** `config.env` 中的 `NGINX_EDGE_RATE_LIMIT=true`，或 Helm chart 中的 `nginx.edgeRateLimit.enabled: true`，会把每个访问者地址在公开状态页和仪表板 API 上的请求限制为每秒 60 个，另允许一次突发 120 个，超出后应答 `429`。`NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND` 和 `NGINX_EDGE_RATE_LIMIT_BURST`，或 `requestsPerSecond` 和 `burst`，可以更改这些数字。只在网关能看到每个访问者自己的地址时才开启它：在隐藏该地址的代理或负载均衡器之后，所有访问者共用一个限额。请参阅[访问者地址](/docs/installation/docker-compose#访问者地址)，以及 Helm chart 中的 `nginx.service.externalTrafficPolicy`。
 
-## Control who signs in
+## 控制谁可以登录
 
-- **Single sign-on.** Sign people in with SAML or OpenID Connect against your identity provider, in every edition: see [SSO](/docs/identity/sso) and, for every project at once, [Global SSO](/docs/identity/global-sso). An identity provider that accepts PIV or CAC credentials brings them to OneUptime this way.
-- **Require it.** Turn on **Require SSO to Sign In** for the whole server in **Admin Dashboard > Settings > Single Sign-On**: every project then requires SSO of everyone but master admins, and the sign-in page offers SSO alone.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#使用电子邮件链接登录).
-- **Two factors.** People who sign in with a password can add an authenticator app or a security key as a second factor.
+- **单点登录。** 无论社区版还是企业版，都可以通过你的身份提供商用 SAML 或 OpenID Connect 让人们登录：请参阅 [SSO](/docs/identity/sso)，以及一次为所有项目设置的[全局 SSO](/docs/identity/global-sso)。接受 PIV 或 CAC 凭据的身份提供商，就是通过这种方式把它们带到 OneUptime 的。
+- **强制使用。** 在 **Admin Dashboard > 设置 > 单点登录** 中为整个服务器开启 **登录时要求使用 SSO**：此后每个项目都会要求除主管理员以外的所有人使用 SSO，登录页面也只提供 SSO。
+- **登录链接。** 登录页面会提供通过电子邮件向用户发送链接，无需密码即可登录；双因素身份验证仍然适用。在 **Admin Dashboard > 设置 > 认证** 中关闭 **允许使用电子邮件链接登录**，即可将其从页面上移除，并使已发送的链接失效。请参阅 [使用电子邮件链接登录](/docs/introduction/your-account#使用电子邮件链接登录)。
+- **双因素身份验证。** 使用密码登录的人可以添加身份验证器应用或安全密钥作为第二重验证。
 - **主管理员的双因素身份验证。** 在 **Admin Dashboard > 设置 > 认证** 中开启 **要求每位主管理员使用双因素身份验证** 后，每位用密码或邮件中的链接登录的主管理员也要完成第二步，之后才成为主管理员的人也一样。开启时，没有第二重验证的主管理员会被登出（开启它的会话除外），他们每个人会在下次登录时设置身份验证器应用或安全密钥。开启期间，任何主管理员都不能关闭自己的双因素身份验证。账户由单点登录创建的主管理员不在此列：他们的身份提供商会要求第二重验证。
-- **Accounts.** Create and remove accounts from your identity provider with [SCIM](/docs/identity/scim) (Enterprise Edition), so someone who leaves loses access when their account goes.
-- **Invite suggestions.** As people type an address to invite, OneUptime suggests their project's own people, and offers every account on the server to master admins alone. Leave **Suggest every account on this server** off in **Admin Dashboard > Settings > Authentication** if the server hosts more than one organization: turned on, it shows anyone who may invite people to a project the name and email of every account on the server.
-- **Sessions.** Limit how long a sign-in lasts, and how long it may sit unused, with [Session Length](/docs/self-hosted/session-length) (Enterprise Edition).
-- **Least privilege.** Give each person, team and API key only the permissions it needs, and an expiry date to each API key. See [Permissions](/docs/permissions/index).
+- **账户。** 通过 [SCIM](/docs/identity/scim)（Enterprise Edition）从你的身份提供商创建和删除账户，这样离开的人会在其账户被删除时失去访问权限。
+- **邀请建议。** 当人们输入要邀请的地址时，OneUptime 会建议他们自己项目中的人员，而只向主管理员提供服务器上的每个账户。如果服务器托管多个组织，请在 **Admin Dashboard > 设置 > 认证** 中保持 **建议此服务器上的所有帐户** 关闭：开启后，任何可以邀请人员加入项目的人都能看到服务器上每个账户的姓名和电子邮件。
+- **会话。** 使用[会话时长](/docs/self-hosted/session-length)（Enterprise Edition）限制一次登录能持续多久，以及它可以闲置多久。
+- **最小权限。** 只给每个人、团队和 API 密钥它所需要的权限，并为每个 API 密钥设置到期日期。请参阅[权限](/docs/permissions/index)。
 
-## Record what happens
+## 记录发生的事情
 
-- Turn on [Audit Logs](/docs/configuration/audit-logs) (Enterprise Edition) in every project. Each entry records who acted, what they did to which resource, and the change; nobody can edit or delete an entry, and it is kept for 7 to 180 days.
-- Send entries to your SIEM, syslog receiver or storage as they are recorded, to keep them longer: see [Audit Log Export](/docs/configuration/audit-log-export).
-- The Kubernetes audit log, and the logs of your load balancer and nodes, come from your platform.
+- 在每个项目中开启[审计日志](/docs/configuration/audit-logs)（Enterprise Edition）。每个条目都会记录谁执行了操作、对哪个资源做了什么，以及所做的更改；没有人能编辑或删除条目，条目会保留 7 到 180 天。
+- 在条目被记录时就把它们发送到你的 SIEM、syslog 接收器或存储中，以便保留更久：请参阅[审计日志导出](/docs/configuration/audit-log-export)。
+- Kubernetes 审计日志，以及负载均衡器和节点的日志，由你的平台提供。
 
-## Keep secrets in your secret store
+## 将密钥保存在你的密钥存储中
 
-Give the chart the passwords and keys it needs as Kubernetes secrets you create, through the chart's `existingSecret` values and `externalSecrets`, rather than in `values.yaml`. [Secrets](/docs/self-hosted/secrets) lists each of them, what changing it breaks, and how to rotate it. Rotate `encryptionSecret` only with the rotation Job it describes: a new value alone makes every stored credential unreadable. Keep a copy of `ENCRYPTION_SECRET` with your backups: a backup restored without it reads every credential it holds as empty.
+通过 chart 的 `existingSecret` 值和 `externalSecrets`，以你创建的 Kubernetes Secret 的形式把 chart 所需的密码和密钥交给它，而不是写在 `values.yaml` 中。[密钥](/docs/self-hosted/secrets)列出了每一项、更改它会破坏什么，以及如何轮换它。轮换 `encryptionSecret` 时只能使用该页描述的轮换 Job：只换上一个新值会使所有已存储的凭据都无法读取。请把 `ENCRYPTION_SECRET` 的副本和你的备份放在一起：在没有它的情况下恢复的备份，会把其中的每个凭据都读成空值。
 
-### Read secrets from files
+### 从文件读取密钥
 
-Each of these settings can come from a file instead. Set `NAME_FILE` to the file's path, such as `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, and OneUptime reads `NAME` from the file, without the spaces and line breaks around it:
+以下每个设置都可以改为从文件读取。把 `NAME_FILE` 设为文件的路径，例如 `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`，OneUptime 就会从该文件读取 `NAME`，并去掉其前后的空格和换行：
 
-- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` and `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` and `VALKEY_QUEUE_SENTINEL_PASSWORD`
-- The server's email secrets: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` and `GLOBAL_EMAIL_RESEND_API_KEY`
-- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` and `LETS_ENCRYPT_ACCOUNT_KEY`
-- `DATABASE_PASSWORD`, as before
+- `ENCRYPTION_SECRET`、`ONEUPTIME_SECRET` 和 `REGISTER_PROBE_KEY`
+- `CLICKHOUSE_PASSWORD`，以及 Valkey 的密码：`VALKEY_PASSWORD`、`VALKEY_SENTINEL_PASSWORD`、`VALKEY_QUEUE_PASSWORD` 和 `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- 服务器的电子邮件密钥：`GLOBAL_EMAIL_SMTP_PASSWORD`、`GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`、`GLOBAL_EMAIL_SENDGRID_API_KEY`、`GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`、`GLOBAL_EMAIL_MAILGUN_API_KEY`、`GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` 和 `GLOBAL_EMAIL_RESEND_API_KEY`
+- `GLOBAL_TWILIO_AUTH_TOKEN`、`VAPID_PRIVATE_KEY` 和 `LETS_ENCRYPT_ACCOUNT_KEY`
+- `DATABASE_PASSWORD`，与以前一样
 
-When both `NAME` and `NAME_FILE` are set, the file wins. As it starts, OneUptime's log names each setting it read from a file, and says when `NAME` held another value. It never logs what a file holds. A file it cannot read, or an empty one, stops it, and the log names the setting and the file.
+当 `NAME` 和 `NAME_FILE` 都已设置时，以文件为准。OneUptime 启动时，它的日志会列出它从文件读取的每个设置，并在 `NAME` 持有另一个值时指出这一点。它从不在日志中记录文件的内容。遇到无法读取的文件或空文件时，它会停止，日志会指出该设置和该文件。
 
 ### Docker Compose
 
-`config.env` holds every password and key of a Docker Compose install, so only its owner should read it:
+`config.env` 保存着 Docker Compose 安装的每个密码和密钥，因此只应由它的所有者读取：
 
-- `npm start` and the installer create `config.env` readable and writable by its owner alone (mode `600`). So does `npm start` with a `config.env` you copied from `config.example.env` yourself, before it writes the secrets into it.
-- `npm start` and `npm run doctor` warn about an older `config.env` that other users of the server can read or change. Make it private with `npm run doctor -- --fix`, or with:
+- `npm start` 和安装程序创建的 `config.env` 只有其所有者能读写（模式 `600`）。对于你自己从 `config.example.env` 复制而来的 `config.env`，`npm start` 也会在把密钥写入其中之前这样设置。
+- 对于服务器的其他用户可以读取或更改的旧 `config.env`，`npm start` 和 `npm run doctor` 会发出警告。用 `npm run doctor -- --fix` 把它设为私有，或者运行：
 
 ```bash
 chmod 600 config.env
 ```
 
-- Run `npm start`, `npm run update`, `npm run doctor` and `npm run backup` as the user who owns `config.env`, or as root. Another user cannot read a private `config.env`: `npm start`, `npm run update` and `npm run doctor` stop, and say whose it is and what to run. To hand the install to another user, give them the file with `sudo chown <user> config.env`.
-- No container reads `config.env`: `npm start` hands its settings to Docker Compose. A private `config.env` changes nothing for OneUptime itself.
+- 以拥有 `config.env` 的用户或 root 身份运行 `npm start`、`npm run update`、`npm run doctor` 和 `npm run backup`。其他用户无法读取私有的 `config.env`：`npm start`、`npm run update` 和 `npm run doctor` 会停止，并说明它属于谁以及应该运行什么。要把安装交给另一个用户，请用 `sudo chown <user> config.env` 把该文件交给他们。
+- 没有容器会读取 `config.env`：`npm start` 会把其中的设置交给 Docker Compose。私有的 `config.env` 对 OneUptime 本身没有任何影响。
 
-To keep a secret out of `config.env` altogether, give it to the app as a Docker secret. For `ENCRYPTION_SECRET`:
+要让某个密钥完全不出现在 `config.env` 中，请把它作为 Docker secret 交给应用。以 `ENCRYPTION_SECRET` 为例：
 
 :::steps
-### Put the key in a file
+### 把密钥放进文件
 
-Write the key OneUptime runs with into a file that only the app can read. The app runs as UID 1000. Keep the same key: a new one cannot read what OneUptime has encrypted.
+把 OneUptime 正在使用的密钥写入一个只有应用能读取的文件。应用以 UID 1000 运行。请保持同一个密钥：新的密钥无法读取 OneUptime 已加密的内容。
 
 ```bash
 sudo install -d -m 700 /etc/oneuptime
@@ -120,9 +120,9 @@ sudo chown 1000 /etc/oneuptime/encryption_secret
 sudo chmod 400 /etc/oneuptime/encryption_secret
 ```
 
-### Give the file to the app
+### 把文件交给应用
 
-Create `docker-compose.override.yml` next to `docker-compose.yml`, or add this to yours:
+在 `docker-compose.yml` 旁边创建 `docker-compose.override.yml`，或把以下内容添加到你已有的该文件中：
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -139,41 +139,41 @@ secrets:
     file: /etc/oneuptime/encryption_secret
 ```
 
-The ingress reads the key only when it cannot ask the app for its certificates.
+ingress 只有在无法向应用索取证书时才会读取该密钥。
 
-### Point OneUptime at the file
+### 让 OneUptime 指向该文件
 
-In `config.env`, empty `ENCRYPTION_SECRET` and name the file:
+在 `config.env` 中清空 `ENCRYPTION_SECRET`，并指定该文件：
 
 ```ini title="config.env"
 ENCRYPTION_SECRET=
 ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret
 ```
 
-### Start OneUptime again
+### 重新启动 OneUptime
 
 ```bash
 npm start
 ```
 
-The app says where it read the key:
+应用会说明它从哪里读取了密钥：
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRET_FILE
 ```
 
-It prints `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`
+它会输出 `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`
 :::
 
-Keep a copy of the key with your backups: `npm run backup` saves the database, and a restored database needs the same `ENCRYPTION_SECRET`.
+请把密钥的副本和你的备份放在一起：`npm run backup` 保存的是数据库，而恢复后的数据库需要同一个 `ENCRYPTION_SECRET`。
 
-`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` and the `GLOBAL_EMAIL_` secrets move the same way, without the ingress: only the app reads them. Keep `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` in `config.env`: the ingress, the probes, and the ClickHouse and Valkey that Docker Compose runs read them from there too.
+`VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`、`GLOBAL_TWILIO_AUTH_TOKEN` 和以 `GLOBAL_EMAIL_` 开头的密钥也可以用同样的方式迁移，只是不需要 ingress：只有应用会读取它们。请把 `ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`、`CLICKHOUSE_PASSWORD` 和 `VALKEY_PASSWORD` 留在 `config.env` 中：ingress、探测器，以及 Docker Compose 运行的 ClickHouse 和 Valkey 也从那里读取它们。
 
 ### Kubernetes
 
-The chart gives each pod its secrets from Kubernetes Secrets. To read them from your secret store instead, mount them as files with the [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) and its provider for your store: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or Google Secret Manager. Then point `NAME_FILE` at each file.
+chart 从 Kubernetes Secret 为每个 Pod 提供其密钥。要改为从你的密钥存储读取它们，请用 [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) 及其适用于你的存储的提供程序，把它们挂载为文件：HashiCorp Vault、AWS Secrets Manager、Azure Key Vault 或 Google Secret Manager。然后让 `NAME_FILE` 指向每个文件。
 
-Create a `SecretProviderClass` named `oneuptime-secrets` in the release's namespace that puts the key in a file named `encryption-secret`. Then add to `values.yaml`:
+在该发布的命名空间中创建一个名为 `oneuptime-secrets` 的 `SecretProviderClass`，让它把密钥放进名为 `encryption-secret` 的文件。然后在 `values.yaml` 中添加：
 
 ```yaml title="values.yaml"
 extraVolumes:
@@ -192,29 +192,29 @@ extraEnv:
     value: /mnt/secrets/encryption-secret
 ```
 
-The top-level `extraVolumes`, `extraVolumeMounts` and `extraEnv` reach every service that reads these secrets, so each one reads the same key. The chart still sets `ENCRYPTION_SECRET` from its Secret: the file wins, and each pod's log names the file as it starts.
+顶层的 `extraVolumes`、`extraVolumeMounts` 和 `extraEnv` 会作用于读取这些密钥的每个服务，因此每个服务读取的都是同一个密钥。chart 仍会从它的 Secret 设置 `ENCRYPTION_SECRET`：以文件为准，每个 Pod 启动时，其日志都会指出该文件。
 
 使用 `ONEUPTIME_SECRET_FILE` 时，`helm test`、doctor CronJob 和 CloudNativePG 备份报告也从同一个文件读取集群密钥，因此 chart 也会把存放该文件的卷挂载到它们的 Pod 中。这两个 CronJob 以各自的服务账号运行：`<release>-doctor` 和 `<release>-postgresql-cnpg-backup-report`。按名称放行服务账号的存储也必须放行它们。
 
-Put the key the install runs with in your store. A new key cannot read what OneUptime has encrypted. This prints the key the chart made:
+把安装正在使用的密钥放进你的存储。新的密钥无法读取 OneUptime 已加密的内容。下面的命令会输出 chart 生成的密钥：
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-With HashiCorp Vault, use its CSI provider. The Vault Agent Injector needs annotations on each pod, which the chart does not let you add. The passwords of the databases the chart runs stay in the chart's Secrets: the databases read them from there.
+使用 HashiCorp Vault 时，请使用它的 CSI 提供程序。Vault Agent Injector 需要在每个 Pod 上添加注解，而 chart 不允许你添加。chart 运行的数据库的密码保留在 chart 的 Secret 中：数据库从那里读取它们。
 
-## Protect data at rest
+## 保护静态数据
 
-OneUptime keeps configuration in PostgreSQL, telemetry in ClickHouse, and the cache and queues in Valkey. Encrypt the volumes they use with your storage platform. Back them up, and test restores: the Enterprise Edition backs up PostgreSQL and ClickHouse to S3-compatible storage you run, as [Backups](/docs/installation/backups) describes.
+OneUptime 把配置保存在 PostgreSQL 中，把遥测保存在 ClickHouse 中，把缓存和队列保存在 Valkey 中。请用你的存储平台加密它们使用的卷。备份它们，并测试恢复：Enterprise Edition 会把 PostgreSQL 和 ClickHouse 备份到你运行的 S3 兼容存储中，详见[备份](/docs/installation/backups)。
 
-ClickHouse also keeps records of its own. It writes every query it runs into `system.query_log`, with its values filled in, and at the `debug` and `trace` log levels it writes the conditions it plans into its server log and `system.text_log`. The security scans send the words they look for so that none of these records holds them, at any log level. The reads that compare a person's values send them the same way, and on a cluster they also stay out of the query each shard is sent and writes down: an address someone searches for beside the token a scrub rule hides it behind, a security case's emails, addresses, URLs and hashes, the values looked up in threat intelligence, a watchlist's entries, the addresses whose network traffic is read, a metric name that holds a value, and a data type's patterns, your own included. If you set ClickHouse to its older analyzer (`enable_analyzer = 0`), the `trace` lines of some versions, 24.8 among them, can still show a value one of these reads looks up by an index. Other reads send their values as they are, such as the text of a log search or an address typed into a filter. OneUptime's own ClickHouse logs at `warning` and keeps its system logs for a limited time. If you run your own ClickHouse, do the same: set `<logger><level>warning</level></logger>`, and a TTL on `system.query_log` and `system.text_log`, as the files in [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) do.
+ClickHouse 自己也会保留记录。它会把运行的每个查询连同填入的值写入 `system.query_log`，并在 `debug` 和 `trace` 日志级别下，把它规划的条件写入服务器日志和 `system.text_log`。安全扫描发送它们要查找的词语的方式，使这些记录在任何日志级别下都不会包含这些词语。比较某个人的值的读取也以同样的方式发送这些值，并且在集群上，这些值也不会出现在发给每个分片并由其记录下来的查询中：某人搜索的地址以及清理规则用来隐藏它的令牌、安全案例的电子邮件、地址、URL 和哈希、在威胁情报中查找的值、监视列表的条目、读取其网络流量的地址、包含某个值的指标名称，以及数据类型的模式（包括你自己的）。如果你把 ClickHouse 设置为使用旧版分析器（`enable_analyzer = 0`），某些版本（包括 24.8）的 `trace` 行仍可能显示这些读取之一通过索引查找的值。其他读取会按原样发送它们的值，例如日志搜索的文本或在筛选器中输入的地址。OneUptime 自带的 ClickHouse 以 `warning` 级别记录日志，并且只把系统日志保留有限的时间。如果你运行自己的 ClickHouse，也请这样做：像 [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) 中的文件那样，设置 `<logger><level>warning</level></logger>`，并为 `system.query_log` 和 `system.text_log` 设置 TTL。
 
-## Patch
+## 修补
 
-Check each release before it runs, as [Supply Chain Security](/docs/self-hosted/supply-chain-security) shows, and read its notes in [Upgrading](/docs/installation/upgrading). OneUptime publishes its security advisories on GitHub; on a network without internet access, the [update check](/docs/self-hosted/update-checks) can read them from a mirror and tell your master admins when one affects the version you run.
+按照[供应链安全](/docs/self-hosted/supply-chain-security)所示，在每个版本运行之前检查它，并在[升级](/docs/installation/upgrading)中阅读它的说明。OneUptime 在 GitHub 上发布安全公告；在无法访问互联网的网络中，[更新检查](/docs/self-hosted/update-checks)可以从镜像源读取它们，并在某条公告影响你运行的版本时通知你的主管理员。
 
-The ingress gateway runs nginx, which OneUptime builds into its `nginx` image, so nginx's security fixes reach you in OneUptime's releases. To see which nginx your gateway runs (on Docker Compose, from the folder you installed OneUptime in):
+入口网关运行的是 nginx，OneUptime 把它构建在自己的 `nginx` 镜像中，因此 nginx 的安全修复会随 OneUptime 的版本到达你手中。要查看你的网关运行的是哪个 nginx（在 Docker Compose 上，请在安装 OneUptime 的文件夹中运行）：
 
 :::tabs
 @tab Docker Compose
@@ -227,11 +227,11 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### 在可以升级之前关闭 HTTP/2
 
-The gateway speaks HTTP/2 on the HTTPS port of your install's own address only when it terminates TLS for that address itself, with a Let's Encrypt certificate (`PROVISION_SSL=true` on Docker Compose, `ssl.provision: true` on Kubernetes) or your own (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), and without TLS on its OTLP over gRPC port, 4317. When a load balancer or ingress of your own terminates TLS in front of it, the gateway speaks HTTP/1.1 only on the HTTPS port.
+只有当网关自己为你的安装地址终止 TLS 时，它才会在该地址的 HTTPS 端口上使用 HTTP/2，所用证书可以是 Let's Encrypt 证书（Docker Compose 上为 `PROVISION_SSL=true`，Kubernetes 上为 `ssl.provision: true`），也可以是你自己的证书（`SSL_CERTIFICATE_FILE`、`ssl.certificate.existingSecret`）；此外，它还会在 OTLP over gRPC 端口 4317 上不经 TLS 使用 HTTP/2。当你自己的负载均衡器或 Ingress 在它前面终止 TLS 时，网关在 HTTPS 端口上只使用 HTTP/1.1。
 
-So when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime yet, turn HTTP/2 off on a gateway that terminates TLS. Upgrading is the fix, and this setting closes HTTP/2 until you can. For example, nginx 1.30.7 fixed CVE-2026-123007 and CVE-2026-123633, which let anyone who can reach the gateway crash its worker processes, and possibly run code in them. A gateway on an older nginx has both, and comes from a release that does not have this setting yet: upgrade it.
+因此，当 nginx 修复了 HTTP/2 中的漏洞而你暂时还无法升级 OneUptime 时，请在终止 TLS 的网关上关闭 HTTP/2。升级才是真正的修复，这个设置只是在你能够升级之前关闭 HTTP/2。例如，nginx 1.30.7 修复了 CVE-2026-123007 和 CVE-2026-123633，这两个漏洞让任何能访问网关的人都可以使其 worker 进程崩溃，甚至可能在其中运行代码。使用更旧 nginx 的网关同时存在这两个漏洞，而且来自一个还没有此设置的版本：请升级它。
 
 :::tabs
 @tab Docker Compose
@@ -239,7 +239,7 @@ So when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime y
 NGINX_HTTP2=off
 ```
 
-Then recreate the containers with the new `config.env`:
+然后用新的 `config.env` 重新创建容器：
 
 ```bash
 npm run start
@@ -250,52 +250,52 @@ nginx:
   http2: false
 ```
 
-Then apply it:
+然后应用它：
 
 ```bash
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 :::
 
-The gateway's log then says `HTTP/2 is off`. A request that asks for HTTP/2 gets HTTP/1.1: this prints `1.1` while HTTP/2 is off, and `2` while it is on.
+之后网关的日志会显示 `HTTP/2 is off`。请求 HTTP/2 的请求会得到 HTTP/1.1：HTTP/2 关闭时，下面的命令输出 `1.1`，开启时输出 `2`。
 
 ```bash
 curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.com
 ```
 
-- **What stops working.** OTLP over gRPC to your install's address. gRPC needs HTTP/2, so the gateway refuses an exporter's connection, and the exporter reports a TLS error about the application protocol. OTLP over HTTP keeps working, and browsers switch to HTTP/1.1.
-- **How long it lasts.** Until you set it back: `NGINX_HTTP2=on`, or `nginx.http2: true` on Kubernetes. Restarts and upgrades keep it, so set it back once your gateway runs a fixed nginx. Until then, `npm start` and `npm run doctor` on Docker Compose, and `helm install` and `helm upgrade` on Kubernetes, say that it is off.
-- **What it does not fix.** Anything outside HTTP/2. nginx 1.30.7 also fixed CVE-2026-118899, a denial of service over TLS 1.3 that reaches every HTTPS listener with a certificate, including those of status pages on domains of their own. Only upgrading fixes that.
+- **哪些会停止工作。** 发往你的安装地址的 OTLP over gRPC。gRPC 需要 HTTP/2，因此网关会拒绝导出器的连接，导出器会报告一个与应用层协议有关的 TLS 错误。OTLP over HTTP 继续正常工作，浏览器会切换到 HTTP/1.1。
+- **持续多久。** 直到你把它改回来：`NGINX_HTTP2=on`，或在 Kubernetes 上设置 `nginx.http2: true`。重启和升级都会保留它，因此一旦你的网关运行已修复的 nginx，请把它改回来。在此之前，Docker Compose 上的 `npm start` 和 `npm run doctor`，以及 Kubernetes 上的 `helm install` 和 `helm upgrade`，都会提示它处于关闭状态。
+- **它修复不了什么。** HTTP/2 之外的任何问题。nginx 1.30.7 还修复了 CVE-2026-118899，这是一个通过 TLS 1.3 发起的拒绝服务漏洞，会影响每个带证书的 HTTPS 监听器，包括使用自有域名的状态页的监听器。只有升级才能修复它。
 
-## Cryptography and FIPS 140
+## 加密与 FIPS 140
 
-OneUptime's images are not FIPS 140-validated builds. Its services run on Node.js, whose cryptography comes from the OpenSSL it is built with: Node.js uses a FIPS 140-validated module only when it is built against one and started in FIPS mode, and OneUptime's images are not built that way. PostgreSQL, ClickHouse and Valkey use their own cryptographic libraries. Running your nodes in FIPS mode does not change what runs inside the containers.
+OneUptime 的镜像不是经过 FIPS 140 验证的构建。它的服务运行在 Node.js 上，而 Node.js 的密码功能来自构建它时所用的 OpenSSL：只有在针对经过 FIPS 140 验证的模块构建并以 FIPS 模式启动时，Node.js 才会使用这样的模块，而 OneUptime 的镜像并不是这样构建的。PostgreSQL、ClickHouse 和 Valkey 使用它们自己的密码库。以 FIPS 模式运行你的节点，并不会改变容器内运行的内容。
 
-Where FIPS 140-validated cryptography is required:
+在要求使用经过 FIPS 140 验证的密码功能的地方：
 
-- Terminate TLS from outside the cluster at a load balancer or ingress controller that uses a validated module, and keep the cluster's internal network inside your boundary.
-- Encrypt the databases' volumes with your storage platform's validated module.
-- Talk to [OneUptime](mailto:sales@oneuptime.com) about your requirements.
+- 在使用经过验证模块的负载均衡器或 Ingress 控制器上终止来自集群外部的 TLS，并让集群的内部网络留在你的边界之内。
+- 用你的存储平台中经过验证的模块加密数据库的卷。
+- 就你的要求与 [OneUptime](mailto:sales@oneuptime.com) 联系。
 
-## Checklist
+## 检查清单
 
-| Requirement | Where it is met |
+| 要求 | 在哪里满足 |
 | --- | --- |
-| Containers run without root, without privilege escalation, with capabilities dropped | `app`, `worker` and `telemetryWriter` security contexts, as above; the Probe's defaults |
-| No outbound connections that are not needed | The air-gapped values, and your network policies |
-| Encrypted transport | TLS at your load balancer or ingress |
-| Central sign-in, multi-factor authentication | SSO with **Require SSO to Sign In**, your identity provider's factors |
-| Account lifecycle | SCIM from your identity provider |
-| Session limits | Session Length |
-| Tamper-proof audit trail, kept centrally | Audit Logs and Audit Log Export |
-| Software from a known source | Image and chart signatures, SBOMs, vulnerability reports |
-| Secrets kept out of readable files | `config.env` readable by its owner alone; `NAME_FILE` settings with Docker secrets or a CSI secrets volume |
-| FIPS 140-validated cryptography | Your load balancer, ingress and storage, as above |
+| 容器不以 root 运行、不允许权限提升、丢弃能力 | 如上所述的 `app`、`worker` 和 `telemetryWriter` 安全上下文；探测器的默认设置 |
+| 没有不必要的出站连接 | 离线隔离安装的 values，以及你的网络策略 |
+| 加密传输 | 在你的负载均衡器或 Ingress 上的 TLS |
+| 集中登录、多因素身份验证 | 开启 **登录时要求使用 SSO** 的 SSO，以及你的身份提供商的验证因素 |
+| 账户生命周期 | 来自你的身份提供商的 SCIM |
+| 会话限制 | 会话时长 |
+| 防篡改且集中保存的审计轨迹 | 审计日志和审计日志导出 |
+| 来源可知的软件 | 镜像和 chart 的签名、SBOM、漏洞报告 |
+| 密钥不放在可读取的文件中 | 只有所有者能读取的 `config.env`；配合 Docker secret 或 CSI 密钥卷使用的 `NAME_FILE` 设置 |
+| 经过 FIPS 140 验证的密码功能 | 如上所述，你的负载均衡器、Ingress 和存储 |
 
-## Next steps
+## 后续步骤
 
 :::cards
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): Each control family, what OneUptime covers, what stays yours.
-- [Supply Chain Security](/docs/self-hosted/supply-chain-security): Check every image and the chart before they run.
-- [Air-Gapped Installation](/docs/installation/air-gapped): Carry a release into a network with no internet.
+- [NIST SP 800-53 控制项映射](/docs/self-hosted/nist-800-53): 每个控制族中 OneUptime 涵盖什么、哪些仍由你负责。
+- [供应链安全](/docs/self-hosted/supply-chain-security): 在每个镜像和 chart 运行之前检查它们。
+- [离线（气隙）安装](/docs/installation/air-gapped): 把版本带进没有互联网的网络。
 :::

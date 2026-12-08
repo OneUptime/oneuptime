@@ -1640,7 +1640,7 @@ docker compose -f compose.quickstart.yml up -d
 
 ファイルは毎回ダウンロードしてください。各リリースの設定とそのデフォルト値が含まれており、新しいイメージにはそれが必要です。新しいメジャーバージョンに移る前に、[アップグレード](/docs/installation/upgrading)を読んでください。
 
-The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#既定値が変わった設定) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+新しいファイルは、`.env` が指定していないすべての設定に、変わった既定値も持ち込みます。`npm run update` のように先に警告することはありません: 変わった既定値は [既定値が変わった設定](/docs/installation/upgrading#既定値が変わった設定) に一覧があります。`.env` でクイックスタートを TLS 経由で自分の PostgreSQL に向けている場合、18.4.0 の次のリリースから、OneUptime はデータベースの証明書を確認し (`DATABASE_SSL_REJECT_UNAUTHORIZED` が `true`)、確認に通らなければ接続しません。アップデートの前に、公開 CA が署名したものでなければ、署名した CA を `.env` の `DATABASE_SSL_CA` に入れてください。または、そこで `DATABASE_SSL_REJECT_UNAUTHORIZED=false` を設定すると、これまでどおり確認せずに接続します。
 
 `npm run update` と同じく、新しいリリースのデータベースのマイグレーションはアプリの起動時に実行されます: `up -d` はそれを最大 20 分待ち、アプリの準備ができると `ingress`、`probe-1`、`global-runner` を起動します。`docker compose -f compose.quickstart.yml logs app` がまだ `Still applying` と示している間に `dependency failed to start` で止まった場合は、マイグレーションが終わるのを待ってから、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
 

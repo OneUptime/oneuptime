@@ -366,13 +366,6 @@ const ALLOWED_NEAR_REPEATS: Array<AllowedNearRepeat> = [
     entry: "All Users",
     reason: PRODUCT_LIST_REASON,
   },
-  {
-    file: "packages/App/FeatureSet/Dashboard/src/Pages/StatusPages/View/SideMenu.tsx",
-    title: "Rules",
-    entry: "Monitor Rules",
-    reason:
-      'The maintainer asked for it: "Create a new section for rules and have monitor rules there. The section should be collapsed by default." Monitor Rules used to sit inside Resources, a row on every visit for something written once, and before that under Advanced, where the person who filed #3418 never found it. A folded Rules section right below Resources is neither. An SLO\'s Rules section holds its monitor rules the same way.',
-  },
 ];
 
 function isAllowedNearRepeat(section: MenuSectionFound): boolean {

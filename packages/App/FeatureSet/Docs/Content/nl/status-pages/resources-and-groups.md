@@ -9,6 +9,7 @@ Een resource is één rij op uw statuspagina: een monitor of een monitorgroep, m
 - [Een monitor toevoegen](#een-monitor-toevoegen): Zet een monitor op de pagina, met de naam die bezoekers lezen.
 - [Groepen](#groepen): Verdeel de pagina in secties en nest ze.
 - [Monitorregels](#monitoren-automatisch-toevoegen-met-monitorregels): Laat een regel elke overeenkomende monitor voor u toevoegen.
+- [Monitorgroepregels](#monitorgroepen-automatisch-toevoegen-met-monitorgroepregels): Laat een regel elke overeenkomende monitorgroep voor u toevoegen.
 - [Groepen importeren uit CSV](#groepen-importeren-uit-csv): Bouw in één keer een diepe hiërarchie.
 :::
 
@@ -241,6 +242,30 @@ De regel draait meteen tegen elke monitor die al bestaat, en de lijst toont onde
 :::
 
 Daarna draait een regel opnieuw voor een monitor telkens wanneer er een wordt aangemaakt of wanneer de labels, de naam of de beschrijving ervan veranderen. Een regel verwijdert alleen de resources die hij zelf heeft toegevoegd: hem uitzetten of verwijderen haalt die van de pagina, en een monitor die u met de hand hebt toegevoegd, wordt nooit aangeraakt. Een monitor die al op de pagina staat, wordt nooit twee keer toegevoegd.
+
+## Monitorgroepen automatisch toevoegen met monitorgroepregels
+
+Waar uw project monitorgroepen heeft ingeschakeld, doet een monitorgroepregel voor monitorgroepen wat een monitorregel voor monitoren doet: elke overeenkomende monitorgroep wordt als één rij toegevoegd aan de groep die u kiest. U vindt ze onder **Regels → Monitorgroepregels**, onder Monitorregels in het zijmenu van de pagina.
+
+:::steps
+### Monitor Group Rules openen
+
+Open de statuspagina, kies **Monitorgroepregels** in de sectie **Regels** van het zijmenu en klik op **Monitorgroepregel aanmaken**.
+
+### Zeggen met welke monitorgroepen hij overeenkomt
+
+Voeg op **Overeenkomst** minstens één voorwaarde toe op **Monitorgroeplabels** (een monitorgroep met een van die labels komt overeen) of **Naam van monitorgroep**. De naam accepteert een hoofdletterongevoelige reguliere expressie (`^team-.*`) of een jokerteken `*` (`*checkout*`); `.*` komt met elke monitorgroep overeen.
+
+### De groep kiezen
+
+Kies op **Groep** de groep bij **Monitorgroepen toevoegen aan**, of laat het leeg om de monitorgroepen bovenaan de pagina toe te voegen. De **Naam** van de regel wordt daaruit ingevuld, zoals "Monitorgroepen toevoegen aan Website". **Meer velden** bevat dezelfde weergaveopties als bij een monitorregel.
+
+### De regel opslaan
+
+De regel draait meteen tegen elke monitorgroep die al bestaat. Elke rij die hij toevoegt, krijgt de naam van zijn monitorgroep.
+:::
+
+Daarna draait een regel opnieuw voor een monitorgroep telkens wanneer er een wordt aangemaakt of wanneer de labels of de naam ervan veranderen. Net als bij monitorregels verwijdert een regel alleen de rijen die hij zelf heeft toegevoegd, en een monitorgroep die al op de pagina staat, wordt nooit twee keer toegevoegd. In Terraform is de regel de resource `oneuptime_status_page_monitor_group_rule`, en een rij die hij heeft toegevoegd, noemt hem in `status_page_monitor_group_rule_id`.
 
 ## Groepen importeren uit CSV
 

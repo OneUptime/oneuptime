@@ -1,27 +1,27 @@
-# Supply Chain Security
+# 供應鏈安全
 
-Check what you install before it runs: every OneUptime release signs its images and its Helm chart, and publishes what each image contains and the vulnerabilities known in it. Check them on a machine that reaches the internet, before anything crosses into an air-gapped network.
+在你安裝的內容執行之前檢查它：OneUptime 的每個版本都會簽署它的映像和 Helm chart，並公布每個映像包含的內容以及其中已知的漏洞。請在能連上網際網路的機器上檢查它們，然後再把任何東西帶進離線隔離網路。
 
 :::cards
-- [Image signatures](#verify-an-images-signature): Sigstore cosign, tied to OneUptime's release workflow.
-- [Chart signature](#verify-the-charts-signature): OneUptime's key, checked with `helm verify`.
-- [SBOMs and provenance](#read-an-images-sbom-and-provenance): What each image contains, and how it was built.
-- [Vulnerability reports](#vulnerability-reports): What was known in each image on the day it shipped.
+- [映像簽章](#驗證映像的簽章): Sigstore cosign，與 OneUptime 的發行工作流程綁定。
+- [Chart 簽章](#驗證-chart-的簽章): OneUptime 的金鑰，以 `helm verify` 檢查。
+- [SBOM 和來源證明](#讀取映像的-sbom-和來源證明): 每個映像包含什麼，以及它是如何建置的。
+- [漏洞報告](#漏洞報告): 每個映像在發布當天已知的漏洞。
 :::
 
-## What each release publishes
+## 每個版本發布的內容
 
-| What | Where | How to check it |
+| 內容 | 位置 | 如何檢查 |
 | --- | --- | --- |
-| A signature for every image, community and Enterprise Edition, on Docker Hub and the GitHub Container Registry | Beside each image in the registry | `cosign verify` |
-| The Helm chart, signed with OneUptime's key | The chart repository, with its `.prov` file | `helm verify` |
-| An SPDX SBOM and SLSA provenance attestation on each image | Inside each image's manifest in the registry | `docker buildx imagetools inspect` |
-| A CycloneDX SBOM for each image and architecture | The release on [GitHub](https://github.com/OneUptime/oneuptime/releases) | Read it, or load it into a tool such as Dependency-Track |
-| A Grype vulnerability report for each of those SBOMs, and a summary by severity | The release on GitHub | Read it |
+| Docker Hub 和 GitHub Container Registry 上每個映像（Community Edition 和 Enterprise Edition）的簽章 | 在登錄庫中每個映像的旁邊 | `cosign verify` |
+| 以 OneUptime 的金鑰簽署的 Helm chart | chart 儲存庫中，與它的 `.prov` 檔案放在一起 | `helm verify` |
+| 每個映像上的 SPDX SBOM 和 SLSA 來源證明 | 登錄庫中每個映像的資訊清單內 | `docker buildx imagetools inspect` |
+| 每個映像和架構的 CycloneDX SBOM | [GitHub](https://github.com/OneUptime/oneuptime/releases) 上的版本發布頁面 | 閱讀它，或把它載入 Dependency-Track 之類的工具 |
+| 針對每份 SBOM 的 Grype 漏洞報告，以及依嚴重程度彙總的摘要 | GitHub 上的版本發布頁面 | 閱讀它 |
 
-## Verify an image's signature
+## 驗證映像的簽章
 
-Each image is signed with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/), keyless: the signing certificate names OneUptime's release workflow, which GitHub vouches for, and the signature is recorded in Sigstore's public transparency log. There is no key to download.
+每個映像都以 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 進行無金鑰簽署：簽署憑證指明 OneUptime 的發行工作流程（由 GitHub 為它擔保），而簽章會記錄在 Sigstore 的公開透明度日誌中。沒有需要下載的金鑰。
 
 ```bash
 cosign verify docker.io/oneuptime/app:14.0.102 \
@@ -29,66 +29,66 @@ cosign verify docker.io/oneuptime/app:14.0.102 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-It prints the verified signature and exits with `0`; any other image, or one changed after it was signed, fails. The same command checks `ghcr.io/oneuptime/app`, the Enterprise Edition's `enterprise-14.0.102` tags and every other image. The image of each platform is signed as well as the multi-platform index, so an image saved for one platform, as `air-gap.sh save` saves them, verifies by its digest too.
+它會輸出已驗證的簽章並以 `0` 結束；其他任何映像，或簽署之後被變更過的映像，都會驗證失敗。同一個指令也能檢查 `ghcr.io/oneuptime/app`、Enterprise Edition 的 `enterprise-14.0.102` 標籤以及其他所有映像。除了多平台索引之外，每個平台的映像也都有簽章，因此像 `air-gap.sh save` 那樣為單一平台儲存的映像，也能透過它的摘要驗證。
 
-## Verify the chart's signature
+## 驗證 chart 的簽章
 
-Every release signs the chart with OneUptime's key, whose fingerprint is `83F2 C1DD F58A 0524 64C4 A172 9D87 E494 AC01 6697`.
+每個版本都以 OneUptime 的金鑰簽署 chart，該金鑰的指紋是 `83F2 C1DD F58A 0524 64C4 A172 9D87 E494 AC01 6697`。
 
 :::steps
-### Import the key
+### 匯入金鑰
 
 ```bash
 curl -fsSL https://keybase.io/oneuptime/pgp_keys.asc | gpg --import
 gpg --export > oneuptime-keyring.gpg
 ```
 
-Check that `gpg --list-keys` shows the fingerprint above.
+確認 `gpg --list-keys` 顯示上方的指紋。
 
-### Verify the chart
+### 驗證 chart
 
-`air-gap.sh save` keeps the chart and its `.prov` file side by side in the bundle's `chart` folder:
+`air-gap.sh save` 會把 chart 和它的 `.prov` 檔案並排放在離線套件的 `chart` 資料夾中：
 
 ```bash
 helm verify oneuptime-14.0.102.tgz --keyring oneuptime-keyring.gpg
 ```
 
-It prints the signing key and the chart's hash, and fails if the chart was changed.
+它會輸出簽署金鑰和 chart 的雜湊；如果 chart 被變更過，驗證就會失敗。
 :::
 
-## Read an image's SBOM and provenance
+## 讀取映像的 SBOM 和來源證明
 
-Each image carries an SPDX SBOM and a SLSA provenance attestation, written when it was built:
+每個映像都帶有在建置時寫入的 SPDX SBOM 和 SLSA 來源證明：
 
 ```bash
 docker buildx imagetools inspect docker.io/oneuptime/app:14.0.102 --format '{{ json .SBOM }}'
 docker buildx imagetools inspect docker.io/oneuptime/app:14.0.102 --format '{{ json .Provenance }}'
 ```
 
-Each release on GitHub also attaches a CycloneDX SBOM for each image and architecture, named like `app-14.0.102-linux-amd64.cdx.json`, so you can read what an image contains without reaching a registry.
+GitHub 上的每個版本也會為每個映像和架構附上一份 CycloneDX SBOM，檔名形如 `app-14.0.102-linux-amd64.cdx.json`，因此你不必連到登錄庫，就能讀取映像包含的內容。
 
-## Vulnerability reports
+## 漏洞報告
 
-Each release on GitHub attaches a Grype report for each CycloneDX SBOM, named like `app-14.0.102-linux-amd64.grype.json`, and `vulnerability-summary.md`, which counts each image's findings by severity. They show what was known on the day the release shipped. To see what is known today, scan the same SBOM again with your own scanner, for example:
+GitHub 上的每個版本都會為每份 CycloneDX SBOM 附上一份 Grype 報告，檔名形如 `app-14.0.102-linux-amd64.grype.json`，並附上依嚴重程度統計每個映像之發現數量的 `vulnerability-summary.md`。它們顯示的是該版本發布當天已知的情況。若要查看今天已知的情況，請用你自己的掃描器再次掃描同一份 SBOM，例如：
 
 ```bash
 grype sbom:app-14.0.102-linux-amd64.cdx.json
 ```
 
-Security fixes ship in new releases. OneUptime publishes its advisories on [GitHub](https://github.com/OneUptime/oneuptime/security/advisories), and the [update check](/docs/self-hosted/update-checks) tells your master admins when one affects the version you run.
+安全性修正會隨新版本發布。OneUptime 在 [GitHub](https://github.com/OneUptime/oneuptime/security/advisories) 上發布安全性公告，[更新檢查](/docs/self-hosted/update-checks)會在某則公告影響你執行的版本時通知你的主管理員。
 
-## Check a bundle after it crosses
+## 帶進隔離網路後檢查離線套件
 
-`air-gap.sh push` checks every file of a bundle against its `SHA256SUMS` before it pushes anything, so a file changed on its way across is caught. To check by hand:
+`air-gap.sh push` 在推送任何內容之前，都會依據離線套件的 `SHA256SUMS` 檢查其中的每個檔案，因此傳輸途中被變更的檔案會被發現。若要手動檢查：
 
 ```bash
 cd oneuptime-air-gap-14.0.102 && sha256sum --check SHA256SUMS
 ```
 
-## Next steps
+## 後續步驟
 
 :::cards
-- [Air-Gapped Installation](/docs/installation/air-gapped): Carry a release into a network with no internet.
-- [Hardening Guide](/docs/self-hosted/hardening): Lock the install down for a regulated network.
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): What OneUptime covers, and what stays yours.
+- [離線（氣隙）安裝](/docs/installation/air-gapped): 把版本帶進沒有網際網路的網路。
+- [強化指南](/docs/self-hosted/hardening): 為受監管的網路強化安裝。
+- [NIST SP 800-53 控制項對應](/docs/self-hosted/nist-800-53): OneUptime 涵蓋哪些，以及哪些仍由你負責。
 :::

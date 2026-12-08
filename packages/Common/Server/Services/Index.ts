@@ -382,6 +382,7 @@ import StatusPagePrivateUserService from "./StatusPagePrivateUserService";
 import StatusPagePrivateUserSessionService from "./StatusPagePrivateUserSessionService";
 import StatusPageResourceService from "./StatusPageResourceService";
 import StatusPageMonitorRuleService from "./StatusPageMonitorRuleService";
+import StatusPageMonitorGroupRuleService from "./StatusPageMonitorGroupRuleService";
 // Status Page
 import StatusPageService from "./StatusPageService";
 import StatusPageSsoService from "./StatusPageSsoService";
@@ -1041,6 +1042,7 @@ const services: Array<BaseService> = [
   StatusPagePrivateUserSessionService,
   StatusPageResourceService,
   StatusPageMonitorRuleService,
+  StatusPageMonitorGroupRuleService,
   StatusPageService,
   StatusPageSsoService,
   StatusPageOidcService,

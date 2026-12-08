@@ -32,9 +32,24 @@ export default class MonitorRulePatternValidator {
     );
   }
 
+  /*
+   * A status page monitor group rule's one pattern, on the monitor group's
+   * name (StatusPageMonitorGroupRuleService), held to the same two syntaxes.
+   */
+  public static validateMonitorGroupName(
+    pattern: string | null | undefined,
+  ): void {
+    MonitorRulePatternValidator.validateOne(
+      "Monitor Group Name Pattern",
+      pattern,
+      "monitor group",
+    );
+  }
+
   private static validateOne(
     title: string,
     pattern: string | null | undefined,
+    matches: string = "monitor",
   ): void {
     if (!pattern) {
       return;
@@ -54,7 +69,7 @@ export default class MonitorRulePatternValidator {
     }
 
     throw new BadDataException(
-      `${title} "${pattern}" is not a valid regular expression, and contains no '*' wildcard to fall back on, so it would never match a monitor. Use a regex such as api-.* or a wildcard such as *api*.`,
+      `${title} "${pattern}" is not a valid regular expression, and contains no '*' wildcard to fall back on, so it would never match a ${matches}. Use a regex such as api-.* or a wildcard such as *api*.`,
     );
   }
 }

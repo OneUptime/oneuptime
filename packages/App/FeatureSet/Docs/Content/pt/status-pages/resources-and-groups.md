@@ -9,6 +9,7 @@ Um recurso é uma linha da sua página de status: um monitor ou um grupo de moni
 - [Adicionar um monitor](#adicionar-um-monitor): Coloque um monitor na página, com o nome que os visitantes leem.
 - [Grupos](#grupos): Divida a página em seções e aninhe-as.
 - [Regras de monitores](#adicionar-monitores-automaticamente-com-regras-de-monitores): Deixe uma regra adicionar por você cada monitor correspondente.
+- [Regras de grupos de monitores](#adicionar-grupos-de-monitores-automaticamente-com-regras-de-grupos-de-monitores): Deixe uma regra adicionar por você cada grupo de monitores correspondente.
 - [Importar grupos de um CSV](#importar-grupos-de-um-csv): Monte uma hierarquia profunda de uma vez.
 :::
 
@@ -241,6 +242,30 @@ A regra é executada na hora contra cada monitor que já existe, e a lista mostr
 :::
 
 Depois disso, uma regra é executada de novo para um monitor sempre que um é criado ou quando seus rótulos, seu nome ou sua descrição mudam. Uma regra remove só os recursos que ela adicionou: desativá-la ou excluí-la tira esses recursos da página, e um monitor que você adicionou à mão nunca é tocado. Um monitor que já está na página nunca é adicionado duas vezes.
+
+## Adicionar grupos de monitores automaticamente com regras de grupos de monitores
+
+Quando o seu projeto tem os grupos de monitores ativados, uma regra de grupos de monitores faz pelos grupos de monitores o que uma regra de monitores faz pelos monitores: cada grupo de monitores que corresponde é adicionado, como uma única linha, ao grupo que você escolheu. Você as encontra em **Regras → Regras de grupos de monitores**, abaixo de Regras de monitor no menu lateral da página.
+
+:::steps
+### Abrir Regras de grupos de monitores
+
+Abra a página de status, escolha **Regras de grupos de monitores** na seção **Regras** do menu lateral dela e clique em **Criar regra de grupos de monitores**.
+
+### Dizer a quais grupos de monitores ela corresponde
+
+Em **Corresponder**, adicione pelo menos uma condição sobre **Rótulos do Grupo de Monitores** (corresponde um grupo de monitores que tenha qualquer um deles) ou **Nome do Grupo de Monitores**. O nome aceita uma expressão regular sem diferenciar maiúsculas de minúsculas (`^team-.*`) ou um curinga `*` (`*checkout*`); `.*` corresponde a todos os grupos de monitores.
+
+### Escolher o grupo
+
+Em **Grupo**, escolha **Adicionar grupos de monitores a**, ou deixe vazio para adicionar os grupos de monitores no topo da página. O **Nome** da regra é preenchido a partir dele, por exemplo "Adicionar grupos de monitores a Site". **Mais campos** tem as mesmas opções de exibição de uma regra de monitores.
+
+### Salvar a regra
+
+A regra é executada na hora contra cada grupo de monitores que já existe. Cada linha que ela adiciona recebe o nome do seu grupo de monitores.
+:::
+
+Depois disso, uma regra é executada de novo para um grupo de monitores sempre que um é criado ou quando seus rótulos ou seu nome mudam. Assim como nas regras de monitores, uma regra remove só as linhas que ela adicionou, e um grupo de monitores que já está na página nunca é adicionado duas vezes. No Terraform, a regra é o recurso `oneuptime_status_page_monitor_group_rule`, e uma linha que ela adicionou a indica em `status_page_monitor_group_rule_id`.
 
 ## Importar grupos de um CSV
 

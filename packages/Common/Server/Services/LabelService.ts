@@ -26,6 +26,9 @@ import ServiceLevelObjectiveMonitorRuleService from "./ServiceLevelObjectiveMoni
 import StatusPageMonitorRuleEngineService from "./StatusPageMonitorRuleEngineService";
 import StatusPageMonitorRuleService from "./StatusPageMonitorRuleService";
 import StatusPageMonitorRule from "../../Models/DatabaseModels/StatusPageMonitorRule";
+import StatusPageMonitorGroupRuleEngineService from "./StatusPageMonitorGroupRuleEngineService";
+import StatusPageMonitorGroupRuleService from "./StatusPageMonitorGroupRuleService";
+import StatusPageMonitorGroupRule from "../../Models/DatabaseModels/StatusPageMonitorGroupRule";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NameTakenException from "../../Types/Exception/NameTakenException";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
@@ -234,6 +237,7 @@ export class Service extends DatabaseService<Model> {
   ): Promise<OnDelete<Model>> {
     let serviceLevelObjectiveIds: Array<ObjectID> = [];
     let statusPageMonitorRuleIds: Array<ObjectID> = [];
+    let statusPageMonitorGroupRuleIds: Array<ObjectID> = [];
 
     // The labels the delete removes, and the delete held to them.
     const labels: Array<Model> = await this.findRowsAndHoldDeleteToThem(
@@ -351,6 +355,21 @@ export class Service extends DatabaseService<Model> {
         statusPageMonitorRuleIds = Array.from(
           statusPageMonitorRuleIdsByValue.values(),
         );
+
+        /*
+         * Status page monitor group rules refer to labels the same two ways
+         * (#13167): re-run them too once the label is gone. In its own try,
+         * so a lookup that fails here cannot cost the rules above their
+         * re-sync.
+         */
+        try {
+          statusPageMonitorGroupRuleIds =
+            await this.findStatusPageMonitorGroupRuleIdsUsingLabels(labelIds);
+        } catch (err) {
+          logger.error(
+            `Error collecting status page monitor group rules affected by a label delete: ${err}`,
+          );
+        }
       }
     } catch (err) {
       logger.error(
@@ -363,8 +382,60 @@ export class Service extends DatabaseService<Model> {
       carryForward: {
         serviceLevelObjectiveIds: serviceLevelObjectiveIds,
         statusPageMonitorRuleIds: statusPageMonitorRuleIds,
+        statusPageMonitorGroupRuleIds: statusPageMonitorGroupRuleIds,
       },
     };
+  }
+
+  // The monitor group rules naming any of these labels, in either shape.
+  private async findStatusPageMonitorGroupRuleIdsUsingLabels(
+    labelIds: Array<ObjectID>,
+  ): Promise<Array<ObjectID>> {
+    const ruleIdsByValue: Map<string, ObjectID> = new Map();
+
+    const legacyRules: Array<StatusPageMonitorGroupRule> =
+      await StatusPageMonitorGroupRuleService.findBy({
+        query: {
+          monitorGroupLabels: labelIds,
+        },
+        select: {
+          _id: true,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    const criteriaRules: Array<StatusPageMonitorGroupRule> =
+      await StatusPageMonitorGroupRuleService.findBy({
+        query: {
+          criteria: QueryHelper.jsonArrayObjectsContainAnyArrayValue({
+            arrayKey: "filters",
+            discriminatorKey: "field",
+            discriminatorValue: "monitorGroupLabels",
+            valueArrayKey: "value",
+            values: labelIds,
+          }),
+        },
+        select: {
+          _id: true,
+        },
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    for (const rule of [...legacyRules, ...criteriaRules]) {
+      if (rule.id) {
+        ruleIdsByValue.set(rule.id.toString(), rule.id);
+      }
+    }
+
+    return Array.from(ruleIdsByValue.values());
   }
 
   @CaptureSpan()
@@ -375,9 +446,11 @@ export class Service extends DatabaseService<Model> {
     const carryForward: {
       serviceLevelObjectiveIds?: Array<ObjectID>;
       statusPageMonitorRuleIds?: Array<ObjectID>;
+      statusPageMonitorGroupRuleIds?: Array<ObjectID>;
     } | null = onDelete.carryForward as {
       serviceLevelObjectiveIds?: Array<ObjectID>;
       statusPageMonitorRuleIds?: Array<ObjectID>;
+      statusPageMonitorGroupRuleIds?: Array<ObjectID>;
     } | null;
 
     const serviceLevelObjectiveIds: Array<ObjectID> =
@@ -406,6 +479,19 @@ export class Service extends DatabaseService<Model> {
       } catch (err) {
         logger.error(
           `Error re-applying status page monitor rule ${statusPageMonitorRuleId.toString()} after a label delete: ${err}`,
+        );
+      }
+    }
+
+    for (const statusPageMonitorGroupRuleId of carryForward?.statusPageMonitorGroupRuleIds ||
+      []) {
+      try {
+        await StatusPageMonitorGroupRuleEngineService.syncResourcesForRule({
+          statusPageMonitorGroupRuleId: statusPageMonitorGroupRuleId,
+        });
+      } catch (err) {
+        logger.error(
+          `Error re-applying status page monitor group rule ${statusPageMonitorGroupRuleId.toString()} after a label delete: ${err}`,
         );
       }
     }

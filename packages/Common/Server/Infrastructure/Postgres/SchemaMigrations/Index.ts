@@ -1372,6 +1372,11 @@ import { IndexSmsAndCallProviderIds1809330030000 } from "./1809330030000-IndexSm
 import { AddOnCallNotificationToEmailLog1809341000000 } from "./1809341000000-AddOnCallNotificationToEmailLog";
 import { AddOnCallNotificationToEmailLogIndexAndKey1809341010000 } from "./1809341010000-AddOnCallNotificationToEmailLogIndexAndKey";
 import { AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000 } from "./1809342000000-AddGlobalConfigRequireTwoFactorAuthForMasterAdmins";
+import { AddAlertIncidentGroupingAndAffectedResourceGrouping1809343000000 } from "./1809343000000-AddAlertIncidentGroupingAndAffectedResourceGrouping";
+import { AddAlertIncidentGroupingIndexAndKey1809343010000 } from "./1809343010000-AddAlertIncidentGroupingIndexAndKey";
+import { AddIncidentReminderTargetAndMessage1809344000000 } from "./1809344000000-AddIncidentReminderTargetAndMessage";
+import { AddStatusPageMonitorGroupRule1809345000000 } from "./1809345000000-AddStatusPageMonitorGroupRule";
+import { AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000 } from "./1809345010000-AddStatusPageMonitorGroupRuleResourceIndexAndKey";
 
 export default [
   InitialMigration,
@@ -2748,4 +2753,9 @@ export default [
   AddOnCallNotificationToEmailLog1809341000000,
   AddOnCallNotificationToEmailLogIndexAndKey1809341010000,
   AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000,
+  AddAlertIncidentGroupingAndAffectedResourceGrouping1809343000000,
+  AddAlertIncidentGroupingIndexAndKey1809343010000,
+  AddIncidentReminderTargetAndMessage1809344000000,
+  AddStatusPageMonitorGroupRule1809345000000,
+  AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000,
 ];

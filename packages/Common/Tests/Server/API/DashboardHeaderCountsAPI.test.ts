@@ -22,6 +22,7 @@ import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import UserType from "../../../Types/UserType";
+import { getUnresolvedExceptionsClauses } from "../../../Types/Telemetry/UnresolvedExceptions";
 
 const USER_ID: ObjectID = new ObjectID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -305,5 +306,27 @@ describe("DashboardHeaderCountsAPI (computeDashboardHeaderCounts)", () => {
     // Caller lacks DataObservability read permissions, so attention count degrades cleanly to 0.
     expect(result.dataObservabilityIssuesCount).toBe(0);
     expect(dataObservabilityCountSpy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #13131: the bell's link opens the Exceptions list on a window covering
+   * every exception this counts. It counts with the clauses the list's link
+   * is built for (getUnresolvedExceptionsClauses): no time limit, no class.
+   */
+  test("counts unresolved exceptions by the shared clauses, with no time limit", async () => {
+    await computeDashboardHeaderCounts({
+      props: makeUserProps({ tenantId: PROJECT_ID }),
+      request: { includeExceptions: true },
+    });
+
+    expect(exceptionCountSpy).toHaveBeenCalledTimes(1);
+    const callArg: { query: Record<string, unknown> } = exceptionCountSpy.mock
+      .calls[0]![0] as { query: Record<string, unknown> };
+    expect(callArg.query).toEqual({
+      projectId: PROJECT_ID,
+      ...getUnresolvedExceptionsClauses(),
+    });
+    expect(callArg.query["lastSeenAt"]).toBeUndefined();
+    expect(callArg.query["errorClass"]).toBeUndefined();
   });
 });

@@ -4,6 +4,7 @@ import Project from "./Project";
 import StatusPage from "./StatusPage";
 import StatusPageGroup from "./StatusPageGroup";
 import StatusPageMonitorRule from "./StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "./StatusPageMonitorGroupRule";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
@@ -592,6 +593,79 @@ export default class StatusPageResource extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageMonitorRuleId?: ObjectID = undefined;
+
+  /*
+   * Set only on resources a StatusPageMonitorGroupRule created: the same
+   * ownership marker as statusPageMonitorRuleId, for the rows that show a
+   * monitor group. It lets the rule engine undo its own work without ever
+   * touching a resource a human added by hand, so it is deliberately not
+   * writable through the API - the engine sets it as root.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageResource,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "statusPageMonitorGroupRuleId",
+    type: TableColumnType.Entity,
+    modelType: StatusPageMonitorGroupRule,
+    title: "Status Page Monitor Group Rule",
+    description:
+      "Monitor group rule that added this resource to the status page, if it was added by a rule instead of by hand",
+  })
+  @ManyToOne(
+    () => {
+      return StatusPageMonitorGroupRule;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "CASCADE",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "statusPageMonitorGroupRuleId" })
+  public statusPageMonitorGroupRule?: StatusPageMonitorGroupRule = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageResource,
+    ],
+    update: [],
+  })
+  @Index()
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    title: "Status Page Monitor Group Rule ID",
+    description:
+      "ID of the monitor group rule that added this resource, if it was added by a rule instead of by hand",
+    example: "e1f2a3b4-c5d6-4789-abcd-ef0123456789",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public statusPageMonitorGroupRuleId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
