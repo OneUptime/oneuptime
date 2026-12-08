@@ -119,6 +119,7 @@ OneUptime 各处使用的词都收录在 [术语表](/docs/introduction/glossary
 - `/incidents` 和 `/incidents/:id`：事件列表和单个事件。
 - `/announcements` 和 `/announcements/:id`。
 - `/scheduled-events` 和 `/scheduled-events/:id`。
+- `/requests` — **请求**标签页，访客在此填写页面附加的表单，并跟进自己提交的请求。仅当页面附加了表单时才会显示。
 - `/subscribe/email`、`/subscribe/sms`、`/subscribe/slack`、`/subscribe/microsoft-teams`、`/subscribe/webhooks`。
 - `/confirm-subscription/:id`、`/update-subscription/:token` 和 `/unsubscribe/:token`：订阅者收到的消息中的链接。
 - `/rss`：订阅源。

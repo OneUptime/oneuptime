@@ -119,6 +119,7 @@ API나 Terraform으로 만든 페이지에도 아래에 설명하는 설정과 �
 - `/incidents` 및 `/incidents/:id`: 인시던트 목록과 개별 인시던트.
 - `/announcements` 및 `/announcements/:id`.
 - `/scheduled-events` 및 `/scheduled-events/:id`.
+- `/requests` — **요청** 탭으로, 방문자가 페이지에 연결된 양식을 작성하고 보낸 요청의 진행 상황을 확인합니다. 페이지에 양식이 연결된 경우에만 표시됩니다.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` 및 `/unsubscribe/:token`: 구독자가 받는 메시지 속 링크.
 - `/rss`: 피드.

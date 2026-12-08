@@ -119,6 +119,7 @@ De openbare pagina is een eigen applicatie, met een kleine set routes:
 - `/incidents` en `/incidents/:id`: de lijst met incidenten en één incident.
 - `/announcements` en `/announcements/:id`.
 - `/scheduled-events` en `/scheduled-events/:id`.
+- `/requests` — het tabblad **Verzoeken**, waar bezoekers de formulieren invullen die de pagina koppelt en hun verzonden verzoeken opvolgen. Het verschijnt alleen als de pagina een formulier koppelt.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` en `/unsubscribe/:token`: de links in de berichten die abonnees krijgen.
 - `/rss`: de feed.

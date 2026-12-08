@@ -119,6 +119,7 @@ flowchart TB
 - `/incidents` и `/incidents/:id`: список инцидентов и отдельный инцидент.
 - `/announcements` и `/announcements/:id`.
 - `/scheduled-events` и `/scheduled-events/:id`.
+- `/requests` — вкладка **Запросы**, где посетители заполняют формы, прикреплённые к странице, и следят за отправленными запросами. Она появляется, только если к странице прикреплена форма.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` и `/unsubscribe/:token`: ссылки в сообщениях, которые получают подписчики.
 - `/rss`: лента.

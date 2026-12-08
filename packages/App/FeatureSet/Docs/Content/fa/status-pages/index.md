@@ -119,6 +119,7 @@ flowchart TB
 - `/incidents` و `/incidents/:id` — فهرست حادثه‌ها و یک حادثه.
 - `/announcements` و `/announcements/:id`.
 - `/scheduled-events` و `/scheduled-events/:id`.
+- `/requests` — زبانه **درخواست‌ها**، جایی که بازدیدکنندگان فرم‌های پیوست‌شده به صفحه را پر می‌کنند و درخواست‌هایی را که فرستاده‌اند پیگیری می‌کنند. این زبانه فقط وقتی نمایش داده می‌شود که صفحه فرمی پیوست کرده باشد.
 - `/subscribe/email`، `/subscribe/sms`، `/subscribe/slack`، `/subscribe/microsoft-teams`، `/subscribe/webhooks`.
 - `/confirm-subscription/:id`، `/update-subscription/:token` و `/unsubscribe/:token` — پیوندهایی که در پیام‌های مشترکان می‌آیند.
 - `/rss` — خوراک.

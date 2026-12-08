@@ -119,6 +119,7 @@ API या Terraform से बनाए गए पृष्ठ पर भी �
 - `/incidents` और `/incidents/:id`: घटनाओं की सूची और एक घटना।
 - `/announcements` और `/announcements/:id`।
 - `/scheduled-events` और `/scheduled-events/:id`।
+- `/requests` — **अनुरोध** टैब, जहाँ आगंतुक पृष्ठ से जुड़े फ़ॉर्म भरते हैं और अपने भेजे गए अनुरोधों पर आगे की कार्रवाई देखते हैं। यह केवल तब दिखता है जब पृष्ठ से कोई फ़ॉर्म जुड़ा हो।
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`।
 - `/confirm-subscription/:id`, `/update-subscription/:token` और `/unsubscribe/:token`: सब्सक्राइबर को मिलने वाले संदेशों में दिए लिंक।
 - `/rss`: फ़ीड।

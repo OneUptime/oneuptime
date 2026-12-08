@@ -119,6 +119,7 @@ La pagina pubblica è un'applicazione a sé, con un piccolo insieme di percorsi:
 - `/incidents` e `/incidents/:id`: l'elenco degli incidenti e un singolo incidente.
 - `/announcements` e `/announcements/:id`.
 - `/scheduled-events` e `/scheduled-events/:id`.
+- `/requests` — la scheda **Richieste**, dove i visitatori compilano i moduli collegati alla pagina e seguono le richieste che hanno inviato. Compare solo quando la pagina ha un modulo collegato.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` e `/unsubscribe/:token`: i link dei messaggi che ricevono gli iscritti.
 - `/rss`: il feed.
