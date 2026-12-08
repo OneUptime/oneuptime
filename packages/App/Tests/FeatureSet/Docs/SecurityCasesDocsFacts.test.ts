@@ -2960,10 +2960,11 @@ describe("Security Cases and Playbooks docs", () => {
       "slack",
       "microsoftTeams",
       "mattermost",
+      "matrix",
       "connect",
     ]);
     expect(page).toContain(
-      "**Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**). With none connected, the section's one entry is **Connect a workspace**.",
+      "**Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**, or **Matrix**). With none connected, the section's one entry is **Connect a workspace**.",
     );
   });
 
