@@ -27,11 +27,11 @@ import {
   ServerEmail,
   canGetInvitationLinks,
   canGetLinksOfInvitationsNotSent,
-  canReadInvitationEmailsNotSent,
   canResendInvitations,
   cannotSendEmail,
   useServerEmail,
 } from "../../../Utils/ServerEmail";
+import { canReadInvitationEmailsNotSent } from "../../../Utils/InvitationEmailsNotSent";
 import InvitationLinkModal, {
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
