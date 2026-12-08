@@ -328,3 +328,60 @@
     which moves npm's bundled dependencies to the newest versions npm
     accepts, already carries the newest tar it can. Remove this entry once
     an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140118
+  package: tar
+  justification: >-
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-08),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140119
+  package: tar
+  justification: >-
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-08),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-140229
+  package: tar
+  justification: >-
+    Not exploitable here. This tar 7.5.24 is npm's own
+    (/usr/local/lib/node_modules/npm/node_modules/tar), copied from the
+    release with Node.js. It is the image's only copy of tar, and
+    OneUptime's code does not import it. npm uses it to pack and unpack
+    packages, and the image never runs npm: since 18.1.0 run.sh starts the
+    certificate sidecar's start script itself, which execs node. tar fixes
+    this only in 8.x. npm's newest release, 12.2.3 (checked on 2026-12-08),
+    takes tar ^7.5.22, and 7.5.24 is the last 7.x: the release's build,
+    which moves npm's bundled dependencies to the newest versions npm
+    accepts, already carries the newest tar it can. Remove this entry once
+    an npm that takes tar 8 ships in a release Iron Bank pins.
+- id: CVE-2026-144291
+  package: glob
+  justification: >-
+    Not exploitable here. GHSA-c6wh-w8c3-cv3g drops an absolute ignore
+    pattern when the root or cwd of a glob walk contains braces, which
+    matters only when that path comes from someone else. The 10.5.0 copy's
+    only caller here is TypeORM's directory loader, which OneUptime does not
+    reach: its data source passes classes, not path strings. The 13.0.7 copy
+    is npm's own (/usr/local/lib/node_modules/npm/node_modules/glob), copied
+    from the release with Node.js, and the image never runs npm: since
+    18.1.0 run.sh starts the certificate sidecar's start script itself,
+    which execs node. OneUptime's code does not import glob. The first
+    patched release, 14.0.6, is outside the ranges both copies' dependents
+    declare (TypeORM 0.3's ^10.5.0, and ^13.0.6 in npm 12.2.3, its newest
+    release, checked on 2026-12-08).
