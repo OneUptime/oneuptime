@@ -491,12 +491,12 @@ describe(`${RELEASE}: push-release-tags moves \`release\` only onto the images t
     expect(fs.existsSync(path.join(REPO_ROOT, CHECK_SCRIPT))).toBe(true);
   });
 
-  test("passes when every merged tag is the image the e2e jobs ran, reading both editions of all ten images", () => {
+  test("passes when every merged tag is the image the e2e jobs ran, reading both editions of all eleven images", () => {
     const images = releaseTagImages(job);
     const run = runStep(steps[checkIndex], releaseRegistry(images));
 
     expect(run.status).toBe(0);
-    expect(images).toHaveLength(10);
+    expect(images).toHaveLength(11);
     expect(inspected(run.calls).sort()).toEqual(
       images
         .flatMap((image) => {

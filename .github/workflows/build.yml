@@ -10,8 +10,9 @@ concurrency:
 # both editions, with the release's own build script - and its e2e jobs check
 # the App's editions on the pushed images. Building them here as well on each
 # push to main cost ~40 runner-minutes (the home image alone ~20) and showed
-# nothing those jobs do not. The Kubernetes cost agent and log tailer are the
-# exceptions: test-release.yaml does not build them (see their jobs below).
+# nothing those jobs do not. The Kubernetes cost agent, the log tailer and the
+# SIP Voice Gateway are the exceptions: test-release.yaml does not build them
+# (see their jobs below).
 on:
   pull_request:
 
@@ -365,6 +366,54 @@ jobs:
 
       - name: start the image and have it run steps
         run: cd Tests/Ops && RUN_RUNNER_IMAGE_RUNTIME_TESTS=1 RUNNER_IMAGE=oneuptime-runner:ci npx jest --config ./jest.config.json RunnerImageRuntime
+
+  # The SIP Voice Gateway image (packages/SipVoiceGateway), which
+  # docker-compose.yml runs under the sip-voice-gateway profile and the Helm
+  # chart with sipVoiceGateway.enabled, and which every release publishes
+  # (#13432). Built on every pull request so a Debian package that is renamed
+  # or dropped (espeak-ng), or a gateway that does not compile inside the
+  # image, fails here rather than in the release. This builds the runner's
+  # architecture (amd64) only; release.yml builds both. test-release.yaml does
+  # not build it: no e2e stack runs it.
+  docker-build-sip-voice-gateway:
+    runs-on: ubuntu-latest
+    env:
+      CI_PIPELINE_ID: ${{github.run_number}}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The pinned, cached gomplate, so prerun's configure.sh does not download
+      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+
+      - name: Preinstall
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 10
+          max_attempts: 3
+          command: npm run prerun
+
+      # Seeds the base image into the local store first, from Docker Hub if
+      # public.ecr.aws will not serve it (its shared anonymous quota runs out
+      # in a busy CI window); see docker-build-probe above.
+      - name: Warm base images
+        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/SipVoiceGateway/Dockerfile
+
+      - name: build docker image
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 45
+          max_attempts: 3
+          command: docker build --no-cache -t oneuptime-sip-voice-gateway:ci -f ./packages/SipVoiceGateway/Dockerfile .
+
+      - name: SBOM for the vulnerability gate
+        if: env.VULNERABILITY_GATE == 'true'
+        uses: ./.github/actions/image-sbom
+        with:
+          image: oneuptime-sip-voice-gateway:ci
+          name: sip-voice-gateway
 
   # The Kubernetes AI agent image (agents/KubernetesAIAgent), which the
   # kubernetes-agent chart installs by default. Built on every pull request
@@ -769,6 +818,7 @@ jobs:
       - docker-build-app
       - docker-build-probe
       - docker-build-runner
+      - docker-build-sip-voice-gateway
       - docker-build-kubernetes-ai-agent
       - docker-build-resource-ai-agent
       - docker-build-kubernetes-cost-agent

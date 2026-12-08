@@ -157,6 +157,7 @@ describe("which templates build Node images", () => {
       "packages/Nginx/Dockerfile.tpl",
       "packages/Probe/Dockerfile.tpl",
       "packages/Runner/Dockerfile.tpl",
+      "packages/SipVoiceGateway/Dockerfile.tpl",
       "packages/TestServer/Dockerfile.tpl",
     ]);
   });
