@@ -2,7 +2,7 @@ import { getSupportQueue, runFailedJobsAction } from "./AdminHealthFailedJobs";
 import {
   CH_DIAG_QUERY_SETTINGS,
   ClickhouseJsonResult,
-  scrubSecretsFromText,
+  scrubSecretsFromMessage,
 } from "./AdminHealthProbes";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
@@ -819,7 +819,7 @@ export async function answerInstallationHealthAction(
           action: getInstanceHealthLogTerm(
             INSTALLATION_HEALTH_ACTION_WORDS[kind].label,
           ),
-          reason: scrubSecretsFromText(
+          reason: scrubSecretsFromMessage(
             err instanceof Error ? err.message : String(err),
           ),
         },

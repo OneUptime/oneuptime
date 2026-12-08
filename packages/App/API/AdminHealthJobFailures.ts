@@ -1,4 +1,4 @@
-import { scrubSecretsFromText } from "./AdminHealthProbes";
+import { scrubSecretsFromMessage } from "./AdminHealthProbes";
 import { QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueFailedJobs from "Common/Server/Infrastructure/QueueFailedJobs";
 import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailures";
@@ -27,7 +27,7 @@ import {
 
 // A job's failures as shown: its reason with secrets taken out.
 function scrubJob(job: QueueJobFailureGroup): QueueJobFailureGroup {
-  return { ...job, reason: scrubSecretsFromText(job.reason) };
+  return { ...job, reason: scrubSecretsFromMessage(job.reason) };
 }
 
 /*
