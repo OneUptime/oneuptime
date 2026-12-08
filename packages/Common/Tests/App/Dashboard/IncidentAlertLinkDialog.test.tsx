@@ -128,7 +128,6 @@ import AlertViewIncidents from "../../../../App/FeatureSet/Dashboard/src/Pages/A
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import { LINK_OPTIONS_LIMIT } from "../../../../App/FeatureSet/Dashboard/src/Components/IncidentAlert/IncidentAlertLink";
 import Alert from "../../../Models/DatabaseModels/Alert";
-import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
 import { DatabaseBaseModelType } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -206,9 +205,10 @@ const recentIncidents: RecentIncidentsFunction = (): Array<Incident> => {
 
 /*
  * The lists each page reads as it opens, to draw its rows: an incident's page
- * the alerts' states and, since #13428 added the Severity column, their
- * severities; an alert's page the incidents' states. The dialog's options are
- * read only once it opens.
+ * the alerts' states; an alert's page the incidents' states. The Severity and
+ * Monitor columns #13428 added are read on the linked alerts once the table
+ * has its rows, which the stubbed table never fetches. The dialog's options
+ * are read only once it opens.
  */
 const LISTS_READ_ON_OPEN: Map<
   React.FunctionComponent<PageComponentProps>,
@@ -217,7 +217,7 @@ const LISTS_READ_ON_OPEN: Map<
   React.FunctionComponent<PageComponentProps>,
   Array<DatabaseBaseModelType>
 >([
-  [IncidentViewAlerts, [AlertState, AlertSeverity]],
+  [IncidentViewAlerts, [AlertState]],
   [AlertViewIncidents, [IncidentState]],
 ]);
 
@@ -228,11 +228,7 @@ type AnswerListFunction = (request: any) => Promise<unknown>;
 const answerList: AnswerListFunction = async (
   request: any,
 ): Promise<unknown> => {
-  if (
-    request.modelType === AlertState ||
-    request.modelType === AlertSeverity ||
-    request.modelType === IncidentState
-  ) {
+  if (request.modelType === AlertState || request.modelType === IncidentState) {
     return listResult([]);
   }
 
