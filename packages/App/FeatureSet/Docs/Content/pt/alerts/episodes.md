@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **As condições da regra** decidem a quais alertas ela se aplica. Uma regra sem condições se aplica a todo alerta novo.
-- **A chave de agrupamento** decide quais alertas compartilham um episódio: os que têm o mesmo monitor, a mesma gravidade, o mesmo título, os de serviços que chamam uns aos outros no mapa de serviços, ou a combinação pela qual a regra agrupa. Uma regra que não agrupa por nada coloca em um único episódio todo alerta que corresponde a ela.
+- **A chave de agrupamento** decide quais alertas compartilham um episódio: os que têm o mesmo monitor, o mesmo recurso afetado, a mesma gravidade, o mesmo título, os de serviços que chamam uns aos outros no mapa de serviços, ou a combinação pela qual a regra agrupa. Uma regra que não agrupa por nada coloca em um único episódio todo alerta que corresponde a ela.
 - **A janela de tempo** decide por quanto tempo um episódio continua aceitando alertas. Ativada, um alerta só entra se chegar dentro da janela após o último alerta do episódio. Desativada, os alertas correspondentes continuam entrando até o episódio ser resolvido.
 - **Aguardar mais alertas** decide quando um novo episódio é aberto. Desativado, que é como uma regra nova começa, o primeiro alerta correspondente abre um. Ativado, um alerta aguarda sozinho até que estejam em andamento tantos alertas correspondentes do seu grupo quanto você definiu, e então um único episódio é aberto com todos eles. Veja [Abrir um episódio apenas para vários alertas](#abrir-um-episódio-apenas-para-vários-alertas).
 
@@ -41,11 +41,12 @@ Vá para **Alertas → Regras → Regras de agrupamento**. A seção **Regras** 
 
 ### Começar por um modelo
 
-Um projeto sem regras de agrupamento vê cinco regras prontas em vez de uma lista vazia; depois que você tem regras, **Criar a partir de modelo** no cartão as abre. **Adicionar regra** salva uma com um único clique, habilitada, no fim da lista e aplicada a todo alerta novo. Edite-a depois como qualquer outra regra.
+Um projeto sem regras de agrupamento vê seis regras prontas em vez de uma lista vazia; depois que você tem regras, **Criar a partir de modelo** no cartão as abre. **Adicionar regra** salva uma com um único clique, habilitada, no fim da lista e aplicada a todo alerta novo. Edite-a depois como qualquer outra regra.
 
 | Modelo                                        | Agrupa                                                                    | Janela de tempo |
 | --------------------------------------------- | ------------------------------------------------------------------------- | --------------- |
 | **Agrupar alertas do mesmo monitor**          | Um episódio por monitor                                                   | 30 minutos      |
+| **Agrupar alertas no mesmo recurso afetado** | Um episódio por recurso afetado, mesmo entre monitores diferentes | 30 minutos      |
 | **Agrupar alertas que acontecem juntos**      | Um episódio compartilhado, seja qual for o monitor                        | 10 minutos      |
 | **Agrupar alertas de serviços conectados** | Um episódio para serviços que chamam uns aos outros no mapa de serviços | 30 minutos      |
 | **Agrupar alertas por gravidade**             | Um episódio por gravidade                                                 | 30 minutos      |
@@ -56,7 +57,7 @@ Um projeto sem regras de agrupamento vê cinco regras prontas em vez de uma list
 :::steps
 #### Responder como agrupar
 
-Clique em **Criar regra personalizada** abaixo dos modelos, ou em **Criar regra de agrupamento de alertas** no cartão quando já tiver regras. Na etapa **Agrupamento**, **Agrupar alertas por** faz uma única pergunta: **Monitor**, **Tudo junto**, **Serviços conectados**, **Gravidade**, **Título** ou **Personalizado**. O **Nome** acompanha sua resposta até você digitar um seu.
+Clique em **Criar regra personalizada** abaixo dos modelos, ou em **Criar regra de agrupamento de alertas** no cartão quando já tiver regras. Na etapa **Agrupamento**, **Agrupar alertas por** faz uma única pergunta: **Monitor**, **Recurso afetado**, **Tudo junto**, **Serviços conectados**, **Gravidade**, **Título** ou **Personalizado**. O **Nome** acompanha sua resposta até você digitar um seu.
 
 #### Definir a janela de tempo
 

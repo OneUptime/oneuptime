@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **Le condizioni della regola** decidono a quali avvisi si applica. Una regola senza condizioni si applica a ogni nuovo avviso.
-- **La chiave di raggruppamento** decide quali avvisi condividono un episodio: quelli con lo stesso monitor, la stessa gravità, lo stesso titolo, quelli dei servizi che si chiamano a vicenda nella mappa dei servizi, o qualunque combinazione la regola usi per raggruppare. Una regola che non raggruppa per nulla mette in un solo episodio ogni avviso a cui corrisponde.
+- **La chiave di raggruppamento** decide quali avvisi condividono un episodio: quelli con lo stesso monitor, la stessa risorsa interessata, la stessa gravità, lo stesso titolo, quelli dei servizi che si chiamano a vicenda nella mappa dei servizi, o qualunque combinazione la regola usi per raggruppare. Una regola che non raggruppa per nulla mette in un solo episodio ogni avviso a cui corrisponde.
 - **La finestra temporale** decide per quanto tempo un episodio continua ad accettare avvisi. Se è attiva, un avviso entra solo se arriva entro la finestra dall'ultimo avviso dell'episodio. Se è disattivata, gli avvisi corrispondenti continuano a entrare finché l'episodio non è risolto.
 - **Attendi altri avvisi** decide quando si apre un nuovo episodio. Se è disattivato, come quando parte una nuova regola, il primo avviso corrispondente ne apre uno. Se è attivo, un avviso attende da solo finché non sono in corso tanti avvisi corrispondenti del suo gruppo quanti ne avete impostati, e poi si apre un solo episodio con tutti questi avvisi. Vedere [Aprire un episodio solo per più avvisi](#aprire-un-episodio-solo-per-più-avvisi).
 
@@ -41,11 +41,12 @@ Andate in **Avvisi → Regole → Regole di raggruppamento**. La sezione **Regol
 
 ### Partire da un modello
 
-Un progetto senza regole di raggruppamento vede cinque regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
+Un progetto senza regole di raggruppamento vede sei regole pronte invece di un elenco vuoto; quando avete già delle regole, **Crea da modello** sulla scheda le apre. **Aggiungi regola** ne salva una con un solo clic, abilitata, in fondo all'elenco e valida per ogni nuovo avviso. Modificatela poi come qualsiasi altra regola.
 
 | Modello                                             | Raggruppa                                                                 | Finestra temporale |
 | --------------------------------------------------- | ------------------------------------------------------------------------- | ------------------ |
 | **Raggruppa gli avvisi dello stesso monitor**       | Un episodio per monitor                                                   | 30 minuti          |
+| **Raggruppa gli avvisi sulla stessa risorsa interessata** | Un episodio per risorsa interessata, anche tra monitor diversi | 30 minuti          |
 | **Raggruppa gli avvisi che avvengono insieme**      | Un episodio condiviso, qualunque sia il monitor                           | 10 minuti          |
 | **Raggruppa gli avvisi dei servizi collegati** | Un episodio per i servizi che si chiamano a vicenda nella mappa dei servizi | 30 minuti          |
 | **Raggruppa gli avvisi per gravità**                | Un episodio per gravità                                                   | 30 minuti          |
@@ -56,7 +57,7 @@ Un progetto senza regole di raggruppamento vede cinque regole pronte invece di u
 :::steps
 #### Rispondere a come raggruppare
 
-Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola di raggruppamento degli avvisi** sulla scheda quando avete già delle regole. Nel passaggio **Raggruppamento**, **Raggruppa gli avvisi per** pone una sola domanda: **Monitor**, **Tutto insieme**, **Servizi collegati**, **Gravità**, **Titolo** o **Personalizzato**. Il **Nome** segue la vostra risposta finché non ne scrivete uno vostro.
+Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola di raggruppamento degli avvisi** sulla scheda quando avete già delle regole. Nel passaggio **Raggruppamento**, **Raggruppa gli avvisi per** pone una sola domanda: **Monitor**, **Risorsa interessata**, **Tutto insieme**, **Servizi collegati**, **Gravità**, **Titolo** o **Personalizzato**. Il **Nome** segue la vostra risposta finché non ne scrivete uno vostro.
 
 #### Impostare la finestra temporale
 

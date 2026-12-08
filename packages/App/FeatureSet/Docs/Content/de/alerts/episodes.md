@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **Die Bedingungen der Regel** entscheiden, für welche Warnungen sie gilt. Eine Regel ohne Bedingungen gilt für jede neue Warnung.
-- **Der Gruppierungsschlüssel** entscheidet, welche Warnungen sich eine Episode teilen: die mit demselben Monitor, demselben Schweregrad, demselben Titel, die bei Diensten, die sich auf der Dienstkarte gegenseitig aufrufen, oder der Mischung, nach der die Regel gruppiert. Eine Regel, die nach nichts gruppiert, legt jede Warnung, auf die sie zutrifft, in eine einzige Episode.
+- **Der Gruppierungsschlüssel** entscheidet, welche Warnungen sich eine Episode teilen: die mit demselben Monitor, derselben betroffenen Ressource, demselben Schweregrad, demselben Titel, die bei Diensten, die sich auf der Dienstkarte gegenseitig aufrufen, oder der Mischung, nach der die Regel gruppiert. Eine Regel, die nach nichts gruppiert, legt jede Warnung, auf die sie zutrifft, in eine einzige Episode.
 - **Das Zeitfenster** entscheidet, wie lange eine Episode Warnungen aufnimmt. Ist es eingeschaltet, tritt eine Warnung nur bei, wenn sie innerhalb des Fensters nach der letzten Warnung der Episode eintrifft. Ist es ausgeschaltet, treten passende Warnungen bei, bis die Episode behoben ist.
 - **Auf weitere Warnungen warten** entscheidet, wann eine neue Episode geöffnet wird. Ist es ausgeschaltet, womit eine neue Regel beginnt, öffnet die erste passende Warnung eine. Ist es eingeschaltet, wartet eine Warnung für sich, bis die von Ihnen eingestellte Anzahl passender Warnungen ihrer Gruppe läuft, und dann öffnet sich eine Episode mit ihnen allen. Siehe [Eine Episode nur für mehrere Warnungen öffnen](#eine-episode-nur-für-mehrere-warnungen-öffnen).
 
@@ -41,11 +41,12 @@ Gehen Sie zu **Warnungen → Regeln → Gruppierungsregeln**. Der Bereich **Rege
 
 ### Mit einer Vorlage beginnen
 
-Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste fünf fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
+Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste sechs fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
 
 | Vorlage                                         | Gruppiert                                                                    | Zeitfenster |
 | ----------------------------------------------- | ---------------------------------------------------------------------------- | ----------- |
 | **Warnungen desselben Monitors gruppieren**     | Eine Episode pro Monitor                                                     | 30 Minuten  |
+| **Warnungen für dieselbe betroffene Ressource gruppieren** | Eine Episode pro betroffene Ressource, auch über Monitore hinweg | 30 Minuten  |
 | **Gleichzeitige Warnungen gruppieren**          | Eine gemeinsame Episode, egal welcher Monitor                                | 10 Minuten  |
 | **Warnungen verbundener Dienste gruppieren** | Eine Episode für Dienste, die sich auf der Dienstkarte gegenseitig aufrufen | 30 Minuten  |
 | **Warnungen nach Schweregrad gruppieren**       | Eine Episode pro Schweregrad                                                 | 30 Minuten  |
@@ -56,7 +57,7 @@ Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste fünf fertige
 :::steps
 #### Festlegen, wie gruppiert wird
 
-Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie Regeln haben, auf der Karte auf **Gruppierungsregel für Warnungen erstellen**. Im Schritt **Gruppierung** stellt **Warnungen gruppieren nach** eine Frage: **Monitor**, **Alles zusammen**, **Verbundene Dienste**, **Schweregrad**, **Titel** oder **Benutzerdefiniert**. Der **Name** folgt Ihrer Antwort, bis Sie einen eigenen eingeben.
+Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie Regeln haben, auf der Karte auf **Gruppierungsregel für Warnungen erstellen**. Im Schritt **Gruppierung** stellt **Warnungen gruppieren nach** eine Frage: **Monitor**, **Betroffene Ressource**, **Alles zusammen**, **Verbundene Dienste**, **Schweregrad**, **Titel** oder **Benutzerdefiniert**. Der **Name** folgt Ihrer Antwort, bis Sie einen eigenen eingeben.
 
 #### Das Zeitfenster festlegen
 
