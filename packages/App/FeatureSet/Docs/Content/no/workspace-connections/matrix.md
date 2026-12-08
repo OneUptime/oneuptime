@@ -151,5 +151,5 @@ app_service_config_files:
 :::cards
 - [Slack](/docs/workspace-connections/slack): Full guide til vilkår og sammendrag for arbeidsområderegler.
 - [Mattermost](/docs/workspace-connections/mattermost): Referanse for selvhostet chatintegrasjon.
-- [Air-Gapped Installasjon](/docs/installation/air-gapped): Kjør OneUptime frakoblet med intern PKI og private registre.
+- [Air-Gapped Installasjon](/docs/installation/air-gapped): Kjør OneUptime offline med intern PKI og private registre.
 :::

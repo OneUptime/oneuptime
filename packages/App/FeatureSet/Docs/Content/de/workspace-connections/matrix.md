@@ -1,6 +1,6 @@
 # Matrix
 
-Verbinde OneUptime mit jedem Matrix-Homeserver (Synapse, Dendrite, Conduit) sowie souveränen Matrix-Umgebungen wie Element, Tchap und BwMessenger. Sende Vorfälle, Alarme, Episoden, geplante Wartungen, Monitore, SLOs und Bereitschafts-Updates in Matrix-Räume, erstelle automatisch private Vorfallsräume, lade Einsatzkräfte ein und steuere Vorfälle direkt aus Matrix per Bot-Befehl oder Reaktion.
+Verbinde OneUptime mit jedem Matrix-Homeserver (Synapse, Dendrite, Conduit) sowie souveränen Matrix-Umgebungen wie Element, Tchap und BwMessenger. Sende Vorfälle, Warnungen, Episoden, geplante Wartungen, Monitore, SLOs und Bereitschafts-Updates in Matrix-Räume, erstelle automatisch private Vorfallsräume, lade Einsatzkräfte ein und steuere Vorfälle direkt aus Matrix per Bot-Befehl oder Reaktion.
 
 :::cards
 - [Matrix verbinden](#matrix-verbinden): Erstelle einen Bot-Account auf deinem Homeserver und verbinde das Projekt.
@@ -58,7 +58,7 @@ Solange kein Workspace verbunden ist, enthält der Abschnitt **Arbeitsbereich** 
 
 ### Benachrichtigungsregel anlegen
 
-Öffne **Vorfälle** > **Arbeitsbereich** > **Matrix** (oder Alarme, Monitore, Bereitschaft, Geplante Wartungen, Sicherheitsereignisse oder SLOs) und erstelle eine Regel. Der Abschnitt **Arbeitsbereich** listet nur die Chat-Workspaces, die dein Projekt verbunden hat, daher erscheint **Matrix** dort, sobald es verbunden ist. Siehe [Benachrichtigungsregeln](#benachrichtigungsregeln).
+Öffne **Vorfälle** > **Arbeitsbereich** > **Matrix** (oder Warnungen, Monitore, Bereitschaft, Geplante Wartungen, Sicherheitsereignisse oder SLOs) und erstelle eine Regel. Der Abschnitt **Arbeitsbereich** listet nur die Chat-Workspaces, die dein Projekt verbunden hat, daher erscheint **Matrix** dort, sobald es verbunden ist. Siehe [Benachrichtigungsregeln](#benachrichtigungsregeln).
 :::
 
 Das Bot-Zugriffstoken und das Appservice-`hs_token` werden ausschließlich verschlüsselt auf dem OneUptime-Server gespeichert und niemals an den Browser zurückgegeben.
@@ -84,7 +84,7 @@ Jeder Bestätigungslink ist einmalig nutzbar, an die aktuelle Browser-Sitzung ge
 Matrix-Benachrichtigungsregeln funktionieren in allen sieben Produkten unter **Arbeitsbereich** > **Matrix**: **Vorfälle** (inkl. Episoden und Zusammenfassungen), **Alarme** (inkl. Episoden und Zusammenfassungen), **Geplante Wartungen**, **Monitore**, **Bereitschaft**, **Sicherheitsereignisse** und **SLOs**. Details zu Bedingungen und Filtern findest du unter [Benachrichtigungsregeln](/docs/workspace-connections/slack#benachrichtigungsregeln).
 
 - **Bestehende Räume**: gib Raumnamen, Raum-Aliase (`#ops:matrix.internal.gov`) oder Raum-IDs (`!roomid:matrix.internal.gov`) durch Kommas getrennt an.
-- **Automatische Vorfallsräume**: OneUptime legt pro Vorfall, Alarm, Episode oder Wartungsereignis einen Raum mit der gewählten Standardsichtbarkeit an, lädt verknüpfte Einsatzkräfte ein und zeigt **In Matrix öffnen** sowie die **Matrix-Raum**-Mitgliederkarte auf der Detailseite.
+- **Automatische Vorfallsräume**: OneUptime legt pro Vorfall, Warnung, Episode oder Wartungsereignis einen Raum mit der gewählten Standardsichtbarkeit an, lädt verknüpfte Einsatzkräfte ein und zeigt **In Matrix öffnen** sowie die **Matrix-Raum**-Mitgliederkarte auf der Detailseite.
 - **Formatierte Nachrichten**: OneUptime sendet sowohl reinen Text (`body`) als auch bereinigtes `org.matrix.custom.html` (`formatted_body`) und entschärft `@room` in zitierten Titeln oder Beschreibungen.
 
 ## Bot-Befehle und Appservice
@@ -93,16 +93,16 @@ Damit Einsatzkräfte Vorfälle direkt aus Matrix-Räumen bestätigen, lösen ode
 
 ### Unterstützte Befehle und Reaktionen
 
-In jedem Matrix-Raum, der mit einem Vorfall, Alarm oder einer Episode verknüpft ist:
+In jedem Matrix-Raum, der mit einem Vorfall, einer Warnung oder einer Episode verknüpft ist:
 
 | Aktion in Matrix | Wirkung in OneUptime |
 | --- | --- |
-| `!ack` / `!acknowledge` | Bestätigt den verknüpften Vorfall, Alarm oder die Episode im Namen des Absenders. |
-| `!resolve` | Löst den verknüpften Vorfall, Alarm oder die Episode im Namen des Absenders. |
-| `!note <message>` | Fügt eine private interne Notiz zum verknüpften Vorfall, Alarm oder zur Episode hinzu. |
+| `!ack` / `!acknowledge` | Bestätigt den verknüpften Vorfall, die Warnung oder die Episode im Namen des Absenders. |
+| `!resolve` | Löst den verknüpften Vorfall, die Warnung oder die Episode im Namen des Absenders. |
+| `!note <message>` | Fügt eine private interne Notiz zum verknüpften Vorfall, zur Warnung oder zur Episode hinzu. |
 | `!help` | Sendet die Übersicht aller unterstützten Befehle in den Raum. |
-| 👀 / 👍 | Bestätigt den verknüpften Vorfall, Alarm oder die Episode. |
-| ✅ | Löst den verknüpften Vorfall, Alarm oder die Episode. |
+| 👀 / 👍 | Bestätigt den verknüpften Vorfall, die Warnung oder die Episode. |
+| ✅ | Löst den verknüpften Vorfall, die Warnung oder die Episode. |
 
 ### Synapse-Appservice-Registrierung
 
