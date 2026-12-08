@@ -47,7 +47,7 @@ De är åtskilda med flit. Att slå på alla kanaler i **Aviseringsinställninga
 | **Larm och aviseringar** | **Aviseringsmetoder**, **Så når man mig**, **Aviseringsinställningar** och **E-postinställningar**, där du bestämmer hur många e-postmeddelanden dina uppdateringar blir |
 | **Jourlarm och samtal** | **Jourloggar**: varje gång du larmades i det här projektet, och vad som skickades; **Inkommande telefonnummer**: numret som en policy för inkommande samtal ringer dig på |
 | **Profil och kalender** | **Kalenderflöde**: dina jourpass i din kalenderapp, och påminnelser innan de börjar; **Anpassade fält**: uppgifter som ditt projekt ber sina medlemmar om |
-| **Arbetsyta** | **Slack**, **Microsoft Teams** och **Mattermost**: ditt eget konto, i varje arbetsyta som projektet har anslutit |
+| **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matris**: ditt eget konto, i varje arbetsyta som projektet har anslutit |
 
 **Kom igång** och **Larm och aviseringar** är öppna; de andra avsnitten börjar ihopfällda, och ett avsnitt öppnas av sig självt när du är på en av dess sidor. **Arbetsyta** visas bara när projektet har anslutit Slack, Microsoft Teams eller Mattermost.
 

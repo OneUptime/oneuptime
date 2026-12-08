@@ -100,8 +100,8 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 | एट्रिब्यूट | मान |
 | --- | --- |
-| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `unified_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, या `none` जब किसी को कुछ नहीं सौंपा गया |
+| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `custom_channel` |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `unified_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `webhook`, `custom_channel`, या `none` जब किसी को कुछ नहीं सौंपा गया |
 | `notification.provider.config` | इंस्टॉलेशन के अपने खाते और सेटिंग्स के लिए `global`; किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता, SMTP सर्वर, वेबहुक या वर्कस्पेस कनेक्शन के लिए `project`, जिनकी विफलताएँ ठीक करना प्रोजेक्ट का काम है |
 | `notification.on_call_page` | ऑन-कॉल पेज की सूचना के लिए `true`, वरना `false` |
 | `outcome` | `success`, `failure` या `not_sent`, जैसा नीचे है |
