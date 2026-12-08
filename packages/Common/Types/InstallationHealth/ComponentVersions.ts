@@ -1,5 +1,11 @@
 import VersionUtil, { ParsedVersion } from "../../Utils/VersionUtil";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey } from "../Translator";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+  readServerInstallKind,
+} from "./InstallKindWords";
 
 /*
  * EVERY PART OF ONEUPTIME, AND THE RELEASE EACH RUNS (#12772).
@@ -157,6 +163,7 @@ export const GLOBAL_PROBE_RELEASE_FIXES: Readonly<{
   dockerCompose: string;
   kubernetes: string;
   unknown: string;
+  quickstart: string;
 }> = {
   dockerCompose: translationKey(
     "Run npm run update to update the probes Docker Compose runs. A probe you started yourself: pull oneuptime/probe:{{serverRelease}} and start it again.",
@@ -166,6 +173,13 @@ export const GLOBAL_PROBE_RELEASE_FIXES: Readonly<{
   ),
   unknown: translationKey(
     "Update the probe to {{serverRelease}}: npm run update on Docker Compose, helm upgrade on Kubernetes, or pull oneuptime/probe:{{serverRelease}} and start it again for a probe you started yourself.",
+  ),
+  /*
+   * The standalone quickstart's (#13059): its update pulls probe-1, the one
+   * global probe it runs, again.
+   */
+  quickstart: translationKey(
+    "Download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d to update probe-1, the probe the quickstart runs. A probe you started yourself: pull oneuptime/probe:{{serverRelease}} and start it again.",
   ),
 };
 
@@ -177,6 +191,17 @@ export const GLOBAL_PROBE_RELEASE_FIXES: Readonly<{
 export const GLOBAL_RUNNER_RELEASE_FIX: string = translationKey(
   "Update the Runner to {{serverRelease}}: npm run update on Docker Compose, helm upgrade on Kubernetes, or pull oneuptime/runner:{{serverRelease}} and start it again for a Runner you started yourself.",
 );
+
+/*
+ * The standalone quickstart's own (#13059): its update pulls global-runner
+ * again. Docker Compose, Kubernetes and a server that cannot tell read the
+ * words for both (getGlobalRunnerReleaseFix).
+ */
+export const GLOBAL_RUNNER_RELEASE_FIX_ON: InstallKindWords = {
+  [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+    "Update the Runner to {{serverRelease}}: for global-runner, the Runner the quickstart runs, download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml pull and docker compose -f compose.quickstart.yml up -d; for a Runner you started yourself, pull oneuptime/runner:{{serverRelease}} and start it again.",
+  ),
+};
 
 const timeOf: (value: string | null | undefined) => number = (
   value: string | null | undefined,
@@ -561,10 +586,23 @@ export default class ComponentVersionsUtil {
       return GLOBAL_PROBE_RELEASE_FIXES.dockerCompose;
     }
 
+    if (installKind === ServerInstallKind.DockerComposeQuickstart) {
+      return GLOBAL_PROBE_RELEASE_FIXES.quickstart;
+    }
+
     if (installKind === "kubernetes") {
       return GLOBAL_PROBE_RELEASE_FIXES.kubernetes;
     }
 
     return GLOBAL_PROBE_RELEASE_FIXES.unknown;
+  }
+
+  // The fix for a global Runner on another release, for the install.
+  public static getGlobalRunnerReleaseFix(installKind: string): string {
+    return getInstallKindWords({
+      installKind: readServerInstallKind(installKind),
+      both: GLOBAL_RUNNER_RELEASE_FIX,
+      byInstallKind: GLOBAL_RUNNER_RELEASE_FIX_ON,
+    });
   }
 }

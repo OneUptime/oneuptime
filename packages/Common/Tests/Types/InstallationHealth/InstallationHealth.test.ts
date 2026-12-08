@@ -3597,6 +3597,11 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
       );
       expect(fix.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.postgres);
 
+      // Read as getInstallKindWords reads them: each install's own, where it has them.
+      const pgBouncerFixOn: Readonly<
+        Partial<Record<ServerInstallKind, string>>
+      > = INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind;
+
       for (const installKind of [
         ServerInstallKind.DockerCompose,
         ServerInstallKind.Kubernetes,
@@ -3604,11 +3609,7 @@ describe("Day 2 Operations automatic root-cause detection (#12025)", () => {
         expect(
           only(behindPgBouncer(POSTGRES_CONNECTIONS_FIX_PERCENT, installKind))
             .fix,
-        ).toBe(
-          INSTALLATION_HEALTH_POSTGRES_CONNECTIONS_PGBOUNCER_FIX.byInstallKind[
-            installKind
-          ],
-        );
+        ).toBe(pgBouncerFixOn[installKind]);
       }
 
       // It runs PgBouncer: never told to turn it on.

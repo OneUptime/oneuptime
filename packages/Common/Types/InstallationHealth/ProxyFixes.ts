@@ -1,3 +1,4 @@
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey } from "../Translator";
 import { AddressCheckProxy } from "./AddressCheck";
 
@@ -17,6 +18,12 @@ import { AddressCheckProxy } from "./AddressCheck";
  * WebSocket fix of the proxy the last check named. The guides
  * (self-hosted/oneuptime-health.md, "The proxy in front of OneUptime", and
  * the reverse proxy recipes) give the same lines in full.
+ *
+ * The standalone quickstart (compose.quickstart.yml, #13059) reads its own
+ * words where its steps differ (PROXY_FIXES_ON_QUICKSTART): it opens
+ * OneUptime's port 4317 for OTLP over gRPC only while its .env sets
+ * ONEUPTIME_OTLP_GRPC_PORT, which the full install sets by default, and it
+ * is no Helm release.
  */
 
 export enum ProxyFixKind {
@@ -167,15 +174,74 @@ export const PROXY_FIXES: Readonly<Record<ProxyFixKind, ProxyFixWords>> = {
   },
 };
 
-// The fix for this kind, for the proxy the answers named, or for any proxy.
+/*
+ * The standalone quickstart's own words (#13059), read on it before those
+ * above; a proxy they do not name reads the words above, which hold there.
+ *
+ *   - OTLP over gRPC: its port 4317 is closed until its .env sets
+ *     ONEUPTIME_OTLP_GRPC_PORT, so the proxy's lines come after the step
+ *     that opens it. Cloudflare passes gRPC on to the HTTPS OneUptime
+ *     serves itself, on port 443, where its ingress takes it: nothing to
+ *     open.
+ *   - ingress-nginx's request size: the chart's annotation and helm
+ *     upgrade are not the quickstart's, so it reads the words that name
+ *     ingress-nginx's annotation among the usual proxies'.
+ */
+export const PROXY_FIXES_ON_QUICKSTART: Readonly<
+  Partial<Record<ProxyFixKind, ProxyFixWords>>
+> = {
+  [ProxyFixKind.Grpc]: {
+    any: translationKey(
+      "If exporters send OTLP over gRPC to this address, open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml (4317 for a proxy on another machine), then run docker compose -f compose.quickstart.yml up -d. Have the proxy speak HTTP/2 and pass the /opentelemetry.proto.collector. paths on to that port as HTTP/2 without TLS, as the guide shows. Otherwise there is nothing to change: OTLP over HTTP at /otlp works.",
+    ),
+    byProxy: {
+      [AddressCheckProxy.Nginx]: translationKey(
+        "Open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. In Nginx, add http2 on; to the server and a location /opentelemetry.proto.collector. with grpc_pass grpc://127.0.0.1:4317;, then reload Nginx.",
+      ),
+      [AddressCheckProxy.Caddy]: translationKey(
+        "Open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. In Caddy, add @otlpGrpc path /opentelemetry.proto.collector.* and reverse_proxy @otlpGrpc h2c://localhost:4317 to the site, then reload Caddy.",
+      ),
+      [AddressCheckProxy.Traefik]: translationKey(
+        "Open OneUptime's port 4317 with ONEUPTIME_OTLP_GRPC_PORT=127.0.0.1:4317 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. In Traefik, add a router for PathPrefix(`/opentelemetry.proto.collector.`) to a service whose server URL is h2c://127.0.0.1:4317, then restart Traefik.",
+      ),
+    },
+  },
+  [ProxyFixKind.RequestSize]: {
+    any: PROXY_FIXES[ProxyFixKind.RequestSize].any,
+    byProxy: {
+      [AddressCheckProxy.IngressNginx]:
+        PROXY_FIXES[ProxyFixKind.RequestSize].any,
+    },
+  },
+};
+
+/*
+ * The fix for this kind, for the proxy the answers named, or for any
+ * proxy; on the standalone quickstart (`installKind`), its own words
+ * where it has them.
+ */
 export const getProxyFix: (
   kind: ProxyFixKind,
   proxy: AddressCheckProxy | null | undefined,
+  installKind?: ServerInstallKind | null | undefined,
 ) => string = (
   kind: ProxyFixKind,
   proxy: AddressCheckProxy | null | undefined,
+  installKind?: ServerInstallKind | null | undefined,
 ): string => {
   const words: ProxyFixWords = PROXY_FIXES[kind];
+  const quickstart: ProxyFixWords | undefined =
+    installKind === ServerInstallKind.DockerComposeQuickstart
+      ? PROXY_FIXES_ON_QUICKSTART[kind]
+      : undefined;
+
+  if (quickstart) {
+    return (
+      (proxy && quickstart.byProxy[proxy]) ||
+      (proxy && words.byProxy[proxy]) ||
+      quickstart.any
+    );
+  }
 
   return (proxy && words.byProxy[proxy]) || words.any;
 };

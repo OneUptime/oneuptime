@@ -1,15 +1,26 @@
 import EncryptionKeyCheck, {
+  ADOPT_ENCRYPTION_SECRET_STEP,
   ALLOW_ENCRYPTION_SECRET_MISMATCH,
   ENCRYPTION_KEY_CHECK_TEXT,
+  ENCRYPTION_SECRET_MISMATCH_FIX,
+  ENCRYPTION_SECRET_MISMATCH_FIX_ON,
   ENCRYPTION_SECRET_MISMATCH_MESSAGE,
+  ENCRYPTION_SECRET_MISMATCH_PROBLEM,
   EncryptionKeyCheckBootAction,
   EncryptionKeyCheckResult,
   EncryptionKeyCheckVerdict,
+  getEncryptionSecretMismatchMessage,
 } from "../../../Server/Utils/EncryptionKeyCheck";
 import Encryption from "../../../Server/Utils/Encryption";
 import { redactLogString } from "../../../Server/Utils/LogRedaction";
 import SaltedAES from "../../../Server/Utils/SaltedAES";
+import InstallationHealthUtil, {
+  InstallationHealthFindingId,
+} from "../../../Types/InstallationHealth/InstallationHealth";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import path from "path";
 
 /*
  * What a key check, or a sample of stored values, says of ENCRYPTION_SECRET,
@@ -223,5 +234,166 @@ describe("EncryptionKeyCheck", () => {
         expect(redactLogString(message)).toBe(message);
       }
     });
+  });
+});
+
+/*
+ * The standalone quickstart (compose.quickstart.yml) has no config.env and
+ * no Secret (#13059): its init-secrets keeps the key in the server-secrets
+ * volume, a value its .env sets overrides it, and its backup is
+ * oneuptime-secrets.tar. The boot log and the Health page say so there.
+ */
+describe("EncryptionKeyCheck on the standalone quickstart", () => {
+  // <repo>/packages/Common/Tests/Server/Utils -> <repo>
+  const REPOSITORY_ROOT: string = path.resolve(__dirname, "../../../../..");
+  const QUICKSTART: string = (
+    ENCRYPTION_SECRET_MISMATCH_FIX_ON as Readonly<
+      Partial<Record<ServerInstallKind, string>>
+    >
+  )[ServerInstallKind.DockerComposeQuickstart]!;
+
+  function read(relativePath: string): string {
+    return fs.readFileSync(path.join(REPOSITORY_ROOT, relativePath), "utf8");
+  }
+
+  test("its fix names the server-secrets volume, oneuptime-secrets.tar and .env, and no config.env, npm or Secret", () => {
+    const message: string = getEncryptionSecretMismatchMessage(
+      ServerInstallKind.DockerComposeQuickstart,
+    );
+
+    // What npm run doctor and diagnose.sh look for in a stopped container's log.
+    expect(message).toBe(`${ENCRYPTION_SECRET_MISMATCH_PROBLEM} ${QUICKSTART}`);
+
+    for (const step of [
+      "server-secrets volume",
+      "oneuptime-secrets.tar",
+      "tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET",
+      "ENCRYPTION_SECRET in .env beside compose.quickstart.yml",
+      "docker compose -f compose.quickstart.yml up -d",
+    ]) {
+      expect({ step, named: QUICKSTART.includes(step) }).toEqual({
+        step,
+        named: true,
+      });
+    }
+
+    // A Kubernetes Secret, not the setting ENCRYPTION_SECRET.
+    expect(QUICKSTART).not.toMatch(
+      /config\.env|\bnpm\b|\bSecret\b|\b[Hh]elm\b|kubectl/,
+    );
+  });
+
+  test("every other install, and a boot that was not told, says the issue's words", () => {
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.Unknown,
+      undefined,
+      null,
+    ]) {
+      expect({
+        installKind,
+        message: getEncryptionSecretMismatchMessage(installKind),
+      }).toEqual({ installKind, message: ISSUE_WORDS });
+    }
+  });
+
+  test("a boot on the quickstart stops with its words, on one line the log's redaction leaves whole", () => {
+    for (const [result, allowMismatch] of [
+      [{ verdict: EncryptionKeyCheckVerdict.DoesNotMatch }, false],
+      [{ verdict: EncryptionKeyCheckVerdict.DoesNotMatch }, true],
+      [
+        {
+          verdict: EncryptionKeyCheckVerdict.SampleDoesNotMatch,
+          sample: { read: 1, unread: 1 },
+        },
+        false,
+      ],
+    ] as Array<[EncryptionKeyCheckResult, boolean]>) {
+      const message: string = EncryptionKeyCheck.getBootAction({
+        result,
+        allowMismatch,
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+      }).log!.message;
+
+      expect(
+        message.startsWith(
+          getEncryptionSecretMismatchMessage(
+            ServerInstallKind.DockerComposeQuickstart,
+          ),
+        ),
+      ).toBe(true);
+      expect(message).not.toContain("\n");
+      expect(redactLogString(message)).toBe(message);
+      expect(message).not.toMatch(/config\.env|\bnpm\b|\b[Hh]elm\b|kubectl/);
+    }
+
+    /*
+     * The step that ends a start with this key when the old one is lost for
+     * good (#13026): OneUptime Health's button, as the quickstart has no npm
+     * scripts. Every other install reads the step for both.
+     */
+    expect(
+      EncryptionKeyCheck.getBootAction({
+        result: { verdict: EncryptionKeyCheckVerdict.DoesNotMatch },
+        allowMismatch: true,
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+      }).log!.message,
+    ).toContain(
+      "once this key is adopted as the database's (Adopt ENCRYPTION_SECRET on OneUptime Health)",
+    );
+
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.Unknown,
+      undefined,
+    ]) {
+      expect(
+        EncryptionKeyCheck.getBootAction({
+          result: { verdict: EncryptionKeyCheckVerdict.DoesNotMatch },
+          allowMismatch: true,
+          installKind: installKind,
+        }).log!.message,
+      ).toContain(`(${ADOPT_ENCRYPTION_SECRET_STEP})`);
+    }
+  });
+
+  test("the steps it names are the quickstart's: init-secrets writes .env's ENCRYPTION_SECRET into server-secrets, which the backup tars", () => {
+    const compose: string = read("compose.quickstart.yml");
+    const guide: string = read(
+      "packages/App/FeatureSet/Docs/Content/en/installation/docker-compose.md",
+    );
+
+    expect(compose).toContain("- server-secrets:/run/oneuptime-secrets\n");
+    expect(compose).toContain(
+      'ensure_secret /run/oneuptime-secrets ENCRYPTION_SECRET "$${ENCRYPTION_SECRET:-}"',
+    );
+    // The archive holds oneuptime-secrets/ENCRYPTION_SECRET, as the fix reads it.
+    expect(guide).toContain(
+      "tar -C /run -cf - oneuptime-secrets oneuptime-agent-secrets > oneuptime-secrets.tar",
+    );
+  });
+
+  test("the Health page says the same words: the quickstart's there, the issue's everywhere else", () => {
+    expect(
+      InstallationHealthUtil.getFix(
+        InstallationHealthFindingId.EncryptionSecretMismatch,
+        ServerInstallKind.DockerComposeQuickstart,
+      ),
+    ).toBe(QUICKSTART);
+
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.Unknown,
+    ]) {
+      expect(
+        InstallationHealthUtil.getFix(
+          InstallationHealthFindingId.EncryptionSecretMismatch,
+          installKind,
+        ),
+      ).toBe(ENCRYPTION_SECRET_MISMATCH_FIX);
+    }
   });
 });

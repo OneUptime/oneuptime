@@ -138,9 +138,8 @@ El inicio rápido ejecuta OneUptime desde un solo archivo, para probarlo: para u
 - `npm run backup` y `npm run restore`, y lo que Configuración del servidor en el Admin Dashboard muestra de sus copias de seguridad: [Hacer copia de seguridad del inicio rápido](#hacer-copia-de-seguridad-del-inicio-rápido) lo hace a mano.
 - `npm run doctor`, y las comprobaciones que hace `npm start` antes y después de iniciar OneUptime.
 - Límites de memoria ajustados al servidor: con menos de 16 GB de memoria, defínelos tú mismo en `.env`, como muestra el encabezado del archivo.
-- Los overlays low-RAM y scale, el ClamAV incluido y el archivo append-only de Valkey (`VALKEY_APPEND_ONLY`).
+- Los overlays low-RAM y scale.
 - OTLP sobre gRPC en el puerto 4317, que abre la instalación completa: el inicio rápido solo lo abre mientras `.env` define `ONEUPTIME_OTLP_GRPC_PORT`, como muestra el encabezado del archivo.
-- Una autoridad de certificación propia (`TRUSTED_CA_CERTIFICATES_FILE`): el inicio rápido no monta ningún archivo así.
 
 Si ya tienes Docker con el complemento Compose v2 y quieres iniciar OneUptime sin clonar el repositorio ni instalar Node.js en el host, descarga el archivo independiente `compose.quickstart.yml`, con el perfil seccomp de la sonda a su lado, e inícialo en esa carpeta:
 
@@ -484,7 +483,7 @@ Para renovar el certificado, copia los archivos nuevos sobre los antiguos, con l
 
 **Estado de OneUptime**, en el Admin Dashboard, avisa 14 días antes de que caduque el certificado con el que se sirve `HOST`, y envía un correo a los administradores del servidor. También dice cuándo el ingress sirve en su lugar su certificado temporal, lo que ocurre cuando nunca ha podido servir el tuyo, y dónde mirar.
 
-El [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs) no monta ninguna carpeta `certs`: para usar tu propio certificado, ejecuta OneUptime con el instalador.
+El [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs) monta del mismo modo en su ingress la carpeta `certs` que está junto a `compose.quickstart.yml`: copia ahí los archivos, pon las mismas líneas en su `.env` y ejecuta `docker compose -f compose.quickstart.yml up -d`. Si la carpeta no existe, Docker la crea cuando arranca el inicio rápido, con root como propietario en Linux: créala tú antes con `mkdir certs` para copiar archivos en ella sin `sudo`. El inicio rápido no tiene un `npm start` que compruebe los archivos: si su ingress no los sirve, `docker compose -f compose.quickstart.yml logs ingress` dice por qué.
 
 ### Usar tu propio proxy inverso
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` comprueba primero el archivo. Se detiene cuando falta el archivo o no contiene ningún certificado, y dice en cuántas autoridades de certificación confía OneUptime.
 :::
 
-Docker Compose monta el archivo, de solo lectura, en la aplicación, el ingress, las sondas y el Runner global, y en el worker, el critical worker y el telemetry writer de la superposición de escala. Cada uno confía en él además de en las autoridades de certificación públicas: para el correo, el inicio de sesión único, los webhooks, los proveedores de LLM, Let's Encrypt o [tu propio servidor ACME](#pedir-certificados-a-otro-servidor-acme-o-por-dns), y cada monitor. Al arrancar, las sondas también se lo dan a los navegadores de los monitores sintéticos. El [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs) no monta ningún archivo así: para confiar en una autoridad de certificación propia, ejecuta OneUptime con el instalador.
+Docker Compose monta el archivo, de solo lectura, en la aplicación, el ingress, las sondas y el Runner global, y en el worker, el critical worker y el telemetry writer de la superposición de escala. Cada uno confía en él además de en las autoridades de certificación públicas: para el correo, el inicio de sesión único, los webhooks, los proveedores de LLM, Let's Encrypt o [tu propio servidor ACME](#pedir-certificados-a-otro-servidor-acme-o-por-dns), y cada monitor. Al arrancar, las sondas también se lo dan a los navegadores de los monitores sintéticos. El [inicio rápido independiente](#inicio-rápido-independiente-sin-clonar-sin-nodejs) lo monta del mismo modo en su aplicación, su ingress, su sonda, su Runner global y su doctor: indícalo en su `.env`, a partir de la carpeta donde está `compose.quickstart.yml`, como `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, y después ejecuta `docker compose -f compose.quickstart.yml up -d`. No tiene un `npm start` que compruebe el archivo: si el archivo no existe, el arranque se detiene antes de reemplazar ningún contenedor.
 
 Cada contenedor lee el archivo al arrancar. Después de cambiar lo que contiene el archivo, reinicia OneUptime:
 
@@ -1644,6 +1643,10 @@ Descarga el archivo cada vez: lleva los ajustes de cada versión y sus valores p
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#ajustes-cuyo-valor-predeterminado-cambió) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 Igual que con `npm run update`, las migraciones de base de datos de la nueva versión se ejecutan al arrancar la aplicación: `up -d` las espera hasta 20 minutos, e inicia `ingress`, `probe-1` y `global-runner` en cuanto la aplicación está lista. Si se detiene con `dependency failed to start` mientras `docker compose -f compose.quickstart.yml logs app` sigue diciendo `Still applying`, deja que la migración termine y después vuelve a ejecutar `docker compose -f compose.quickstart.yml up -d`.
+
+Desde la versión posterior a la 18.4.0, el Valkey del inicio rápido guarda sus datos en un volumen `valkey` y lee `VALKEY_APPEND_ONLY` del `.env`, como el de la instalación completa: si no está, vale `no`, y Valkey no guarda nada en disco, como antes. Pon ahí `VALKEY_APPEND_ONLY=yes` para conservar los trabajos que esperan ejecutarse y la telemetría ya aceptada cuando Valkey se reinicia. El ClamAV incluido solo arranca cuando el `.env` tiene `COMPOSE_PROFILES=clamav`, y OneUptime analiza con él los archivos subidos en cuanto también tiene `CLAMAV_HOST=clamav`.
+
+El archivo nuevo también monta la carpeta `certs` que está a su lado en el ingress, y el archivo que indica `TRUSTED_CA_CERTIFICATES_FILE` en la aplicación, el ingress, la sonda, el Runner global y el doctor, como hace la instalación completa: tu propio certificado y tu propia autoridad de certificación funcionan desde el `.env`. Docker crea la carpeta `certs`, vacía, si no existe. Si tu `.env` ya define `TRUSTED_CA_CERTIFICATES_FILE`, que antes no llegaba a ningún contenedor, pon ese archivo en su sitio antes de actualizar: mientras no exista, `up -d` se detiene con el mensaje de Docker `bind source path does not exist` antes de reemplazar ningún contenedor.
 
 ### Hacer copia de seguridad del inicio rápido
 

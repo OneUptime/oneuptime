@@ -34,6 +34,7 @@ import ProcessHealthUtil, {
   ProcessView,
 } from "../../../Types/InstallationHealth/ProcessHealth";
 import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 
 /*
@@ -912,6 +913,11 @@ describe("the catalogue", () => {
       guide: INSTALLATION_HEALTH_GUIDES.versions,
       words: PROCESS_MIXED_VERSIONS_WORDS,
       fix: PROCESS_MIXED_VERSIONS_FIXES.unknown,
+      // The standalone quickstart's own (#13059); every other install reads `fix`.
+      fixOn: {
+        [ServerInstallKind.DockerComposeQuickstart]:
+          PROCESS_MIXED_VERSIONS_FIXES.quickstart,
+      },
     });
     expect(
       INSTALLATION_HEALTH_WORDS[
@@ -922,6 +928,10 @@ describe("the catalogue", () => {
       guide: INSTALLATION_HEALTH_GUIDES.versions,
       words: PROCESS_SETTINGS_DIFFER_WORDS,
       fix: PROCESS_SETTINGS_DIFFER_FIXES.unknown,
+      fixOn: {
+        [ServerInstallKind.DockerComposeQuickstart]:
+          PROCESS_SETTINGS_DIFFER_FIXES.quickstart,
+      },
     });
   });
 

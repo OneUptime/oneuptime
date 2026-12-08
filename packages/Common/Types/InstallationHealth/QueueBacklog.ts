@@ -27,10 +27,11 @@ import { INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX as QUEUE_WORKERS_BACKLOG_FIX } fr
  *
  * Its fix is this install's setting for more room, the Capacity check's
  * own (getQueueJobsSetting): the critical workers' for a critical queue
- * the install leaves to them (#12914). Unless the jobs wait on something more
- * workers would make worse: PostgreSQL near its connection limit, or, for
- * the Telemetry queue, ClickHouse refusing inserts. Its fix then points to
- * that finding.
+ * the install leaves to them (#12914), and the standalone quickstart's
+ * own, whose app works the queues (#13059). Unless the jobs wait on
+ * something more workers would make worse: PostgreSQL near its connection
+ * limit, or, for the Telemetry queue, ClickHouse refusing inserts. Its fix
+ * then points to that finding.
  *
  * A queue whose wait could not be read is judged by its count, as before.
  *
@@ -220,10 +221,17 @@ export function getQueueBacklogFix(data: {
     };
   }
 
-  // The telemetry writers insert this queue's telemetry: more of them, not more workers.
+  /*
+   * The telemetry writers insert this queue's telemetry: more of them, not
+   * more workers. The standalone quickstart runs none (#13059): its app
+   * inserts it once its .env names none.
+   */
   if (data.hasTelemetryWriters && data.queue === TELEMETRY_QUEUE) {
     return {
-      fix: QUEUE_WORKERS_BACKLOG_FIX.telemetryWriters,
+      fix:
+        data.installKind === ServerInstallKind.DockerComposeQuickstart
+          ? QUEUE_WORKERS_BACKLOG_FIX.telemetryWritersOnQuickstart
+          : QUEUE_WORKERS_BACKLOG_FIX.telemetryWriters,
       values: {},
     };
   }

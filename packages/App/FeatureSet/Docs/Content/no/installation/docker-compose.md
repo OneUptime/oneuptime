@@ -138,9 +138,8 @@ Hurtigstarten kjører OneUptime fra én fil, for å prøve det: for en server du
 - `npm run backup` og `npm run restore`, og det Serveroppsett i Admin Dashboard viser om sikkerhetskopiene deres: [Ta sikkerhetskopi av hurtigstarten](#ta-sikkerhetskopi-av-hurtigstarten) gjør det for hånd.
 - `npm run doctor`, og kontrollene `npm start` gjør før og etter at den starter OneUptime: Hurtigstarten har sin egen doctor, nedenfor.
 - Minnegrenser tilpasset serveren: med mindre enn 16 GB minne setter du dem selv i `.env`, slik toppen av filen viser.
-- Overleggene for lav RAM og skalering, den medfølgende ClamAV og Valkeys append-only-fil (`VALKEY_APPEND_ONLY`).
+- Overleggene for lav RAM og skalering.
 - OTLP over gRPC på port 4317, som den fulle installasjonen åpner: Hurtigstarten åpner den bare så lenge `.env` setter `ONEUPTIME_OTLP_GRPC_PORT`, slik toppen av filen viser.
-- Din egen sertifikatutsteder (`TRUSTED_CA_CERTIFICATES_FILE`): Hurtigstarten monterer ingen slik fil.
 
 Hvis du allerede har Docker med Compose v2-tillegget og vil starte OneUptime uten å klone depotet eller installere Node.js på verten, laster du ned den frittstående filen `compose.quickstart.yml`, med sondens seccomp-profil ved siden av, og starter den i den mappen:
 
@@ -484,7 +483,7 @@ For å fornye sertifikatet kopierer du de nye filene over de gamle, med de samme
 
 **OneUptime-tilstand** i Admin Dashboard advarer 14 dager før sertifikatet `HOST` leveres med, utløper, og sender e-post til serveradministratorene. Den sier også når ingressen leverer sitt midlertidige sertifikat i stedet, noe som skjer når den aldri har klart å levere ditt, og hvor du skal se.
 
-Den [frittstående hurtigstarten](#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) monterer ingen mappe `certs`: For å bruke ditt eget sertifikat kjører du OneUptime med installasjonsprogrammet.
+Den [frittstående hurtigstarten](#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) monterer mappen `certs` ved siden av `compose.quickstart.yml` i ingressen sin på samme måte: Kopier filene dit, sett de samme linjene i `.env`-filen dens, og kjør `docker compose -f compose.quickstart.yml up -d`. Når mappen ikke finnes, lager Docker den når hurtigstarten starter, eid av root på Linux: Lag den selv først med `mkdir certs` for å kopiere filer inn i den uten `sudo`. Hurtigstarten har ingen `npm start` som kontrollerer filene: Når ingressen ikke leverer dem, sier `docker compose -f compose.quickstart.yml logs ingress` hvorfor.
 
 ### Bruk din egen reverse proxy
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` sjekker filen først. Den stopper når filen mangler eller ikke inneholder noe sertifikat, og sier hvor mange sertifikatutstedere OneUptime stoler på.
 :::
 
-Docker Compose monterer filen, skrivebeskyttet, i appen, ingressen, sondene og den globale Runneren, og i workeren, den kritiske workeren og telemetry writeren i skalerings-overlegget. Hver av dem stoler på den i tillegg til de offentlige sertifikatutstederne: for e-post, single sign-on, webhooks, LLM-leverandører, Let's Encrypt eller [din egen ACME-server](#bestill-sertifikater-fra-en-annen-acme-server-eller-over-dns), og alle monitorer. Når de starter, gir sondene den også til nettleserne til syntetiske monitorer. Den [frittstående hurtigstarten](#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) monterer ingen slik fil: For å stole på en egen sertifikatutsteder kjører du OneUptime med installasjonsprogrammet.
+Docker Compose monterer filen, skrivebeskyttet, i appen, ingressen, sondene og den globale Runneren, og i workeren, den kritiske workeren og telemetry writeren i skalerings-overlegget. Hver av dem stoler på den i tillegg til de offentlige sertifikatutstederne: for e-post, single sign-on, webhooks, LLM-leverandører, Let's Encrypt eller [din egen ACME-server](#bestill-sertifikater-fra-en-annen-acme-server-eller-over-dns), og alle monitorer. Når de starter, gir sondene den også til nettleserne til syntetiske monitorer. Den [frittstående hurtigstarten](#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) monterer den på samme måte i appen, ingressen, sonden, den globale Runneren og doctor: Angi den i `.env`-filen dens, regnet fra mappen `compose.quickstart.yml` ligger i, for eksempel `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, og kjør deretter `docker compose -f compose.quickstart.yml up -d`. Den har ingen `npm start` som kontrollerer filen: Når filen ikke finnes, stopper starten før den erstatter noen container.
 
 Hver container leser filen når den starter. Når du har endret innholdet i filen, starter du OneUptime på nytt:
 
@@ -1644,6 +1643,10 @@ Last ned filen hver gang: den har innstillingene til hver utgivelse og standardv
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#innstillinger-der-standardverdien-er-endret) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 Som med `npm run update` kjører den nye utgivelsens databasemigreringer når appen starter: `up -d` venter opptil 20 minutter på dem, og starter `ingress`, `probe-1` og `global-runner` når appen er klar. Hvis den stopper med `dependency failed to start` mens `docker compose -f compose.quickstart.yml logs app` fortsatt sier `Still applying`, lar du migreringen bli ferdig, og kjører deretter `docker compose -f compose.quickstart.yml up -d` på nytt.
+
+Fra utgivelsen etter 18.4.0 lagrer hurtigstartens Valkey dataene sine i et `valkey`-volum og leser `VALKEY_APPEND_ONLY` fra `.env`, slik den fulle installasjonens gjør: Uten linjen er den `no`, og Valkey lagrer ingenting på disk, som før. Sett `VALKEY_APPEND_ONLY=yes` der for å beholde jobbene som venter på å kjøre, og telemetrien som allerede er tatt imot, når Valkey starter på nytt. Den medfølgende ClamAV starter bare når `.env` har `COMPOSE_PROFILES=clamav`, og OneUptime skanner opplastinger med den når `CLAMAV_HOST=clamav` også står der.
+
+Den nye filen monterer også mappen `certs` ved siden av seg i ingressen, og filen `TRUSTED_CA_CERTIFICATES_FILE` peker på, i appen, ingressen, sonden, den globale Runneren og doctor, slik den fulle installasjonen gjør: Ditt eget sertifikat og din egen sertifikatutsteder virker fra `.env`. Docker lager mappen `certs`, tom, når den ikke finnes. Hvis `.env` allerede setter `TRUSTED_CA_CERTIFICATES_FILE`, som ikke nådde noen container før, legger du filen på plass før du oppdaterer: Så lenge den ikke finnes, stopper `up -d` med Dockers `bind source path does not exist` før den erstatter noen container.
 
 ### Ta sikkerhetskopi av hurtigstarten
 

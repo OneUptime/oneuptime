@@ -49,9 +49,17 @@ OneUptime می‌گوید:
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+در [شروع سریع مستقل](/docs/installation/docker-compose#شروع-سریع-مستقل-بدون-کلون-بدون-nodejs)، در پشتیبان `.env` آن بگردید، اگر `ENCRYPTION_SECRET` را تنظیم کرده بود، یا در `oneuptime-secrets.tar`، [پشتیبان آن](/docs/installation/docker-compose#پشتیبانگیری-از-شروع-سریع) از ولوم `server-secrets`، که شروع سریع کلید را در آن نگه می‌دارد. این دستور آن را از پشتیبان چاپ می‌کند:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### ENCRYPTION_SECRET را به آن برگردانید
 
 با Docker Compose، آن را در `config.env` بگذارید و `npm start` را اجرا کنید. با Kubernetes، `encryptionSecret` (یا Secretی که به چارت می‌دهید) را روی آن تنظیم کنید و `helm upgrade` را اجرا کنید. وقتی `ENCRYPTION_SECRET_FILE` فایلی را نام می‌برد، OneUptime کلید را به‌جای آن از همان فایل می‌خواند، و فقط هنگام شروع: مقدار را در آن فایل بگذارید، یا در انبار رازهایی که فایل از آن می‌آید، سپس OneUptime را دوباره راه‌اندازی کنید (`npm start`، یا `kubectl rollout restart deployment -n <namespace>`).
+
+در شروع سریع مستقل، آن را در `ENCRYPTION_SECRET` در `.env` کنار `compose.quickstart.yml` بگذارید و `docker compose -f compose.quickstart.yml up -d --force-recreate app ingress` را اجرا کنید: `init-secrets` آن، پیش از شروع OneUptime، آن را در ولوم `server-secrets` می‌نویسد.
 :::
 
 بدون آن مقدار، اطلاعات ورود ذخیره‌شده را دیگر نمی‌توان خواند. برای اینکه OneUptime به هر حال با کلیدی که دارد راه‌اندازی شود، `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` را تنظیم کنید: در `config.env` با Docker Compose، یا در `extraEnv` چارت با Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+در شروع سریع مستقل، `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` را در `.env` کنار `compose.quickstart.yml` تنظیم کنید، سپس `docker compose -f compose.quickstart.yml up -d` را اجرا کنید.
 
 آنگاه OneUptime راه‌اندازی می‌شود، در هر راه‌اندازی می‌گوید که کلید جور درنمی‌آید، و از آن پس آنچه را می‌نویسد با کلیدی که دارد رمزنگاری می‌کند. همهٔ اطلاعات ورود ذخیره‌شده را دوباره وارد کنید، و کلیدهای جدید API، پراب و دریافت داده بسازید. وقتی `ENCRYPTION_SECRET` درست شد، این تنظیم را بردارید: آمیزه‌ای از مقادیر زیر دو کلید را سخت‌تر از هر کدام به‌تنهایی می‌توان به حالت درست برگرداند. وقتی کلیدی که داده‌ها با آن نوشته شده‌اند برای همیشه از دست رفته است، به‌جای آن با یک گام آگاهانه کار را تمام کنید: کلیدی را که OneUptime دارد کلید پایگاه داده کنید. این گام از شما می‌خواهد `adopt` را تایپ کنید، بررسی کلید پایگاه داده را با آن کلید می‌نویسد تا OneUptime دوباره در هر راه‌اندازی آن را بررسی کند، و مقادیر ذخیره‌شده‌ای را که هنوز با آن رمزگشایی نمی‌شوند، به تفکیک جدول، ستون و ردیف فهرست می‌کند: این‌ها همان اطلاعات ورودی‌اند که باید دوباره وارد کنید. سپس این تنظیم را بردارید تا یافتهٔ **کلید رمزنگاری** در **سلامت OneUptime** برطرف شود:
 
@@ -83,6 +93,8 @@ kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.j
 
 سپس `ALLOW_ENCRYPTION_SECRET_MISMATCH` را از `extraEnv` بردارید و `helm upgrade` را اجرا کنید.
 :::
+
+در شروع سریع مستقل، روی آن یافته **پذیرفتن ENCRYPTION_SECRET** را بزنید، سپس `ALLOW_ENCRYPTION_SECRET_MISMATCH` را از `.env` کنار `compose.quickstart.yml` بردارید و `docker compose -f compose.quickstart.yml up -d` را اجرا کنید.
 
 ## چرخاندن ENCRYPTION_SECRET
 

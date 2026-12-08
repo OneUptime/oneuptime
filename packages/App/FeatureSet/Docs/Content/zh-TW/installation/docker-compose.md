@@ -138,9 +138,8 @@ curl -fsSL https://oneuptime.com/install.sh | \
 - `npm run backup` 和 `npm run restore`，以及 Admin Dashboard 的伺服器初始設定中顯示的有關其備份的資訊：[備份快速開始](#備份快速開始)改為手動完成。
 - `npm run doctor`，以及 `npm start` 在啟動 OneUptime 前後所做的檢查：快速開始有自己的 doctor，見下文。
 - 依伺服器大小設定的記憶體上限：記憶體少於 16 GB 時，請依檔案開頭的說明，自己在 `.env` 中設定。
-- 低記憶體與擴展覆寫設定、隨附的 ClamAV，以及 Valkey 的 append-only 檔案（`VALKEY_APPEND_ONLY`）。
+- 低記憶體與擴展覆寫設定。
 - 以 gRPC 在連接埠 4317 上傳送的 OTLP，完整安裝會開啟它：只有在 `.env` 設定了 `ONEUPTIME_OTLP_GRPC_PORT` 時，快速開始才會開啟它，如檔案開頭所示。
-- 你自己的憑證授權單位（`TRUSTED_CA_CERTIFICATES_FILE`）：快速開始不會掛載這樣的檔案。
 
 如果你已經安裝了含 Compose v2 外掛程式的 Docker，並想在不複製儲存庫、也不在主機上安裝 Node.js 的情況下啟動 OneUptime，請下載獨立的 `compose.quickstart.yml` 檔案，並在它旁邊放上探測器的 seccomp 設定檔，然後在該資料夾中啟動它：
 
@@ -484,7 +483,7 @@ npm start
 
 Admin Dashboard 中的 **OneUptime 健康狀態** 會在 `HOST` 所使用的憑證到期前 14 天發出警告，並以電子郵件通知伺服器管理員。當 ingress 改為提供它的暫時憑證時，它也會說明這一點（這發生在 ingress 從未能提供你的憑證時），以及該去哪裡查看。
 
-[獨立快速開始](#獨立快速開始無需複製無需-nodejs) 不會掛載 `certs` 資料夾：若要使用你自己的憑證，請使用安裝程式執行 OneUptime。
+[獨立快速開始](#獨立快速開始無需複製無需-nodejs) 也會以同樣的方式把 `compose.quickstart.yml` 旁邊的 `certs` 資料夾掛載到它的 ingress 中：把檔案複製到那裡，在它的 `.env` 中寫入同樣的幾行，然後執行 `docker compose -f compose.quickstart.yml up -d`。資料夾不存在時，Docker 會在快速開始啟動時建立它，在 Linux 上其擁有者為 root：若要不用 `sudo` 就能把檔案複製進去，請先用 `mkdir certs` 自行建立。快速開始沒有檢查這些檔案的 `npm start`：如果它的 ingress 沒有提供這些憑證，`docker compose -f compose.quickstart.yml logs ingress` 會說明原因。
 
 ### 使用你自己的反向代理
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` 會先檢查該檔案。當檔案遺失或不含任何憑證時，它會停止，並說明 OneUptime 信任多少個憑證授權單位。
 :::
 
-Docker Compose 會以唯讀方式把該檔案掛載到應用程式、ingress、探測器和全域 Runner 中，以及擴展覆寫設定的 worker、critical worker 和 telemetry writer 中。除了公開的憑證授權單位之外，它們每一個都會信任它：用於電子郵件、單一登入、Webhook、LLM 供應商、Let's Encrypt 或 [你自己的 ACME 伺服器](#從另一個-acme-伺服器或透過-dns-申請憑證)，以及每個監測器。探測器啟動時，也會把它提供給合成監測器的瀏覽器。[獨立快速開始](#獨立快速開始無需複製無需-nodejs) 不會掛載這樣的檔案：若要信任你自己的憑證授權單位，請使用安裝程式執行 OneUptime。
+Docker Compose 會以唯讀方式把該檔案掛載到應用程式、ingress、探測器和全域 Runner 中，以及擴展覆寫設定的 worker、critical worker 和 telemetry writer 中。除了公開的憑證授權單位之外，它們每一個都會信任它：用於電子郵件、單一登入、Webhook、LLM 供應商、Let's Encrypt 或 [你自己的 ACME 伺服器](#從另一個-acme-伺服器或透過-dns-申請憑證)，以及每個監測器。探測器啟動時，也會把它提供給合成監測器的瀏覽器。[獨立快速開始](#獨立快速開始無需複製無需-nodejs) 也會以同樣的方式把它掛載到自己的應用程式、ingress、探測器、全域 Runner 和 doctor 中：在它的 `.env` 中依 `compose.quickstart.yml` 所在資料夾的相對路徑指定它，例如 `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`，然後執行 `docker compose -f compose.quickstart.yml up -d`。它沒有檢查該檔案的 `npm start`：檔案不存在時，啟動會在取代任何容器之前停止。
 
 每個容器都會在啟動時讀取該檔案。變更檔案內容後，請重新啟動 OneUptime：
 
@@ -1644,6 +1643,10 @@ docker compose -f compose.quickstart.yml up -d
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#預設值已變更的設定) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 與 `npm run update` 一樣，新版本的資料庫遷移會在應用程式啟動時執行：`up -d` 最多會等待它們 20 分鐘，並在應用程式就緒後啟動 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍顯示 `Still applying`，請讓遷移執行完畢，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
+
+從 18.4.0 之後的版本起，快速開始的 Valkey 會把資料保存在 `valkey` 磁碟區中，並像完整安裝的 Valkey 一樣從 `.env` 讀取 `VALKEY_APPEND_ONLY`：未設定時為 `no`，Valkey 和以前一樣不在磁碟上保存任何內容。在那裡設定 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重新啟動後保留等待執行的工作和已接收的遙測資料。隨附的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 時才會啟動，再加上 `CLAMAV_HOST=clamav` 後，OneUptime 會用它掃描上傳的檔案。
+
+新檔案也會像完整安裝一樣，把它旁邊的 `certs` 資料夾掛載到 ingress 中，並把 `TRUSTED_CA_CERTIFICATES_FILE` 指向的檔案掛載到應用程式、ingress、探測器、全域 Runner 和 doctor 中：你自己的憑證和你自己的憑證授權單位都可以透過 `.env` 使用。`certs` 資料夾不存在時，Docker 會建立一個空資料夾。如果你的 `.env` 已經設定了 `TRUSTED_CA_CERTIFICATES_FILE`（以前它不會傳到任何容器），請在更新前把該檔案放到位：在它不存在期間，`up -d` 會在取代任何容器之前以 Docker 的 `bind source path does not exist` 停止。
 
 ### 備份快速開始
 

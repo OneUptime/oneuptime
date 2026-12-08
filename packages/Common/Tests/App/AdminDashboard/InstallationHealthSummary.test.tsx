@@ -961,12 +961,18 @@ describe("the card", () => {
 
   /*
    * #12793: a Kubernetes install has no npm run doctor; its check is
-   * diagnose.sh. A server that cannot tell names both, each with its install.
+   * diagnose.sh. The standalone quickstart has neither: its doctor is a
+   * service of compose.quickstart.yml (#13059). A server that cannot tell
+   * names both, each with its install.
    */
   test.each([
     {
       installKind: ServerInstallKind.Kubernetes as const,
       commands: ["./diagnose.sh"],
+    },
+    {
+      installKind: ServerInstallKind.DockerComposeQuickstart as const,
+      commands: ["docker compose -f compose.quickstart.yml run --rm doctor"],
     },
     {
       installKind: ServerInstallKind.Unknown as const,
@@ -978,7 +984,10 @@ describe("the card", () => {
       installKind,
       commands,
     }: {
-      installKind: ServerInstallKind.Kubernetes | ServerInstallKind.Unknown;
+      installKind:
+        | ServerInstallKind.Kubernetes
+        | ServerInstallKind.DockerComposeQuickstart
+        | ServerInstallKind.Unknown;
       commands: Array<string>;
     }) => {
       process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] = installKind;

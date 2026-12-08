@@ -6,6 +6,7 @@ import OpenedAddressUtil, {
   InstallationHealthAddressMismatch,
 } from "Common/Types/InstallationHealth/OpenedAddress";
 import { HOST, HTTP_PROTOCOL } from "Common/UI/Config";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
 
 /*
  * WHAT THE ADMIN'S BROWSER FINDS ITSELF, BESIDE THE SERVER'S FINDINGS.
@@ -31,8 +32,9 @@ export const getOpenedAt: () => string | null = (): string | null => {
 
 /*
  * The page opened at another address than its links, as this browser sees
- * it: with the fix for both kinds of install, which the browser cannot
- * tell apart. The server's own finding, which can, replaces it
+ * it: with the fix for the install the page's env.js names (#13059, the
+ * standalone quickstart's .env among them), or for both kinds of install
+ * when it names none. The server's own finding replaces it
  * (withBrowserFindings).
  */
 export const getAddressFindings: (
@@ -45,6 +47,7 @@ export const getAddressFindings: (
       openedAt: openedAt,
       host: HOST,
       httpProtocol: HTTP_PROTOCOL === Protocol.HTTPS ? "https" : "http",
+      installKind: getPageServerInstallKind(),
     });
 
   return mismatch

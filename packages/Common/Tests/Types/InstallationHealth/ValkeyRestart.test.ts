@@ -472,14 +472,15 @@ describe("the valkey-restarted finding", () => {
       })!;
     };
 
+    // Read as getInstallKindWords reads them: each install's own, where it has them.
+    const queueFixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
+      INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn;
     const compose: InstallationHealthFinding = queueFinding(
       ServerInstallKind.DockerCompose,
     );
 
     expect(compose.fixSentence).toBe(
-      INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn[
-        ServerInstallKind.DockerCompose
-      ],
+      queueFixOn[ServerInstallKind.DockerCompose],
     );
     expect(compose.fixSentence).toContain("VALKEY_QUEUE_HOST");
     expect(compose.fixSentence).toContain("appendonly yes");
@@ -491,9 +492,7 @@ describe("the valkey-restarted finding", () => {
     );
 
     expect(kubernetes.fixSentence).toBe(
-      INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn[
-        ServerInstallKind.Kubernetes
-      ],
+      queueFixOn[ServerInstallKind.Kubernetes],
     );
     expect(kubernetes.fixSentence).toContain(
       "valkey.queue.master.persistence.enabled: true",

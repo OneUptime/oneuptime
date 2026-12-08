@@ -1,6 +1,6 @@
 import { translationKey } from "../Translator";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
-import { getInstallKindWords, InstallKindWords } from "./InstallKindWords";
+import { getInstallKindWords } from "./InstallKindWords";
 import { InstallationHealthDatastoreErrorKind } from "./DatastoreErrors";
 
 /*
@@ -238,15 +238,30 @@ export const INSTALLATION_HEALTH_POSTGRES_DISK_WORDS: Readonly<{
 };
 
 /*
+ * The words of each install, the standalone quickstart's too: the one
+ * shape of InstallKindWords that has them all, so each reads by its key.
+ */
+type WordsOfEachInstall = Readonly<{
+  [ServerInstallKind.DockerCompose]: string;
+  [ServerInstallKind.Kubernetes]: string;
+  [ServerInstallKind.DockerComposeQuickstart]: string;
+}>;
+
+/*
  * The disk's fix where the size of its volume is known: the chart grows
  * its own PostgreSQL's claim in place, and CloudNativePG its volumes, when
  * their StorageClass allows it (templates/storage-grow.yaml); any other
  * PostgreSQL's disk is grown where it runs, and its size set again.
+ *
+ * Only the chart says its volume is the chart's or CloudNativePG's
+ * (POSTGRES_VOLUME_SIZE_SETTING): the standalone quickstart passes no such
+ * setting, so its volume is always one an operator sized, whose size it
+ * reads from POSTGRES_VOLUME_SIZE_BYTES in its .env (#13059).
  */
 export const INSTALLATION_HEALTH_POSTGRES_DISK_FIXES: Readonly<{
   chart: string;
   cnpg: string;
-  external: { both: string; byInstallKind: InstallKindWords };
+  external: { both: string; byInstallKind: WordsOfEachInstall };
 }> = {
   chart: translationKey(
     "Raise {{setting}} in your Helm values and run helm upgrade: PostgreSQL's volume grows in place when its StorageClass allows volume expansion.",
@@ -265,9 +280,21 @@ export const INSTALLATION_HEALTH_POSTGRES_DISK_FIXES: Readonly<{
       [ServerInstallKind.Kubernetes]: translationKey(
         "Grow your PostgreSQL's disk where it runs, then set {{setting}} in your Helm values to its new size and run helm upgrade.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Grow the disk PostgreSQL keeps its data on, then set {{setting}} in .env beside compose.quickstart.yml to its new size, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
 };
+
+/*
+ * A full disk on Docker Compose: the server's own, where PostgreSQL keeps
+ * its data in the postgres volume. So does the standalone quickstart's
+ * PostgreSQL, which reads the same words.
+ */
+const DISK_FULL_FIX_ON_DOCKER_COMPOSE: string = translationKey(
+  "Free space on the disk of the server Docker Compose runs on, or grow it: PostgreSQL keeps its data there, in the postgres volume. An external PostgreSQL's disk is grown where it runs.",
+);
 
 /*
  * The disk's fix where the size of its volume is not known, after
@@ -276,18 +303,18 @@ export const INSTALLATION_HEALTH_POSTGRES_DISK_FIXES: Readonly<{
  */
 export const INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX: Readonly<{
   both: string;
-  byInstallKind: InstallKindWords;
+  byInstallKind: WordsOfEachInstall;
 }> = {
   both: translationKey(
     "Give PostgreSQL's disk more room: on Kubernetes, raise postgresql.primary.persistence.size in your Helm values (postgresOperator.cnpg.persistence.size with CloudNativePG) and run helm upgrade; on Docker Compose, free space on the server's disk or grow it. An external PostgreSQL's disk is grown where it runs.",
   ),
   byInstallKind: {
-    [ServerInstallKind.DockerCompose]: translationKey(
-      "Free space on the disk of the server Docker Compose runs on, or grow it: PostgreSQL keeps its data there, in the postgres volume. An external PostgreSQL's disk is grown where it runs.",
-    ),
+    [ServerInstallKind.DockerCompose]: DISK_FULL_FIX_ON_DOCKER_COMPOSE,
     [ServerInstallKind.Kubernetes]: translationKey(
       "Raise postgresql.primary.persistence.size in your Helm values (postgresOperator.cnpg.persistence.size with CloudNativePG) and run helm upgrade: the volume grows in place when its StorageClass allows volume expansion. An external PostgreSQL's disk is grown where it runs.",
     ),
+    [ServerInstallKind.DockerComposeQuickstart]:
+      DISK_FULL_FIX_ON_DOCKER_COMPOSE,
   },
 };
 
@@ -303,21 +330,25 @@ export const INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX: string =
     "If nothing needs replication slot {{slot}} any more, drop it to free the WAL it keeps: SELECT pg_drop_replication_slot('{{slot}}'). If a standby or a tool still needs it, bring that back so it catches up.",
   );
 
-// Every sentence above, for the locales.
+// Every sentence above, each once, for the locales.
 export const INSTALLATION_HEALTH_POSTGRES_DISK_SENTENCES: ReadonlyArray<string> =
-  [
-    ...Object.values(INSTALLATION_HEALTH_POSTGRES_DISK_WORDS),
-    INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
-    INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
-    INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external.both,
-    ...Object.values(
-      INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external.byInstallKind,
-    ),
-    INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.both,
-    ...Object.values(INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.byInstallKind),
-    INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
-    INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
-  ];
+  Array.from(
+    new Set<string>([
+      ...Object.values(INSTALLATION_HEALTH_POSTGRES_DISK_WORDS),
+      INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.chart,
+      INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.cnpg,
+      INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external.both,
+      ...Object.values(
+        INSTALLATION_HEALTH_POSTGRES_DISK_FIXES.external.byInstallKind,
+      ),
+      INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.both,
+      ...Object.values(
+        INSTALLATION_HEALTH_POSTGRES_DISK_FULL_FIX.byInstallKind,
+      ),
+      INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_WORDS,
+      INSTALLATION_HEALTH_POSTGRES_IDLE_SLOT_FIX,
+    ]),
+  );
 
 /*
  * A finding of PostgreSQL's disk: its words, fix and values, with sizes in
@@ -442,7 +473,10 @@ export default class PostgresDiskUtil {
       };
     }
 
-    // The chart passes externalPostgres.volumeSize; config.env its own variable.
+    /*
+     * The chart passes externalPostgres.volumeSize; config.env, and the
+     * quickstart's .env, their own variable.
+     */
     return {
       fix: getInstallKindWords({
         installKind: data.installKind,
