@@ -2584,6 +2584,14 @@ const DESCRIPTIONS: Dictionary<string> = {
     "This permission can edit Status Page Monitor Rules of this project.",
   [Permission.ReadStatusPageMonitorRule]:
     "This permission can read Status Page Monitor Rules of this project.",
+  [Permission.CreateStatusPageMonitorGroupRule]:
+    "This permission can create Status Page Monitor Group Rules in this project.",
+  [Permission.DeleteStatusPageMonitorGroupRule]:
+    "This permission can delete Status Page Monitor Group Rules of this project.",
+  [Permission.EditStatusPageMonitorGroupRule]:
+    "This permission can edit Status Page Monitor Group Rules of this project.",
+  [Permission.ReadStatusPageMonitorGroupRule]:
+    "This permission can read Status Page Monitor Group Rules of this project.",
   [Permission.CreateHostOwnerRule]:
     "This permission can create Host Owner Rules in this project.",
   [Permission.DeleteHostOwnerRule]:

@@ -11071,6 +11071,40 @@ export class PermissionHelper {
         group: PermissionGroup.StatusPage,
       },
 
+      // Status Page Monitor Group Rule Permissions
+      {
+        permission: Permission.CreateStatusPageMonitorGroupRule,
+        title: "Create Status Page Monitor Group Rule",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.StatusPage,
+      },
+      {
+        permission: Permission.DeleteStatusPageMonitorGroupRule,
+        title: "Delete Status Page Monitor Group Rule",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.StatusPage,
+      },
+      {
+        permission: Permission.EditStatusPageMonitorGroupRule,
+        title: "Edit Status Page Monitor Group Rule",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.StatusPage,
+      },
+      {
+        permission: Permission.ReadStatusPageMonitorGroupRule,
+        title: "Read Status Page Monitor Group Rule",
+        isAssignableToTenant: true,
+        isAccessControlPermission: false,
+        isRolePermission: false,
+        group: PermissionGroup.StatusPage,
+      },
+
       // Host Owner Rule Permissions
       {
         permission: Permission.CreateHostOwnerRule,

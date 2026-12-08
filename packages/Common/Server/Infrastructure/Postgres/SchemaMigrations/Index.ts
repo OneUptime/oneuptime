@@ -1372,6 +1372,8 @@ import { IndexSmsAndCallProviderIds1809330030000 } from "./1809330030000-IndexSm
 import { AddOnCallNotificationToEmailLog1809341000000 } from "./1809341000000-AddOnCallNotificationToEmailLog";
 import { AddOnCallNotificationToEmailLogIndexAndKey1809341010000 } from "./1809341010000-AddOnCallNotificationToEmailLogIndexAndKey";
 import { AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000 } from "./1809342000000-AddGlobalConfigRequireTwoFactorAuthForMasterAdmins";
+import { AddStatusPageMonitorGroupRule1809343000000 } from "./1809343000000-AddStatusPageMonitorGroupRule";
+import { AddStatusPageMonitorGroupRuleResourceIndexAndKey1809343010000 } from "./1809343010000-AddStatusPageMonitorGroupRuleResourceIndexAndKey";
 
 export default [
   InitialMigration,
@@ -2748,4 +2750,6 @@ export default [
   AddOnCallNotificationToEmailLog1809341000000,
   AddOnCallNotificationToEmailLogIndexAndKey1809341010000,
   AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000,
+  AddStatusPageMonitorGroupRule1809343000000,
+  AddStatusPageMonitorGroupRuleResourceIndexAndKey1809343010000,
 ];

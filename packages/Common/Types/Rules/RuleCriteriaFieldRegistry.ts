@@ -546,6 +546,7 @@ export const RULE_CRITERIA_FIELDS_BY_MODEL: Readonly<
     "statusPageNamePattern",
     "statusPageDescriptionPattern",
   ],
+  StatusPageMonitorGroupRule: ["monitorGroupLabels", "monitorGroupNamePattern"],
   StatusPageMonitorRule: [
     "monitorLabels",
     "monitorNamePattern",
@@ -666,6 +667,7 @@ export const RULE_CRITERIA_MODELS_REQUIRING_A_CONDITION: ReadonlyArray<Registere
     "NetworkDeviceAutoImportRule",
     "NetworkSiteAssignmentRule",
     "ServiceLevelObjectiveMonitorRule",
+    "StatusPageMonitorGroupRule",
     "StatusPageMonitorRule",
   ];
 
