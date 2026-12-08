@@ -40,6 +40,11 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
     ...jest.requireActual("../../../Server/EnvironmentConfig"),
     MicrosoftSignInClientId: "sign-in-client-id",
     MicrosoftSignInClientSecret: "sign-in-client-secret",
+    /*
+     * A self-hosted server, whose first account is its admin's (#12837):
+     * not whatever config.env says, which turns billing on in Common Test.
+     */
+    IsBillingEnabled: false,
   };
 });
 
