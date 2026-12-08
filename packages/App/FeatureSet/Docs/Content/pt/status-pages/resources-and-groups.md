@@ -9,7 +9,7 @@ Um recurso é uma linha da sua página de status: um monitor ou um grupo de moni
 - [Adicionar um monitor](#adicionar-um-monitor): Coloque um monitor na página, com o nome que os visitantes leem.
 - [Grupos](#grupos): Divida a página em seções e aninhe-as.
 - [Regras de monitores](#adicionar-monitores-automaticamente-com-regras-de-monitores): Deixe uma regra adicionar por você cada monitor correspondente.
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [Regras de grupos de monitores](#adicionar-grupos-de-monitores-automaticamente-com-regras-de-grupos-de-monitores): Deixe uma regra adicionar por você cada grupo de monitores correspondente.
 - [Importar grupos de um CSV](#importar-grupos-de-um-csv): Monte uma hierarquia profunda de uma vez.
 :::
 
@@ -243,29 +243,29 @@ A regra é executada na hora contra cada monitor que já existe, e a lista mostr
 
 Depois disso, uma regra é executada de novo para um monitor sempre que um é criado ou quando seus rótulos, seu nome ou sua descrição mudam. Uma regra remove só os recursos que ela adicionou: desativá-la ou excluí-la tira esses recursos da página, e um monitor que você adicionou à mão nunca é tocado. Um monitor que já está na página nunca é adicionado duas vezes.
 
-## Add monitor groups automatically with monitor group rules
+## Adicionar grupos de monitores automaticamente com regras de grupos de monitores
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+Quando o seu projeto tem os grupos de monitores ativados, uma regra de grupos de monitores faz pelos grupos de monitores o que uma regra de monitores faz pelos monitores: cada grupo de monitores que corresponde é adicionado, como uma única linha, ao grupo que você escolheu. Você as encontra em **Regras → Regras de grupos de monitores**, abaixo de Regras de monitor no menu lateral da página.
 
 :::steps
-### Open Monitor Group Rules
+### Abrir Regras de grupos de monitores
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+Abra a página de status, escolha **Regras de grupos de monitores** na seção **Regras** do menu lateral dela e clique em **Criar regra de grupos de monitores**.
 
-### Say which monitor groups it matches
+### Dizer a quais grupos de monitores ela corresponde
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+Em **Corresponder**, adicione pelo menos uma condição sobre **Rótulos do Grupo de Monitores** (corresponde um grupo de monitores que tenha qualquer um deles) ou **Nome do Grupo de Monitores**. O nome aceita uma expressão regular sem diferenciar maiúsculas de minúsculas (`^team-.*`) ou um curinga `*` (`*checkout*`); `.*` corresponde a todos os grupos de monitores.
 
-### Pick the group
+### Escolher o grupo
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+Em **Grupo**, escolha **Adicionar grupos de monitores a**, ou deixe vazio para adicionar os grupos de monitores no topo da página. O **Nome** da regra é preenchido a partir dele, por exemplo "Adicionar grupos de monitores a Site". **Mais campos** tem as mesmas opções de exibição de uma regra de monitores.
 
-### Save the rule
+### Salvar a regra
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+A regra é executada na hora contra cada grupo de monitores que já existe. Cada linha que ela adiciona recebe o nome do seu grupo de monitores.
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+Depois disso, uma regra é executada de novo para um grupo de monitores sempre que um é criado ou quando seus rótulos ou seu nome mudam. Assim como nas regras de monitores, uma regra remove só as linhas que ela adicionou, e um grupo de monitores que já está na página nunca é adicionado duas vezes. No Terraform, a regra é o recurso `oneuptime_status_page_monitor_group_rule`, e uma linha que ela adicionou a indica em `status_page_monitor_group_rule_id`.
 
 ## Importar grupos de um CSV
 

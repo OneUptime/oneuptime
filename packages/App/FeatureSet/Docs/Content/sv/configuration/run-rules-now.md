@@ -17,7 +17,7 @@ flowchart TB
 - **Etikettregler** och **Ägarregler**, för varje resurs som har dem: monitorer, incidenter, incidentepisoder, larm, larmepisoder, underhållshändelser, statussidor, tjänster, värdar, Kubernetes-kluster, Docker-värdar, Docker Swarm-kluster, Podman-värdar, Proxmox-kluster, OpenStack-moln, VMware vCenter, XCP-ng-pooler, Ceph-kluster, lagringsmatriser, databaser, datalager, tabeller, pipelines, köer, IoT-flottor, serverlösa funktioner, molnresurser, RUM-applikationer, instrumentpaneler, jourpolicyer, jourscheman, policyer för inkommande samtal, arbetsflöden, runbooks, nätverksenheter och SLO:er.
 - **Sekretessregler**, för incidenter, larm, incidentepisoder och larmepisoder.
 - **Monitorregler** på en statussida. De synkroniserar redan om sidan varje gång en regel sparas; att köra en synkroniserar den direkt.
-- **Monitor Group Rules** on a status page, where the project has monitor groups turned on. Like monitor rules, they re-sync the page whenever a rule is saved; running one re-syncs it on demand.
+- **Monitorgruppsregler** på en statussida, där projektet har monitorgrupper aktiverade. Precis som monitorregler synkroniserar de redan om sidan varje gång en regel sparas; att köra en synkroniserar den direkt.
 - **Monitorregler** på en SLO. De synkroniserar redan om SLO:n varje gång en regel sparas; att köra en synkroniserar SLO:ns monitorer direkt. Se [Monitorer och monitorregler](/docs/slo/monitor-rules).
 
 Regler som utför en åtgärd i stället för att beskriva en resurs (**Jourregler**, **Runbook-regler**, **AI-regler** och **Grupperingsregler**) kan inte köras på befintliga poster. Att köra dem skulle larma personer, köra runbooks, starta åtgärder eller organisera om episoder för incidenter som redan är över.

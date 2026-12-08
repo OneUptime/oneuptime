@@ -9,7 +9,7 @@
 - [モニターを追加する](#モニターを追加する): 訪問者が読む名前で、モニターをページに置きます。
 - [グループ](#グループ): ページをセクションに分け、入れ子にします。
 - [モニタールール](#モニタールールでモニターを自動追加する): 一致するモニターをルールに自動で追加させます。
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [モニターグループルール](#モニターグループルールでモニターグループを自動追加する): 一致するモニターグループをルールに自動で追加させます。
 - [CSV からグループをインポートする](#csv-からグループをインポートする): 深い階層を一度に作ります。
 :::
 
@@ -243,29 +243,29 @@ flowchart TB
 
 その後は、モニターが作成されたとき、またはラベル、名前、説明が変わったときに、そのモニターに対してルールが再び実行されます。ルールが削除するのは自分が追加したリソースだけです。ルールをオフにしたり削除したりするとそれらはページから外れますが、手動で追加したモニターには一切触れません。すでにページにあるモニターが 2 回追加されることはありません。
 
-## Add monitor groups automatically with monitor group rules
+## モニターグループルールでモニターグループを自動追加する
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+プロジェクトでモニターグループが有効になっている場合、モニターグループルールは、モニタールールがモニターに対して行うことをモニターグループに対して行います。一致するすべてのモニターグループが、選んだグループに 1 行として追加されます。ルールは、ページのサイドメニューでモニタールールの下にある **ルール → モニターグループルール** にあります。
 
 :::steps
-### Open Monitor Group Rules
+### モニターグループルール を開く
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+ステータスページを開き、サイドメニューの **ルール** セクションで **モニターグループルール** を選び、**モニターグループルールを作成** をクリックします。
 
-### Say which monitor groups it matches
+### 一致させるモニターグループを指定する
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+**一致** で、**モニターグループラベル**（いずれかのラベルを持つモニターグループが一致）または **モニターグループ名** に対する条件を少なくとも 1 つ追加します。名前には、大文字と小文字を区別しない正規表現（`^team-.*`）またはワイルドカード `*`（`*checkout*`）を使えます。`.*` はすべてのモニターグループに一致します。
 
-### Pick the group
+### グループを選ぶ
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+**グループ** で **モニターグループの追加先** を選ぶか、空のままにしてモニターグループをページの先頭に追加します。ルールの **名前** は、「ウェブサイトにモニターグループを追加」のようにこれに合わせて入力されます。**その他の項目** には、モニタールールと同じ表示オプションがあります。
 
-### Save the rule
+### ルールを保存する
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+ルールはすぐに既存のすべてのモニターグループに対して実行されます。追加される各行には、そのモニターグループの名前が付きます。
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+その後は、モニターグループが作成されたとき、またはラベルや名前が変わったときに、そのモニターグループに対してルールが再び実行されます。モニタールールと同様に、ルールが削除するのは自分が追加した行だけで、すでにページにあるモニターグループが 2 回追加されることはありません。Terraform では、ルールは `oneuptime_status_page_monitor_group_rule` リソースで、ルールが追加した行は `status_page_monitor_group_rule_id` でそのルールを指します。
 
 ## CSV からグループをインポートする
 

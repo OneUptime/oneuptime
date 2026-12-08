@@ -9,7 +9,7 @@
 - [新增監測器](#新增監測器): 用訪客讀到的名稱把監測器放到頁面上。
 - [群組](#群組): 把頁面拆分為區塊，並相互巢狀。
 - [監測器規則](#用監測器規則自動新增監測器): 讓規則替您新增每個符合的監測器。
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [監測器群組規則](#用監測器群組規則自動新增監測器群組): 讓規則替您新增每個符合的監測器群組。
 - [從 CSV 匯入群組](#從-csv-匯入群組): 一次建立很深的階層。
 :::
 
@@ -243,29 +243,29 @@ flowchart TB
 
 此後，每當有監測器被建立，或某個監測器的標籤、名稱或描述變更，規則都會針對該監測器再次執行。規則只會移除它自己新增的資源：關閉或刪除規則會把這些資源從頁面上移除，而您手動新增的監測器永遠不會被更動。已經在頁面上的監測器永遠不會被新增兩次。
 
-## Add monitor groups automatically with monitor group rules
+## 用監測器群組規則自動新增監測器群組
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+如果您的專案啟用了監測器群組，監測器群組規則對監測器群組所做的，就是監測器規則對監測器所做的：每個符合的監測器群組都會以一列的形式新增到您選擇的群組。規則位於頁面側邊選單中監測器規則下方的 **規則 → 監測器群組規則** 下。
 
 :::steps
-### Open Monitor Group Rules
+### 開啟 Monitor Group Rules
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+開啟狀態頁，在其側邊選單的 **規則** 區塊中選擇 **監測器群組規則**，然後點選 **建立監測器群組規則**。
 
-### Say which monitor groups it matches
+### 說明它符合哪些監測器群組
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+在 **比對** 中，至少新增一個關於 **監測器群組標籤**（帶有其中任一標籤的監測器群組即符合）或 **監測器群組名稱** 的條件。名稱接受不區分大小寫的規則運算式（`^team-.*`）或萬用字元 `*`（`*checkout*`）；`.*` 會符合所有監測器群組。
 
-### Pick the group
+### 選擇群組
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+在 **群組** 中選擇 **將監測器群組新增至**，或留空以把監測器群組新增到頁面頂端。規則的 **名稱** 會據此填入，例如「將監測器群組新增至 網站」。**更多欄位** 包含與監測器規則相同的顯示選項。
 
-### Save the rule
+### 儲存規則
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+規則會立即對已經存在的每個監測器群組執行。它新增的每一列都以對應的監測器群組命名。
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+此後，每當有監測器群組被建立，或某個監測器群組的標籤或名稱變更，規則都會針對該監測器群組再次執行。與監測器規則一樣，規則只會移除它自己新增的列，已經在頁面上的監測器群組永遠不會被新增兩次。在 Terraform 中，規則是 `oneuptime_status_page_monitor_group_rule` 資源，它新增的列會在 `status_page_monitor_group_rule_id` 中指向該規則。
 
 ## 從 CSV 匯入群組
 

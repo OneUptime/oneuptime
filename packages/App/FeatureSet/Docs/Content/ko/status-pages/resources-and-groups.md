@@ -9,7 +9,7 @@
 - [모니터 추가](#모니터-추가): 방문자가 읽을 이름으로 모니터를 페이지에 올립니다.
 - [그룹](#그룹): 페이지를 섹션으로 나누고 중첩합니다.
 - [모니터 규칙](#모니터-규칙으로-모니터-자동-추가): 일치하는 모든 모니터를 규칙이 대신 추가하게 합니다.
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [모니터 그룹 규칙](#모니터-그룹-규칙으로-모니터-그룹-자동-추가): 일치하는 모든 모니터 그룹을 규칙이 대신 추가하게 합니다.
 - [CSV에서 그룹 가져오기](#csv에서-그룹-가져오기): 깊은 계층 구조를 한 번에 만듭니다.
 :::
 
@@ -243,29 +243,29 @@ flowchart TB
 
 그 후에는 모니터가 만들어지거나 레이블, 이름, 설명이 바뀔 때마다 그 모니터에 대해 규칙이 다시 실행됩니다. 규칙은 자신이 추가한 리소스만 제거합니다. 규칙을 끄거나 삭제하면 그 리소스들이 페이지에서 빠지지만, 직접 추가한 모니터는 절대 건드리지 않습니다. 이미 페이지에 있는 모니터가 두 번 추가되는 일은 없습니다.
 
-## Add monitor groups automatically with monitor group rules
+## 모니터 그룹 규칙으로 모니터 그룹 자동 추가
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+프로젝트에서 모니터 그룹이 켜져 있으면, 모니터 그룹 규칙은 모니터 규칙이 모니터에 하는 일을 모니터 그룹에 합니다. 일치하는 모든 모니터 그룹이 고른 그룹에 한 행으로 추가됩니다. 규칙은 페이지 사이드 메뉴에서 모니터 규칙 아래의 **규칙 → 모니터 그룹 규칙**에 있습니다.
 
 :::steps
-### Open Monitor Group Rules
+### Monitor Group Rules 열기
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+상태 페이지를 열고 사이드 메뉴의 **규칙** 섹션에서 **모니터 그룹 규칙**을 선택한 뒤 **모니터 그룹 규칙 만들기**를 클릭합니다.
 
-### Say which monitor groups it matches
+### 일치할 모니터 그룹 지정
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+**일치**에서 **모니터 그룹 레이블**(그중 하나라도 붙은 모니터 그룹이 일치) 또는 **모니터 그룹 이름**에 대한 조건을 하나 이상 추가합니다. 이름은 대소문자를 구분하지 않는 정규식(`^team-.*`)이나 와일드카드 `*`(`*checkout*`)를 받으며, `.*`는 모든 모니터 그룹과 일치합니다.
 
-### Pick the group
+### 그룹 선택
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+**그룹**에서 **모니터 그룹을 추가할 위치**를 고르거나, 모니터 그룹을 페이지 맨 위에 추가하려면 비워 둡니다. 규칙의 **이름**은 "웹사이트에 모니터 그룹 추가"처럼 여기에 맞춰 채워집니다. **추가 필드**에는 모니터 규칙과 같은 표시 옵션이 있습니다.
 
-### Save the rule
+### 규칙 저장
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+규칙은 이미 있는 모든 모니터 그룹에 대해 즉시 실행됩니다. 규칙이 추가하는 각 행에는 해당 모니터 그룹의 이름이 붙습니다.
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+그 후에는 모니터 그룹이 만들어지거나 레이블 또는 이름이 바뀔 때마다 그 모니터 그룹에 대해 규칙이 다시 실행됩니다. 모니터 규칙과 마찬가지로 규칙은 자신이 추가한 행만 제거하며, 이미 페이지에 있는 모니터 그룹이 두 번 추가되는 일은 없습니다. Terraform에서 규칙은 `oneuptime_status_page_monitor_group_rule` 리소스이며, 규칙이 추가한 행은 `status_page_monitor_group_rule_id`에 그 규칙을 기록합니다.
 
 ## CSV에서 그룹 가져오기
 

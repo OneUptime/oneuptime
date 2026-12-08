@@ -219,7 +219,8 @@ const StatusPageMonitorGroupRulesPage: FunctionComponent<
             required: false,
             placeholder: StatusPageMonitorGroupRuleCopy.groupPlaceholder,
             // The name follows the group, until somebody types their own.
-            onChange: followGroupWithMonitorGroupRuleName<StatusPageMonitorGroupRule>(),
+            onChange:
+              followGroupWithMonitorGroupRuleName<StatusPageMonitorGroupRule>(),
           },
           {
             field: { name: true },

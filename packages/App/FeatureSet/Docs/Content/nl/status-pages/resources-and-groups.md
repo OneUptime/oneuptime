@@ -9,7 +9,7 @@ Een resource is één rij op uw statuspagina: een monitor of een monitorgroep, m
 - [Een monitor toevoegen](#een-monitor-toevoegen): Zet een monitor op de pagina, met de naam die bezoekers lezen.
 - [Groepen](#groepen): Verdeel de pagina in secties en nest ze.
 - [Monitorregels](#monitoren-automatisch-toevoegen-met-monitorregels): Laat een regel elke overeenkomende monitor voor u toevoegen.
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [Monitorgroepregels](#monitorgroepen-automatisch-toevoegen-met-monitorgroepregels): Laat een regel elke overeenkomende monitorgroep voor u toevoegen.
 - [Groepen importeren uit CSV](#groepen-importeren-uit-csv): Bouw in één keer een diepe hiërarchie.
 :::
 
@@ -243,29 +243,29 @@ De regel draait meteen tegen elke monitor die al bestaat, en de lijst toont onde
 
 Daarna draait een regel opnieuw voor een monitor telkens wanneer er een wordt aangemaakt of wanneer de labels, de naam of de beschrijving ervan veranderen. Een regel verwijdert alleen de resources die hij zelf heeft toegevoegd: hem uitzetten of verwijderen haalt die van de pagina, en een monitor die u met de hand hebt toegevoegd, wordt nooit aangeraakt. Een monitor die al op de pagina staat, wordt nooit twee keer toegevoegd.
 
-## Add monitor groups automatically with monitor group rules
+## Monitorgroepen automatisch toevoegen met monitorgroepregels
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+Waar uw project monitorgroepen heeft ingeschakeld, doet een monitorgroepregel voor monitorgroepen wat een monitorregel voor monitoren doet: elke overeenkomende monitorgroep wordt als één rij toegevoegd aan de groep die u kiest. U vindt ze onder **Regels → Monitorgroepregels**, onder Monitorregels in het zijmenu van de pagina.
 
 :::steps
-### Open Monitor Group Rules
+### Monitor Group Rules openen
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+Open de statuspagina, kies **Monitorgroepregels** in de sectie **Regels** van het zijmenu en klik op **Monitorgroepregel aanmaken**.
 
-### Say which monitor groups it matches
+### Zeggen met welke monitorgroepen hij overeenkomt
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+Voeg op **Overeenkomst** minstens één voorwaarde toe op **Monitorgroeplabels** (een monitorgroep met een van die labels komt overeen) of **Naam van monitorgroep**. De naam accepteert een hoofdletterongevoelige reguliere expressie (`^team-.*`) of een jokerteken `*` (`*checkout*`); `.*` komt met elke monitorgroep overeen.
 
-### Pick the group
+### De groep kiezen
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+Kies op **Groep** de groep bij **Monitorgroepen toevoegen aan**, of laat het leeg om de monitorgroepen bovenaan de pagina toe te voegen. De **Naam** van de regel wordt daaruit ingevuld, zoals "Monitorgroepen toevoegen aan Website". **Meer velden** bevat dezelfde weergaveopties als bij een monitorregel.
 
-### Save the rule
+### De regel opslaan
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+De regel draait meteen tegen elke monitorgroep die al bestaat. Elke rij die hij toevoegt, krijgt de naam van zijn monitorgroep.
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+Daarna draait een regel opnieuw voor een monitorgroep telkens wanneer er een wordt aangemaakt of wanneer de labels of de naam ervan veranderen. Net als bij monitorregels verwijdert een regel alleen de rijen die hij zelf heeft toegevoegd, en een monitorgroep die al op de pagina staat, wordt nooit twee keer toegevoegd. In Terraform is de regel de resource `oneuptime_status_page_monitor_group_rule`, en een rij die hij heeft toegevoegd, noemt hem in `status_page_monitor_group_rule_id`.
 
 ## Groepen importeren uit CSV
 

@@ -17,7 +17,7 @@ flowchart TB
 - **레이블 규칙** 과 **소유자 규칙**: 이 규칙이 있는 모든 리소스가 대상입니다. 모니터, 인시던트, 인시던트 에피소드, 경고, 경고 에피소드, 유지 관리 이벤트, 상태 페이지, 서비스, 호스트, Kubernetes 클러스터, Docker 호스트, Docker Swarm 클러스터, Podman 호스트, Proxmox 클러스터, OpenStack 클라우드, VMware vCenter, XCP-ng 풀, Ceph 클러스터, 스토리지 어레이, 데이터베이스, 데이터 저장소, 테이블, 파이프라인, 큐, IoT 플릿, 서버리스 함수, 클라우드 리소스, RUM 애플리케이션, 대시보드, 온콜 정책, 온콜 일정, 수신 전화 정책, 워크플로, 런북, 네트워크 장치, SLO입니다.
 - **개인정보 보호 규칙**: 인시던트, 경고, 인시던트 에피소드, 경고 에피소드가 대상입니다.
 - 상태 페이지의 **모니터 규칙**: 규칙이 저장될 때마다 이미 페이지를 다시 동기화하며, 실행하면 바로 다시 동기화합니다.
-- **Monitor Group Rules** on a status page, where the project has monitor groups turned on. Like monitor rules, they re-sync the page whenever a rule is saved; running one re-syncs it on demand.
+- 프로젝트에서 모니터 그룹이 켜져 있을 때 상태 페이지의 **모니터 그룹 규칙**: 모니터 규칙처럼 규칙이 저장될 때마다 이미 페이지를 다시 동기화하며, 실행하면 바로 다시 동기화합니다.
 - SLO의 **모니터 규칙**: 규칙이 저장될 때마다 이미 SLO를 다시 동기화하며, 실행하면 SLO의 모니터를 바로 다시 동기화합니다. [모니터 및 모니터 규칙](/docs/slo/monitor-rules) 을 참조하세요.
 
 리소스를 설명하는 대신 동작을 수행하는 규칙 (**온콜 규칙**, **Runbook 규칙**, **AI 규칙**, **그룹화 규칙**) 은 기존 레코드에 실행할 수 없습니다. 실행하면 이미 끝난 인시던트를 두고 사람을 호출하거나, 런북을 실행하거나, 수정을 시작하거나, 에피소드를 다시 구성하게 되기 때문입니다.

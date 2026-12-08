@@ -9,7 +9,7 @@
 - [मॉनिटर जोड़ें](#मॉनिटर-जोड़ें): विज़िटर के पढ़े जाने वाले नाम के साथ पृष्ठ पर एक मॉनिटर रखें।
 - [समूह](#समूह): पृष्ठ को खंडों में बांटें और उन्हें एक-दूसरे के भीतर रखें।
 - [मॉनिटर नियम](#मॉनिटर-नियमों-से-मॉनिटर-अपने-आप-जोड़ना): किसी नियम को हर मेल खाने वाला मॉनिटर आपके लिए जोड़ने दें।
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [मॉनिटर समूह नियम](#मॉनिटर-समूह-नियमों-से-मॉनिटर-समूह-अपने-आप-जोड़ना): किसी नियम को हर मेल खाने वाला मॉनिटर समूह आपके लिए जोड़ने दें।
 - [CSV से समूह आयात करें](#csv-से-समूह-आयात-करना): गहरी पदानुक्रम एक बार में बनाएं।
 :::
 
@@ -243,29 +243,29 @@ flowchart TB
 
 उसके बाद, जब भी कोई मॉनिटर बनाया जाता है या उसके लेबल, नाम या विवरण बदलते हैं, तो उस मॉनिटर के लिए नियम फिर चलता है। नियम सिर्फ़ वही संसाधन हटाता है जो उसने जोड़े: इसे बंद करने या हटाने से वे पृष्ठ से हट जाते हैं, और आपके हाथ से जोड़े गए मॉनिटर को कभी छुआ नहीं जाता। पृष्ठ पर पहले से मौजूद मॉनिटर कभी दो बार नहीं जुड़ता।
 
-## Add monitor groups automatically with monitor group rules
+## मॉनिटर समूह नियमों से मॉनिटर समूह अपने आप जोड़ना
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+जहाँ आपके प्रोजेक्ट में मॉनिटर समूह चालू हैं, वहाँ मॉनिटर समूह नियम मॉनिटर समूहों के लिए वही करता है जो मॉनिटर नियम मॉनिटरों के लिए करता है: मेल खाने वाला हर मॉनिटर समूह एक पंक्ति के रूप में आपके चुने समूह में जुड़ जाता है। ये पृष्ठ के साइड मेनू में मॉनिटर नियम के ठीक नीचे, **नियम → मॉनिटर समूह नियम** के अंतर्गत मिलते हैं।
 
 :::steps
-### Open Monitor Group Rules
+### मॉनिटर समूह नियम खोलें
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+स्थिति पृष्ठ खोलें, उसके साइड मेनू के **नियम** खंड में **मॉनिटर समूह नियम** चुनें, और **मॉनिटर समूह नियम बनाएँ** पर क्लिक करें।
 
-### Say which monitor groups it matches
+### बताएं कि यह किन मॉनिटर समूहों से मेल खाता है
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+**मिलान** में **मॉनिटर समूह लेबल** (इनमें से कोई भी लेबल वाला मॉनिटर समूह मेल खाता है) या **मॉनिटर समूह नाम** पर कम से कम एक शर्त जोड़ें। नाम बड़े-छोटे अक्षरों का अंतर न करने वाला रेगुलर एक्सप्रेशन (`^team-.*`) या `*` वाइल्डकार्ड (`*checkout*`) स्वीकार करता है; `.*` हर मॉनिटर समूह से मेल खाता है।
 
-### Pick the group
+### समूह चुनें
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+**समूह** में **मॉनिटर समूह यहाँ जोड़ें** चुनें, या मॉनिटर समूहों को पेज के शीर्ष पर जोड़ने के लिए इसे खाली छोड़ें। नियम का **नाम** इसी से भरा जाता है, जैसे "वेबसाइट में मॉनिटर समूह जोड़ें"। **और फ़ील्ड** में मॉनिटर नियम जैसे ही प्रदर्शन विकल्प होते हैं।
 
-### Save the rule
+### नियम सहेजें
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+नियम तुरंत पहले से मौजूद हर मॉनिटर समूह पर चलता है। इसकी जोड़ी हर पंक्ति का नाम उसके मॉनिटर समूह के नाम पर रखा जाता है।
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+उसके बाद, जब भी कोई मॉनिटर समूह बनाया जाता है या उसके लेबल या नाम बदलते हैं, तो उस मॉनिटर समूह के लिए नियम फिर चलता है। मॉनिटर नियमों की तरह, नियम सिर्फ़ वही पंक्तियाँ हटाता है जो उसने जोड़ीं, और पृष्ठ पर पहले से मौजूद मॉनिटर समूह कभी दो बार नहीं जुड़ता। Terraform में नियम `oneuptime_status_page_monitor_group_rule` संसाधन है, और इसकी जोड़ी हर पंक्ति `status_page_monitor_group_rule_id` में उसका नाम दर्ज करती है।
 
 ## CSV से समूह आयात करना
 

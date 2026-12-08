@@ -9,7 +9,7 @@
 - [افزودن یک مانیتور](#افزودن-یک-مانیتور): یک مانیتور را با نامی که بازدیدکنندگان می‌خوانند روی صفحه بگذارید.
 - [گروه‌ها](#گروهها): صفحه را به بخش‌ها تقسیم کنید و بخش‌ها را تودرتو کنید.
 - [قوانین مانیتور](#افزودن-خودکار-مانیتورها-با-قوانین-مانیتور): بگذارید یک قانون هر مانیتور منطبق را برایتان اضافه کند.
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [قوانین گروه مانیتور](#افزودن-خودکار-گروههای-مانیتور-با-قوانین-گروه-مانیتور): بگذارید یک قانون هر گروه مانیتور منطبق را برایتان اضافه کند.
 - [وارد کردن گروه‌ها از CSV](#وارد-کردن-گروهها-از-csv): یک سلسله‌مراتب عمیق را یک‌جا بسازید.
 :::
 
@@ -243,29 +243,29 @@ flowchart TB
 
 پس از آن، هر وقت مانیتوری ساخته شود یا برچسب‌ها، نام یا توضیحاتش تغییر کند، قانون برای آن مانیتور دوباره اجرا می‌شود. یک قانون فقط منابعی را برمی‌دارد که خودش اضافه کرده است: خاموش کردن یا حذف آن، آن‌ها را از صفحه برمی‌دارد، و به مانیتوری که دستی اضافه کرده‌اید هرگز دست نمی‌زند. مانیتوری که از قبل روی صفحه است هرگز دو بار اضافه نمی‌شود.
 
-## Add monitor groups automatically with monitor group rules
+## افزودن خودکار گروه‌های مانیتور با قوانین گروه مانیتور
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+جایی که پروژه‌تان گروه‌های مانیتور را روشن کرده است، یک قانون گروه مانیتور برای گروه‌های مانیتور همان کاری را می‌کند که یک قانون مانیتور برای مانیتورها: هر گروه مانیتوری که منطبق باشد، به‌صورت یک ردیف، به گروهی که انتخاب کرده‌اید اضافه می‌شود. آن‌ها را زیر **قواعد ← قواعد گروه مانیتور**، زیر قواعد مانیتور در منوی کناری صفحه، پیدا می‌کنید.
 
 :::steps
-### Open Monitor Group Rules
+### باز کردن قواعد گروه مانیتور
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+صفحه وضعیت را باز کنید، در بخش **قواعد** منوی کناری آن **قواعد گروه مانیتور** را انتخاب کنید و روی **ساخت قانون گروه مانیتور** کلیک کنید.
 
-### Say which monitor groups it matches
+### تعیین گروه‌های مانیتوری که منطبق می‌شوند
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+در **تطبیق**، دست‌کم یک شرط روی **برچسب‌های گروه مانیتور** (گروه مانیتوری که هر یک از آن‌ها را داشته باشد منطبق است) یا **نام گروه مانیتور** اضافه کنید. نام یک عبارت باقاعدهٔ غیرحساس به بزرگی و کوچکی حروف (`^team-.*`) یا یک وایلدکارت `*` (`*checkout*`) می‌پذیرد؛ `.*` با همهٔ گروه‌های مانیتور منطبق است.
 
-### Pick the group
+### انتخاب گروه
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+در **گروه**، **افزودن گروه‌های مانیتور به** را انتخاب کنید، یا برای افزودن گروه‌های مانیتور به بالای صفحه آن را خالی بگذارید. **نام** قانون از روی آن پر می‌شود، مثلاً «افزودن گروه‌های مانیتور به وب‌سایت». **فیلدهای بیشتر** همان گزینه‌های نمایشِ یک قانون مانیتور را دارد.
 
-### Save the rule
+### ذخیرهٔ قانون
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+قانون بی‌درنگ روی همهٔ گروه‌های مانیتور موجود اجرا می‌شود. هر ردیفی که اضافه می‌کند به نام گروه مانیتور خودش نام‌گذاری می‌شود.
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+پس از آن، هر وقت گروه مانیتوری ساخته شود یا برچسب‌ها یا نامش تغییر کند، قانون برای آن گروه مانیتور دوباره اجرا می‌شود. مانند قوانین مانیتور، یک قانون فقط ردیف‌هایی را برمی‌دارد که خودش اضافه کرده است، و گروه مانیتوری که از قبل روی صفحه است هرگز دو بار اضافه نمی‌شود. در Terraform، قانون همان منبع `oneuptime_status_page_monitor_group_rule` است، و هر ردیفی که اضافه کرده آن را در `status_page_monitor_group_rule_id` نام می‌برد.
 
 ## وارد کردن گروه‌ها از CSV
 

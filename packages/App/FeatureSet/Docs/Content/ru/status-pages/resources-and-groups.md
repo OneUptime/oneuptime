@@ -9,7 +9,7 @@
 - [Добавление монитора](#добавление-монитора): Разместите монитор на странице под названием, которое читают посетители.
 - [Группы](#группы): Разделите страницу на разделы и вложите их друг в друга.
 - [Правила мониторов](#автоматическое-добавление-мониторов-правилами-мониторов): Пусть правило само добавляет каждый подходящий монитор.
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [Правила групп мониторов](#автоматическое-добавление-групп-мониторов-правилами-групп-мониторов): Пусть правило само добавляет каждую подходящую группу мониторов.
 - [Импорт групп из CSV](#импорт-групп-из-csv): Постройте глубокую иерархию за один раз.
 :::
 
@@ -243,29 +243,29 @@ flowchart TB
 
 После этого правило снова применяется к монитору при каждом создании монитора или изменении его меток, имени или описания. Правило удаляет только те ресурсы, которые добавило само: его отключение или удаление убирает их со страницы, а монитор, добавленный вручную, никогда не затрагивается. Монитор, уже находящийся на странице, никогда не добавляется дважды.
 
-## Add monitor groups automatically with monitor group rules
+## Автоматическое добавление групп мониторов правилами групп мониторов
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+Если в проекте включены группы мониторов, правило групп мониторов делает для групп мониторов то же, что правило мониторов делает для мониторов: каждая подходящая группа мониторов добавляется одной строкой в выбранную вами группу. Они находятся в **Правила → Правила групп мониторов**, под разделом «Правила мониторов» в боковом меню страницы.
 
 :::steps
-### Open Monitor Group Rules
+### Откройте Monitor Group Rules
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+Откройте страницу статуса, выберите **Правила групп мониторов** в разделе **Правила** её бокового меню и нажмите **Создать правило групп мониторов**.
 
-### Say which monitor groups it matches
+### Укажите, каким группам мониторов оно соответствует
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+На шаге **Совпадение** добавьте хотя бы одно условие по полям **Метки группы мониторов** (подходит группа мониторов с любой из них) или **Имя группы мониторов**. Имя принимает регулярное выражение без учёта регистра (`^team-.*`) или подстановочный знак `*` (`*checkout*`); `.*` соответствует всем группам мониторов.
 
-### Pick the group
+### Выберите группу
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+На шаге **Группа** выберите **Добавлять группы мониторов в** или оставьте поле пустым, чтобы добавлять группы мониторов в начало страницы. **Имя** правила заполняется по ней, например «Добавить группы мониторов в Веб-сайт». В **Дополнительные поля** — те же параметры отображения, что и у правила мониторов.
 
-### Save the rule
+### Сохраните правило
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+Правило сразу применяется ко всем уже существующим группам мониторов. Каждая добавленная им строка называется по своей группе мониторов.
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+После этого правило снова применяется к группе мониторов при каждом создании группы мониторов или изменении её меток или имени. Как и правило мониторов, правило удаляет только те строки, которые добавило само, а группа мониторов, уже находящаяся на странице, никогда не добавляется дважды. В Terraform правило — это ресурс `oneuptime_status_page_monitor_group_rule`, а добавленная им строка ссылается на него в `status_page_monitor_group_rule_id`.
 
 ## Импорт групп из CSV
 

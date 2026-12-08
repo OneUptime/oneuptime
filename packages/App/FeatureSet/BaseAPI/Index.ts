@@ -3640,7 +3640,10 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<
         StatusPageMonitorGroupRule,
         StatusPageMonitorGroupRuleServiceType
-      >(StatusPageMonitorGroupRule, StatusPageMonitorGroupRuleService).getRouter(),
+      >(
+        StatusPageMonitorGroupRule,
+        StatusPageMonitorGroupRuleService,
+      ).getRouter(),
     );
 
     app.use(

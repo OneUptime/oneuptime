@@ -9,7 +9,7 @@ En ressurs er én rad på statussiden din: en monitor eller en monitorgruppe, me
 - [Legg til en monitor](#legg-til-en-monitor): Sett en monitor på siden, med navnet besøkende leser.
 - [Grupper](#grupper): Del siden opp i seksjoner, og nøst dem.
 - [Monitorregler](#legg-til-monitorer-automatisk-med-monitorregler): La en regel legge til alle samsvarende monitorer for deg.
-- [Monitor group rules](#add-monitor-groups-automatically-with-monitor-group-rules): Let a rule add every matching monitor group for you.
+- [Monitorgrupperegler](#legg-til-monitorgrupper-automatisk-med-monitorgrupperegler): La en regel legge til alle samsvarende monitorgrupper for deg.
 - [Importer grupper fra CSV](#import-av-grupper-fra-csv): Bygg et dypt hierarki på én gang.
 :::
 
@@ -243,29 +243,29 @@ Regelen kjøres med en gang mot alle monitorer som allerede finnes, og listen vi
 
 Etter det kjøres en regel på nytt for en monitor hver gang en opprettes, eller når etikettene, navnet eller beskrivelsen endres. En regel fjerner bare ressursene den selv har lagt til: å slå den av eller slette den fjerner dem fra siden, og en monitor du har lagt til for hånd, røres aldri. En monitor som allerede er på siden, legges aldri til to ganger.
 
-## Add monitor groups automatically with monitor group rules
+## Legg til monitorgrupper automatisk med monitorgrupperegler
 
-Where your project has monitor groups turned on, a monitor group rule does for monitor groups what a monitor rule does for monitors: every monitor group that matches is added, as one row, to the group you chose. Find them under **Rules → Monitor Group Rules**, below Monitor Rules in the page's side menu.
+Der prosjektet ditt har monitorgrupper slått på, gjør en monitorgrupperegel for monitorgrupper det en monitorregel gjør for monitorer: hver monitorgruppe som samsvarer, legges til som én rad i gruppen du valgte. Du finner dem under **Regler → Monitorgrupperegler**, under Monitorregler i sidemenyen til siden.
 
 :::steps
-### Open Monitor Group Rules
+### Åpne Monitor Group Rules
 
-Open the status page, pick **Monitor Group Rules** in the **Rules** section of its side menu, and click **Create Monitor Group Rule**.
+Åpne statussiden, velg **Monitorgrupperegler** i seksjonen **Regler** i sidemenyen, og klikk på **Opprett monitorgrupperegel**.
 
-### Say which monitor groups it matches
+### Angi hvilke monitorgrupper den samsvarer med
 
-On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
+Under **Treff** legger du til minst én betingelse på **Monitorgruppeetiketter** (en monitorgruppe med en hvilken som helst av dem samsvarer) eller **Navn på monitorgruppe**. Navnet godtar et regulært uttrykk uten forskjell på store og små bokstaver (`^team-.*`) eller et jokertegn `*` (`*checkout*`); `.*` samsvarer med alle monitorgrupper.
 
-### Pick the group
+### Velg gruppen
 
-On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
+Under **Gruppe** velger du **Legg til monitorgrupper i**, eller du lar det stå tomt for å legge til monitorgruppene øverst på siden. Regelens **Navn** fylles ut fra den, for eksempel "Legg til monitorgrupper i Nettsted". **Flere felt** har de samme visningsalternativene som for en monitorregel.
 
-### Save the rule
+### Lagre regelen
 
-The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
+Regelen kjøres med en gang mot alle monitorgrupper som allerede finnes. Hver rad den legger til, får navnet til monitorgruppen sin.
 :::
 
-After that, a rule runs again for a monitor group whenever one is created or its labels or name change. As with monitor rules, a rule removes only the rows it added, and a monitor group already on the page is never added twice. In Terraform, the rule is the `oneuptime_status_page_monitor_group_rule` resource, and a row it added names it in `status_page_monitor_group_rule_id`.
+Etter det kjøres en regel på nytt for en monitorgruppe hver gang en opprettes, eller når etikettene eller navnet endres. Som med monitorregler fjerner en regel bare radene den selv har lagt til, og en monitorgruppe som allerede er på siden, legges aldri til to ganger. I Terraform er regelen ressursen `oneuptime_status_page_monitor_group_rule`, og en rad den har lagt til, viser til den i `status_page_monitor_group_rule_id`.
 
 ## Import av grupper fra CSV
 
