@@ -575,6 +575,20 @@ export const Claims: Array<Claim> = [
     sourceUrl: "/legal/security",
   },
   {
+    id: "encryption-pqc-key-exchange",
+    category: "encryption",
+    subject: "Post-quantum hybrid TLS key exchange",
+    status: "aligned",
+    scope: "both",
+    statement:
+      "TLS 1.3 connections to OneUptime Cloud negotiate post-quantum hybrid key exchange (X25519MLKEM768) by default with automatic fallback to classical ECDHE; self-hosted ingress deployments also offer SecP256r1MLKEM768 and SecP384r1MLKEM1024.",
+    qualifier:
+      "Covers TLS 1.3 key agreement (NIST FIPS 203 ML-KEM hybrid). X.509 server certificates remain classical (ECDSA/RSA) pending public CA and browser support for post-quantum signatures; OneUptime images are not FIPS 140-validated builds.",
+    evidence:
+      "Section 3 of the security page and the self-hosted Hardening Guide.",
+    sourceUrl: "/legal/security",
+  },
+  {
     id: "encryption-at-rest",
     category: "encryption",
     subject: "Encryption at rest",

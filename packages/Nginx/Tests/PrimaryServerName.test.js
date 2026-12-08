@@ -47,6 +47,7 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
   readNginxConf,
   readTemplate,
   withoutOtlpGrpcPort,
@@ -335,6 +336,10 @@ function renderModelled(host, listens, overrides = {}) {
     ...ingressListenEnvironment(listens),
     ...primaryServerNameEnvironment(host),
     ...primaryHttp2Environment(),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
     ...overrides,
   };
   // The script's own removals, for the settings left unset here.

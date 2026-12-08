@@ -278,6 +278,20 @@ Onde a criptografia validada pelo FIPS 140 é exigida:
 - Criptografe os volumes dos bancos de dados com o módulo validado da sua plataforma de armazenamento.
 - Fale com o [OneUptime](mailto:sales@oneuptime.com) sobre os seus requisitos.
 
+### Criptografia pós-quântica (troca híbrida de chaves TLS 1.3)
+
+Quando o ingress nginx do OneUptime termina TLS (para páginas de status em domínios próprios ou para o endereço da sua instalação com `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), ele usa `TLSv1.2 TLSv1.3` por padrão e prioriza grupos híbridos pós-quânticos ML-KEM antes do fallback ECDHE clássico:
+
+- **Grupos híbridos padrão:** `X25519MLKEM768`, `SecP256r1MLKEM768` e `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combinado com X25519 / NIST P-256 / P-384 clássico), com fallback automático para `X25519`, `prime256v1`, `secp384r1` e `secp521r1` para clientes que não anunciam grupos híbridos.
+- **TLS 1.3 estrito ou grupos personalizados:** Defina `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` no Helm) para desabilitar TLS 1.2, ou substitua `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` no Helm) para personalizar a lista de grupos do OpenSSL. Protocolos obsoletos (`TLSv1`, `TLSv1.1`, `SSLv3`) nunca são aceitos.
+- **Observabilidade e verificação:** Cada linha HTTPS no log de acesso do ingress registra `tls_proto`, `tls_cipher` e `tls_group` (`$ssl_curve`), permitindo auditar quanto tráfego negocia ML-KEM híbrido versus ECDHE clássico. Você também pode testar um endpoint ativo com OpenSSL 3.5+:
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+Isso protege o acordo de chaves TLS 1.3 contra coleta de tráfego para descriptografia futura. Os certificados de servidor X.509 permanecem clássicos (ECDSA/RSA) enquanto CAs públicas e navegadores padronizam assinaturas pós-quânticas, e a observação sobre FIPS 140 acima continua válida.
+
 ## Lista de verificação
 
 | Requisito | Onde é atendido |

@@ -278,6 +278,20 @@ Where FIPS 140-validated cryptography is required:
 - Encrypt the databases' volumes with your storage platform's validated module.
 - Talk to [OneUptime](mailto:sales@oneuptime.com) about your requirements.
 
+### Post-quantum cryptography (TLS 1.3 hybrid key exchange)
+
+When OneUptime's nginx ingress terminates TLS (for custom-domain status pages, or for your install's address with `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), it defaults to `TLSv1.2 TLSv1.3` and prioritizes post-quantum hybrid ML-KEM key-exchange groups ahead of classical ECDHE fallback:
+
+- **Default hybrid groups:** `X25519MLKEM768`, `SecP256r1MLKEM768`, and `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combined with classical X25519 / NIST P-256 / P-384), with automatic fallback to `X25519`, `prime256v1`, `secp384r1`, and `secp521r1` for clients that do not advertise hybrid groups.
+- **Strict TLS 1.3 or custom groups:** Set `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm) to disallow TLS 1.2, or override `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm) to customize the OpenSSL group list. Deprecated protocols (`TLSv1`, `TLSv1.1`, `SSLv3`) are never accepted.
+- **Observability and verification:** Every HTTPS line in the ingress access log records `tls_proto`, `tls_cipher`, and `tls_group` (`$ssl_curve`), so you can audit how much traffic negotiates hybrid ML-KEM versus classical ECDHE. You can also test a live endpoint with OpenSSL 3.5+:
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+This protects TLS 1.3 key agreement against harvest-now, decrypt-later collection. X.509 server certificates remain classical (ECDSA/RSA) pending public CA and browser standardization for post-quantum signatures, and the FIPS 140 note above still applies.
+
 ## Checklist
 
 | Requirement | Where it is met |

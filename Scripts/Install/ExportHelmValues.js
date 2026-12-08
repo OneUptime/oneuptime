@@ -710,6 +710,8 @@ const SETTINGS = {
   NGINX_LISTEN_ADDRESS: { path: "nginx.listenAddress" },
   NGINX_LISTEN_OPTIONS: { path: "nginx.listenOptions" },
   NGINX_HTTP2: { path: "nginx.http2", as: asOnOff },
+  NGINX_SSL_PROTOCOLS: { path: "nginx.sslProtocols" },
+  NGINX_SSL_ECDH_CURVE: { path: "nginx.sslEcdhCurve" },
   NGINX_WORKER_PROCESSES: {
     reason: "the chart has no setting for nginx's worker processes",
   },
