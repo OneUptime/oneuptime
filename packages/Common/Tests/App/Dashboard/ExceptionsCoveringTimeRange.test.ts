@@ -163,9 +163,9 @@ describe("getCoveringTimeRange", () => {
     );
 
     expect(COVERING_TIME_RANGE_PRESETS[0]).toBe(TimeRange.PAST_ONE_DAY);
-    expect(COVERING_TIME_RANGE_PRESETS.at(-1)).toBe(
-      TimeRange.PAST_THREE_MONTHS,
-    );
+    expect(
+      COVERING_TIME_RANGE_PRESETS[COVERING_TIME_RANGE_PRESETS.length - 1],
+    ).toBe(TimeRange.PAST_THREE_MONTHS);
     expect(
       [...lengths].sort((a: number, b: number) => {
         return a - b;
