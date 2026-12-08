@@ -286,6 +286,17 @@ reset_release() {
     kubectl -n "$NAMESPACE" delete secret "$CHART_SECRET" "${RELEASE}-valkey" "${RELEASE}-redis" \
         "${RELEASE}-postgresql" "${RELEASE}-clickhouse" "${RELEASE}-clickhouse-altinity" "$OPERATOR_SECRET" \
         --ignore-not-found >/dev/null 2>&1 || true
+    # helm uninstall keeps the ClickHouseInstallation too (helm.sh/resource-policy:
+    # keep), as it keeps the telemetry in it. Left there, the next install
+    # without the operator is refused by the database-layout guard, as it should
+    # be. Its operator went with the release, so nothing else clears a finalizer.
+    if kubectl get crd clickhouseinstallations.clickhouse.altinity.com >/dev/null 2>&1; then
+        kubectl -n "$NAMESPACE" patch clickhouseinstallation "${RELEASE}-clickhouse-altinity" \
+            --type merge -p '{"metadata":{"finalizers":null}}' >/dev/null 2>&1 || true
+        kubectl -n "$NAMESPACE" delete clickhouseinstallation "${RELEASE}-clickhouse-altinity" \
+            --ignore-not-found --timeout=120s >/dev/null ||
+            fail "the ClickHouseInstallation ${RELEASE}-clickhouse-altinity, kept by helm uninstall, should be deleted between installs"
+    fi
 }
 
 # An installation from before: the operator chart rendered the Secret, with the
@@ -365,7 +376,8 @@ generated_values() {
 REUSED_NOTE="Reused the keys and database passwords kept from an earlier install of ${RELEASE}, in ${CHART_SECRET}, ${RELEASE}-valkey, ${RELEASE}-postgresql, ${RELEASE}-clickhouse."
 
 reset_release
-FIRST_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1)
+FIRST_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1) ||
+    fail "the first install should succeed: ${FIRST_OUTPUT}"
 FIRST_VALUES=$(generated_values)
 for entry in "${GENERATED[@]}"; do
     value=$(secret_value "${entry%%:*}" "${entry#*:}")
@@ -380,7 +392,8 @@ assert_absent "the first install's notes reuse nothing" "$FIRST_OUTPUT" "Reused 
 helm uninstall "$RELEASE" -n "$NAMESPACE" >/dev/null
 assert_eq "helm uninstall keeps the Secrets, with every value" "$FIRST_VALUES" "$(generated_values)"
 
-REINSTALL_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1)
+REINSTALL_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1) ||
+    fail "installing again under the same name should succeed: ${REINSTALL_OUTPUT}"
 assert_eq "installing again under the same name keeps every key and password" "$FIRST_VALUES" "$(generated_values)"
 assert_present "its notes say which Secrets it reused" "$REINSTALL_OUTPUT" "$REUSED_NOTE"
 assert_present "and how to start fresh instead" "$REINSTALL_OUTPUT" \
@@ -391,7 +404,8 @@ assert_present "the Secrets are the new release's" "$(helm get manifest "$RELEAS
 # next install makes new values, and its notes say nothing of reusing.
 helm uninstall "$RELEASE" -n "$NAMESPACE" >/dev/null
 kubectl -n "$NAMESPACE" delete secret "$CHART_SECRET" "${RELEASE}-valkey" "${RELEASE}-postgresql" "${RELEASE}-clickhouse" >/dev/null
-FRESH_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1)
+FRESH_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" 2>&1) ||
+    fail "installing again with the Secrets deleted should succeed: ${FRESH_OUTPUT}"
 FRESH_ENCRYPTION=$(secret_value "$CHART_SECRET" 'encryption-secret')
 if [ ${#FRESH_ENCRYPTION} -eq 32 ] && ! grep -qF -- "${CHART_SECRET}:encryption-secret ${FRESH_ENCRYPTION}" <<<"$FIRST_VALUES"; then
     pass "with the Secrets deleted, installing again makes a new encryption key"
