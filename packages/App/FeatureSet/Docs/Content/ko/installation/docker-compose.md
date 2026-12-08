@@ -239,7 +239,7 @@ OneUptime의 모든 설정은 `config.env`에 있습니다. 예제에서 시작�
 cp config.example.env config.env
 ```
 
-`config.env`에는 설치의 모든 비밀번호와 키가 담깁니다. `npm start`는 그 값을 쓰기 전에 이 파일을 여러분만 읽고 쓸 수 있게 만들고(모드 `600`), 서버의 다른 사용자가 읽을 수 있는 `config.env`에 대해서는 경고합니다. [시크릿 저장소에 비밀 값 보관하기](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store)를 참고하세요.
+`config.env`에는 설치의 모든 비밀번호와 키가 담깁니다. `npm start`는 그 값을 쓰기 전에 이 파일을 여러분만 읽고 쓸 수 있게 만들고(모드 `600`), 서버의 다른 사용자가 읽을 수 있는 `config.env`에 대해서는 경고합니다. [시크릿 저장소에 비밀 값 보관하기](/docs/self-hosted/hardening#시크릿-저장소에-비밀-값-보관하기)를 참고하세요.
 
 `config.example.env`에는 대부분의 설치에서 바꾸는 설정이 나와 있습니다. OneUptime 서버가 읽는 그 밖의 모든 설정도 `config.env`에서 동작합니다. 예를 들어 로그인 속도 제한은 `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50`으로 정합니다. `npm start`가 이 값을 OneUptime에 전달하며, 설정하지 않은 설정은 기본값을 유지합니다.
 
@@ -1118,7 +1118,7 @@ Docker Compose는 서버 한 대에서 각 서비스를 하나씩 실행하므�
 
 | 영역 | 할 일 |
 | --- | --- |
-| **비밀 값** | `config.env`의 어떤 값도 `please-change-this-to-random-value` 자리 표시자로 남아 있지 않습니다. [임의의 비밀 값 생성](#임의의-비밀-값-생성)을 참고하세요. 자리 표시자 `DATABASE_PASSWORD`로 시작한 설치는 [데이터베이스 비밀번호 바꾸기](#데이터베이스-비밀번호-바꾸기)를 참고하세요. `config.env`는 여러분만 읽을 수 있습니다. 서버의 다른 사용자가 읽을 수 있으면 `npm run doctor`가 알려 주고, `npm run doctor -- --fix`가 이를 바로잡습니다. [시크릿 저장소에 비밀 값 보관하기](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store)를 참고하세요. |
+| **비밀 값** | `config.env`의 어떤 값도 `please-change-this-to-random-value` 자리 표시자로 남아 있지 않습니다. [임의의 비밀 값 생성](#임의의-비밀-값-생성)을 참고하세요. 자리 표시자 `DATABASE_PASSWORD`로 시작한 설치는 [데이터베이스 비밀번호 바꾸기](#데이터베이스-비밀번호-바꾸기)를 참고하세요. `config.env`는 여러분만 읽을 수 있습니다. 서버의 다른 사용자가 읽을 수 있으면 `npm run doctor`가 알려 주고, `npm run doctor -- --fix`가 이를 바로잡습니다. [시크릿 저장소에 비밀 값 보관하기](/docs/self-hosted/hardening#시크릿-저장소에-비밀-값-보관하기)를 참고하세요. |
 | **HTTPS** | 사람들이 HTTPS로 OneUptime에 접근하고 `HTTP_PROTOCOL=https`가 설정되어 있습니다. [HTTPS 설정](#https-설정)을 참고하세요. |
 | **가입** | 팀의 계정이 갖춰지면 Admin Dashboard의 **설정 > 인증**에서 **가입 허용**을 끕니다. |
 | **로그인 링크** | 로그인 페이지에서 로그인 링크를 이메일로 받을 수 있으며, 여기에는 메일 서버가 필요합니다. 원하지 않으면 Admin Dashboard의 **설정 > 인증**에서 **이메일로 보낸 링크로 로그인 허용**을 끕니다. [이메일로 받은 링크로 로그인](/docs/introduction/your-account#이메일로-받은-링크로-로그인)을 참고하세요. |
@@ -1640,7 +1640,7 @@ docker compose -f compose.quickstart.yml up -d
 
 파일은 매번 내려받으세요. 각 릴리스의 설정과 그 기본값이 들어 있으며, 새 이미지에는 그것이 필요합니다. 새 메이저 버전으로 옮기기 전에 [업그레이드](/docs/installation/upgrading)를 읽으세요.
 
-The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#기본값이-바뀐-설정) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+새 파일은 `.env`가 생략한 모든 설정에 바뀐 기본값도 함께 가져오며, `npm run update`처럼 먼저 경고하지는 않습니다. 바뀐 기본값은 [기본값이 바뀐 설정](/docs/installation/upgrading#기본값이-바뀐-설정)에 나와 있습니다. `.env`가 빠른 시작을 TLS를 통해 자체 PostgreSQL에 연결하도록 지정한다면, 18.4.0 다음 릴리스부터 OneUptime은 데이터베이스의 인증서를 확인하며(`DATABASE_SSL_REJECT_UNAUTHORIZED`가 `true`), 확인을 통과하지 못하면 연결하지 않습니다. 업데이트하기 전에, 공개 CA가 서명한 인증서가 아니라면 인증서에 서명한 CA를 `.env`의 `DATABASE_SSL_CA`에 넣으세요. 또는 그곳에 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`를 설정하면 이전처럼 확인하지 않고 연결합니다.
 
 `npm run update`와 마찬가지로 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때 실행됩니다. `up -d`는 마이그레이션을 최대 20분까지 기다리며, 앱이 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. `docker compose -f compose.quickstart.yml logs app`이 아직 `Still applying`을 표시하는데 `dependency failed to start`로 멈추면, 마이그레이션이 끝나기를 기다린 다음 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
 

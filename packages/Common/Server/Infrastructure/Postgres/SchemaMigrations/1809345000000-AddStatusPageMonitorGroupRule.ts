@@ -6,13 +6,13 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * monitor rule adds monitors. Generated with npm run
  * generate-postgres-migration. The new "StatusPageResource" column's index
  * and foreign key are in AddStatusPageMonitorGroupRuleResourceIndexAndKey
- * 1809343010000, built online: every status page's resources are in that
+ * 1809345010000, built online: every status page's resources are in that
  * table, and every page view reads it.
  */
-export class AddStatusPageMonitorGroupRule1809343000000
+export class AddStatusPageMonitorGroupRule1809345000000
   implements MigrationInterface
 {
-  public name: string = "AddStatusPageMonitorGroupRule1809343000000";
+  public name: string = "AddStatusPageMonitorGroupRule1809345000000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

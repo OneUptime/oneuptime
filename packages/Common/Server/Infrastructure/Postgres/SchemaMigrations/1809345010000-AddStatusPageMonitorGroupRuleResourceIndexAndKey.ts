@@ -3,7 +3,7 @@ import { MigrationInterface, QueryRunner } from "typeorm";
 
 /*
  * Generated with npm run generate-postgres-migration alongside
- * AddStatusPageMonitorGroupRule1809343000000, and moved into a migration of
+ * AddStatusPageMonitorGroupRule1809345000000, and moved into a migration of
  * its own: "StatusPageResource" holds every status page's resources and
  * every page view reads it, so the index on its new
  * "statusPageMonitorGroupRuleId" column is built online, and the foreign key
@@ -13,11 +13,11 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * refuse. Index and key names are TypeORM's own, so the schema drift check
  * finds nothing to change. Safe to run again after a stop part way.
  */
-export class AddStatusPageMonitorGroupRuleResourceIndexAndKey1809343010000
+export class AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000
   implements MigrationInterface
 {
   public name: string =
-    "AddStatusPageMonitorGroupRuleResourceIndexAndKey1809343010000";
+    "AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000";
 
   // CREATE INDEX CONCURRENTLY and the validation run outside a transaction.
   public transaction: boolean = false;

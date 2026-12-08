@@ -175,10 +175,10 @@ describe("Status page monitor group rule migrations", () => {
     });
 
     const table: number = registeredNames.indexOf(
-      "AddStatusPageMonitorGroupRule1809343000000",
+      "AddStatusPageMonitorGroupRule1809345000000",
     );
     const indexAndKey: number = registeredNames.indexOf(
-      "AddStatusPageMonitorGroupRuleResourceIndexAndKey1809343010000",
+      "AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000",
     );
 
     expect(table).toBeGreaterThanOrEqual(0);

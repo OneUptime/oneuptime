@@ -586,6 +586,17 @@ const IncidentGroupingRulesPage: FunctionComponent<
             description:
               "Incidents on services that call each other on the Service Map go into the same episode.",
           },
+          {
+            field: {
+              groupByAffectedResource: true,
+            },
+            title: "Group By Affected Resource",
+            stepId: "group-by",
+            fieldType: FormFieldSchemaType.Checkbox,
+            required: false,
+            description:
+              "Incidents affecting the same network device, host, cluster or service go into the same episode, even across different monitors.",
+          },
           // Which incidents - drawn as one conditions builder
           {
             field: {

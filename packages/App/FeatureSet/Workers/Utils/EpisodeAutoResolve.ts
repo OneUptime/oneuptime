@@ -24,6 +24,12 @@ import { StateListType } from "Common/Utils/StateOrder";
  * change are written, a few at a time (forEachWithConcurrency), and the
  * ones whose write failed are told to the run's report: the run ends as
  * failed (#13052), and they are tried again next minute.
+ *
+ * An episode that is written is counted again first, on its own, holding
+ * the membership lock the grouping engine holds while it adds a member to
+ * it (writeEpisode, #13294): an incident (alert) that reopened the episode
+ * or joined it since its page was counted keeps it open, rather than being
+ * resolved with it.
  */
 
 export const EPISODE_AUTO_RESOLVE_PAGE_SIZE: number = 200;
@@ -109,6 +115,16 @@ export interface EpisodeAutoResolveKind {
     at: Date | null;
   }) => Promise<void>;
   resolveEpisode: (episodeId: ObjectID) => Promise<void>;
+  /*
+   * Runs `work` holding the episode's membership lock
+   * (Common/Server/Utils/Episode/EpisodeMembershipLock), the one the
+   * grouping engine holds while it reopens an episode and adds a new member
+   * to it, or adds one to an open episode.
+   */
+  withEpisodeLock: <T>(
+    episodeId: ObjectID,
+    work: () => Promise<T>,
+  ) => Promise<T>;
 }
 
 export interface EpisodeAutoResolveDecision {
@@ -259,14 +275,15 @@ export default async function runEpisodeAutoResolve(data: {
 
       const now: Date = OneUptimeDate.getCurrentDate();
 
-      const toWrite: Array<{
-        episode: AutoResolveEpisode;
-        decision: EpisodeAutoResolveDecision;
-      }> = [];
+      const toWrite: Array<EpisodeToWrite> = [];
 
       for (const episode of episodes) {
         const resolvedOrder: number | null | undefined =
           resolvedOrderByProject.get(episode.projectId!.toString());
+
+        const rule: AutoResolveRule | null = episode.groupingRuleId
+          ? rulesById.get(episode.groupingRuleId.toString()) || null
+          : null;
 
         const decision: EpisodeAutoResolveDecision = decideEpisodeAutoResolve({
           counts: countsByEpisode.get(episode.id!.toString()) || {
@@ -275,9 +292,7 @@ export default async function runEpisodeAutoResolve(data: {
           },
           hasResolvedState: typeof resolvedOrder === "number",
           allMembersResolvedAt: episode.allMembersResolvedAt,
-          rule: episode.groupingRuleId
-            ? rulesById.get(episode.groupingRuleId.toString()) || null
-            : null,
+          rule: rule,
           now: now,
         });
 
@@ -285,7 +300,7 @@ export default async function runEpisodeAutoResolve(data: {
           decision.resolve ||
           decision.setAllMembersResolvedAt !== undefined
         ) {
-          toWrite.push({ episode, decision });
+          toWrite.push({ episode, rule, now });
         }
       }
 
@@ -302,33 +317,18 @@ export default async function runEpisodeAutoResolve(data: {
         deadline: data.deadline,
         report: data.report,
         what: "episodes",
-        work: async (item: {
-          episode: AutoResolveEpisode;
-          decision: EpisodeAutoResolveDecision;
-        }): Promise<void> => {
-          if (item.decision.setAllMembersResolvedAt !== undefined) {
-            await kind.setAllMembersResolvedAt({
-              episodeId: item.episode.id!,
-              at: item.decision.setAllMembersResolvedAt,
-            });
-          }
+        work: async (item: EpisodeToWrite): Promise<void> => {
+          const resolved: boolean = await writeEpisode({
+            kind,
+            item,
+            resolvedOrderByProject,
+          });
 
-          if (item.decision.resolve) {
-            logger.info(
-              `${kind.jobName} - Resolving episode ${item.episode.id} as all its members are resolved`,
-            );
-
-            await kind.resolveEpisode(item.episode.id!);
+          if (resolved) {
             result.episodesResolved++;
           }
         },
-        onError: (
-          item: {
-            episode: AutoResolveEpisode;
-            decision: EpisodeAutoResolveDecision;
-          },
-          error: unknown,
-        ): void => {
+        onError: (item: EpisodeToWrite, error: unknown): void => {
           logger.error(
             `${kind.jobName} - Error processing episode ${item.episode.id}: ${error}`,
           );
@@ -341,6 +341,77 @@ export default async function runEpisodeAutoResolve(data: {
   result.stoppedAtDeadline = pages.stoppedAtDeadline;
 
   return result;
+}
+
+// An episode the page's check found something to write for.
+interface EpisodeToWrite {
+  episode: AutoResolveEpisode;
+  rule: AutoResolveRule | null;
+  // The moment the page was checked at: "every member resolved" from then.
+  now: Date;
+}
+
+/*
+ * Writes what the check decided for one episode - holding its membership
+ * lock, and deciding again there from its members counted again (#13294).
+ *
+ * The page's count was read before the lock, a moment or a page of writes
+ * ago. Meanwhile the grouping engine may have reopened the episode and
+ * added a new incident (alert) to it, or added one to it while it was
+ * open: resolving it on the page's count would resolve the new member with
+ * it - an episode's resolve moves every member in it - seconds after it was
+ * created, or leave a resolved episode with an open member in it. The
+ * engine adds members holding the same lock, so the count read here stays
+ * true until the episode is resolved and the lock is given back.
+ *
+ * True when the episode was resolved.
+ */
+async function writeEpisode(data: {
+  kind: EpisodeAutoResolveKind;
+  item: EpisodeToWrite;
+  resolvedOrderByProject: Map<string, number | null>;
+}): Promise<boolean> {
+  const { kind, item } = data;
+  const episodeId: ObjectID = item.episode.id!;
+
+  return await kind.withEpisodeLock(episodeId, async (): Promise<boolean> => {
+    const countsByEpisode: Map<string, EpisodeMemberCounts> =
+      await countMembers({
+        kind,
+        episodes: [item.episode],
+        resolvedOrderByProject: data.resolvedOrderByProject,
+      });
+
+    const decision: EpisodeAutoResolveDecision = decideEpisodeAutoResolve({
+      counts: countsByEpisode.get(episodeId.toString()) || {
+        memberCount: 0,
+        unresolvedCount: 0,
+      },
+      hasResolvedState: true,
+      allMembersResolvedAt: item.episode.allMembersResolvedAt,
+      rule: item.rule,
+      now: item.now,
+    });
+
+    if (decision.setAllMembersResolvedAt !== undefined) {
+      await kind.setAllMembersResolvedAt({
+        episodeId: episodeId,
+        at: decision.setAllMembersResolvedAt,
+      });
+    }
+
+    if (!decision.resolve) {
+      return false;
+    }
+
+    logger.info(
+      `${kind.jobName} - Resolving episode ${episodeId.toString()} as all its members are resolved`,
+    );
+
+    await kind.resolveEpisode(episodeId);
+
+    return true;
+  });
 }
 
 // Reads the resolved state of every project of the page not seen yet this run.

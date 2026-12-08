@@ -337,7 +337,7 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
   // The rules that add monitor groups to a status page (#13167).
   {
     table: "StatusPageMonitorGroupRule",
-    migration: "1809343000000-AddStatusPageMonitorGroupRule.ts",
+    migration: "1809345000000-AddStatusPageMonitorGroupRule.ts",
   },
 ];
 

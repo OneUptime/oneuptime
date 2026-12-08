@@ -441,6 +441,13 @@ describePostgres("the quiet-episode query", () => {
               inFlight--;
             }
           },
+          // One run, nothing else grouping: the lock is not under test here.
+          withEpisodeLock: <T>(
+            _episodeId: ObjectID,
+            work: () => Promise<T>,
+          ): Promise<T> => {
+            return work();
+          },
         },
         report,
       });

@@ -13,6 +13,9 @@ import IncidentEpisodeMemberService from "Common/Server/Services/IncidentEpisode
 import IncidentStateService from "Common/Server/Services/IncidentStateService";
 import IncidentGroupingRuleService from "Common/Server/Services/IncidentGroupingRuleService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import logger from "Common/Server/Utils/Logger";
 import IncidentEpisode from "Common/Models/DatabaseModels/IncidentEpisode";
 import IncidentGroupingRule from "Common/Models/DatabaseModels/IncidentGroupingRule";
@@ -161,6 +164,16 @@ export const INCIDENT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
       false, // Don't cascade to incidents - they're already resolved
       EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
     );
+  },
+  withEpisodeLock: async <T>(
+    episodeId: ObjectID,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    return await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Incident,
+      episodeId: episodeId,
+      work: work,
+    });
   },
 };
 
