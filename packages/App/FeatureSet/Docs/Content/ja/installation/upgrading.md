@@ -281,7 +281,7 @@ stable チャネルでは、[アップデートの確認](/docs/self-hosted/upda
 npm run rollback
 ```
 
-`npm run rollback` は、`npm start` と `npm run update` が記録した、このリリースの前に実行していたリリースに戻ります。別のリリースに戻るには、`ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback` のようにリリースを指定します。リリースのタグをチェックアウトし、`config.env` の `APP_TAG` をそのリリース（Enterprise Edition では `enterprise-` の接頭辞付き）に設定してから、リリースのイメージを取得し、リリース自身の compose ファイルで起動します。何かを変更する前に、そのリリース以降のスキーマのマイグレーションを読みます。そのどれかがリリースの使うものを削除または変更している場合は、何も変更せず、そのリリースが作った最新のバックアップを示します。古いリリースのイメージを取得できないときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに古いリリースのものです。Docker が取得できるようになったら、`npm run rollback` をもう一度実行してください。古いリリースに `npm run rollback` がない場合は `npm start` を実行します。
+`npm run rollback` は、`npm start` と `npm run update` が記録した、このリリースの前に実行していたリリースに戻ります。別のリリースに戻るには、`ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback` のようにリリースを指定します。リリースのタグをチェックアウトし、`config.env` の `APP_TAG` をそのリリース（Enterprise Edition では `enterprise-` の接頭辞付き）に設定してから、リリースのイメージを取得し、リリース自身の compose ファイルで起動します。何かを変更する前に、そのリリース以降のスキーマのマイグレーションを読みます。そのどれかがリリースの使うものを削除または変更している場合は、何も変更せず、そのリリースが作った最新のバックアップを示します。`npm run update` と同じように、何かを変更する前に取得に必要なものを確認します。`ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` はこれらの確認を省きます。古いリリースのイメージを取得できないときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに古いリリースのものです。Docker が取得できるようになったら、`npm run rollback` をもう一度実行してください。古いリリースに `npm run rollback` がない場合は `npm start` を実行します。
 
 古いリリースが作ったバックアップで戻るには、バックアップを指定します:
 

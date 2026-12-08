@@ -224,7 +224,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `ONEUPTIME_SKIP_BACKUP` | true has npm run update go on without the backup it takes first. | text |  |  | set in the shell, for one run of npm run update |
 | `ONEUPTIME_SKIP_DISK_CHECK` | true lets npm run update pull the new release's images when the disk has less room than they need. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_UPGRADE_ACCEPT_FINDINGS` | true lets npm run upgrade start when npm run doctor finds something to fix. | text |  |  | set in the shell, for one run of npm run upgrade |
-| `ONEUPTIME_SKIP_PREFLIGHT` | true starts OneUptime without npm start's checks of this server: in config.env for every start, or for one start, ONEUPTIME_SKIP_PREFLIGHT=true npm start. | text |  |  | npm start / helm upgrade |
+| `ONEUPTIME_SKIP_PREFLIGHT` | true starts OneUptime without npm start's checks of this server, and skips the checks npm run update, npm run rollback and npm run upgrade run before they pull the images: in config.env for every run, or for one run, ONEUPTIME_SKIP_PREFLIGHT=true npm start. | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_TIERS_ON_OTHER_HOSTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_UPDATE_TO` | The release npm run update moves to, such as 18.3.0, instead of the newest one APP_TAG follows. | text |  |  | set in the shell, for one run of npm run update |
 | `ONEUPTIME_UPDATE_BUNDLE` | The folder of a release bundle air-gap.sh save --compose made, which npm run update and npm run rollback take the release from, with no network. | text |  |  | set in the shell, for one run of npm run update |

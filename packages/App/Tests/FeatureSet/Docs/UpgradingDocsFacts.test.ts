@@ -1330,6 +1330,13 @@ describe("Upgrading: rolling back, held to what does it (#12887)", () => {
      */
     const pull: string = source("Scripts/Install/PullImages.js");
 
+    // The checks before the pull, which ONEUPTIME_SKIP_PREFLIGHT skips, as it skips npm start's.
+    expect(page).toContain(
+      "Like `npm run update`, it checks what the pull needs before it changes anything, and `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` skips those checks. When the older release's images cannot be pulled,",
+    );
+    expect(pull).toContain(
+      "if (isTruthy(env[SKIP_SETTING]) || isTruthy(settings.get(SKIP_SETTING))) {",
+    );
     expect(page).toContain(
       "When the older release's images cannot be pulled, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the older release's. Once Docker can pull, run `npm run rollback` again, or `npm start` when the older release has no `npm run rollback`.",
     );

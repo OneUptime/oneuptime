@@ -281,7 +281,7 @@ OneUptime은 자주 릴리스되며, 마이너 릴리스에도 호환되지 않�
 npm run rollback
 ```
 
-`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다. 이전 릴리스의 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 이전 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run rollback`을 다시 실행하고, 이전 릴리스에 `npm run rollback`이 없으면 `npm start`를 실행하십시오.
+`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다. `npm run update`처럼 무엇이든 바꾸기 전에 이미지를 받는 데 필요한 것을 확인하며, `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback`은 이 확인을 건너뜁니다. 이전 릴리스의 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 이전 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run rollback`을 다시 실행하고, 이전 릴리스에 `npm run rollback`이 없으면 `npm start`를 실행하십시오.
 
 이전 릴리스가 만든 백업으로 되돌아가려면 백업을 지정하십시오:
 

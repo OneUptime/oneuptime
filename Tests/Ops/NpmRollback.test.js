@@ -1182,6 +1182,31 @@ describe("the pull of the release npm run rollback goes back to (#13109)", () =>
       },
     );
   });
+
+  test("ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback skips those checks, as the line above says and the setting's description does", () => {
+    return inInstall(
+      "18.3.0",
+      {
+        previous: "17.3.0",
+        config: "APP_TAG=release\nIMAGE_REGISTRY=registry.example.com/\n",
+      },
+      async (directory) => {
+        const result = await stubbed(runRollback, directory, {
+          running: "18.3.0",
+          env: {
+            ONEUPTIME_SKIP_BACKUP: "true",
+            ONEUPTIME_SKIP_PREFLIGHT: "true",
+          },
+        });
+
+        expect(result.code).toBe(0);
+        expect(result.out.text()).not.toContain("IMAGE_REGISTRY");
+        expect(result.git.moves()).toEqual([CHECKOUT]);
+        expect(result.pulls.map((pull) => pull.line)).toEqual([PULL]);
+        expect(appTagIn(directory)).toBe("17.3.0");
+      },
+    );
+  });
 });
 
 /*
