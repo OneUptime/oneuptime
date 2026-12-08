@@ -406,6 +406,26 @@ export interface TelemetryUsageAttributeFilter {
   isEqual: boolean;
 }
 
+/*
+ * How many first-row reads one statement joins (readFirstRows). Each read
+ * binds its own parameters, up to a dozen, and every parameter is a field
+ * of the request's URL, of which ClickHouse 26.7 takes 1,000
+ * (http_max_fields): 50 reads stay well inside it.
+ */
+export const FIRST_ROW_READS_PER_STATEMENT: number = 50;
+
+/*
+ * The most rows getProjectIdsWithRows reads in its one read of a page of
+ * projects. ClickHouse (26.7) stops a read under max_rows_to_read once it
+ * has read that many rows, not when the ranges it opens hold more, so a page
+ * holding more costs about this many rows - plus the blocks its threads had
+ * started on - before it is asked about project by project instead, each
+ * read stopping at the project's first row. 100 million rows of the few
+ * narrow columns that read touches take ClickHouse a second or two; past
+ * that, asking project by project costs less.
+ */
+export const PROJECT_IDS_WITH_ROWS_MAX_ROWS_TO_READ: number = 100_000_000;
+
 export default class AnalyticsDatabaseService<
   TBaseModel extends AnalyticsBaseModel,
 > extends BaseService {
@@ -1528,24 +1548,7 @@ export default class AnalyticsDatabaseService<
       );
     }
 
-    const excludeNames: Array<string> = data.excludeNames || [];
-
-    /*
-     * Names can only be excluded from a table whose `name` is a required
-     * column. Without one ClickHouse fails on the unknown column mid-billing
-     * run; with a Nullable one (Span's), `NULL NOT IN (...)` is not true, so
-     * every unnamed row would silently drop out of the bill. Either way the
-     * caller has a bug, so refuse before the scan.
-     */
-    if (
-      excludeNames.length > 0 &&
-      !this.model.getTableColumn("name")?.required
-    ) {
-      throw new BadDataException(
-        `excludeNames needs a required name column, and ${this.model.tableName} has none`,
-      );
-    }
-
+    this.assertExcludeNames(data.excludeNames);
     this.assertTelemetryUsageAttributeFilter(data.attributeFilter);
 
     /*
@@ -1613,18 +1616,13 @@ export default class AnalyticsDatabaseService<
     /*
      * Inside the WHERE, before the grouping, so an excluded row is never
      * counted or sized. The names travel as one Array(String) parameter,
-     * never as SQL text.
+     * never as SQL text. Resource types are left out after the scan, by
+     * TelemetryUsageBillingService, which reads each resource's type.
      */
-    if (excludeNames.length > 0) {
-      statement.append(
-        SQL` AND name NOT IN ${{
-          type: TableColumnType.ArrayText,
-          value: excludeNames,
-        }}`,
-      );
-    }
-
-    this.appendTelemetryUsageAttributeFilter(statement, data.attributeFilter);
+    this.appendBilledRowsFilter(statement, {
+      excludeNames: data.excludeNames,
+      attributeFilter: data.attributeFilter,
+    });
 
     statement.append(SQL` GROUP BY primaryEntityId, primaryEntityType`);
 
@@ -1671,20 +1669,43 @@ export default class AnalyticsDatabaseService<
   }
 
   /**
-   * The UTC days (YYYY-MM-DD) in a window on which a project has at least
-   * one row in this table. It reads only projectId and the timestamp, so it
-   * costs a fraction of groupTelemetryUsageByService's byteSize(*) scan:
-   * usage billing asks it which missed days are worth a full usage scan,
-   * instead of scanning every day of its catch-up window for every project.
+   * Which of `days` a project has at least one row in this table on, as
+   * UTC days (YYYY-MM-DD), oldest first. Usage billing's catch-up asks it
+   * which of the days it has yet to stage are worth a usage scan, instead
+   * of scanning every one of them for every project.
+   *
+   * Each day is asked on its own, by a read that stops at the first row it
+   * finds (readFirstRows), so the answer costs the same however many rows a
+   * project sends: for a day with rows, the block each of ClickHouse's
+   * threads had started on; for a day with none, the primary key's index
+   * alone; and for a day not asked about, nothing.
+   *
+   * It used to group every row between the first day and the last by its
+   * day, which read the timestamp - and for metrics the name - of each of
+   * them: for a project sending a billion metric rows a day, hundreds of
+   * GiB a run, stopped at the read's time cap every run, so the project's
+   * metrics were never metered (#13448).
+   *
+   * Only rows the product bills count. A day whose every row is left out -
+   * by excludeNames, excludeEntityTypes or attributeFilter - has none, and
+   * is not given a usage scan that would stage nothing: such a day's read
+   * looks through all of its rows to find that out, the most it can cost,
+   * and for an entity type the type's skip index passes over most of them.
    */
   @CaptureSpan()
   public async getDaysWithRows(data: {
     projectId: ObjectID;
     timestampColumnName: keyof TBaseModel | string;
-    startDate: Date;
-    endDate: Date;
+    // The days to ask about, each as any moment of its UTC day.
+    days: Array<Date>;
     // Rows never billed, left out as groupTelemetryUsageByService leaves them out.
     excludeNames?: Array<string> | undefined;
+    /*
+     * The resource types whose rows are never billed (Monitor, Incident,
+     * SLO, ...), left out as usage staging leaves them out. A row of no
+     * type is a real Service's, and always counts.
+     */
+    excludeEntityTypes?: Array<string> | undefined;
     // The rows one product bills, as groupTelemetryUsageByService reads them.
     attributeFilter?: TelemetryUsageAttributeFilter | undefined;
   }): Promise<Array<string>> {
@@ -1696,19 +1717,22 @@ export default class AnalyticsDatabaseService<
       );
     }
 
-    const excludeNames: Array<string> = data.excludeNames || [];
-
-    // Same refusal, for the same reason, as groupTelemetryUsageByService.
-    if (
-      excludeNames.length > 0 &&
-      !this.model.getTableColumn("name")?.required
-    ) {
-      throw new BadDataException(
-        `excludeNames needs a required name column, and ${this.model.tableName} has none`,
-      );
-    }
-
+    // Same refusals, for the same reasons, as groupTelemetryUsageByService.
+    this.assertExcludeNames(data.excludeNames);
+    this.assertExcludeEntityTypes(data.excludeEntityTypes);
     this.assertTelemetryUsageAttributeFilter(data.attributeFilter);
+
+    const askedDays: Array<string> = Array.from(
+      new Set(
+        data.days.map((day: Date): string => {
+          return OneUptimeDate.fromString(day).toISOString().slice(0, 10);
+        }),
+      ),
+    ).sort();
+
+    if (askedDays.length === 0) {
+      return [];
+    }
 
     if (!this.database) {
       this.useDefaultDatabase();
@@ -1716,52 +1740,41 @@ export default class AnalyticsDatabaseService<
     const databaseName: string =
       this.database!.getDatasourceOptions().database!;
 
-    const statement: Statement = SQL`SELECT toString(toDate(${timestampColumnName}, 'UTC')) AS day FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
-      type: TableColumnType.ObjectID,
-      value: data.projectId,
-    }} AND ${timestampColumnName} >= ${{
-      type: TableColumnType.DateTime64,
-      value: data.startDate,
-    }} AND ${timestampColumnName} <= ${{
-      type: TableColumnType.DateTime64,
-      value: data.endDate,
-    }}`;
-
-    if (excludeNames.length > 0) {
-      statement.append(
-        SQL` AND name NOT IN ${{
-          type: TableColumnType.ArrayText,
-          value: excludeNames,
-        }}`,
-      );
-    }
-
-    this.appendTelemetryUsageAttributeFilter(statement, data.attributeFilter);
-
-    statement.append(SQL` GROUP BY day ORDER BY day`);
-
     /*
-     * No timeout_overflow_mode='break', as on the usage scan: a partial
-     * answer would hide a day that still needs billing.
+     * A day's bounds as the usage scan reads the day (stageUsageOfDay, in
+     * TelemetryUsageBillingService): a day has rows here exactly when its
+     * scan finds rows it bills.
      */
-    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 120 }));
+    const reads: Array<Statement> = askedDays.map(
+      (askedDay: string): Statement => {
+        const dayStart: Date = new Date(`${askedDay}T00:00:00.000Z`);
 
-    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
-    const responseJSON: ResponseJSON<JSONObject> =
-      await dbResult.json<JSONObject>();
-    const items: Array<JSONObject> = responseJSON.data ? responseJSON.data : [];
+        const read: Statement = SQL`SELECT toString(toDate(${timestampColumnName}, 'UTC')) AS day FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+          type: TableColumnType.ObjectID,
+          value: data.projectId,
+        }} AND ${timestampColumnName} >= ${{
+          type: TableColumnType.DateTime64,
+          value: OneUptimeDate.getStartOfDay(dayStart, "UTC"),
+        }} AND ${timestampColumnName} <= ${{
+          type: TableColumnType.DateTime64,
+          value: OneUptimeDate.getEndOfDay(dayStart, "UTC"),
+        }}`;
 
-    const days: Array<string> = [];
+        this.appendBilledRowsFilter(read, {
+          excludeNames: data.excludeNames,
+          excludeEntityTypes: data.excludeEntityTypes,
+          attributeFilter: data.attributeFilter,
+        });
 
-    for (const item of items) {
-      const day: unknown = item["day"];
+        return read;
+      },
+    );
 
-      if (typeof day === "string" && day) {
-        days.push(day);
-      }
-    }
+    const days: Set<string> = new Set(
+      await this.readFirstRows({ reads: reads, column: "day" }),
+    );
 
-    return days;
+    return Array.from(days).sort();
   }
 
   /**
@@ -1772,11 +1785,15 @@ export default class AnalyticsDatabaseService<
    *
    * One read for all of the projects: the project ids of the granules the
    * primary key keeps for them in the window, every granule read once
-   * however many of the projects it holds. Cheap for projects with little
-   * or no telemetry, and the report hands it only those with no usage
-   * staged in the window. A project with telemetry every day has its usage
-   * staged, and is never read here: for one with a lot of it, this read
-   * would cost what staging its whole window costs.
+   * however many of the projects it holds - cheap for projects with little
+   * or no telemetry, which are most of the ones the report asks about. That
+   * read is held to PROJECT_IDS_WITH_ROWS_MAX_ROWS_TO_READ rows: a page that
+   * holds a project sending a lot, one whose usage is not staged (a project
+   * that may not pay as it goes, or one whose staging failed), used to have
+   * every row of that project's week read, past the read's time cap, and the
+   * report then visited the whole page. ClickHouse now stops such a read
+   * once it has read that many rows, and each project is asked on its own
+   * instead, by a read that stops at its first row (readFirstRows).
    */
   @CaptureSpan()
   public async getProjectIdsWithRows(data: {
@@ -1786,6 +1803,8 @@ export default class AnalyticsDatabaseService<
     endDate: Date;
     // Rows never billed, left out as getDaysWithRows leaves them out.
     excludeNames?: Array<string> | undefined;
+    // Resource types never billed, left out as getDaysWithRows leaves them out.
+    excludeEntityTypes?: Array<string> | undefined;
   }): Promise<Set<string>> {
     const timestampColumnName: string = data.timestampColumnName.toString();
 
@@ -1795,17 +1814,9 @@ export default class AnalyticsDatabaseService<
       );
     }
 
-    const excludeNames: Array<string> = data.excludeNames || [];
-
-    // Same refusal, for the same reason, as getDaysWithRows.
-    if (
-      excludeNames.length > 0 &&
-      !this.model.getTableColumn("name")?.required
-    ) {
-      throw new BadDataException(
-        `${this.model.tableName} has no required name column, so rows cannot be left out by their names.`,
-      );
-    }
+    // Same refusals, for the same reasons, as getDaysWithRows.
+    this.assertExcludeNames(data.excludeNames);
+    this.assertExcludeEntityTypes(data.excludeEntityTypes);
 
     const projectIds: Array<string> = Array.from(
       new Set(
@@ -1825,47 +1836,59 @@ export default class AnalyticsDatabaseService<
     const databaseName: string =
       this.database!.getDatasourceOptions().database!;
 
-    const statement: Statement = SQL`SELECT DISTINCT projectId AS projectId FROM ${databaseName}.${this.model.tableName} WHERE projectId IN ${{
-      type: TableColumnType.ArrayText,
-      value: projectIds,
-    }} AND ${timestampColumnName} >= ${{
-      type: TableColumnType.DateTime64,
-      value: data.startDate,
-    }} AND ${timestampColumnName} <= ${{
-      type: TableColumnType.DateTime64,
-      value: data.endDate,
-    }}`;
+    const billedRows: {
+      excludeNames: Array<string> | undefined;
+      excludeEntityTypes: Array<string> | undefined;
+    } = {
+      excludeNames: data.excludeNames,
+      excludeEntityTypes: data.excludeEntityTypes,
+    };
 
-    if (excludeNames.length > 0) {
-      statement.append(
-        SQL` AND name NOT IN ${{
-          type: TableColumnType.ArrayText,
-          value: excludeNames,
-        }}`,
+    let foundIds: Array<string>;
+
+    try {
+      foundIds = await this.readProjectIdsWithRowsAtOnce({
+        databaseName: databaseName,
+        projectIds: projectIds,
+        timestampColumnName: timestampColumnName,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        billedRows: billedRows,
+      });
+    } catch (error) {
+      if (ClickhouseReadResult.getReadLimit(error) === null) {
+        throw error;
+      }
+
+      logger.debug(
+        `${this.model.tableName}: ${projectIds.length} project(s) hold more rows in the window than one read takes; asking each whether it has one.`,
       );
+
+      foundIds = await this.readFirstRows({
+        reads: projectIds.map((projectId: string): Statement => {
+          const read: Statement = SQL`SELECT projectId AS projectId FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+            type: TableColumnType.Text,
+            value: projectId,
+          }} AND ${timestampColumnName} >= ${{
+            type: TableColumnType.DateTime64,
+            value: data.startDate,
+          }} AND ${timestampColumnName} <= ${{
+            type: TableColumnType.DateTime64,
+            value: data.endDate,
+          }}`;
+
+          this.appendBilledRowsFilter(read, billedRows);
+
+          return read;
+        }),
+        column: "projectId",
+      });
     }
-
-    /*
-     * No timeout_overflow_mode='break', as on getDaysWithRows: a partial
-     * answer would pass over a project with usage still to bill.
-     */
-    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 120 }));
-
-    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
-    const responseJSON: ResponseJSON<JSONObject> =
-      await dbResult.json<JSONObject>();
-    const items: Array<JSONObject> = responseJSON.data ? responseJSON.data : [];
 
     const asked: Set<string> = new Set(projectIds);
     const found: Set<string> = new Set<string>();
 
-    for (const item of items) {
-      const projectId: unknown = item["projectId"];
-
-      if (typeof projectId !== "string") {
-        continue;
-      }
-
+    for (const projectId of foundIds) {
       const lowerCased: string = projectId.toLowerCase();
 
       if (asked.has(lowerCased)) {
@@ -1874,6 +1897,220 @@ export default class AnalyticsDatabaseService<
     }
 
     return found;
+  }
+
+  /*
+   * getProjectIdsWithRows' one read of a page: the ids of the projects with
+   * a row in the window, held to PROJECT_IDS_WITH_ROWS_MAX_ROWS_TO_READ rows
+   * under read_overflow_mode 'throw', so ClickHouse stops reading a page
+   * that holds more with TOO_MANY_ROWS, and never answers with part of it.
+   * The read has a time limit, so executeQuery has its answer held until
+   * the query is done (http_wait_end_of_query): the stop arrives as that
+   * error, a QueryTooLargeException, and never as rows cut off.
+   */
+  private async readProjectIdsWithRowsAtOnce(data: {
+    databaseName: string;
+    projectIds: Array<string>;
+    timestampColumnName: string;
+    startDate: Date;
+    endDate: Date;
+    billedRows: {
+      excludeNames: Array<string> | undefined;
+      excludeEntityTypes: Array<string> | undefined;
+    };
+  }): Promise<Array<string>> {
+    const statement: Statement = SQL`SELECT DISTINCT projectId AS projectId FROM ${data.databaseName}.${this.model.tableName} WHERE projectId IN ${{
+      type: TableColumnType.ArrayText,
+      value: data.projectIds,
+    }} AND ${data.timestampColumnName} >= ${{
+      type: TableColumnType.DateTime64,
+      value: data.startDate,
+    }} AND ${data.timestampColumnName} <= ${{
+      type: TableColumnType.DateTime64,
+      value: data.endDate,
+    }}`;
+
+    this.appendBilledRowsFilter(statement, data.billedRows);
+
+    /*
+     * No timeout_overflow_mode='break', as on getDaysWithRows: a partial
+     * answer would pass over a project with usage still to bill.
+     */
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: 120,
+        maxRowsToRead: AnalyticsDatabaseService.getProjectIdsReadMaxRows(),
+        readOverflowMode: "throw",
+      }),
+    );
+
+    const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+    const responseJSON: ResponseJSON<JSONObject> =
+      await dbResult.json<JSONObject>();
+    const items: Array<JSONObject> = responseJSON.data ? responseJSON.data : [];
+
+    const projectIds: Array<string> = [];
+
+    for (const item of items) {
+      const projectId: unknown = item["projectId"];
+
+      if (typeof projectId === "string" && projectId) {
+        projectIds.push(projectId);
+      }
+    }
+
+    return projectIds;
+  }
+
+  /*
+   * The rows getProjectIdsWithRows reads at once at most: its own bound, or
+   * the operator's CLICKHOUSE_READ_MAX_ROWS_TO_READ where that is lower. The
+   * bound is written into the statement's SETTINGS, which win over the
+   * operator's, sent beside the statement - so the lower of the two is the
+   * one written.
+   */
+  public static getProjectIdsReadMaxRows(): number {
+    const operatorMaxRows: number = Number(
+      getGlobalReadGuardrailSettings()?.["max_rows_to_read"],
+    );
+
+    if (Number.isFinite(operatorMaxRows) && operatorMaxRows > 0) {
+      return Math.min(PROJECT_IDS_WITH_ROWS_MAX_ROWS_TO_READ, operatorMaxRows);
+    }
+
+    return PROJECT_IDS_WITH_ROWS_MAX_ROWS_TO_READ;
+  }
+
+  /*
+   * The values `reads` answer: each read a SELECT of one value, named
+   * `column`, that is held to its first row (LIMIT 1, added here). Asked
+   * that way whether rows exist, ClickHouse stops at the first it finds:
+   * where there are rows it reads the block each of its threads had started
+   * on, however many rows there are; where the project has none, the
+   * primary key's index alone; where it has only rows left out, the
+   * granules the resource type's skip index cannot pass over.
+   *
+   * FIRST_ROW_READS_PER_STATEMENT reads to a statement, joined by UNION ALL
+   * inside one SELECT, so the statement's SETTINGS hold for every read of
+   * it: one round trip, the reads run side by side, and each stops at its
+   * own first row. No timeout_overflow_mode='break': a read stopped part
+   * way would answer "no rows" for rows it had not reached yet.
+   */
+  private async readFirstRows(data: {
+    reads: Array<Statement>;
+    column: string;
+  }): Promise<Array<string>> {
+    const values: Array<string> = [];
+
+    for (
+      let start: number = 0;
+      start < data.reads.length;
+      start += FIRST_ROW_READS_PER_STATEMENT
+    ) {
+      const statement: Statement = SQL`SELECT ${data.column} FROM (`;
+
+      data.reads
+        .slice(start, start + FIRST_ROW_READS_PER_STATEMENT)
+        .forEach((read: Statement, index: number): void => {
+          statement.append(index === 0 ? "(" : " UNION ALL (");
+          statement.append(read);
+          statement.append(" LIMIT 1)");
+        });
+
+      statement.append(")");
+      statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 120 }));
+
+      const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+      const responseJSON: ResponseJSON<JSONObject> =
+        await dbResult.json<JSONObject>();
+
+      for (const item of responseJSON.data || []) {
+        const value: unknown = item[data.column];
+
+        if (typeof value === "string" && value) {
+          values.push(value);
+        }
+      }
+    }
+
+    return values;
+  }
+
+  /*
+   * Names can only be left out of a table whose `name` is a required column.
+   * Without one ClickHouse fails on the unknown column mid-billing run; with
+   * a Nullable one (Span's), `NULL NOT IN (...)` is not true, so every
+   * unnamed row would silently drop out of the bill. Either way the caller
+   * has a bug, so it is refused before the read.
+   */
+  private assertExcludeNames(excludeNames: Array<string> | undefined): void {
+    if (
+      excludeNames &&
+      excludeNames.length > 0 &&
+      !this.model.getTableColumn("name")?.required
+    ) {
+      throw new BadDataException(
+        `excludeNames needs a required name column, and ${this.model.tableName} has none`,
+      );
+    }
+  }
+
+  /*
+   * Resource types can only be left out of a table that records them
+   * (primaryEntityType): on any other ClickHouse fails mid-billing run.
+   * Refused before the read, as excludeNames is.
+   */
+  private assertExcludeEntityTypes(
+    excludeEntityTypes: Array<string> | undefined,
+  ): void {
+    if (
+      excludeEntityTypes &&
+      excludeEntityTypes.length > 0 &&
+      !this.model.getTableColumn("primaryEntityType")
+    ) {
+      throw new BadDataException(
+        `excludeEntityTypes needs a primaryEntityType column, and ${this.model.tableName} has none`,
+      );
+    }
+  }
+
+  /*
+   * The rows a product never bills, left out inside the WHERE: the names,
+   * the resource types and the attribute filter each a parameter, never
+   * SQL. A row with no type (NULL, or empty) is a real Service's, as usage
+   * staging takes it (isTelemetryBillingExcludedEntityType), so it is
+   * compared as '' and always kept: `primaryEntityType NOT IN (...)` alone
+   * is not true of NULL, and would leave those rows out. Written as
+   * ifNull(...), the type's set skip index still passes over the granules
+   * that hold only types left out - `IS NULL OR NOT IN` reads every one.
+   */
+  private appendBilledRowsFilter(
+    statement: Statement,
+    filter: {
+      excludeNames?: Array<string> | undefined;
+      excludeEntityTypes?: Array<string> | undefined;
+      attributeFilter?: TelemetryUsageAttributeFilter | undefined;
+    },
+  ): void {
+    if (filter.excludeNames && filter.excludeNames.length > 0) {
+      statement.append(
+        SQL` AND name NOT IN ${{
+          type: TableColumnType.ArrayText,
+          value: filter.excludeNames,
+        }}`,
+      );
+    }
+
+    if (filter.excludeEntityTypes && filter.excludeEntityTypes.length > 0) {
+      statement.append(
+        SQL` AND ifNull(primaryEntityType, '') NOT IN ${{
+          type: TableColumnType.ArrayText,
+          value: filter.excludeEntityTypes,
+        }}`,
+      );
+    }
+
+    this.appendTelemetryUsageAttributeFilter(statement, filter.attributeFilter);
   }
 
   /*
