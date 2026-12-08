@@ -1652,6 +1652,8 @@ describe("the rules list", () => {
     ).toEqual([
       "Rule Name",
       "Rule Description",
+      // On the card of a rule whose channel refuses its posts (#12939).
+      "Status",
       "Which incidents",
       "Then",
       // On the card of a rule that leaves some updates out.

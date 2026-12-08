@@ -8,6 +8,7 @@ import {
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import CallLog from "Common/Models/DatabaseModels/CallLog";
+import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
 import CallLogService from "Common/Server/Services/CallLogService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
@@ -16,6 +17,7 @@ import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNoti
 import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import URL from "Common/Types/API/URL";
 import CallRequest from "Common/Types/Call/CallRequest";
@@ -386,9 +388,11 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
         data: expect.objectContaining({ status: CallStatus.MissedCall }),
       }),
     );
+    // Signed by the installation's own Sinch application: its account.
     expect(metricsSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: NotificationDeliveryProvider.Sinch,
+        providerConfig: NotificationProviderConfig.Global,
         status: NotificationDeliveryStatus.NotAnswered,
       }),
     );
@@ -396,6 +400,56 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
       expect.objectContaining({
         userOnCallLogTimelineId: timelineId,
         status: UserNotificationStatus.NotAnswered,
+      }),
+    );
+
+    /*
+     * Signed by a project's own Sinch application: the call went out on the
+     * project's account. Its callbacks come to one address for every call,
+     * so the application that signed it names the account.
+     */
+    const projectAppKey: string = "sinch-project-app-key";
+    const projectAppSecret: string = Buffer.from(
+      "sinch-project-app-secret",
+    ).toString("base64");
+
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([
+      {
+        providerConfig: { applicationKey: projectAppKey },
+        providerSecrets: JSON.stringify({
+          applicationSecret: projectAppSecret,
+        }),
+      } as unknown as ProjectCallSMSConfig,
+    ]);
+
+    const projectSig: { headers: Record<string, string>; timestamp: string } =
+      signSinchVoiceRequest({
+        method: "POST",
+        path: cbPath,
+        body: diceRaw,
+        contentType: cbContentType,
+        applicationKey: projectAppKey,
+        applicationSecret: projectAppSecret,
+      });
+
+    const projectOutcome: {
+      statusCode: number;
+      svaml: Record<string, unknown>;
+    } = await processSinchVoiceCallback({
+      path: cbPath,
+      rawBody: diceRaw,
+      contentType: cbContentType,
+      timestampHeader: projectSig.timestamp,
+      authorizationHeader: projectSig.headers["Authorization"],
+      body: diceBody,
+    });
+
+    expect(projectOutcome.statusCode).toBe(200);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        providerConfig: NotificationProviderConfig.Project,
+        status: NotificationDeliveryStatus.NotAnswered,
       }),
     );
   });
@@ -414,6 +468,12 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
       .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
       .mockResolvedValue(true);
 
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
     const ok: { statusCode: number; message: string } =
       await processSinchSmsStatusCallback({
         smsLogIdRaw: smsLogId.toString(),
@@ -425,6 +485,27 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
       expect.objectContaining({
         id: smsLogId,
         data: expect.objectContaining({ status: SmsStatus.Delivered }),
+      }),
+    );
+    // No account in the callback's address: the installation's own.
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        providerConfig: NotificationProviderConfig.Global,
+      }),
+    );
+
+    // A project's own Sinch account: its callback's address says so.
+    await processSinchSmsStatusCallback({
+      smsLogIdRaw: smsLogId.toString(),
+      token: "sinch-sms-tok",
+      body: { status: "Delivered", code: 0 },
+      query: { providerConfig: "project" },
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        providerConfig: NotificationProviderConfig.Project,
       }),
     );
 

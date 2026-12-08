@@ -7,6 +7,7 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSConfig";
 import SmsLog from "Common/Models/DatabaseModels/SmsLog";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
 import SmsLogService from "Common/Server/Services/SmsLogService";
@@ -20,6 +21,7 @@ import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNoti
 import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CallRequest from "Common/Types/Call/CallRequest";
 import CallStatus from "Common/Types/Call/CallStatus";
@@ -507,9 +509,11 @@ describe("AWS End User Messaging & Amazon SNS providers", () => {
         data: expect.objectContaining({ status: SmsStatus.Delivered }),
       }),
     );
+    // Came in on the installation's own SNS subscription: its account.
     expect(metricsSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: NotificationDeliveryProvider.AwsEndUserMessaging,
+        providerConfig: NotificationProviderConfig.Global,
         status: NotificationDeliveryStatus.Delivered,
       }),
     );
@@ -517,6 +521,41 @@ describe("AWS End User Messaging & Amazon SNS providers", () => {
       expect.objectContaining({
         userOnCallLogTimelineId: timelineId,
         status: UserNotificationStatus.Sent,
+      }),
+    );
+
+    /*
+     * 5. Came in on a project's own SNS subscription, by its token: the SMS
+     * went out on the project's account. SNS reports to one address for the
+     * account, so the token it came in on names the account.
+     */
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([
+      {
+        providerSecrets: JSON.stringify({
+          webhookVerifyToken: "project-verify-tok-654321",
+        }),
+      } as unknown as ProjectCallSMSConfig,
+    ]);
+
+    const projectResult: { statusCode: number; message: string } =
+      await processAwsSmsStatusCallback({
+        token: "project-verify-tok-654321",
+        body: {
+          Type: "Notification",
+          Message: JSON.stringify({
+            eventType: "TEXT_DELIVERED",
+            messageId: "eum-msg-1000",
+            context: { oneuptimeSmsLogId: smsLogId.toString() },
+          }),
+        },
+      });
+
+    expect(projectResult.statusCode).toBe(200);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.AwsEndUserMessaging,
+        providerConfig: NotificationProviderConfig.Project,
+        status: NotificationDeliveryStatus.Delivered,
       }),
     );
   });

@@ -256,11 +256,11 @@ Ouvrez la page de statut, choisissez **Règles de groupes de moniteurs** dans la
 
 Sous **Correspondance**, ajoutez au moins une condition sur **Étiquettes du groupe de moniteurs** (un groupe de moniteurs portant l'une d'elles correspond) ou **Nom du groupe de moniteurs**. Le nom accepte une expression régulière insensible à la casse (`^team-.*`) ou un joker `*` (`*checkout*`) ; `.*` correspond à tous les groupes de moniteurs.
 
-### Choisir le groupe
+### Choisir où vont les groupes de moniteurs
 
 Sous **Groupe**, choisissez **Ajouter les groupes de moniteurs à**, ou laissez vide pour ajouter les groupes de moniteurs en haut de la page. Le **Nom** de la règle en est tiré, par exemple « Ajouter des groupes de moniteurs à Site web ». **Plus de champs** contient les mêmes options d'affichage qu'une règle de moniteurs.
 
-### Enregistrer la règle
+### Enregistrer la règle de groupes de moniteurs
 
 La règle s'exécute immédiatement sur chaque groupe de moniteurs existant. Chaque ligne qu'elle ajoute porte le nom de son groupe de moniteurs.
 :::

@@ -837,9 +837,10 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  # The four standalone release-tagged agent builds wait for the fast
-  # test-docker-image-build (~2m) so they do not flood the 20-runner org limit
-  # at minute 0 and delay the critical-path app and home builds.
+  # The four standalone release-tagged agent builds, and the SIP Voice
+  # Gateway's after them, wait for the fast test-docker-image-build (~2m) so
+  # they do not flood the 20-runner org limit at minute 0 and delay the
+  # critical-path app and home builds.
   docker-agent-docker-image-build:
     needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
@@ -1060,6 +1061,70 @@ jobs:
             --extra-tags release \
             --extra-enterprise-tags enterprise-release
 
+  # The SIP Voice Gateway (packages/SipVoiceGateway), which docker-compose.yml
+  # runs at APP_TAG under the sip-voice-gateway profile, and the Helm chart
+  # with sipVoiceGateway.enabled (#13432). It is tagged like the Probe and the
+  # Runner: build and merge publish only <version> and enterprise-<version>,
+  # and `release` / `enterprise-release` move in push-release-tags, after the
+  # e2e jobs pass, so an install never runs a gateway newer than its App.
+  #
+  # No e2e job boots it (it is off unless COMPOSE_PROFILES names it), so
+  # nothing on the release's critical path waits for its build, and it waits
+  # for test-docker-image-build, as the four agents above do, instead of
+  # taking two of the 20 runners at minute 0 from the app and home builds. It
+  # neither reads the build number nor moves a `release` tag, so, unlike
+  # them, it needs no generate-build-number and runs for any branch, as the
+  # other builds push-release-tags moves `release` from do.
+  sip-voice-gateway-docker-image-build:
+    needs: [read-version, test-docker-image-build]
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
+    # `git pull` (every branch and tag of the repository, ~45s a job).
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The pinned, cached gomplate, so prerun's configure.sh does not download
+      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+
+      - name: Generate Dockerfile from Dockerfile.tpl
+        run: npm run prerun
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+
+      - name: Login to GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+
+      - name: Build and push
+        run: |
+          bash ./Scripts/GHA/build_docker_images.sh \
+            --image sip-voice-gateway \
+            --version "${{needs.read-version.outputs.major_minor}}" \
+            --dockerfile ./packages/SipVoiceGateway/Dockerfile \
+            --context . \
+            --platforms ${{ matrix.platform }} \
+            --git-sha "${{ github.sha }}"
+
   # The Kubernetes AI agent is tagged like the Runner, not like the two
   # Kubernetes agents above: build and merge publish only <version> and
   # enterprise-<version>, and `release` / `enterprise-release` move in
@@ -1226,9 +1291,9 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  # Consolidates the 9 non-home core image merges into one job that runs
-  # merge_docker_manifests.sh in parallel, eliminating 8 runner-queue slots and
-  # 8 full repo checkouts. home-docker-image-merge stays separate so
+  # Consolidates the 10 non-home core image merges into one job that runs
+  # merge_docker_manifests.sh in parallel, eliminating 9 runner-queue slots and
+  # 9 full repo checkouts. home-docker-image-merge stays separate so
   # generate-sboms does not wait on the slower home build.
   merge-core-docker-images:
     name: Merge core multi-arch manifests
@@ -1240,6 +1305,7 @@ jobs:
       - test-docker-image-build
       - probe-docker-image-build
       - runner-docker-image-build
+      - sip-voice-gateway-docker-image-build
       - kubernetes-ai-agent-docker-image-build
       - resource-ai-agent-docker-image-build
       - app-docker-image-build
@@ -1291,6 +1357,7 @@ jobs:
           run_merge test bash ./Scripts/GHA/merge_docker_manifests.sh --image test --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge probe bash ./Scripts/GHA/merge_docker_manifests.sh --image probe --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge runner bash ./Scripts/GHA/merge_docker_manifests.sh --image runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge sip-voice-gateway bash ./Scripts/GHA/merge_docker_manifests.sh --image sip-voice-gateway --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge kubernetes-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge resource-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image resource-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge app bash ./Scripts/GHA/merge_docker_manifests.sh --image app --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
@@ -1908,9 +1975,11 @@ jobs:
   # must match the server it talks to (see kubernetes-ai-agent-docker-image-build).
   # resource-ai-agent is here for the same reason: every resource agent's
   # docker-compose.yml runs it at `release` (see
-  # resource-ai-agent-docker-image-build).
+  # resource-ai-agent-docker-image-build). sip-voice-gateway is here as the
+  # Probe and the Runner are: docker-compose.yml runs it at APP_TAG beside the
+  # App (see sip-voice-gateway-docker-image-build).
   #
-  # One job moves all ten. It used to be a matrix of ten jobs, each four
+  # One job moves all eleven. It used to be a matrix of ten jobs, each four
   # `imagetools create` calls of about three seconds after a checkout and two
   # logins, and each queued for a runner of its own behind the organization's
   # concurrent-job limit: on 14.0.65 (run 39000188317) the last of the ten
@@ -1958,6 +2027,7 @@ jobs:
         test
         probe
         runner
+        sip-voice-gateway
         kubernetes-ai-agent
         resource-ai-agent
         app
@@ -3288,8 +3358,8 @@ jobs:
   # talking to a registry, and CycloneDX is what the vulnerability-management
   # tooling speaks.
   #
-  # The needs list is not ordering sugar. This job scans thirteen of the
-  # fourteen published images (home is deliberately skipped — see
+  # The needs list is not ordering sugar. This job scans fourteen of the
+  # fifteen published images (home is deliberately skipped — see
   # SKIPPED_IMAGES in generate_sboms.sh), and the unsuffixed tag it scans is
   # created only by the corresponding *-docker-image-merge job, so it names the
   # merge of every image it scans. Without one, a failure in that merge would

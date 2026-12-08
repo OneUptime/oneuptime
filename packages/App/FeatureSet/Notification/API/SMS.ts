@@ -721,6 +721,7 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processTelnyxSmsStatusCallback({
+          query: req.query,
           smsLogIdRaw,
           token,
           rawBody,
@@ -752,6 +753,7 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processVonageSmsStatusCallback({
+          query: req.query,
           smsLogIdRaw,
           token,
           rawBody,
@@ -783,6 +785,7 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processPlivoSmsStatusCallback({
+          query: req.query,
           smsLogIdRaw,
           token,
           fullUrl,
@@ -840,6 +843,7 @@ router.post(
       const token: string = (req.params["token"] || "").toString();
       const outcome: { statusCode: number; message: string } =
         await processSinchSmsStatusCallback({
+          query: req.query,
           smsLogIdRaw,
           token,
           body: (req.body || {}) as JSONObject,

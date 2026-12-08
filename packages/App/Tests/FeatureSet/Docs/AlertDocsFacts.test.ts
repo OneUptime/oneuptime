@@ -115,6 +115,10 @@ const BOLD: RegExp = /\*\*([^*\n]+)\*\*/g;
 // A table column's title in the Dashboard's source: `title: "Severity",`.
 const COLUMN_TITLE: RegExp = /title: "([^"\n]+)",/g;
 
+// A field of a grouping rule form's Group By step, by its title: the step's switches.
+const GROUP_BY_SWITCH_TITLE: RegExp =
+  /title: "([^"\n]+)",\n\s*stepId: "group-by",/g;
+
 function boldNames(markdown: string): Array<string> {
   return Array.from(markdown.matchAll(BOLD)).map(
     (match: RegExpMatchArray): string => {
@@ -2210,7 +2214,7 @@ describe("alert episodes and grouping rules", () => {
   );
   const KIND: GroupingRuleKind = GroupingRuleKind.Alert;
 
-  it("lists the five templates with their names and time windows, in the order they are offered", () => {
+  it("lists the six templates with their names and time windows, in the order they are offered", () => {
     const rows: Array<Array<string>> = tableRows(
       section(page, "### Start from a template"),
     ).map(tableCells);
@@ -2281,8 +2285,9 @@ describe("alert episodes and grouping rules", () => {
     );
   });
 
-  it("names the Custom step's six switches as the form draws them, and the step after it", () => {
+  it("names the Custom step's seven switches as the form draws them, and the step after it", () => {
     const own: string = section(page, "### Create your own");
+    // The form draws them in this order; #13428 added Group By Affected Resource after the others.
     const switches: Array<string> = [
       "Group By Monitor",
       "Group By Alert Severity",
@@ -2290,6 +2295,7 @@ describe("alert episodes and grouping rules", () => {
       "Group By Alert Labels",
       "Group By Monitor Labels",
       "Group By Connected Services",
+      "Group By Affected Resource",
     ];
 
     expect(rulesPage).toContain(
@@ -2300,8 +2306,17 @@ describe("alert episodes and grouping rules", () => {
       expect(rulesPage).toContain(`title: "${title}",`);
     }
 
+    // Every switch of the Group By step, and no other, in the form's order.
+    expect(
+      Array.from(rulesPage.matchAll(GROUP_BY_SWITCH_TITLE)).map(
+        (match: RegExpMatchArray): string => {
+          return match[1] as string;
+        },
+      ),
+    ).toEqual(switches);
+
     expect(own).toContain(
-      `adds a **Group By** step with six switches: ${switches
+      `adds a **Group By** step with seven switches: ${switches
         .slice(0, -1)
         .map((title: string): string => {
           return `**${title}**`;

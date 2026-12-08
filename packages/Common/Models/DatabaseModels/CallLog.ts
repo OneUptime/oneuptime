@@ -14,10 +14,7 @@ import UserOnCallLogTimeline from "./UserOnCallLogTimeline";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import CallStatus from "../../Types/Call/CallStatus";
-import {
-  CALL_AND_SMS_PROVIDER_TYPES,
-  CallAndSmsProviderType,
-} from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import { CallAndSmsProviderType } from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import ColumnLength from "../../Types/Database/ColumnLength";
@@ -362,7 +359,7 @@ export default class CallLog extends BaseModel {
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
-    allowedValues: [...CALL_AND_SMS_PROVIDER_TYPES],
+    allowedValues: Object.values(CallAndSmsProviderType),
     title: "Provider Type",
     description: "Voice call provider that placed this call",
     canReadOnRelationQuery: false,

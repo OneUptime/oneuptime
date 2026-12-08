@@ -12,7 +12,11 @@ import SmsLogService from "Common/Server/Services/SmsLogService";
 import CallLogService from "Common/Server/Services/CallLogService";
 import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSConfigService";
 import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
-import NotificationDeliveryMetrics from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
+import NotificationDeliveryMetrics, {
+  NotificationDeliveryProvider,
+  NotificationDeliveryStatus,
+  NotificationProviderConfig,
+} from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CallStatus from "Common/Types/Call/CallStatus";
 import SmsStatus from "Common/Types/SmsStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
@@ -93,6 +97,8 @@ async function invokeCallback(options: {
   body: Record<string, unknown>;
   secret?: string | undefined;
   overrideSignature?: string | undefined;
+  // The callback address's query: whose gateway the message went out on.
+  query?: Record<string, unknown> | undefined;
 }): Promise<{ statusCode: number; bodyText: string }> {
   const rawBody: string = JSON.stringify(options.body);
   const signature: string | undefined =
@@ -112,6 +118,7 @@ async function invokeCallback(options: {
       token: options.token,
     },
     headers: signature ? { "x-oneuptime-signature": signature } : {},
+    query: options.query || {},
     body: options.body,
     rawBody,
   } as unknown as ExpressRequest;
@@ -272,6 +279,13 @@ describe("POST /call-and-sms-gateway/status-callback/:channel/:logId/:token", ()
       statusMessage: "Carrier confirmed delivery",
     });
     expect(metricsSpy).toHaveBeenCalledTimes(1);
+    // The installation's own gateway: its callback's address names no project.
+    expect(metricsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        providerConfig: NotificationProviderConfig.Global,
+      }),
+    );
   });
 
   test("valid Call callback updates CallLog with errorCode and reports NotAnswered on busy", async () => {
@@ -295,9 +309,18 @@ describe("POST /call-and-sms-gateway/status-callback/:channel/:logId/:token", ()
         errorCode: "486",
       },
       secret: SECRET,
+      query: { providerConfig: "project" },
     });
 
     expect(res.statusCode).toBe(200);
+    // A project's own gateway placed it, as its callback's address says.
+    expect(metricsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        providerConfig: NotificationProviderConfig.Project,
+        status: NotificationDeliveryStatus.NotAnswered,
+      }),
+    );
     expect(callCasSpy).toHaveBeenCalledWith({
       id: LOG_ID,
       data: {
@@ -340,10 +363,19 @@ describe("POST /call-and-sms-gateway/status-callback/:channel/:logId/:token", ()
       token: TOKEN,
       body: { status: "failed", errorCode: "500" },
       secret: PROJECT_SECRET,
+      query: { providerConfig: "project" },
     });
 
     expect(res.statusCode).toBe(200);
     expect(smsCasSpy).toHaveBeenCalledTimes(1);
+    // Its failure is the project's to look into, not the installation's.
+    expect(metricsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        providerConfig: NotificationProviderConfig.Project,
+        status: NotificationDeliveryStatus.Failed,
+      }),
+    );
   });
 
   test("rejects wrong token with 403 and performs no updates", async () => {

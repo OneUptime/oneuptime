@@ -42,5 +42,11 @@ export const CUSTOM_CHANNEL_HEALTH_WORDS: Readonly<{
     ),
     [CustomChannelFailure.NoAnswer]: translationKey("no answer"),
     [CustomChannelFailure.UrlRefused]: translationKey("URL not allowed"),
+    [CustomChannelFailure.AuthenticationFailed]: translationKey(
+      "authentication refused",
+    ),
+    [CustomChannelFailure.BrokerRefused]: translationKey(
+      "broker refused delivery",
+    ),
   },
 };

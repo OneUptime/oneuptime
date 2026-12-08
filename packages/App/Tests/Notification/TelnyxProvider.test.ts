@@ -17,6 +17,7 @@ import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNoti
 import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import URL from "Common/Types/API/URL";
 import {
@@ -582,6 +583,25 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
     expect(metricsSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: NotificationDeliveryProvider.Telnyx,
+        providerConfig: NotificationProviderConfig.Global,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // 1b. A project's own Telnyx account: its callback's address says so.
+    await processTelnyxSmsStatusCallback({
+      smsLogIdRaw: smsLogId.toString(),
+      token: "sms-token-secret",
+      rawBody: smsRaw,
+      body: smsPayload,
+      signatureBase64: smsSig,
+      timestampHeader: ts,
+      query: { providerConfig: "project" },
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Telnyx,
+        providerConfig: NotificationProviderConfig.Project,
         status: NotificationDeliveryStatus.Delivered,
       }),
     );
@@ -611,9 +631,17 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
         body: callPayload,
         signatureBase64: callSig,
         timestampHeader: ts,
+        query: { providerConfig: "project" },
       });
 
     expect(callRes.statusCode).toBe(200);
+    // Placed on a project's own Telnyx account, as its callback's address says.
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Telnyx,
+        providerConfig: NotificationProviderConfig.Project,
+      }),
+    );
     expect(callCasSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         id: callLogId,

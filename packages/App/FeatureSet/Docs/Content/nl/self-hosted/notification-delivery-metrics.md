@@ -141,7 +141,7 @@ Een bericht naar de eigen webhook van een abonnee van een statuspagina telt éé
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Tot Meta de status meldt |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Tot de maildienst het meldt |
 
-Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, een gelezen WhatsApp-bericht telt als bezorgd, en een e-mail die definitief onbestelbaar was, is `undelivered`. Een e-mail die als spam is gemarkeerd, telt alleen mee voor het klachtenpercentage: hij is aangekomen. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via het eigen Twilio-account van een project.
+Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, een gelezen WhatsApp-bericht telt als bezorgd, en een e-mail die definitief onbestelbaar was, is `undelivered`. Een e-mail die als spam is gemarkeerd, telt alleen mee voor het klachtenpercentage: hij is aangekomen. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via de eigen sms- en belprovider van een project.
 
 Statussen komen alleen binnen waar de provider ze kan melden:
 

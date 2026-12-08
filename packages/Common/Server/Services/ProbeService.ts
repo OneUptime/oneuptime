@@ -1047,23 +1047,19 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * Reset Probe Key: the key each probe had, so a probe still sending it
      * is told apart from a mistyped key on its page (#12958). Read before
-     * the update, and remembered once it is done (ProbeKeyRefusals). A read
-     * that fails costs the page that one sentence, never the reset.
+     * the update, of the probes it writes and holds to, and remembered once
+     * it is done (ProbeKeyRefusals). A read that fails costs the page that
+     * one sentence, never the reset.
      */
     if (updateBy.data.key !== undefined) {
       try {
-        carryForward.previousKeys = await this.findBy({
-          query: updateBy.query,
-          select: {
+        carryForward.previousKeys = await this.findRowsAndHoldUpdateToThem(
+          updateBy,
+          {
             _id: true,
             key: true,
           },
-          props: {
-            isRoot: true,
-          },
-          limit: LIMIT_PER_PROJECT,
-          skip: 0,
-        });
+        );
       } catch (err) {
         logger.debug(
           `Could not read the keys probes had before their key was reset: ${err instanceof Error ? err.message : String(err)}`,

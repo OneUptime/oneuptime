@@ -49,6 +49,10 @@ export enum CustomChannelFailure {
   NoAnswer = "no-answer",
   // Its URL was refused before anything was sent (SafeWebhookRequest).
   UrlRefused = "url-refused",
+  // The broker rejected the channel's credentials or authorization.
+  AuthenticationFailed = "authentication-failed",
+  // The broker refused the connection or publish.
+  BrokerRefused = "broker-refused",
 }
 
 // Where a channel stands.
@@ -119,6 +123,8 @@ const REASONS: Readonly<Record<CustomChannelFailure, string>> = {
   [CustomChannelFailure.Certificate]: "TLS certificate refused",
   [CustomChannelFailure.NoAnswer]: "no answer",
   [CustomChannelFailure.UrlRefused]: "URL not allowed",
+  [CustomChannelFailure.AuthenticationFailed]: "authentication refused",
+  [CustomChannelFailure.BrokerRefused]: "broker refused delivery",
 };
 
 /*
@@ -133,7 +139,7 @@ const NO_ANSWER_PATTERNS: ReadonlyArray<{
   {
     failure: CustomChannelFailure.Certificate,
     pattern:
-      /certificate|CERT_|self[- ]signed|UNABLE_TO_VERIFY|altnames|SSL routines|ERR_TLS/i,
+      /certificate|CERT_|self[- ]signed|UNABLE_TO_VERIFY|altnames|SSL routines|ERR_TLS|ERR_SSL|tlsv1 alert|sslv3 alert/i,
   },
   {
     failure: CustomChannelFailure.Timeout,

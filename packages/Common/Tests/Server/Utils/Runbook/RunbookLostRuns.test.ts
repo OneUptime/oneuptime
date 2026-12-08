@@ -1,5 +1,6 @@
 import RunbookExecution from "../../../../Models/DatabaseModels/RunbookExecution";
 import Queue from "../../../../Server/Infrastructure/Queue";
+import AuditLogService from "../../../../Server/Services/AuditLogService";
 import RunbookExecutionService from "../../../../Server/Services/RunbookExecutionService";
 import { type FindOperator } from "../../../../Server/Types/Database/QueryHelper";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
@@ -80,6 +81,7 @@ let findBy: SpyInstance<typeof RunbookExecutionService.findBy>;
 let recordRunbookExecutions: SpyInstance<
   typeof OwnChangeRecorder.recordRunbookExecutions
 >;
+let recordUpdate: SpyInstance<typeof AuditLogService.recordUpdate>;
 
 const DEDUPLICATION_PREFIX: string = "runbook-execution-";
 
@@ -210,6 +212,10 @@ beforeEach(() => {
     .mockImplementation((): void => {
       return undefined;
     });
+
+  recordUpdate = jest
+    .spyOn(AuditLogService, "recordUpdate")
+    .mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -245,6 +251,8 @@ describe("a Scheduled run whose job was lost", () => {
     const run: RunbookExecution = scheduledRun({ minutesScheduled: 7 });
 
     expect(await settle(run)).toBe(RunbookLostRunOutcome.Requeued);
+    // Only a run's end is in the audit log, not OneUptime queuing it again.
+    expect(recordUpdate).not.toHaveBeenCalled();
 
     expect(writes).toEqual([
       {
@@ -313,6 +321,31 @@ describe("a Scheduled run whose job was lost", () => {
     expect(recordRunbookExecutions).toHaveBeenCalledWith([
       new ObjectID(run._id!.toString()),
     ]);
+
+    // In the audit log as OneUptime's, as a run timed out is.
+    expect(recordUpdate).toHaveBeenCalledTimes(1);
+
+    const recorded: Parameters<typeof AuditLogService.recordUpdate>[0] =
+      recordUpdate.mock.calls[0]![0];
+
+    expect(recorded.model).toBeInstanceOf(RunbookExecution);
+    expect(recorded.before).toBeInstanceOf(RunbookExecution);
+    expect(recorded.itemId.toString()).toBe(run._id!.toString());
+
+    const before: RunbookExecution = recorded.before as RunbookExecution;
+
+    expect(before.status).toBe(RunbookExecutionStatus.Scheduled);
+    expect(before.projectId?.toString()).toBe(PROJECT_ID);
+    expect(before.runbookNameSnapshot).toBe("Nightly restore drill");
+    expect(recorded.updatedFields).toEqual({
+      status: RunbookExecutionStatus.Failed,
+      completedAt: NOW,
+      failureReason: RUNBOOK_RUN_LOST_AGAIN_REASON,
+    });
+    expect(recorded.props).toEqual({
+      isRoot: true,
+      tenantId: new ObjectID(PROJECT_ID),
+    });
   });
 
   test("is failed, with why, when it has been Scheduled for more than a day", async () => {
@@ -348,6 +381,7 @@ describe("a Scheduled run whose job was lost", () => {
     expect(await settle(tooOld)).toBe(RunbookLostRunOutcome.MovedOn);
     expect(enqueued).toEqual([]);
     expect(recordRunbookExecutions).not.toHaveBeenCalled();
+    expect(recordUpdate).not.toHaveBeenCalled();
   });
 
   test("its failure says why in a sentence the reason column takes", () => {

@@ -135,7 +135,7 @@ Solange Push ausgeschaltet ist:
 - Ein Alarm über eine Push-Regel wird nicht gesendet. Im Bereitschaftsprotokoll der Person steht `Push notification not sent: Push notifications are turned off on this server.`
 - Die Einsatzbereitschaft zählt Push-Geräte als unbrauchbar, und der Rückfall überspringt sie. Wer als einzige verifizierte Methode ein Push-Gerät hat, erscheint als nicht erreichbar.
 
-Um Menschen weiterhin auf ihrem Telefon zu erreichen, fügen Sie einen [benutzerdefinierten Kanal](/docs/self-hosted/custom-notification-channels) für Ihre eigene App oder Ihr eigenes Gateway hinzu. Jeder OneUptime-Server liest den Schalter innerhalb von 10 Sekunden nach einer Änderung neu ein. Wird Push wieder eingeschaltet, registrieren sich die Geräte erneut: aus der mobilen App bei deren nächstem Start oder aus dem Browser.
+Um Menschen weiterhin auf ihrem Telefon zu erreichen, fügen Sie einen [benutzerdefinierten Kanal](/docs/self-hosted/custom-notification-channels) für Ihre eigene App oder Ihr eigenes Gateway hinzu. Jeder OneUptime-Server liest den Schalter innerhalb von 10 Sekunden nach einer Änderung neu ein. Wird Push wieder eingeschaltet, registrieren sich die Geräte erneut: aus der mobilen App bei deren nächstem Start oder aus dem Browser. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Kritische Bereitschaftsalarme (Stummmodus durchbrechen)
 

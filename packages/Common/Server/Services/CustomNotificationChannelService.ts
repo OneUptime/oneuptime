@@ -17,6 +17,17 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import NameTakenException from "../../Types/Exception/NameTakenException";
 import ObjectID from "../../Types/ObjectID";
 import Model from "../../Models/DatabaseModels/CustomNotificationChannel";
+import {
+  CustomChannelTransport,
+  DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
+  DEFAULT_MQTT_QOS,
+  DEFAULT_MQTT_TOPIC_TEMPLATE,
+  MQTT_ALLOWED_SCHEMES,
+  isCustomChannelTransport,
+  normalizeCustomChannelTransport,
+  validateMqttClientIdPrefix,
+  validateMqttTopicTemplate,
+} from "../../Types/CustomNotificationChannel/CustomChannelTransport";
 import CustomChannelEdition from "../Utils/Notification/CustomChannelEdition";
 import crypto from "crypto";
 
@@ -53,27 +64,116 @@ export const isPagingEveryone: (channel: {
   return channel.isEnabled !== false && channel.pageEveryoneByDefault !== false;
 };
 
+export const MQTT_TARGET_VALIDATION_OPTIONS: {
+  allowPrivateNetworkTargets: true;
+  allowedProtocols: ReadonlyArray<string>;
+  targetLabel: string;
+} = {
+  allowPrivateNetworkTargets: true,
+  allowedProtocols: MQTT_ALLOWED_SCHEMES,
+  targetLabel: "MQTT broker URL",
+};
+
+const DELIVERY_TARGET_FIELDS: ReadonlyArray<keyof Model> = [
+  "transport",
+  "webhookUrl",
+  "secret",
+  "mqttBrokerUrl",
+  "mqttTopicTemplate",
+  "mqttQos",
+  "mqttRetain",
+  "mqttClientIdPrefix",
+  "mqttUsername",
+  "mqttPassword",
+  "mqttClientCertPem",
+  "mqttClientKeyPem",
+  "mqttCaCertPem",
+];
+
+const normalizeComparableField: (value: unknown) => string = (
+  value: unknown,
+): string => {
+  if (value === null || value === undefined) {
+    return "";
+  }
+
+  return String(value).trim();
+};
+
 /*
- * Whether an update gives a channel another URL or signing secret than it
- * has: what its pages taught (deliveryHealth) was learned with the old ones.
+ * Whether an update gives a channel another transport, endpoint, topic,
+ * credential, TLS setting, or signing secret than it has: what its pages
+ * taught (deliveryHealth) was learned with the old ones.
  */
 export const isChangingDeliveryTarget: (data: {
   rows: Array<Model>;
-  webhookUrl: unknown;
-  secret: unknown;
+  webhookUrl?: unknown;
+  secret?: unknown;
+  updates?: Record<string, unknown> | undefined;
 }) => boolean = (data: {
   rows: Array<Model>;
-  webhookUrl: unknown;
-  secret: unknown;
+  webhookUrl?: unknown;
+  secret?: unknown;
+  updates?: Record<string, unknown> | undefined;
 }): boolean => {
+  const updates: Record<string, unknown> = {
+    ...(data.updates || {}),
+    ...(data.webhookUrl !== undefined ? { webhookUrl: data.webhookUrl } : {}),
+    ...(data.secret !== undefined ? { secret: data.secret } : {}),
+  };
+
   return data.rows.some((row: Model): boolean => {
-    return (
-      (data.webhookUrl !== undefined &&
-        String(data.webhookUrl).trim() !==
-          String(row.webhookUrl || "").trim()) ||
-      (data.secret !== undefined &&
-        String(data.secret) !== String(row.secret || ""))
-    );
+    for (const field of DELIVERY_TARGET_FIELDS) {
+      const next: unknown = updates[field as string];
+
+      if (next === undefined) {
+        continue;
+      }
+
+      if (field === "secret" || field === "mqttPassword") {
+        if (String(next || "") !== String(row[field] || "")) {
+          return true;
+        }
+        continue;
+      }
+
+      if (field === "transport") {
+        if (
+          normalizeCustomChannelTransport(next) !==
+          normalizeCustomChannelTransport(row.transport)
+        ) {
+          return true;
+        }
+        continue;
+      }
+
+      if (field === "mqttRetain") {
+        if (Boolean(next) !== Boolean(row.mqttRetain)) {
+          return true;
+        }
+        continue;
+      }
+
+      if (field === "mqttQos") {
+        const nextQos: number = Number(next);
+        const currentQos: number =
+          row.mqttQos === undefined || row.mqttQos === null
+            ? DEFAULT_MQTT_QOS
+            : Number(row.mqttQos);
+        if (nextQos !== currentQos) {
+          return true;
+        }
+        continue;
+      }
+
+      if (
+        normalizeComparableField(next) !== normalizeComparableField(row[field])
+      ) {
+        return true;
+      }
+    }
+
+    return false;
   });
 };
 
@@ -98,6 +198,11 @@ export class Service extends DatabaseService<Model> {
     return this.handBackAsGiven(await super.create(createBy), [
       "webhookUrl",
       "secret",
+      "mqttBrokerUrl",
+      "mqttPassword",
+      "mqttClientCertPem",
+      "mqttClientKeyPem",
+      "mqttCaCertPem",
     ]);
   }
 
@@ -112,21 +217,48 @@ export class Service extends DatabaseService<Model> {
       props: createBy.props,
     });
 
-    if (!createBy.data.webhookUrl) {
-      throw new BadDataException("A webhook URL is required.");
-    }
-
-    /*
-     * The admin's own service, often on the installation's private network,
-     * so private targets are allowed - as for a person's own webhook, and
-     * checked again by every send (CustomNotificationChannel's sender).
-     */
-    await SSRFProtection.validateWebhookTargetIsSafe(
-      createBy.data.webhookUrl.toString(),
-      {
-        allowPrivateNetworkTargets: true,
-      },
+    const transport: CustomChannelTransport = this.readTransport(
+      createBy.data.transport,
     );
+    createBy.data.transport = transport;
+
+    if (transport === CustomChannelTransport.Mqtt) {
+      await this.validateMqttFields({
+        mqttBrokerUrl: createBy.data.mqttBrokerUrl,
+        mqttTopicTemplate: createBy.data.mqttTopicTemplate,
+        mqttQos: createBy.data.mqttQos,
+        mqttClientIdPrefix: createBy.data.mqttClientIdPrefix,
+        mqttClientCertPem: createBy.data.mqttClientCertPem,
+        mqttClientKeyPem: createBy.data.mqttClientKeyPem,
+        applyDefaults: true,
+        target: createBy.data as unknown as Record<string, unknown>,
+      });
+
+      if (createBy.data.webhookUrl) {
+        const trimmedUrl: string = createBy.data.webhookUrl.toString().trim();
+        if (trimmedUrl) {
+          await SSRFProtection.validateWebhookTargetIsSafe(trimmedUrl, {
+            allowPrivateNetworkTargets: true,
+          });
+        }
+      }
+    } else {
+      if (!createBy.data.webhookUrl) {
+        throw new BadDataException("A webhook URL is required.");
+      }
+
+      /*
+       * The admin's own service, often on the installation's private network,
+       * so private targets are allowed - as for a person's own webhook, and
+       * checked again by every send (CustomNotificationChannel's sender).
+       */
+      await SSRFProtection.validateWebhookTargetIsSafe(
+        createBy.data.webhookUrl.toString(),
+        {
+          allowPrivateNetworkTargets: true,
+        },
+      );
+    }
 
     if (!createBy.data.secret || !createBy.data.secret.trim()) {
       createBy.data.secret = Service.generateSecret();
@@ -174,8 +306,19 @@ export class Service extends DatabaseService<Model> {
         _id: true,
         isEnabled: true,
         pageEveryoneByDefault: true,
+        transport: true,
         webhookUrl: true,
         secret: true,
+        mqttBrokerUrl: true,
+        mqttTopicTemplate: true,
+        mqttQos: true,
+        mqttRetain: true,
+        mqttClientIdPrefix: true,
+        mqttUsername: true,
+        mqttPassword: true,
+        mqttClientCertPem: true,
+        mqttClientKeyPem: true,
+        mqttCaCertPem: true,
       },
     );
 
@@ -192,17 +335,104 @@ export class Service extends DatabaseService<Model> {
       });
     }
 
+    let requestedTransport: CustomChannelTransport | undefined = undefined;
+    if (data["transport"] !== undefined) {
+      requestedTransport = this.readTransport(data["transport"]);
+      data["transport"] = requestedTransport;
+    }
+
     /*
-     * Create-time validation on its own is not a control: the URL is
-     * editable afterwards.
+     * Create-time validation on its own is not a control: the endpoint and
+     * transport settings are editable afterwards. Validate every affected row's
+     * resulting transport state.
      */
     const webhookUrl: unknown = data["webhookUrl"];
+    const mqttBrokerUrl: unknown = data["mqttBrokerUrl"];
+    const effectiveRows: Array<Model> = rows.length > 0 ? rows : [new Model()];
 
-    if (webhookUrl !== undefined) {
-      if (
-        !webhookUrl ||
-        (typeof webhookUrl !== "string" && !(webhookUrl instanceof URL))
-      ) {
+    let validatedWebhookOnce: boolean = false;
+
+    for (const row of effectiveRows) {
+      const effectiveTransport: CustomChannelTransport =
+        requestedTransport ?? normalizeCustomChannelTransport(row.transport);
+
+      if (effectiveTransport === CustomChannelTransport.Mqtt) {
+        const effectiveBrokerUrl: unknown =
+          mqttBrokerUrl !== undefined ? mqttBrokerUrl : row.mqttBrokerUrl;
+        const effectiveTopicTemplate: unknown =
+          data["mqttTopicTemplate"] !== undefined
+            ? data["mqttTopicTemplate"]
+            : row.mqttTopicTemplate;
+        const effectiveQos: unknown =
+          data["mqttQos"] !== undefined ? data["mqttQos"] : row.mqttQos;
+        const effectiveClientIdPrefix: unknown =
+          data["mqttClientIdPrefix"] !== undefined
+            ? data["mqttClientIdPrefix"]
+            : row.mqttClientIdPrefix;
+        const effectiveClientCert: unknown =
+          data["mqttClientCertPem"] !== undefined
+            ? data["mqttClientCertPem"]
+            : row.mqttClientCertPem;
+        const effectiveClientKey: unknown =
+          data["mqttClientKeyPem"] !== undefined
+            ? data["mqttClientKeyPem"]
+            : row.mqttClientKeyPem;
+
+        const switchingToMqtt: boolean =
+          requestedTransport === CustomChannelTransport.Mqtt &&
+          normalizeCustomChannelTransport(row.transport) !==
+            CustomChannelTransport.Mqtt;
+
+        await this.validateMqttFields({
+          mqttBrokerUrl: effectiveBrokerUrl,
+          mqttTopicTemplate: effectiveTopicTemplate,
+          mqttQos: effectiveQos,
+          mqttClientIdPrefix: effectiveClientIdPrefix,
+          mqttClientCertPem: effectiveClientCert,
+          mqttClientKeyPem: effectiveClientKey,
+          applyDefaults: switchingToMqtt,
+          target: data,
+        });
+      } else {
+        const effectiveWebhookUrl: unknown =
+          webhookUrl !== undefined ? webhookUrl : row.webhookUrl;
+
+        const needsWebhookValidation: boolean =
+          webhookUrl !== undefined ||
+          (requestedTransport === CustomChannelTransport.Http &&
+            normalizeCustomChannelTransport(row.transport) !==
+              CustomChannelTransport.Http);
+
+        if (needsWebhookValidation) {
+          if (
+            !effectiveWebhookUrl ||
+            (typeof effectiveWebhookUrl !== "string" &&
+              !(effectiveWebhookUrl instanceof URL)) ||
+            !effectiveWebhookUrl.toString().trim()
+          ) {
+            throw new BadDataException("A webhook URL is required.");
+          }
+
+          if (!validatedWebhookOnce) {
+            await SSRFProtection.validateWebhookTargetIsSafe(
+              effectiveWebhookUrl,
+              {
+                allowPrivateNetworkTargets: true,
+              },
+            );
+            validatedWebhookOnce = true;
+          }
+        }
+      }
+    }
+
+    if (
+      webhookUrl !== undefined &&
+      !validatedWebhookOnce &&
+      webhookUrl !== null &&
+      String(webhookUrl).trim() !== ""
+    ) {
+      if (typeof webhookUrl !== "string" && !(webhookUrl instanceof URL)) {
         throw new BadDataException("A webhook URL is required.");
       }
 
@@ -223,16 +453,17 @@ export class Service extends DatabaseService<Model> {
     }
 
     /*
-     * How the pages went was learned with the URL and the secret the
-     * channel had (#12943): a new one starts it again, untested, so a
-     * fixed URL is not shown failing, nor a broken one working. Saving the
-     * form unchanged, its name or its switches, keeps it.
+     * How the pages went was learned with the transport, endpoint, credentials
+     * and secret the channel had (#12943): a new one starts it again, untested,
+     * so a fixed destination is not shown failing, nor a broken one working.
+     * Saving the form unchanged, its name or its switches, keeps it.
      */
     if (
       isChangingDeliveryTarget({
         rows: rows,
         webhookUrl: webhookUrl,
         secret: secret,
+        updates: data,
       })
     ) {
       data["deliveryHealth"] = null;
@@ -423,6 +654,111 @@ export class Service extends DatabaseService<Model> {
         isRoot: true,
       },
     });
+  }
+
+  private readTransport(value: unknown): CustomChannelTransport {
+    if (value === undefined || value === null || value === "") {
+      return DEFAULT_CUSTOM_CHANNEL_TRANSPORT;
+    }
+
+    if (isCustomChannelTransport(value)) {
+      return value;
+    }
+
+    throw new BadDataException(
+      "Transport must be either http (HTTP Webhook) or mqtt (MQTT Broker).",
+    );
+  }
+
+  private async validateMqttFields(input: {
+    mqttBrokerUrl: unknown;
+    mqttTopicTemplate: unknown;
+    mqttQos: unknown;
+    mqttClientIdPrefix: unknown;
+    mqttClientCertPem: unknown;
+    mqttClientKeyPem: unknown;
+    applyDefaults: boolean;
+    target: Record<string, unknown>;
+  }): Promise<void> {
+    const brokerUrl: string =
+      typeof input.mqttBrokerUrl === "string"
+        ? input.mqttBrokerUrl.trim()
+        : input.mqttBrokerUrl instanceof URL
+          ? input.mqttBrokerUrl.toString().trim()
+          : "";
+
+    if (!brokerUrl) {
+      throw new BadDataException("An MQTT broker URL is required.");
+    }
+
+    await SSRFProtection.validateWebhookTargetIsSafe(
+      brokerUrl,
+      MQTT_TARGET_VALIDATION_OPTIONS,
+    );
+
+    if (input.target["mqttBrokerUrl"] !== undefined) {
+      input.target["mqttBrokerUrl"] = brokerUrl;
+    }
+
+    let topicTemplate: string =
+      typeof input.mqttTopicTemplate === "string"
+        ? input.mqttTopicTemplate.trim()
+        : "";
+
+    if (!topicTemplate && input.applyDefaults) {
+      topicTemplate = DEFAULT_MQTT_TOPIC_TEMPLATE;
+      input.target["mqttTopicTemplate"] = topicTemplate;
+    }
+
+    const topicError: string | null = validateMqttTopicTemplate(topicTemplate);
+    if (topicError) {
+      throw new BadDataException(topicError);
+    }
+
+    if (input.target["mqttTopicTemplate"] !== undefined) {
+      input.target["mqttTopicTemplate"] = topicTemplate;
+    }
+
+    if (input.mqttQos !== undefined && input.mqttQos !== null) {
+      const qosNumber: number =
+        typeof input.mqttQos === "string"
+          ? Number(input.mqttQos.trim())
+          : Number(input.mqttQos);
+
+      if (qosNumber !== 0 && qosNumber !== 1 && qosNumber !== 2) {
+        throw new BadDataException("MQTT QoS must be 0, 1, or 2.");
+      }
+
+      if (input.target["mqttQos"] !== undefined) {
+        input.target["mqttQos"] = qosNumber;
+      }
+    } else if (input.applyDefaults) {
+      input.target["mqttQos"] = DEFAULT_MQTT_QOS;
+    }
+
+    if (input.mqttClientIdPrefix !== undefined) {
+      const prefixError: string | null = validateMqttClientIdPrefix(
+        typeof input.mqttClientIdPrefix === "string"
+          ? input.mqttClientIdPrefix
+          : null,
+      );
+      if (prefixError) {
+        throw new BadDataException(prefixError);
+      }
+    }
+
+    const hasClientCert: boolean =
+      typeof input.mqttClientCertPem === "string" &&
+      input.mqttClientCertPem.trim().length > 0;
+    const hasClientKey: boolean =
+      typeof input.mqttClientKeyPem === "string" &&
+      input.mqttClientKeyPem.trim().length > 0;
+
+    if (hasClientCert !== hasClientKey) {
+      throw new BadDataException(
+        "Both a client certificate and a client private key are required for mTLS.",
+      );
+    }
   }
 
   // A channel's name, trimmed, and refused when there is nothing left.

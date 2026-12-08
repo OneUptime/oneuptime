@@ -141,7 +141,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | Meta がステータスを報告するまで |
 | `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | メールサービスが報告するまで |
 
-呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられ、恒久的にバウンスしたメールは `undelivered` です。迷惑メールとして報告されたメールは、苦情率にだけ数えられます: メールは届いています。`notification.provider.config` が `project` になるのは、プロジェクト独自の Twilio アカウントでの SMS と通話だけです。
+呼び出し音が鳴り終わった、話し中だった、または拒否された通話は `not_answered` です。もう存在しないアプリへのプッシュは `undelivered` で、既読になった WhatsApp メッセージは配信済みとして数えられ、恒久的にバウンスしたメールは `undelivered` です。迷惑メールとして報告されたメールは、苦情率にだけ数えられます: メールは届いています。`notification.provider.config` が `project` になるのは、プロジェクト独自の SMS と通話のプロバイダーでの SMS と通話だけです。
 
 ステータスが届くのは、プロバイダーが報告できる場合だけです。
 

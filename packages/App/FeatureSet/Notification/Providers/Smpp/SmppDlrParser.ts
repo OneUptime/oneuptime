@@ -6,9 +6,11 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import SmsStatus from "Common/Types/SmsStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
+import { getProviderConfigOfAccount } from "../../Utils/StatusCallbackProviderConfig";
 import { SmppDeliverSm, SmppTlvTag } from "./SmppPdu";
 
 /*
@@ -162,6 +164,10 @@ function decodeUtf16Be(buf: Buffer): string {
 
 export async function handleSmppDeliveryReceipt(
   deliverSm: SmppDeliverSm,
+  session?: {
+    // Whose SMPP account the session that received the receipt is.
+    account?: NotificationProviderConfig | undefined;
+  },
 ): Promise<boolean> {
   const dlr: ParsedSmppDlr | null = parseSmppDeliveryReceipt(deliverSm);
 
@@ -217,6 +223,7 @@ export async function handleSmppDeliveryReceipt(
       NotificationDeliveryMetrics.recordDelivery({
         channel: NotificationDeliveryChannel.SMS,
         provider: NotificationDeliveryProvider.Smpp,
+        providerConfig: getProviderConfigOfAccount(session?.account),
         isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
         status:
           dlr.status === SmsStatus.Delivered

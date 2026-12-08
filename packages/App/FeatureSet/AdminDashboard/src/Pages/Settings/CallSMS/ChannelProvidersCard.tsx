@@ -247,6 +247,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
             <div className="mt-4">
               <Button
                 title={t("pages.settings.callSms.configureSmsProvider")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.OUTLINE}
                 icon={IconProp.SMS}
                 dataTestId="configure-sms-provider-btn"
@@ -282,6 +283,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
             <div className="mt-4">
               <Button
                 title={t("pages.settings.callSms.configureCallProvider")}
+                isTitleTranslated={true}
                 buttonStyle={ButtonStyleType.OUTLINE}
                 icon={IconProp.Call}
                 dataTestId="configure-call-provider-btn"
@@ -301,6 +303,7 @@ const ChannelProvidersCard: FunctionComponent<ComponentProps> = (
               ? t("pages.settings.callSms.configureSmsProvider")
               : t("pages.settings.callSms.configureCallProvider")
           }
+          isTitleTranslated={true}
           isLoading={isSaving}
           error={modalError}
           submitButtonText={t("common.save")}

@@ -135,7 +135,7 @@ Expo, 푸시 릴레이 또는 브라우저의 푸시 서비스를 통해 네트�
 - 푸시 규칙을 통한 호출은 전송되지 않습니다. 해당 사용자의 온콜 로그에는 `Push notification not sent: Push notifications are turned off on this server.`라고 기록됩니다.
 - 온콜 준비 상태는 푸시 기기를 사용할 수 없는 것으로 계산하고, 대체 전송도 이를 건너뜁니다. 인증된 방법이 푸시 기기뿐인 사람은 연결 불가로 표시됩니다.
 
-휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다.
+휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## 중요 온콜 경고(무음 모드 무시)
 

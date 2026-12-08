@@ -1,7 +1,16 @@
 import RumSession from "../../../../Models/AnalyticsModels/RumSession";
 import Span from "../../../../Models/AnalyticsModels/Span";
 import Service from "../../../../Models/DatabaseModels/Service";
-import { AIChatCitationTargetType } from "../../../../Types/AI/AIChatTypes";
+import { aiActionSentence } from "../../../../Types/AI/AIActionWords";
+import {
+  AIChatCitationTargetType,
+  AIChatWidgetColumn,
+} from "../../../../Types/AI/AIChatTypes";
+import {
+  AI_READ_TELEMETRY_TABLE_TITLES,
+  AI_TOOL_CITATION_PLURALS,
+  AI_TOOL_CITATIONS,
+} from "../../../../Types/AI/AIReadTableWords";
 import Dictionary from "../../../../Types/Dictionary";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -24,6 +33,12 @@ import {
   TelemetryReadScope,
   TelemetryServiceFilter,
 } from "../../Telemetry/TelemetryReadScope";
+import {
+  citationSentence,
+  countedValue,
+  countFigure,
+  windowSentence,
+} from "./ReadTableWords";
 import ToolResultSerializer, { SerializedResult } from "./Serializer";
 import {
   ObservabilityTool,
@@ -315,10 +330,26 @@ export const QueryFeatureFlagImpactTool: ObservabilityTool = {
       },
     );
 
+    const columns: Array<AIChatWidgetColumn> = [
+      { key: "flagKey", title: translationKey("Flag"), type: "text" },
+      { key: "service", title: translationKey("Service"), type: "text" },
+      { key: "verdict", title: translationKey("Status"), type: "text" },
+      { key: "baseline", title: translationKey("Baseline"), type: "text" },
+      { key: "suspect", title: translationKey("Suspect"), type: "text" },
+      { key: "summary", title: translationKey("Impact"), type: "text" },
+    ];
+
     return {
       dataForLlm: serialized.text,
       rowCount: serialized.rowCount,
-      citationLabel: `Feature flag impact (${sliced.length} flag${sliced.length === 1 ? "" : "s"}, ${regressionCount} regression${regressionCount === 1 ? "" : "s"})`,
+      // In the reader's language (issues #7979, #7980).
+      ...citationSentence(AI_TOOL_CITATIONS.featureFlagImpact, {
+        flags: countedValue(AI_TOOL_CITATION_PLURALS.flags, sliced.length),
+        regressions: countedValue(
+          AI_TOOL_CITATION_PLURALS.regressions,
+          regressionCount,
+        ),
+      }),
       citationTarget: {
         type: AIChatCitationTargetType.Traces,
       },
@@ -330,36 +361,14 @@ export const QueryFeatureFlagImpactTool: ObservabilityTool = {
       widget:
         tableRows.length > 0
           ? WidgetBuilder.table({
-              title: `Feature flag impact (${sliced.length})`,
-              description: `${startTime.toISOString()} – ${endTime.toISOString()}`,
-              columns: [
-                { key: "flagKey", title: translationKey("Flag"), type: "text" },
-                {
-                  key: "service",
-                  title: translationKey("Service"),
-                  type: "text",
-                },
-                {
-                  key: "verdict",
-                  title: translationKey("Status"),
-                  type: "text",
-                },
-                {
-                  key: "baseline",
-                  title: translationKey("Baseline"),
-                  type: "text",
-                },
-                {
-                  key: "suspect",
-                  title: translationKey("Suspect"),
-                  type: "text",
-                },
-                {
-                  key: "summary",
-                  title: translationKey("Impact"),
-                  type: "text",
-                },
-              ],
+              words: {
+                title: aiActionSentence(
+                  AI_READ_TELEMETRY_TABLE_TITLES.featureFlagImpact,
+                  { count: countFigure(sliced.length) },
+                ),
+                description: windowSentence(startTime, endTime),
+              },
+              columns: columns,
               rows: tableRows,
               link: { type: AIChatCitationTargetType.Traces },
             })

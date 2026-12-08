@@ -1,3 +1,4 @@
+import { NotificationProviderConfig } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import { CustomChannelActionLinks } from "Common/Types/CustomNotificationChannel/CustomNotificationChannelPayload";
@@ -15,6 +16,12 @@ export interface SmsProviderSendInput {
   isSensitive: boolean;
   statusCallbackUrl?: string | undefined;
   actions?: CustomChannelActionLinks | undefined;
+  /*
+   * Whose account the SMS goes out on: a project's own provider, or the
+   * installation's. A provider whose reports carry no address made for the
+   * message, such as SMPP's delivery receipts, names their account from it.
+   */
+  providerConfig?: NotificationProviderConfig | undefined;
 }
 
 export interface SmsProviderSendResult {

@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **Las condiciones de la regla** deciden a qué alertas se aplica. Una regla sin condiciones se aplica a todas las alertas nuevas.
-- **La clave de agrupación** decide qué alertas comparten un episodio: las del mismo monitor, la misma gravedad, el mismo título, las de servicios que se llaman entre sí en el mapa de servicios, o la combinación por la que agrupe la regla. Una regla que no agrupa por nada pone en un solo episodio todas las alertas con las que coincide.
+- **La clave de agrupación** decide qué alertas comparten un episodio: las del mismo monitor, el mismo recurso afectado, la misma gravedad, el mismo título, las de servicios que se llaman entre sí en el mapa de servicios, o la combinación por la que agrupe la regla. Una regla que no agrupa por nada pone en un solo episodio todas las alertas con las que coincide.
 - **La ventana de tiempo** decide durante cuánto tiempo sigue aceptando alertas un episodio. Si está activada, una alerta solo se une si llega dentro de la ventana desde la última alerta del episodio. Si está desactivada, las alertas que coinciden siguen uniéndose hasta que el episodio se resuelve.
 - **Esperar más alertas** decide cuándo se abre un episodio nuevo. Si está desactivado, que es como empieza una regla nueva, la primera alerta que coincide abre uno. Si está activado, una alerta espera sola hasta que estén en curso tantas alertas de su grupo que coinciden como hayas fijado, y entonces se abre un solo episodio con todas ellas. Consulta [Abrir un episodio solo para varias alertas](#abrir-un-episodio-solo-para-varias-alertas).
 
@@ -41,11 +41,12 @@ Ve a **Alertas → Reglas → Reglas de agrupación**. La sección **Reglas** de
 
 ### Empezar desde una plantilla
 
-Un proyecto sin reglas de agrupación ve cinco reglas ya preparadas en lugar de una lista vacía; cuando ya tienes reglas, **Crear desde plantilla** en la tarjeta las abre. **Añadir regla** guarda una con un solo clic, habilitada, al final de la lista y aplicada a todas las alertas nuevas. Edítala después como cualquier otra regla.
+Un proyecto sin reglas de agrupación ve seis reglas ya preparadas en lugar de una lista vacía; cuando ya tienes reglas, **Crear desde plantilla** en la tarjeta las abre. **Añadir regla** guarda una con un solo clic, habilitada, al final de la lista y aplicada a todas las alertas nuevas. Edítala después como cualquier otra regla.
 
 | Plantilla                                      | Agrupa                                                                    | Ventana de tiempo |
 | ---------------------------------------------- | ------------------------------------------------------------------------- | ----------------- |
 | **Agrupar alertas del mismo monitor**          | Un episodio por monitor                                                   | 30 minutos        |
+| **Agrupar alertas en el mismo recurso afectado** | Un episodio por recurso afectado, aunque vengan de monitores distintos | 30 minutos        |
 | **Agrupar alertas que ocurren a la vez**       | Un episodio compartido, sea cual sea el monitor                           | 10 minutos        |
 | **Agrupar alertas de servicios conectados** | Un episodio para los servicios que se llaman entre sí en el mapa de servicios | 30 minutos        |
 | **Agrupar alertas por gravedad**               | Un episodio por gravedad                                                  | 30 minutos        |
@@ -56,7 +57,7 @@ Un proyecto sin reglas de agrupación ve cinco reglas ya preparadas en lugar de 
 :::steps
 #### Responder cómo agrupar
 
-Haz clic en **Crear regla personalizada** debajo de las plantillas, o en **Crear regla de agrupación de alertas** en la tarjeta cuando ya tengas reglas. En el paso **Agrupación**, **Agrupar alertas por** hace una sola pregunta: **Monitor**, **Todo junto**, **Servicios conectados**, **Gravedad**, **Título** o **Personalizado**. El **Nombre** sigue tu respuesta hasta que escribas uno propio.
+Haz clic en **Crear regla personalizada** debajo de las plantillas, o en **Crear regla de agrupación de alertas** en la tarjeta cuando ya tengas reglas. En el paso **Agrupación**, **Agrupar alertas por** hace una sola pregunta: **Monitor**, **Recurso afectado**, **Todo junto**, **Servicios conectados**, **Gravedad**, **Título** o **Personalizado**. El **Nombre** sigue tu respuesta hasta que escribas uno propio.
 
 #### Fijar la ventana de tiempo
 
@@ -64,7 +65,7 @@ Haz clic en **Crear regla personalizada** debajo de las plantillas, o en **Crear
 
 #### Combinar campos, para Personalizado
 
-**Personalizado** añade un paso **Agrupar por** con seis interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor** y **Agrupar por servicios conectados**. Las etiquetas agrupan por su conjunto exacto.
+**Personalizado** añade un paso **Agrupar por** con siete interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor**, **Agrupar por servicios conectados** y **Agrupar por recurso afectado**. Las etiquetas agrupan por su conjunto exacto.
 
 #### Acotarla
 

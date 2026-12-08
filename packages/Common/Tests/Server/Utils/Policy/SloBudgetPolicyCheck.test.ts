@@ -18,6 +18,7 @@ import IncidentStateService from "../../../../Server/Services/IncidentStateServi
 import MonitorService from "../../../../Server/Services/MonitorService";
 import ProjectService from "../../../../Server/Services/ProjectService";
 import ScheduledMaintenanceService from "../../../../Server/Services/ScheduledMaintenanceService";
+import ScheduledMaintenanceStateService from "../../../../Server/Services/ScheduledMaintenanceStateService";
 import ServiceLevelObjectiveBurnRateRuleService from "../../../../Server/Services/ServiceLevelObjectiveBurnRateRuleService";
 import ServiceLevelObjectiveErrorBudgetPolicyTierService from "../../../../Server/Services/ServiceLevelObjectiveErrorBudgetPolicyTierService";
 import ServiceLevelObjectiveService from "../../../../Server/Services/ServiceLevelObjectiveService";
@@ -837,6 +838,13 @@ describe("PolicyGatewayService integration with live SLO error-budget policy tie
     jest.spyOn(ProjectService, "findOneById").mockResolvedValue(project);
     jest
       .spyOn(ScheduledMaintenanceService, "findBy")
+      .mockResolvedValue([] as never);
+    // The states a maintenance event is over in (#12743): none to read here.
+    jest
+      .spyOn(
+        ScheduledMaintenanceStateService,
+        "getOverScheduledMaintenanceStateIds",
+      )
       .mockResolvedValue([] as never);
     jest
       .spyOn(IncidentStateService, "getUnresolvedIncidentStateIds")

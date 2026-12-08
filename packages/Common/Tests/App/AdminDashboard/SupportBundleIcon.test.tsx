@@ -1,4 +1,5 @@
 import SupportBundle from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SupportBundle";
+import { SUPPORT_BUNDLE_CONTENTS } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/SupportBundleContents";
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, it } from "@jest/globals";
 import { cleanup, render, screen } from "@testing-library/react";
@@ -69,8 +70,12 @@ describe("Admin Dashboard SupportBundle icons", () => {
       container.querySelectorAll("svg"),
     );
 
-    // 1 Archive badge + 10 checklist checkmarks + 1 footer shield + 1 Download button icon
-    expect(svgs).toHaveLength(13);
+    /*
+     * 1 Archive badge + a checkmark for each section of the bundle
+     * (SUPPORT_BUNDLE_CONTENTS, #12796) + 1 footer shield + 1 Download
+     * button icon.
+     */
+    expect(svgs).toHaveLength(SUPPORT_BUNDLE_CONTENTS.length + 3);
 
     for (const svg of svgs) {
       const classes: Array<string> = (svg.getAttribute("class") || "")
