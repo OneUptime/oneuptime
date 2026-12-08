@@ -54,9 +54,11 @@ Ouvrez **Paramètres du projet** > **Espace de travail** > **Matrix**. Cliquez s
 - **URL du client web**: votre URL web Element, Tchap ou BwMessenger (ex. `https://element.internal.gov`) afin que **Ouvrir dans Matrix** ouvre votre propre client plutôt que `matrix.to`.
 - **Jeton HS Appservice**: le `hs_token` de votre enregistrement Appservice Matrix pour activer les commandes bot et réactions entrantes.
 
+Tant qu'aucun espace de travail n'est connecté, la section **Espace de travail** des menus Incidents, Alertes, Maintenance planifiée, Moniteurs et Astreinte contient **Connecter un espace de travail**, qui mène aussi ici.
+
 ### Ajouter une règle de notification
 
-Allez dans **Incidents** > **Espace de travail** > **Matrix** (ou Alertes, Moniteurs, Astreinte, Maintenances planifiées, Événements de sécurité ou SLO) et créez une règle. Voir [Règles de notification](#règles-de-notification).
+Allez dans **Incidents** > **Espace de travail** > **Matrix** (ou Alertes, Moniteurs, Astreinte, Maintenances planifiées, Événements de sécurité ou SLO) et créez une règle. La section **Espace de travail** ne liste que les espaces de discussion que votre projet a connectés, donc **Matrix** y apparaît dès qu'il est connecté. Voir [Règles de notification](#règles-de-notification).
 :::
 
 Le jeton d'accès du bot et le `hs_token` Appservice sont chiffrés uniquement côté serveur OneUptime et ne sont jamais renvoyés au navigateur.

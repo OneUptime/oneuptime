@@ -54,9 +54,11 @@ Bjud in boten till varje befintligt Matrix-rum som OneUptime ska publicera i. F�
 - **Webbklient-URL**: webb-URL för Element, Tchap eller BwMessenger (`https://element.internal.gov`) så att **Öppna i Matrix** öppnar din klient istället för `matrix.to`.
 - **Appservice HS-token**: `hs_token` från din Appservice-registrering för inkommande botkommandon och reaktioner.
 
+Tills en arbetsyta är ansluten innehåller avsnittet **Arbetsyta** i menyerna Incidenter, Larm, Schemalagt underhåll, Monitorer och Jour **Anslut en arbetsyta**, som också leder hit.
+
 ### Lägg till en aviseringsregel
 
-Gå till **Incidenter** > **Arbetsyta** > **Matrix** (eller Larm, Monitorer, Jour, Schemalagt underhåll, Säkerhetshändelser eller SLO:er) och skapa en regel. Se [Aviseringsregler](#aviseringsregler).
+Gå till **Incidenter** > **Arbetsyta** > **Matrix** (eller Larm, Monitorer, Jour, Schemalagt underhåll, Säkerhetshändelser eller SLO:er) och skapa en regel. Avsnittet **Arbetsyta** visar bara de chattarbetsytor som ditt projekt har anslutit, så **Matrix** visas där så snart det är anslutet. Se [Aviseringsregler](#aviseringsregler).
 :::
 
 Botens åtkomsttoken och Appservice-`hs_token` lagras endast krypterat på OneUptime-servern och skickas aldrig tillbaka till webbläsaren.

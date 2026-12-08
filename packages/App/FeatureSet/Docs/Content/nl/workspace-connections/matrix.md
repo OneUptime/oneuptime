@@ -54,9 +54,11 @@ Open **Projectinstellingen** > **Werkruimte** > **Matrix**. Klik op **Verbinding
 - **Webclient-URL**: de web-URL van Element, Tchap of BwMessenger (`https://element.internal.gov`) zodat **Openen in Matrix** je eigen client opent in plaats van `matrix.to`.
 - **Appservice HS-token**: het `hs_token` uit je Appservice-registratie om inkomende botcommando's en reacties te activeren.
 
+Zolang er geen workspace is gekoppeld, bevat de sectie **Werkruimte** van de menu's Incidenten, Waarschuwingen, Gepland onderhoud, Monitoren en Bereikbaarheid **Werkruimte koppelen**, dat ook hierheen leidt.
+
 ### Een meldingsregel toevoegen
 
-Ga naar **Incidenten** > **Werkruimte** > **Matrix** (of Waarschuwingen, Monitors, Piket, Gepland onderhoud, Beveiligingsgebeurtenissen of SLO's) en maak een regel. Zie [Meldingsregels](#meldingsregels).
+Ga naar **Incidenten** > **Werkruimte** > **Matrix** (of Waarschuwingen, Monitors, Piket, Gepland onderhoud, Beveiligingsgebeurtenissen of SLO's) en maak een regel. De sectie **Werkruimte** toont alleen de chatworkspaces die je project heeft gekoppeld, dus **Matrix** verschijnt daar zodra het is gekoppeld. Zie [Meldingsregels](#meldingsregels).
 :::
 
 Het bottoken en Appservice-`hs_token` worden uitsluitend versleuteld op de OneUptime-server opgeslagen en nooit aan de browser getoond.

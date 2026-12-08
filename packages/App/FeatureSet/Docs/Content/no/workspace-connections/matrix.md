@@ -54,9 +54,11 @@ Inviter boten til hvert eksisterende Matrix-rom der OneUptime skal publisere. Fo
 - **Nettklient-URL**: nett-URL for Element, Tchap eller BwMessenger (`https://element.internal.gov`) slik at **Åpne i Matrix** åpner din klient i stedet for `matrix.to`.
 - **Appservice HS-token**: `hs_token` fra Appservice-registreringen for innkommende botkommandoer og reaksjoner.
 
+Til et workspace er koblet til, inneholder seksjonen **Arbeidsområde** i menyene Hendelser, Varsler, Planlagt vedlikehold, Monitorer og Vakt **Koble til et arbeidsområde**, som også fører hit.
+
 ### Legg til en varslingsregel
 
-Gå til **Hendelser** > **Arbeidsområde** > **Matrix** (eller Varsler, Monitorer, Vaktordning, Vedlikehold, Sikkerhetshendelser eller SLO-er) og opprett en regel. Se [Varslingsregler](#varslingsregler).
+Gå til **Hendelser** > **Arbeidsområde** > **Matrix** (eller Varsler, Monitorer, Vaktordning, Vedlikehold, Sikkerhetshendelser eller SLO-er) og opprett en regel. Seksjonen **Arbeidsområde** viser bare chat-workspacene prosjektet ditt har koblet til, så **Matrix** vises der så snart det er koblet til. Se [Varslingsregler](#varslingsregler).
 :::
 
 Botens tilgangstoken og Appservice-`hs_token` lagres kun kryptert på OneUptime-serveren og returneres aldri til nettleseren.

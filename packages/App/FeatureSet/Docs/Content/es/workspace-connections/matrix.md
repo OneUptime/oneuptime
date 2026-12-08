@@ -54,9 +54,11 @@ Abre **Ajustes del proyecto** > **Espacio de trabajo** > **Matrix**. Haz clic en
 - **URL del cliente web**: la URL web de Element, Tchap o BwMessenger (como `https://element.internal.gov`) para que **Abrir en Matrix** abra tu cliente en lugar de `matrix.to`.
 - **Token HS de Appservice**: el `hs_token` de tu registro Appservice de Matrix para habilitar comandos y reacciones entrantes.
 
+Mientras no haya ningún espacio de trabajo conectado, la sección **Espacio de trabajo** de los menús Incidentes, Alertas, Mantenimiento programado, Monitores y Guardia contiene **Conectar un espacio de trabajo**, que también lleva aquí.
+
 ### Añadir una regla de notificación
 
-Ve a **Incidentes** > **Espacio de trabajo** > **Matrix** (o Alertas, Monitores, Guardia, Mantenimientos, Eventos de seguridad o SLO) y crea una regla. Consulta [Reglas de notificación](#reglas-de-notificación).
+Ve a **Incidentes** > **Espacio de trabajo** > **Matrix** (o Alertas, Monitores, Guardia, Mantenimientos, Eventos de seguridad o SLO) y crea una regla. La sección **Espacio de trabajo** solo lista los espacios de chat que tu proyecto ha conectado, así que **Matrix** aparece ahí en cuanto está conectado. Consulta [Reglas de notificación](#reglas-de-notificación).
 :::
 
 El token del bot y el `hs_token` de Appservice se almacenan cifrados solo en el servidor de OneUptime y nunca se envían al navegador.

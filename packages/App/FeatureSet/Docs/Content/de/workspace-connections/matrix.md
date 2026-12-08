@@ -54,9 +54,11 @@ Lade den Bot in jeden bestehenden Matrix-Raum ein, in den OneUptime posten soll.
 - **Web-Client-URL**: deine Element-, Tchap- oder BwMessenger-Web-URL (z. B. `https://element.internal.gov`), damit **In Matrix öffnen** direkt deinen Client statt `matrix.to` öffnet.
 - **Appservice-HS-Token**: das `hs_token` aus deiner Matrix-Appservice-Registrierung für eingehende Bot-Befehle und Emoji-Reaktionen.
 
+Solange kein Workspace verbunden ist, enthält der Abschnitt **Arbeitsbereich** der Menüs Vorfälle, Warnungen, Geplante Wartung, Monitore und Bereitschaft den Eintrag **Arbeitsbereich verbinden**, der ebenfalls hierher führt.
+
 ### Benachrichtigungsregel anlegen
 
-Öffne **Vorfälle** > **Arbeitsbereich** > **Matrix** (oder Alarme, Monitore, Bereitschaft, Geplante Wartungen, Sicherheitsereignisse oder SLOs) und erstelle eine Regel. Siehe [Benachrichtigungsregeln](#benachrichtigungsregeln).
+Öffne **Vorfälle** > **Arbeitsbereich** > **Matrix** (oder Alarme, Monitore, Bereitschaft, Geplante Wartungen, Sicherheitsereignisse oder SLOs) und erstelle eine Regel. Der Abschnitt **Arbeitsbereich** listet nur die Chat-Workspaces, die dein Projekt verbunden hat, daher erscheint **Matrix** dort, sobald es verbunden ist. Siehe [Benachrichtigungsregeln](#benachrichtigungsregeln).
 :::
 
 Das Bot-Zugriffstoken und das Appservice-`hs_token` werden ausschließlich verschlüsselt auf dem OneUptime-Server gespeichert und niemals an den Browser zurückgegeben.
