@@ -77,6 +77,7 @@ export const INSTALLATION_HEALTH_ACTION_AUDIT_WORDS: Readonly<{
   migrationsStarted: string;
   mutationKilled: string;
   processEnded: string;
+  encryptionSecretAdopted: string;
   failed: string;
   // What stands in for what the server did not say.
   theMailServer: string;
@@ -102,6 +103,10 @@ export const INSTALLATION_HEALTH_ACTION_AUDIT_WORDS: Readonly<{
   ),
   processEnded: translationKey(
     "{{who}} ended PostgreSQL process {{pid}}, which held a lock other queries waited on, from OneUptime Health.",
+  ),
+  // #13026: {{undecryptable}} is how many stored values it lists, a number.
+  encryptionSecretAdopted: translationKey(
+    "{{who}} made the ENCRYPTION_SECRET this server runs with the key the database is encrypted with, from OneUptime Health. Stored values that do not decrypt with it: {{undecryptable}}.",
   ),
   failed: translationKey(
     "{{who}} ran {{action}} from OneUptime Health, and it failed: {{reason}}",

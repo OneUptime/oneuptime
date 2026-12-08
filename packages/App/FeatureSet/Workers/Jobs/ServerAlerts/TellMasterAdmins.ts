@@ -56,6 +56,7 @@ import ServerSendingStatus, {
   ServerExtendedChannelHealthStatus,
 } from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
+import WorkspaceAppHealthStatus from "Common/Server/Utils/Workspace/WorkspaceAppHealthStatus";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import { readTelemetryIngestSheddingSettingsFromEnv } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import { ServerAlertCustomChannelsSignal } from "Common/Types/CustomNotificationChannel/CustomChannelAlerts";
@@ -71,6 +72,7 @@ import GlobalRunnerHeartbeatsUtil, {
 import ObjectID from "Common/Types/ObjectID";
 import Phone from "Common/Types/Phone";
 import { ServerAlertExtendedChannel } from "Common/Types/ServerSending/ServerChannelAlerts";
+import { ServerAlertWorkspaceAppsSignal } from "Common/Types/ServerSending/WorkspaceAppAlerts";
 import { ServerAlertBackupsSignal } from "Common/Types/ServerSending/BackupAlerts";
 import FindingAlertsUtil, {
   FINDING_ALERTS_STATE_KEY,
@@ -140,6 +142,10 @@ import TellDestinations, {
  * How the custom notification channels' pages go (#12943) is read as
  * OneUptime Health reads it (CustomChannelHealthReader): a channel that is
  * on and failing is told, and all of them delivering again.
+ *
+ * Where the server's own Slack and Microsoft Teams apps stand (#13056) is
+ * read as OneUptime Health reads it (WorkspaceAppHealthStatus): an app that
+ * worked and fails is told, and when it works again.
  *
  * Which global probes stopped reporting while another still reports
  * (#12953) is read as OneUptime Health reads it
@@ -631,6 +637,23 @@ const readCustomChannels: () => Promise<ServerAlertCustomChannelsSignal | null> 
   };
 
 /*
+ * Where the server's own Slack and Microsoft Teams apps stand (#13056), or
+ * null when they could not be read: nothing is said of them this time.
+ */
+const readWorkspaceApps: () => Promise<ServerAlertWorkspaceAppsSignal | null> =
+  async (): Promise<ServerAlertWorkspaceAppsSignal | null> => {
+    try {
+      return { statuses: await WorkspaceAppHealthStatus.readStatuses() };
+    } catch (err) {
+      logger.warn(
+        "Could not read where the server's Slack and Microsoft Teams apps stand; master admins are told nothing of them this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+/*
  * Where WhatsApp and Telegram stand (#12938), or null when they could not
  * be read: nothing is said of them this time.
  */
@@ -844,6 +867,7 @@ export const tellMasterAdmins: (options?: {
       postgresConnections,
       clickhouseBackpressure,
       customChannels,
+      workspaceApps,
       extendedChannels,
       backups,
       clickhouseDisk,
@@ -853,6 +877,7 @@ export const tellMasterAdmins: (options?: {
       ServerAlertPostgresConnectionsSignal | null,
       ServerAlertClickhouseBackpressureSignal | null,
       ServerAlertCustomChannelsSignal | null,
+      ServerAlertWorkspaceAppsSignal | null,
       Array<ServerAlertExtendedChannel> | null,
       ServerAlertBackupsSignal | null,
       ServerAlertClickhouseDiskSignal | null,
@@ -862,6 +887,7 @@ export const tellMasterAdmins: (options?: {
       readPostgresConnections(),
       readClickhouseBackpressure(),
       readCustomChannels(),
+      readWorkspaceApps(),
       readExtendedChannels(),
       readBackups({ config, now }),
       readClickhouseDisk(),
@@ -873,6 +899,7 @@ export const tellMasterAdmins: (options?: {
       postgresConnections,
       clickhouseBackpressure,
       customChannels,
+      workspaceApps,
       extendedChannels,
       backups,
       clickhouseDisk,

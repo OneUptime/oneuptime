@@ -25,7 +25,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *   - the Enterprise Edition's kill and end wait until what they end is
  *     typed, and are offered only there;
  *   - the "Why jobs failed" card retries or discards each queue's failed
- *     jobs, as Background Queues does.
+ *     jobs, as Background Queues does;
+ *   - Adopt ENCRYPTION_SECRET waits until adopt is typed, then lists what
+ *     still does not decrypt in a dialog of its own, and the page checks
+ *     again once that is closed (#13026).
  *
  * The admin API is a stand-in; the English locale is the real one.
  */
@@ -356,6 +359,192 @@ describe("a finding's fix", () => {
     ).toBeInTheDocument();
     expect(onActed).not.toHaveBeenCalled();
     expect(success).not.toHaveBeenCalled();
+  });
+});
+
+describe("adopting ENCRYPTION_SECRET (#13026)", () => {
+  const ADOPTED: string =
+    "ENCRYPTION_SECRET is now the key this database is encrypted with. Take ALLOW_ENCRYPTION_SECRET_MISMATCH out and restart OneUptime: from then on it checks this key at every start.";
+
+  test("runs only once adopt is typed, then lists what still does not decrypt, by column and row, until the dialog is closed", async () => {
+    answerAction({
+      kind: "adopt-encryption-secret",
+      isDone: true,
+      words: ADOPTED,
+      values: { seconds: "20" },
+      adoption: {
+        isWritten: true,
+        isComplete: false,
+        undecryptable: [
+          {
+            table: "ProjectSMTPConfig",
+            column: "password",
+            count: 3,
+            rows: [
+              { id: "a1", name: "Mail relay", projectId: "p1" },
+              { id: "a2", projectId: "p2" },
+            ],
+          },
+          {
+            table: "GlobalConfig",
+            column: "twilioAuthToken",
+            count: 1,
+            rows: [{ id: "g1" }],
+          },
+        ],
+      },
+    });
+    const onActed: MockFunction = getJestMockFunction();
+
+    await renderIn(
+      <FindingRow
+        finding={findingWith(
+          InstallationHealthFindingId.EncryptionSecretMismatch,
+          InstallationHealthActionKind.AdoptEncryptionSecret,
+        )}
+        onActed={onActed}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Adopt ENCRYPTION_SECRET" }),
+    );
+    await flush();
+
+    expect(textOf(screen.getByTestId("confirm-modal-description"))).toBe(
+      "Make the ENCRYPTION_SECRET this server runs with the key this database is encrypted with? Do this only when the key the data was written with is lost for good: what that key encrypted stays unreadable, and is listed once this is done, for you to enter again. If you can still find that key, set ENCRYPTION_SECRET back to it instead.",
+    );
+
+    const submit: HTMLElement = screen.getByTestId(
+      "modal-footer-submit-button",
+    );
+
+    expect(submit).toBeDisabled();
+
+    fireEvent.change(
+      screen.getByTestId("delete-confirmation-type-to-confirm-input"),
+      { target: { value: "adop" } },
+    );
+    expect(submit).toBeDisabled();
+
+    fireEvent.change(
+      screen.getByTestId("delete-confirmation-type-to-confirm-input"),
+      { target: { value: "adopt" } },
+    );
+    expect(submit).not.toBeDisabled();
+    expect(mockPost).not.toHaveBeenCalled();
+
+    fireEvent.click(submit);
+    await flush();
+
+    const done: HTMLElement = await screen.findByTestId(
+      "encryption-secret-adoption-done",
+      {},
+      WAIT,
+    );
+
+    expect(textOf(done)).toBe(ADOPTED);
+    expect(posted()).toEqual({
+      path: expect.stringMatching(
+        /\/admin\/health\/actions\/adopt-encryption-secret$/,
+      ),
+      data: {},
+    });
+
+    // Each column, how many of its values, and the first of its rows.
+    const columns: Array<HTMLElement> = screen.getAllByTestId(
+      "encryption-secret-adoption-column",
+    );
+
+    expect(columns).toHaveLength(2);
+    expect(textOf(columns[0]!)).toContain("ProjectSMTPConfig.password");
+    expect(textOf(columns[0]!)).toContain("3 values");
+    expect(textOf(columns[1]!)).toContain("GlobalConfig.twilioAuthToken");
+    expect(textOf(columns[1]!)).toContain("1 value");
+    expect(
+      screen
+        .getAllByTestId("encryption-secret-adoption-row")
+        .map((row: HTMLElement): string => {
+          return textOf(row);
+        }),
+    ).toEqual(["Mail relayID a1Project ID p1", "ID a2Project ID p2", "ID g1"]);
+    expect(textOf(screen.getByTestId("encryption-secret-adoption-more"))).toBe(
+      "1 more",
+    );
+
+    // Its reading stopped: there may be more, and where to read them all.
+    expect(
+      textOf(
+        screen.getByTestId("encryption-secret-adoption-incomplete"),
+      ).replace(/\u00a0/g, " "),
+    ).toBe(
+      "OneUptime stopped reading after 20 seconds, so there may be more. To list them all, run npm run adopt-encryption-secret on Docker Compose, or node AdoptEncryptionSecret.js in an app pod on Kubernetes: neither changes anything.",
+    );
+    expect(
+      screen.queryByTestId("encryption-secret-adoption-all-decrypt"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("encryption-secret-adoption-hashed-only"),
+    ).toBeInTheDocument();
+
+    // No toast: the list stays until it is closed, then the page checks again.
+    expect(success).not.toHaveBeenCalled();
+    expect(onActed).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("modal-footer-close-button"));
+    await flush();
+
+    expect(onActed).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByTestId("encryption-secret-adoption"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("a key that already is the database's is said so, with every value decrypting, and nothing listed", async () => {
+    answerAction({
+      kind: "adopt-encryption-secret",
+      isDone: false,
+      words:
+        "ENCRYPTION_SECRET already is the key this database is encrypted with: nothing was changed.",
+      values: { seconds: "20" },
+      adoption: { isWritten: false, isComplete: true, undecryptable: [] },
+    });
+
+    await renderIn(
+      <InstallationHealthActionButton
+        action={getInstallationHealthAction(
+          InstallationHealthActionKind.AdoptEncryptionSecret,
+        )}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Adopt ENCRYPTION_SECRET" }),
+    );
+    await flush();
+    fireEvent.change(
+      screen.getByTestId("delete-confirmation-type-to-confirm-input"),
+      { target: { value: "adopt" } },
+    );
+    fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    await flush();
+
+    expect(
+      textOf(
+        await screen.findByTestId("encryption-secret-adoption-done", {}, WAIT),
+      ),
+    ).toBe(
+      "ENCRYPTION_SECRET already is the key this database is encrypted with: nothing was changed.",
+    );
+    expect(
+      textOf(screen.getByTestId("encryption-secret-adoption-all-decrypt")),
+    ).toBe("Every stored value decrypts with it.");
+    expect(
+      screen.queryByTestId("encryption-secret-adoption-column"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("encryption-secret-adoption-incomplete"),
+    ).not.toBeInTheDocument();
   });
 });
 

@@ -2805,7 +2805,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       'if [ "$BACKUP_DUMPED" = "true" ] && [ -n "${BACKUP_OFFSITE_DESTINATION:-}" ]; then',
     );
     expect(backup).toContain(
-      'if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS"; then',
+      'if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS" "$OFFSITE_CLICKHOUSE"; then',
     );
     expect(blockFrom(backup, 'OFFSITE_OUTCOME="failed"', "fi")).toContain(
       "BACKUP_EXIT=1",
@@ -2878,6 +2878,54 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(page).toContain(
       `${decrypt} -in config-<date>T<time>Z-v<version>.env.enc -out config.env`,
+    );
+  });
+
+  /*
+   * #13028: the ClickHouse export goes off the server with its dump, each
+   * file checked and the folder deleted there with the dump; a copy of it
+   * that is not whole is a failed copy; and a native backup to File(...),
+   * which stays on this server, is said to, by the run, Server Setup and
+   * the page.
+   */
+  it("the ClickHouse export is copied off the server with its dump, and a native backup to File(...) is said to stay on this server, as the page says", () => {
+    const offsite: string = readSource("backupOffsite");
+    const backup: string = readSource("backup");
+    const copy: string = blockFrom(offsite, "backup_offsite_copy() {", "\n}\n");
+
+    // With its dump, file by file; a copy of it that failed fails the copy, and nothing there is aged then.
+    expect(backup).toContain(
+      'OFFSITE_CLICKHOUSE="$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")"',
+    );
+    expect(copy).toContain(
+      'if [ -n "$clickhouse" ] && ! backup_offsite_copy_clickhouse "$folder" "$clickhouse"; then',
+    );
+    expect(copy).toContain('is_clickhouse_copied="false"');
+    expect(copy).toContain(
+      'backup_offsite_prune_clickhouse "$name" "$((10#$days))"',
+    );
+    expect(
+      blockFrom(offsite, "backup_offsite_copy_clickhouse() {", "\n}\n"),
+    ).toContain("backup_offsite_forget_clickhouse");
+
+    // A native backup to File(...) stays on this server, and the run tells OneUptime so.
+    expect(
+      blockFrom(offsite, "backup_offsite_native_stays() {", "\n}\n"),
+    ).toContain("File\\(*)");
+    expect(backup).toContain('OFFSITE_OUTCOME="clickhouse-not-copied"');
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneCopiedClickhouseNotCopied).toBe(
+      "Backed up with npm run backup, and copied off the server, except its ClickHouse part.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseNotCopied).toContain(
+      "File(...) is ClickHouse's volume, on this server.",
+    );
+
+    expect(page).not.toContain("Only the PostgreSQL backup is copied");
+    expect(page).toContain(
+      "The ClickHouse export that `--with-clickhouse` writes, described below, is copied with its dump: each of its files is checked to be its size here, and it is deleted there with the dump. A native ClickHouse backup to `File(...)` is not copied: it stays in the `oneuptime_clickhouse` volume, on this server.",
+    );
+    expect(page).toContain(
+      "A ClickHouse export not copied whole is a failed copy too, and what of it was copied is deleted there. When the ClickHouse part is a native backup to `File(...)`, Server Setup says the backup was copied off the server, except its ClickHouse part.",
     );
   });
 

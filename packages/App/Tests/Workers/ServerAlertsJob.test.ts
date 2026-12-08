@@ -17,6 +17,7 @@ import UserService from "Common/Server/Services/UserService";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
 import CustomChannelHealthReader from "Common/Server/Utils/Notification/CustomChannelHealthReader";
+import WorkspaceAppHealthStatus from "Common/Server/Utils/Workspace/WorkspaceAppHealthStatus";
 import CapacityEmailCoverage from "Common/Server/Utils/ServerAlerts/CapacityEmailCoverage";
 import BackupsAlertReader from "Common/Server/Utils/ServerAlerts/BackupsAlertReader";
 import FindingAlertsReader from "Common/Server/Utils/ServerAlerts/FindingAlertsReader";
@@ -61,6 +62,12 @@ import {
   ServerSendingStatusAnswer,
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import { ServerSetupBackupScheduleStop } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
+import WorkspaceAppHealthUtil, {
+  MicrosoftTeamsAppHealthEntry,
+  WorkspaceAppProblem,
+  WorkspaceAppSetting,
+  WorkspaceAppStatus,
+} from "Common/Types/Workspace/WorkspaceAppHealth";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
   afterEach,
@@ -198,6 +205,11 @@ jest.mock("Common/Server/Utils/Notification/CustomChannelHealthReader", () => {
   return { __esModule: true, default: { readChannelsThatAreOn: jest.fn() } };
 });
 
+// Where the server's own Slack and Microsoft Teams apps stand, as OneUptime Health reads them (#13056).
+jest.mock("Common/Server/Utils/Workspace/WorkspaceAppHealthStatus", () => {
+  return { __esModule: true, default: { readStatuses: jest.fn() } };
+});
+
 // What OneUptime Health found, period by period, as the Workers keep it (#12788).
 jest.mock("Common/Server/Utils/ServerAlerts/FindingAlertsReader", () => {
   return { __esModule: true, default: { readPeriods: jest.fn() } };
@@ -232,6 +244,8 @@ const getAnswer: jest.Mock =
 const readBehind: jest.Mock = GlobalProbesBehind.read as unknown as jest.Mock;
 const readCustomChannels: jest.Mock =
   CustomChannelHealthReader.readChannelsThatAreOn as unknown as jest.Mock;
+const readWorkspaceApps: jest.Mock =
+  WorkspaceAppHealthStatus.readStatuses as unknown as jest.Mock;
 const readFindingPeriods: jest.Mock =
   FindingAlertsReader.readPeriods as unknown as jest.Mock;
 const readBackupsSignal: jest.Mock =
@@ -343,6 +357,8 @@ beforeEach(() => {
   readBehind.mockResolvedValue([] as never);
   // Custom channels not active: nothing said of them.
   readCustomChannels.mockResolvedValue(null as never);
+  // Neither the Slack app nor the Microsoft Teams app set up: nothing said of them.
+  readWorkspaceApps.mockResolvedValue([] as never);
   // Nothing found to fix, and backups never set up (#12788): a test says otherwise.
   readFindingPeriods.mockResolvedValue([] as never);
   readBackupsSignal.mockResolvedValue(null as never);
@@ -1281,6 +1297,134 @@ describe("a custom channel that stops delivering", () => {
     expect(updateOneById).not.toHaveBeenCalled();
     expect(logger.warn).toHaveBeenCalledWith(
       "Could not read how the custom channels' pages go; master admins are told nothing of them this time.",
+    );
+  });
+});
+
+/*
+ * #13056: the server's own Slack and Microsoft Teams apps, read as
+ * OneUptime Health reads them (WorkspaceAppHealthStatus), are told like
+ * every subject: here the Teams app, whose client secret expired after it
+ * signed in.
+ */
+describe("the server's Microsoft Teams app that stops working", () => {
+  const TEAMS_SETTINGS: Array<WorkspaceAppSetting> = [
+    "MICROSOFT_TEAMS_APP_CLIENT_ID",
+    "MICROSOFT_TEAMS_APP_CLIENT_SECRET",
+    "MICROSOFT_TEAMS_APP_TENANT_ID",
+  ].map((name: string): WorkspaceAppSetting => {
+    return { name: name, isSet: true };
+  });
+
+  const teams: (entry: MicrosoftTeamsAppHealthEntry) => WorkspaceAppStatus = (
+    entry: MicrosoftTeamsAppHealthEntry,
+  ): WorkspaceAppStatus => {
+    return WorkspaceAppHealthUtil.getMicrosoftTeamsStatus({
+      settings: TEAMS_SETTINGS,
+      entry: entry,
+      clientId: "3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80",
+    });
+  };
+
+  const signedIn: MicrosoftTeamsAppHealthEntry =
+    WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+      WorkspaceAppHealthUtil.readMicrosoftTeamsEntry(null),
+      { isSignedIn: true },
+      NOW,
+    );
+
+  const expired: MicrosoftTeamsAppHealthEntry =
+    WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+      signedIn,
+      {
+        isSignedIn: false,
+        error: {
+          isRefusal: true,
+          problem: WorkspaceAppProblem.SecretExpired,
+          code: "AADSTS7000222",
+          description: "The provided client secret keys are expired.",
+          detail: null,
+        },
+      },
+      later(3),
+    );
+
+  test("is told by push, SMS and the Admin Notification Email when its client secret expired, in OneUptime's words, and once more when it works again", async () => {
+    readWorkspaceApps.mockResolvedValue([teams(signedIn)] as never);
+    await runAt(NOW, standing());
+
+    expect(sent).toEqual([]);
+    expect(
+      stored.serverAlertState?.[ServerAlertSubject.MicrosoftTeamsApp],
+    ).toEqual({
+      told: ServerAlertCondition.Working,
+      toldAt: null,
+      triedAt: null,
+    });
+
+    readWorkspaceApps.mockResolvedValue([teams(expired)] as never);
+    await runAt(later(5), standing());
+
+    expect(
+      sent.map((item: Sent): string => {
+        return item.channel;
+      }),
+    ).toEqual(["push", "sms", "email"]);
+    expect(sent[0]!.title).toBe(
+      "The Microsoft Teams app of oneuptime.acme.io stopped working",
+    );
+    expect(sent[1]!.text).toBe(
+      "The Microsoft Teams app of oneuptime.acme.io stopped working: its client secret expired. See OneUptime Health: http://oneuptime.acme.io/admin/health",
+    );
+
+    // Never Microsoft's own answer.
+    for (const item of sent) {
+      expect(item.text).not.toContain("AADSTS");
+      expect(item.text).not.toContain("client secret keys");
+    }
+
+    sent = [];
+    readWorkspaceApps.mockResolvedValue([
+      teams(
+        WorkspaceAppHealthUtil.withMicrosoftTeamsSignIn(
+          expired,
+          { isSignedIn: true },
+          later(8),
+        ),
+      ),
+    ] as never);
+    await runAt(later(10), standing());
+
+    expect(
+      sent.map((item: Sent): string => {
+        return item.channel;
+      }),
+    ).toEqual(["push", "sms", "email"]);
+    expect(sent[0]!.title).toBe(
+      "The Microsoft Teams app of oneuptime.acme.io works again",
+    );
+    expect(
+      (
+        stored.serverAlertState?.[ServerAlertSubject.MicrosoftTeamsApp] as
+          | JSONObject
+          | undefined
+      )?.["told"],
+    ).toBe(ServerAlertCondition.Working);
+  });
+
+  test("a read that fails tells nothing of the apps and changes nothing", async () => {
+    readWorkspaceApps.mockResolvedValue([teams(expired)] as never);
+    await runAt(NOW, standing());
+    sent = [];
+    updateOneById.mockClear();
+
+    readWorkspaceApps.mockRejectedValue(new Error("database is away") as never);
+    await runAt(later(70), standing());
+
+    expect(sent).toEqual([]);
+    expect(updateOneById).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Could not read where the server's Slack and Microsoft Teams apps stand; master admins are told nothing of them this time.",
     );
   });
 });

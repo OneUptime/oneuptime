@@ -1,4 +1,5 @@
 import {
+  MicrosoftTeamsIncomingOutcome,
   MicrosoftTeamsPostOutcome,
   SlackExchangeOutcome,
 } from "../../../Types/Workspace/WorkspaceAppHealth";
@@ -15,7 +16,10 @@ import {
  *   - the Teams bot's token client (BotFrameworkTokenRequests): how each
  *     token request to Microsoft Entra ID went, every project's posts';
  *   - WorkspaceBrokenState: how the Teams bot's posts of a message went,
- *     one out, or the bot itself refused by the Bot Framework (#13054).
+ *     one out, or the bot itself refused by the Bot Framework (#13054);
+ *   - BotFrameworkIncomingTokens: how the bot's check of each token Teams
+ *     sends went, accepted, or refused although the Bot Framework signed
+ *     it, from a tenant a project here is connected to (#13057).
  *
  * What writes it down (WorkspaceAppHealthStatus) is registered as the
  * process starts (Notification/ProcessHooks). Until then, and in a test that
@@ -39,6 +43,15 @@ export type WorkspaceAppOutcome =
     }
   | { kind: "slack-exchange"; outcome: SlackExchangeOutcome }
   | { kind: "microsoft-teams-post"; outcome: MicrosoftTeamsPostOutcome }
+  | {
+      kind: "microsoft-teams-incoming";
+      outcome: MicrosoftTeamsIncomingOutcome;
+      /*
+       * The tenant the activity of a refused token names: only one a
+       * project here is connected to says anything of the bot's settings.
+       */
+      tenantId?: string | undefined;
+    }
   | { kind: "microsoft-teams-sign-in"; isSignedIn: true }
   | { kind: "microsoft-teams-sign-in"; isSignedIn: false; error: unknown };
 
@@ -108,6 +121,25 @@ export default class WorkspaceAppOutcomes {
       kind: "microsoft-teams-post",
       outcome: outcome,
     });
+  }
+
+  /*
+   * How the Teams bot's check of a token Teams sent went (#13057) - a
+   * refused one with the tenant its activity names.
+   */
+  public static microsoftTeamsIncoming(
+    outcome: MicrosoftTeamsIncomingOutcome,
+    tenantId?: string | undefined,
+  ): Promise<void> {
+    return WorkspaceAppOutcomes.tell(
+      tenantId
+        ? {
+            kind: "microsoft-teams-incoming",
+            outcome: outcome,
+            tenantId: tenantId,
+          }
+        : { kind: "microsoft-teams-incoming", outcome: outcome },
+    );
   }
 
   // A token Microsoft Entra ID gave the Teams bot.

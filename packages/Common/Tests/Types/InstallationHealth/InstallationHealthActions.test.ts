@@ -21,6 +21,12 @@ import InstallationHealthFindingActions, {
   InstallationHealthActionContext,
   SETUP_EMAIL_FINDING_ID,
 } from "../../../Types/InstallationHealth/InstallationHealthFindingActions";
+import {
+  ENCRYPTION_SECRET_ADOPTION_CONFIRMATION_WORD,
+  ENCRYPTION_SECRET_ADOPTION_MOST_LISTED,
+  ENCRYPTION_SECRET_ADOPTION_WORDS,
+  parseEncryptionSecretAdoptionAnswer,
+} from "../../../Types/InstallationHealth/EncryptionSecretAdoption";
 import { QueueFailedJobsAction } from "../../../Types/InstallationHealth/QueueFailedJobsHealth";
 import { ServerSendingChannel } from "../../../Types/ServerSending/ServerSendingStatus";
 import { ServerTestSendResult } from "../../../Types/ServerSetup/ServerTestSend";
@@ -151,6 +157,51 @@ describe("which finding offers which fix", () => {
       expect(
         InstallationHealthFindingActions.getAction(findingOf(id), NOTHING_READ),
       ).toBeNull();
+    }
+  });
+
+  test("ENCRYPTION_SECRET not the database's key offers to adopt it while no rotation is under way, and never during one, or where the server did not say (#13026)", () => {
+    const mismatch: InstallationHealthFinding = findingOf(
+      InstallationHealthFindingId.EncryptionSecretMismatch,
+    );
+
+    expect(
+      InstallationHealthFindingActions.getAction(mismatch, {
+        ...NOTHING_READ,
+        isEncryptionSecretRotating: false,
+      })?.kind,
+    ).toBe(InstallationHealthActionKind.AdoptEncryptionSecret);
+
+    // ENCRYPTION_SECRET_PREVIOUS set: the rotation marks the database as the new key's itself.
+    expect(
+      InstallationHealthFindingActions.getAction(mismatch, {
+        ...NOTHING_READ,
+        isEncryptionSecretRotating: true,
+      }),
+    ).toBeNull();
+    // A reader from before it, or one that could not tell.
+    expect(
+      InstallationHealthFindingActions.getAction(mismatch, NOTHING_READ),
+    ).toBeNull();
+    expect(
+      InstallationHealthFindingActions.getAction(mismatch, {
+        ...NOTHING_READ,
+        isEncryptionSecretRotating: null,
+      }),
+    ).toBeNull();
+
+    // No other finding offers it: not the one that says the key could not be checked.
+    for (const id of Object.values(InstallationHealthFindingId)) {
+      if (id === InstallationHealthFindingId.EncryptionSecretMismatch) {
+        continue;
+      }
+
+      expect(
+        InstallationHealthFindingActions.getAction(findingOf(id), {
+          ...NOTHING_READ,
+          isEncryptionSecretRotating: false,
+        })?.kind,
+      ).not.toBe(InstallationHealthActionKind.AdoptEncryptionSecret);
     }
   });
 
@@ -367,6 +418,37 @@ describe("an action, as a browser reads it", () => {
     ).toBe(true);
   });
 
+  test("adopting ENCRYPTION_SECRET is typed out first, in every edition, and says when to do it (#13026)", () => {
+    const action: InstallationHealthAction = getInstallationHealthAction(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+
+    expect(getInstallationHealthActionTypedConfirmation(action)).toBe("adopt");
+    expect(ENCRYPTION_SECRET_ADOPTION_CONFIRMATION_WORD).toBe("adopt");
+    expect(
+      isEnterpriseInstallationHealthAction(
+        InstallationHealthActionKind.AdoptEncryptionSecret,
+      ),
+    ).toBe(false);
+    expect(action.label).toBe("Adopt ENCRYPTION_SECRET");
+    expect(action.confirm).toBe(
+      INSTALLATION_HEALTH_ACTION_WORDS[
+        InstallationHealthActionKind.AdoptEncryptionSecret
+      ].confirm,
+    );
+    expect(action.confirm).toContain(
+      "Do this only when the key the data was written with is lost for good",
+    );
+    expect(action.confirm).toContain(
+      "If you can still find that key, set ENCRYPTION_SECRET back to it instead.",
+    );
+    expect(
+      getInstallationHealthActionRoute(
+        InstallationHealthActionKind.AdoptEncryptionSecret,
+      ),
+    ).toBe("/admin/health/actions/adopt-encryption-secret");
+  });
+
   test("each is posted to its own route, and pruning is suggested at GlobalConfig's own 90% and 80%", () => {
     expect(
       getInstallationHealthActionRoute(
@@ -423,6 +505,92 @@ describe("what a run answered, as a browser reads it", () => {
         },
       })?.testSend?.result,
     ).toBe(ServerTestSendResult.Refused);
+  });
+
+  test("reads what adopting ENCRYPTION_SECRET listed, each column with the first of its rows (#13026)", () => {
+    const rows: Array<{ id: string; name?: string; projectId?: string }> =
+      Array.from(
+        { length: ENCRYPTION_SECRET_ADOPTION_MOST_LISTED + 5 },
+        (_: unknown, index: number): { id: string } => {
+          return { id: `row-${index}` };
+        },
+      );
+
+    const answer: ReturnType<typeof parseInstallationHealthActionAnswer> =
+      parseInstallationHealthActionAnswer({
+        kind: "adopt-encryption-secret",
+        isDone: true,
+        words: ENCRYPTION_SECRET_ADOPTION_WORDS.adopted,
+        values: { seconds: "20" },
+        adoption: {
+          isWritten: true,
+          isComplete: false,
+          undecryptable: [
+            {
+              table: "ProjectSMTPConfig",
+              column: "password",
+              count: 2,
+              rows: [
+                {
+                  id: "a1",
+                  name: "Mail relay",
+                  projectId: "p1",
+                },
+                // Not a row: no id.
+                { name: "nameless" },
+              ],
+            },
+            {
+              table: "MonitorSecret",
+              column: "secretValue",
+              count: 60,
+              rows: rows,
+            },
+            // Not a column: nothing does not decrypt in it.
+            { table: "Probe", column: "key", count: 0, rows: [] },
+            "not a column",
+          ],
+        },
+      });
+
+    expect(answer?.kind).toBe(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+    expect(answer?.adoption?.isWritten).toBe(true);
+    expect(answer?.adoption?.isComplete).toBe(false);
+    expect(answer?.adoption?.undecryptable).toHaveLength(2);
+    expect(answer?.adoption?.undecryptable[0]).toEqual({
+      table: "ProjectSMTPConfig",
+      column: "password",
+      count: 2,
+      rows: [{ id: "a1", name: "Mail relay", projectId: "p1" }],
+    });
+    expect(answer?.adoption?.undecryptable[1]?.count).toBe(60);
+    expect(answer?.adoption?.undecryptable[1]?.rows).toHaveLength(
+      ENCRYPTION_SECRET_ADOPTION_MOST_LISTED,
+    );
+
+    // An adoption that is not one is left out; the rest of the answer is read.
+    const withoutAdoption: ReturnType<
+      typeof parseInstallationHealthActionAnswer
+    > = parseInstallationHealthActionAnswer({
+      kind: "adopt-encryption-secret",
+      isDone: false,
+      words: ENCRYPTION_SECRET_ADOPTION_WORDS.alreadyTheKey,
+      values: {},
+      adoption: { isWritten: "yes", undecryptable: [] },
+    });
+
+    expect(withoutAdoption?.isDone).toBe(false);
+    expect(withoutAdoption && "adoption" in withoutAdoption).toBe(false);
+    expect(parseEncryptionSecretAdoptionAnswer(null)).toBeNull();
+    expect(
+      parseEncryptionSecretAdoptionAnswer({
+        isWritten: false,
+        isComplete: true,
+        undecryptable: "none",
+      }),
+    ).toBeNull();
   });
 
   test("is null for what is not an answer of a run", () => {
