@@ -87,18 +87,16 @@ function channel(data: {
   name?: string;
   isEnabled?: boolean;
   pageEveryoneByDefault?: boolean;
+  // Where it delivers over MQTT (#13445), which an update is compared with.
+  transport?: CustomChannelTransport;
+  mqttBrokerUrl?: string;
+  mqttTopicTemplate?: string;
+  mqttQos?: number;
+  mqttPassword?: string;
 }): CustomNotificationChannel {
   const row: CustomNotificationChannel = new CustomNotificationChannel();
+  Object.assign(row, data);
   row._id = (data.id || ObjectID.generate()).toString();
-  if (data.name !== undefined) {
-    row.name = data.name;
-  }
-  if (data.isEnabled !== undefined) {
-    row.isEnabled = data.isEnabled;
-  }
-  if (data.pageEveryoneByDefault !== undefined) {
-    row.pageEveryoneByDefault = data.pageEveryoneByDefault;
-  }
   return row;
 }
 
@@ -814,6 +812,18 @@ describe("MQTT custom channels (#13419)", () => {
         updates: { mqttQos: 2 },
       }),
     ).toBe(true);
+
+    // The channel's own broker, password and QoS again are no change.
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: {
+          mqttBrokerUrl: "mqtts://broker-a.internal:8883",
+          mqttPassword: "old",
+          mqttQos: 1,
+        },
+      }),
+    ).toBe(false);
   });
 
   test("every MQTT secret and endpoint column is encrypted and unreadable by non-admin roles", () => {
