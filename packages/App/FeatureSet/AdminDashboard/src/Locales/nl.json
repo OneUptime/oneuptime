@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "JSON-pad van tokenantwoord",
   "Token Expiry JSON Path": "JSON-pad van tokenvervaltijd",
   "Token Header Name": "Naam van tokenheader",
-  "Token Header Prefix": "Voorvoegsel van tokenheader"
+  "Token Header Prefix": "Voorvoegsel van tokenheader",
+  "Matrix": "Matrix"
 }

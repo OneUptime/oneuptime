@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "토큰 응답 JSON 경로",
   "Token Expiry JSON Path": "토큰 만료 JSON 경로",
   "Token Header Name": "토큰 헤더 이름",
-  "Token Header Prefix": "토큰 헤더 접두사"
+  "Token Header Prefix": "토큰 헤더 접두사",
+  "Matrix": "Matrix"
 }

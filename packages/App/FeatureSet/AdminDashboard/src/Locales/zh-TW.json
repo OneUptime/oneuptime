@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "權杖回應 JSON 路徑",
   "Token Expiry JSON Path": "權杖到期時間 JSON 路徑",
   "Token Header Name": "權杖標頭名稱",
-  "Token Header Prefix": "權杖標頭前綴"
+  "Token Header Prefix": "權杖標頭前綴",
+  "Matrix": "Matrix"
 }

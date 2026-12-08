@@ -227,7 +227,8 @@ export default class OnCallChatByWorkspace {
   ): Promise<OnCallMomentText> {
     return OnCallChatByWorkspace.momentIn(
       workspaceType,
-      workspaceType === WorkspaceType.Mattermost
+      workspaceType === WorkspaceType.Mattermost ||
+        workspaceType === WorkspaceType.Matrix
         ? await this.getTimezone()
         : null,
     );
@@ -241,7 +242,10 @@ export default class OnCallChatByWorkspace {
     workspaceType: WorkspaceType,
     timezone: Timezone | null | undefined,
   ): OnCallMomentText {
-    if (workspaceType === WorkspaceType.Mattermost) {
+    if (
+      workspaceType === WorkspaceType.Mattermost ||
+      workspaceType === WorkspaceType.Matrix
+    ) {
       return (date: Date): MarkdownText => {
         return WorkspaceMessageTime.dateAndTimeInZone(date, timezone);
       };
@@ -457,7 +461,8 @@ export default class OnCallChatByWorkspace {
       const name: string =
         workspaceType === WorkspaceType.Mattermost
           ? stored("username")
-          : (workspaceType === WorkspaceType.MicrosoftTeams
+          : (workspaceType === WorkspaceType.MicrosoftTeams ||
+            workspaceType === WorkspaceType.Matrix
               ? stored("displayName")
               : "") || (await this.readOneUptimeName(userId));
 

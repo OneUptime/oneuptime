@@ -73,6 +73,7 @@ const ALL_WORKSPACES: ReadonlyArray<WorkspaceType> = [
   WorkspaceType.Slack,
   WorkspaceType.MicrosoftTeams,
   WorkspaceType.Mattermost,
+  WorkspaceType.Matrix,
 ];
 
 function getWorkspaceIcon(workspaceType: WorkspaceType | undefined): IconProp {
@@ -82,6 +83,10 @@ function getWorkspaceIcon(workspaceType: WorkspaceType | undefined): IconProp {
 
   if (workspaceType === WorkspaceType.Mattermost) {
     return IconProp.Mattermost;
+  }
+
+  if (workspaceType === WorkspaceType.Matrix) {
+    return IconProp.Matrix;
   }
 
   return IconProp.Slack;

@@ -690,6 +690,10 @@ const DocsNav: NavGroup[] = [
         url: "/docs/workspace-connections/mattermost",
       },
       {
+        title: "Matrix",
+        url: "/docs/workspace-connections/matrix",
+      },
+      {
         title: "Video Calls",
         url: "/docs/workspace-connections/video-calls",
       },

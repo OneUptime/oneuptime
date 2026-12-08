@@ -45,6 +45,7 @@ import SettingsInvoices from "../Pages/Settings/Invoices";
 
 import SettingsMicrosoftTeamsIntegration from "../Pages/Settings/MicrosoftTeamsIntegration";
 import SettingsMattermostIntegration from "../Pages/Settings/MattermostIntegration";
+import SettingsMatrixIntegration from "../Pages/Settings/MatrixIntegration";
 
 import SettingsUsageHistory from "../Pages/Settings/UsageHistory";
 
@@ -411,6 +412,18 @@ const SettingsRoutes: FunctionComponent<ComponentProps> = (
               pageRoute={
                 RouteMap[PageMap.SETTINGS_MATTERMOST_INTEGRATION] as Route
               }
+            />
+          }
+        />
+
+        <PageRoute
+          path={RouteUtil.getLastPathForKey(
+            PageMap.SETTINGS_MATRIX_INTEGRATION,
+          )}
+          element={
+            <SettingsMatrixIntegration
+              {...props}
+              pageRoute={RouteMap[PageMap.SETTINGS_MATRIX_INTEGRATION] as Route}
             />
           }
         />

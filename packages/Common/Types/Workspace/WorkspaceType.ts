@@ -2,6 +2,7 @@ enum WorkspaceType {
   Slack = "Slack",
   MicrosoftTeams = "MicrosoftTeams",
   Mattermost = "Mattermost",
+  Matrix = "Matrix",
 }
 
 export function getWorkspaceTypeDisplayName(
@@ -17,6 +18,10 @@ export function getWorkspaceTypeDisplayName(
 
   if (workspaceType === WorkspaceType.Mattermost) {
     return "Mattermost";
+  }
+
+  if (workspaceType === WorkspaceType.Matrix) {
+    return "Matrix";
   }
 
   return workspaceType;

@@ -86,6 +86,7 @@ export enum NotificationDeliveryChannel {
   Slack = "slack",
   MicrosoftTeams = "microsoft_teams",
   Mattermost = "mattermost",
+  Matrix = "matrix",
   CustomChannel = "custom_channel",
 }
 
@@ -125,6 +126,7 @@ export enum NotificationDeliveryProvider {
   Slack = "slack",
   MicrosoftTeams = "microsoft_teams",
   Mattermost = "mattermost",
+  Matrix = "matrix",
   Webhook = "webhook",
   CustomChannel = "custom_channel",
 }
@@ -1137,6 +1139,8 @@ const LEDGER_CHANNEL_OF_DELIVERY_CHANNEL: Record<
     NotificationDeliveryLedgerChannel.MicrosoftTeams,
   [NotificationDeliveryChannel.Mattermost]:
     NotificationDeliveryLedgerChannel.Mattermost,
+  [NotificationDeliveryChannel.Matrix]:
+    NotificationDeliveryLedgerChannel.Matrix,
   [NotificationDeliveryChannel.CustomChannel]:
     NotificationDeliveryLedgerChannel.CustomChannel,
 };

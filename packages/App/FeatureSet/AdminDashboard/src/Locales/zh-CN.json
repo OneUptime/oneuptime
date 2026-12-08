@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "令牌响应 JSON 路径",
   "Token Expiry JSON Path": "令牌过期时间 JSON 路径",
   "Token Header Name": "令牌标头名称",
-  "Token Header Prefix": "令牌标头前缀"
+  "Token Header Prefix": "令牌标头前缀",
+  "Matrix": "Matrix"
 }

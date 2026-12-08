@@ -54,6 +54,7 @@ import WorkspaceConnectionSlack from "../Pages/OnCallDuty/WorkspaceConnectionSla
 // Microsoft Teams
 import WorkspaceConnectionTeams from "../Pages/OnCallDuty/WorkspaceConnectionMicrosoftTeams";
 import WorkspaceConnectionMattermost from "../Pages/OnCallDuty/WorkspaceConnectionMattermost";
+import WorkspaceConnectionMatrix from "../Pages/OnCallDuty/WorkspaceConnectionMatrix";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
 
 // User Time Logs
@@ -171,6 +172,24 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
 
         <PageRoute
           path={
+            OnCallDutyRoutePath[
+              PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX
+            ] || ""
+          }
+          element={
+            <WorkspaceConnectionMatrix
+              {...props}
+              pageRoute={
+                RouteMap[
+                  PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX
+                ] as Route
+              }
+            />
+          }
+        />
+
+        <PageRoute
+          path={
             OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS] ||
             ""
           }
@@ -183,6 +202,7 @@ const OnCallDutyRoutes: FunctionComponent<ComponentProps> = (
               mattermostPage={
                 PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST
               }
+              matrixPage={PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX}
             />
           }
         />

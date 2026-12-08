@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "مسار JSON لاستجابة الرمز المميز",
   "Token Expiry JSON Path": "مسار JSON لانتهاء صلاحية الرمز المميز",
   "Token Header Name": "اسم ترويسة الرمز المميز",
-  "Token Header Prefix": "بادئة ترويسة الرمز المميز"
+  "Token Header Prefix": "بادئة ترويسة الرمز المميز",
+  "Matrix": "Matrix"
 }

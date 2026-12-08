@@ -36,6 +36,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
       slack: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_SLACK,
       microsoftTeams: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
       mattermost: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST,
+      matrix: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX,
       connect: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTIONS,
     });
 

@@ -558,6 +558,7 @@
     "NeuVector": "NeuVector",
     "Global SSO": "Globale SSO",
     "Import and Export Label Rules": "Labelregels importeren en exporteren",
-    "Run Rules on Existing Resources": "Regels uitvoeren op bestaande resources"
+    "Run Rules on Existing Resources": "Regels uitvoeren op bestaande resources",
+    "Matrix": "Matrix"
   }
 }

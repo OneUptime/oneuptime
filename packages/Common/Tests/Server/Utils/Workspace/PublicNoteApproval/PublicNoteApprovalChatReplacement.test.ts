@@ -20,6 +20,7 @@ import PublicNoteApprovalEngine, {
   PublicNoteKind,
 } from "../../../../../Server/Utils/Notes/PublicNoteApprovalEngine";
 import { getViewInProductTitle } from "../../../../../Server/Utils/AutoRemediation/RemediationChatWords";
+import { MatrixRequestError } from "../../../../../Server/Utils/Workspace/Matrix/Matrix";
 import MattermostUtil, {
   MattermostRequestError,
 } from "../../../../../Server/Utils/Workspace/Mattermost/Mattermost";
@@ -669,6 +670,13 @@ const GONE: Record<WorkspaceType, () => unknown> = {
       errorId: "app.post.get.app_error",
     });
   },
+  [WorkspaceType.Matrix]: (): unknown => {
+    return new MatrixRequestError({
+      message: "Event not found.",
+      statusCode: 404,
+      errcode: "M_NOT_FOUND",
+    });
+  },
 };
 
 const REVOKED: Record<WorkspaceType, () => unknown> = {
@@ -685,6 +693,13 @@ const REVOKED: Record<WorkspaceType, () => unknown> = {
       errorId: "api.context.session_expired.app_error",
     });
   },
+  [WorkspaceType.Matrix]: (): unknown => {
+    return new MatrixRequestError({
+      message: "Invalid access token.",
+      statusCode: 401,
+      errcode: "M_UNKNOWN_TOKEN",
+    });
+  },
 };
 
 const RATE_LIMITED: Record<WorkspaceType, () => unknown> = {
@@ -699,6 +714,13 @@ const RATE_LIMITED: Record<WorkspaceType, () => unknown> = {
       message: "Too many requests. Please try again later.",
       statusCode: 429,
       errorId: "api.context.rate_limit",
+    });
+  },
+  [WorkspaceType.Matrix]: (): unknown => {
+    return new MatrixRequestError({
+      message: "Too many requests.",
+      statusCode: 429,
+      errcode: "M_LIMIT_EXCEEDED",
     });
   },
 };

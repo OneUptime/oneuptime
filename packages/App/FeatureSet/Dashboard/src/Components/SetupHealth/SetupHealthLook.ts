@@ -170,6 +170,7 @@ const WORKSPACE_ICONS: Readonly<Record<WorkspaceType, IconProp>> = {
   [WorkspaceType.Slack]: IconProp.Slack,
   [WorkspaceType.MicrosoftTeams]: IconProp.MicrosoftTeams,
   [WorkspaceType.Mattermost]: IconProp.Mattermost,
+  [WorkspaceType.Matrix]: IconProp.Matrix,
 };
 
 export function getSetupHealthFindingIcon(

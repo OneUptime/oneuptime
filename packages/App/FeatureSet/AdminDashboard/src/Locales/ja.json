@@ -7519,5 +7519,6 @@
   "Token Response JSON Path": "トークン応答 JSON パス",
   "Token Expiry JSON Path": "トークン有効期限 JSON パス",
   "Token Header Name": "トークンヘッダー名",
-  "Token Header Prefix": "トークンヘッダープレフィックス"
+  "Token Header Prefix": "トークンヘッダープレフィックス",
+  "Matrix": "Matrix"
 }

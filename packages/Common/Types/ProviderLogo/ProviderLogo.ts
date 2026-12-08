@@ -75,6 +75,7 @@ enum ProviderLogo {
   Discord = "discord",
   Telegram = "telegram",
   Mattermost = "mattermost",
+  Matrix = "matrix",
 
   // On-call, incident, uptime and status page tools
   Opsgenie = "opsgenie",
@@ -209,6 +210,7 @@ export const PROVIDER_LOGO_NAMES: Readonly<Record<ProviderLogo, string>> = {
   [ProviderLogo.Discord]: "Discord",
   [ProviderLogo.Telegram]: "Telegram",
   [ProviderLogo.Mattermost]: "Mattermost",
+  [ProviderLogo.Matrix]: "Matrix",
   [ProviderLogo.Opsgenie]: "Opsgenie",
   [ProviderLogo.PagerDuty]: "PagerDuty",
   [ProviderLogo.IncidentIo]: "incident.io",

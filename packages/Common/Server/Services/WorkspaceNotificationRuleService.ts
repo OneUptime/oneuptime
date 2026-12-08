@@ -54,6 +54,7 @@ import WorkspaceProjectAuthToken, {
   MiscData,
   SlackMiscData,
   MattermostMiscData,
+  MatrixMiscData,
 } from "../../Models/DatabaseModels/WorkspaceProjectAuthToken";
 import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService";
 import SlackOrganization, {
@@ -141,6 +142,7 @@ import SlackAccountByEmail, {
   SlackEmailAccount,
 } from "../Utils/Workspace/Slack/SlackAccountByEmail";
 import MattermostConnection from "../Utils/Workspace/Mattermost/MattermostConnection";
+import MatrixConnection from "../Utils/Workspace/Matrix/MatrixConnection";
 import MattermostUtil, {
   MattermostUser,
 } from "../Utils/Workspace/Mattermost/Mattermost";
@@ -1626,10 +1628,11 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     if (
       data.workspaceType !== WorkspaceType.Slack &&
       data.workspaceType !== WorkspaceType.MicrosoftTeams &&
-      data.workspaceType !== WorkspaceType.Mattermost
+      data.workspaceType !== WorkspaceType.Mattermost &&
+      data.workspaceType !== WorkspaceType.Matrix
     ) {
       throw new BadDataException(
-        "Test notifications can only be sent to Slack, Microsoft Teams or Mattermost.",
+        "Test notifications can only be sent to Slack, Microsoft Teams, Mattermost or Matrix.",
       );
     }
 
@@ -1674,6 +1677,14 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     if (data.workspaceType === WorkspaceType.Mattermost) {
       if (!MattermostConnection.isMattermostId(data.channelId)) {
         throw new BadDataException("The Mattermost channel id is not valid.");
+      }
+
+      return;
+    }
+
+    if (data.workspaceType === WorkspaceType.Matrix) {
+      if (!MatrixConnection.isMatrixRoomId(data.channelId)) {
+        throw new BadDataException("The Matrix room id is not valid.");
       }
 
       return;
@@ -3645,6 +3656,7 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ];
   }
 
@@ -3660,10 +3672,12 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
 
     if (
       data.workspaceType === WorkspaceType.Slack ||
-      data.workspaceType === WorkspaceType.Mattermost
+      data.workspaceType === WorkspaceType.Mattermost ||
+      data.workspaceType === WorkspaceType.Matrix
     ) {
-      const userId: string = (miscData as SlackMiscData | MattermostMiscData)
-        .botUserId;
+      const userId: string = (
+        miscData as SlackMiscData | MattermostMiscData | MatrixMiscData
+      ).botUserId;
 
       if (!userId) {
         throw new BadDataException(
