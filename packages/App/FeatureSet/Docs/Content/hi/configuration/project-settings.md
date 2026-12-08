@@ -33,7 +33,7 @@ flowchart LR
 | सेक्शन | पेज | कहाँ और पढ़ें |
 | --- | --- | --- |
 | **बेसिक** | **प्रोजेक्ट**, **उत्पाद**, **लेबल**, **डेटा स्रोत कनेक्ट करें**, **सदस्य ऑनबोर्डिंग** | [प्रोजेक्ट का विवरण](#प्रोजेक्ट-का-विवरण), [अलग-अलग नाम](#अलग-अलग-नाम), [उत्पाद](#उत्पाद), [लेबल](#लेबल) |
-| **वर्कस्पेस** | **Slack**, **Microsoft Teams**, **Mattermost**, **मैट्रिक्स**, **सूचना नियम**, **वीडियो कॉल** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [वीडियो कॉल](/docs/workspace-connections/video-calls) |
+| **वर्कस्पेस** | **Slack**, **Microsoft Teams**, **Mattermost**, **Matrix**, **सूचना नियम**, **वीडियो कॉल** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [वीडियो कॉल](/docs/workspace-connections/video-calls) |
 | **टेलीमेट्री और APM** | **इंजेशन कुंजियाँ**, **डेटा प्रतिधारण**, **गोपनीयता और स्क्रबिंग**, **उपयोग** | [इंजेशन कुंजियाँ](/docs/telemetry/ingestion-keys), [डेटा प्रतिधारण](/docs/telemetry/data-retention), [ड्रॉप फ़िल्टर और स्क्रब नियम](/docs/telemetry/drop-filters-and-scrub-rules), [टेलीमेट्री उपयोग](/docs/telemetry/usage) |
 | **सूचनाएं** | **सूचना चैनल**, **सूचना लॉग**, **मोबाइल ऐप्स** | [सूचनाएं](#सूचनाएं) |
 | **एआई** | **AI सुविधाएं**, **LLM प्रदाता**, **AI क्रेडिट**, **MCP सर्वर**, **बाहरी MCP सर्वर**, **AI परिणाम**, **AI गतिविधि** | [LLM प्रदाता](/docs/ai/llm-provider), [बाहरी MCP सर्वर](/docs/ai/external-mcp-servers), [MCP सर्वर](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#लागत-नियंत्रण) |

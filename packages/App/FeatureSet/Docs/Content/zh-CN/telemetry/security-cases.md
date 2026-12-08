@@ -321,7 +321,7 @@ OneUptime 会就案例上的七件事通知相关人员。无需任何人做任�
 
 ### 发布到 Slack、Microsoft Teams、Mattermost 和 Matrix 频道
 
-要发布到频道，请在 **产品 → 安全事件 → 工作区 → Slack**（或 **Microsoft Teams**、**Mattermost**、**矩阵**）下添加一条规则。四者都未连接时，该区域只有一项：**连接工作区**。规则会指定要发布到的频道（在 Microsoft Teams 中还包括聊天），并且可以按需指定它针对哪些案例：
+要发布到频道，请在 **产品 → 安全事件 → 工作区 → Slack**（或 **Microsoft Teams**、**Mattermost**、**Matrix**）下添加一条规则。四者都未连接时，该区域只有一项：**连接工作区**。规则会指定要发布到的频道（在 Microsoft Teams 中还包括聊天），并且可以按需指定它针对哪些案例：
 
 | 条件 | 匹配内容 |
 | --- | --- |

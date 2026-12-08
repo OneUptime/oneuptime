@@ -55,7 +55,7 @@ Meddelanden beskrivs på [Prenumeranter och meddelanden](/docs/status-pages/subs
 | Avsnitt       | Vad du gör där                                                                                                             |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | **Översikt**  | **Alla underhållshändelser**, **Pågående underhållshändelser**, vars märke räknar de händelser som pågår just nu, och **Underhållskalender**: varje händelse på en månad, en vecka eller en dag, bredvid de kalendrar utanför projektet som du lägger till. |
-| **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matris**, beroende på vad projektet har anslutit, eller **Anslut en arbetsyta** när det inte har något av dem. |
+| **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matrix**, beroende på vad projektet har anslutit, eller **Anslut en arbetsyta** när det inte har något av dem. |
 | **Regler**    | **Ägarregler**, **Runbook-regler**, **Etikettregler**, **Påminnelseregler**, **Granskningsloggar**: vem som skapade, ändrade eller tog bort någon av dem, och när. |
 | **Inställningar** | **Underhållsstatus**, **Underhållsmallar**, **Anteckningsmallar**, **Godkännande av offentliga anteckningar**, **Anpassade fält**, **Mätningar**, **Kalenderinställningar**, **Numrering**.      |
 

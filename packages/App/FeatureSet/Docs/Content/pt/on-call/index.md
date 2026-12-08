@@ -90,7 +90,7 @@ Abra **Plantão** pelo menu **Produtos** na barra superior. Ele abre em **Polít
 | **Agendamentos** | **Agendamentos de plantão**, **Linha do tempo de plantões**, **Substituições de usuário**: quem cobre alguém enquanto essa pessoa está ausente, **Calendários de feriados**: os feriados, guardados uma única vez para as camadas e os horários comerciais que os deixam de fora, e **Feeds de calendário** |
 | **Avançado** | **Registros de execução** e **Políticas arquivadas** |
 | **Relatórios** | **Tempo de plantão do usuário**: quanto tempo cada pessoa ficou de plantão |
-| **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matriz**: regras que publicam eventos de plantão em um canal |
+| **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: regras que publicam eventos de plantão em um canal |
 | **Configurações** | **Campos personalizados**, **Regras de Rótulos** e **Regras de proprietário** |
 | **Desenvolvedores** | **Terraform**, **Crossplane**, **API**, **CLI** e **Assistentes de IA**: o plantão configurado por código |
 

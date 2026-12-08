@@ -90,7 +90,7 @@ Abre **Guardia** desde el menú **Productos** de la barra superior. Se abre en *
 | **Programaciones** | **Programaciones de guardia**, **Cronología de la programación**, **Sustituciones de usuarios**: quién cubre a alguien mientras está ausente, **Calendarios de festivos**: los festivos, guardados una sola vez para las capas y los horarios laborales que los dejan fuera, y **Feeds de calendario** |
 | **Avanzado** | **Registros de ejecución** y **Políticas archivadas** |
 | **Informes** | **Tiempo de guardia del usuario**: cuánto tiempo estuvo de guardia cada persona |
-| **Espacio de trabajo** | **Slack**, **Microsoft Teams**, **Mattermost** y **Matriz**: reglas que publican los eventos de guardia en un canal |
+| **Espacio de trabajo** | **Slack**, **Microsoft Teams**, **Mattermost** y **Matrix**: reglas que publican los eventos de guardia en un canal |
 | **Ajustes** | **Campos personalizados**, **Reglas de etiquetas** y **Reglas del propietario** |
 | **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI** y **Asistentes de IA**: las guardias configuradas desde código |
 

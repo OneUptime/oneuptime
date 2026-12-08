@@ -90,7 +90,7 @@ Aprite **Reperibilità** dal menu **Prodotti** nella barra superiore. Si apre su
 | **Pianificazioni** | **Pianificazioni di reperibilità**, **Cronologia delle reperibilità**, **Sostituzioni utente**: chi sostituisce qualcuno mentre è assente, **Calendari delle festività**: le festività, registrate una sola volta per i livelli e gli orari di lavoro che le escludono, e **Feed calendario** |
 | **Avanzato** | **Log di esecuzione** e **Policy archiviate** |
 | **Report** | **Tempo di reperibilità dell'utente**: per quanto tempo ogni persona è stata reperibile |
-| **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrice**: regole che pubblicano gli eventi di reperibilità in un canale |
+| **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: regole che pubblicano gli eventi di reperibilità in un canale |
 | **Impostazioni** | **Campi personalizzati**, **Regole etichette** e **Regole del proprietario** |
 | **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI** e **Assistenti IA**: la reperibilità configurata dal codice |
 

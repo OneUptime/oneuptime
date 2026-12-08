@@ -321,7 +321,7 @@ Un paso que espera tu aprobación te llega en Slack o Microsoft Teams como un me
 
 ### Publicar en canales de Slack, Microsoft Teams, Mattermost y Matrix
 
-Para publicar en un canal, añade una regla en **Productos → Eventos de seguridad → Espacio de trabajo → Slack** (o **Microsoft Teams**, **Mattermost** o **Matriz**). Si no hay ninguno conectado, la única entrada de la sección es **Conectar un espacio de trabajo**. Una regla nombra los canales en los que publicar (y, en Microsoft Teams, los chats) y, si quieres, los casos a los que se aplica:
+Para publicar en un canal, añade una regla en **Productos → Eventos de seguridad → Espacio de trabajo → Slack** (o **Microsoft Teams**, **Mattermost** o **Matrix**). Si no hay ninguno conectado, la única entrada de la sección es **Conectar un espacio de trabajo**. Una regla nombra los canales en los que publicar (y, en Microsoft Teams, los chats) y, si quieres, los casos a los que se aplica:
 
 | Condición | Coincide con |
 | --- | --- |
