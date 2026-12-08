@@ -194,6 +194,8 @@ const ADDRESS_READERS_THAT_DO_NOT_COUNT: Record<string, string> = {
     "records the address of a sign-in from Vercel Marketplace",
   "packages/Common/Server/API/FormAPI.ts":
     "checks the form's IP allowlist; its requests are counted by FormRateLimit",
+  "packages/Common/Server/API/StatusPageAPI.ts":
+    "checks the IP allowlist of each form a status page attaches, and hands the address to the form's captcha check (#13478); the forms' routes are counted by FormRateLimit, and the people a follow-up adds by PublicMessageRateLimit",
   "packages/Common/Server/API/UserAPI.ts":
     "hands the address of a session confirming it's its person's to Utils/Reauthentication, whose attempts are counted by IdentityRateLimit (#10155)",
   "packages/App/FeatureSet/Frontend/Index.ts":

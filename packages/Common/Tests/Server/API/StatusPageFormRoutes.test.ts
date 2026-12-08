@@ -22,6 +22,10 @@ jest.mock("../../../Server/Utils/Logger", () => {
 });
 
 import StatusPageAPI from "../../../Server/API/StatusPageAPI";
+import FormRateLimit, {
+  FormRateLimitBucket,
+} from "../../../Server/Middleware/FormRateLimit";
+import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
 import FileService from "../../../Server/Services/FileService";
 import FormService, {
   FORM_NOT_AVAILABLE_MESSAGE,
@@ -31,6 +35,11 @@ import FormSubmissionMessageService from "../../../Server/Services/FormSubmissio
 import FormSubmissionService from "../../../Server/Services/FormSubmissionService";
 import StatusPageService from "../../../Server/Services/StatusPageService";
 import FormFollowUp from "../../../Server/Utils/Form/FormFollowUp";
+import {
+  ExpressRequest,
+  ExpressResponse,
+  NextFunction,
+} from "../../../Server/Utils/Express";
 import { expressErrorHandler } from "../../../Server/Utils/StartServer";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import File from "../../../Models/DatabaseModels/File";
@@ -110,6 +119,12 @@ if (
  * (FORM_NOT_AVAILABLE_MESSAGE) - both before anything is read; and a page
  * gone since its access check let the visitor in, the answer that check
  * gives an archived page (STATUS_PAGE_NOT_FOUND_MESSAGE).
+ *
+ * The routes read the visitor's address only to hold it to each form's IP
+ * allowlist and hand it to the form's captcha check; what counts each
+ * visitor is FormRateLimit, in front of every one of them, through
+ * ClientRateLimitCounter, an IPv6 visitor's /64 with it
+ * (ClientRateLimitGuard, RateLimitsCountIpv6Networks).
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -1104,5 +1119,109 @@ describe("what the forms routes answer for an id that names nothing", () => {
       meetsErrorMessageRule(STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE),
     ).toBe(true);
     expect(meetsErrorMessageRule(FORM_NOT_AVAILABLE_MESSAGE)).toBe(true);
+  });
+});
+
+interface RouterLayer {
+  route?: {
+    path: string;
+    methods: Record<string, boolean>;
+    stack: Array<{ handle: unknown }>;
+  };
+}
+
+describe("every forms route is counted per visitor before anything is read", () => {
+  it("is behind FormRateLimit, ahead of the user middleware and the route: its reads by the Read bucket, its writes by the Submit bucket", () => {
+    const buckets: Map<unknown, FormRateLimitBucket> = new Map();
+
+    jest.spyOn(FormRateLimit, "getMiddleware").mockImplementation(((
+      bucket: FormRateLimitBucket,
+    ) => {
+      const limit: (
+        req: ExpressRequest,
+        res: ExpressResponse,
+        next: NextFunction,
+      ) => Promise<void> = async (
+        _req: ExpressRequest,
+        _res: ExpressResponse,
+        next: NextFunction,
+      ): Promise<void> => {
+        next();
+      };
+
+      buckets.set(limit, bucket);
+
+      return limit;
+    }) as never);
+
+    const layers: Array<RouterLayer> = (
+      new StatusPageAPI().getRouter() as unknown as {
+        stack: Array<RouterLayer>;
+      }
+    ).stack;
+
+    const counted: Record<string, Array<FormRateLimitBucket | undefined>> = {};
+
+    for (const layer of layers) {
+      if (!layer.route || !layer.route.path.startsWith("/status-page/forms")) {
+        continue;
+      }
+
+      const handlers: Array<unknown> = layer.route.stack.map(
+        (entry: { handle: unknown }): unknown => {
+          return entry.handle;
+        },
+      );
+
+      const limits: Array<unknown> = handlers.filter(
+        (handler: unknown): boolean => {
+          return buckets.has(handler);
+        },
+      );
+
+      for (const method of Object.keys(layer.route.methods)) {
+        const key: string = `${method.toUpperCase()} ${layer.route.path}`;
+
+        counted[key] = limits.map(
+          (limit: unknown): FormRateLimitBucket | undefined => {
+            return buckets.get(limit);
+          },
+        );
+
+        // Counted before the user middleware reads a session, and before the route.
+        const at: number = handlers.indexOf(limits[0]);
+
+        expect({
+          key,
+          isCountedFirst:
+            limits.length === 1 &&
+            at <
+              handlers.indexOf(UserMiddleware.getPublicRouteUserMiddleware) &&
+            at < handlers.length - 1,
+        }).toEqual({ key, isCountedFirst: true });
+      }
+    }
+
+    expect(counted).toEqual({
+      "GET /status-page/forms/:statusPageId": [FormRateLimitBucket.Read],
+      "GET /status-page/forms/:statusPageId/:formId": [
+        FormRateLimitBucket.Read,
+      ],
+      "POST /status-page/forms/:statusPageId/:formId/submit": [
+        FormRateLimitBucket.Submit,
+      ],
+      "POST /status-page/forms/:statusPageId/:formId/follow-up": [
+        FormRateLimitBucket.Read,
+      ],
+      "POST /status-page/forms/:statusPageId/:formId/follow-up/reply": [
+        FormRateLimitBucket.Submit,
+      ],
+      "POST /status-page/forms/:statusPageId/:formId/follow-up/people": [
+        FormRateLimitBucket.Submit,
+      ],
+      "POST /status-page/forms/:statusPageId/:formId/follow-up/stop": [
+        FormRateLimitBucket.Submit,
+      ],
+    });
   });
 });
