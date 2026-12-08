@@ -65,7 +65,9 @@ describe("Android MQTT On-Call Companion Reference Template", () => {
 
     for (const kt of ktFiles) {
       const content = fs.readFileSync(kt, "utf8");
-      expect(content).not.toMatch(/import\s+com\.google\.(android\.gms|firebase)/);
+      expect(content).not.toMatch(
+        /import\s+com\.google\.(android\.gms|firebase)/,
+      );
     }
   });
 
@@ -85,7 +87,9 @@ describe("Android MQTT On-Call Companion Reference Template", () => {
     expect(manifest).toContain(
       "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
     );
-    expect(manifest).toContain('android:foregroundServiceType="remoteMessaging"');
+    expect(manifest).toContain(
+      'android:foregroundServiceType="remoteMessaging"',
+    );
     expect(manifest).toContain(".MqttOnCallForegroundService");
     expect(manifest).toContain(".PageActionReceiver");
     expect(manifest).toContain(".BootCompletedReceiver");
@@ -134,5 +138,14 @@ describe("Android MQTT On-Call Companion Reference Template", () => {
     expect(readme).toContain("X-OneUptime-Signature");
     expect(readme).toContain("--offline");
     expect(readme).toContain("Zero Google Play Services");
+  });
+
+  it("ignores .kotlin build metadata and does not commit Kotlin error logs", () => {
+    const gitignore = fs.readFileSync(
+      path.join(COMPANION_ROOT, ".gitignore"),
+      "utf8",
+    );
+    expect(gitignore).toMatch(/^\.kotlin\/$/m);
+    expect(fs.existsSync(path.join(COMPANION_ROOT, ".kotlin"))).toBe(false);
   });
 });
