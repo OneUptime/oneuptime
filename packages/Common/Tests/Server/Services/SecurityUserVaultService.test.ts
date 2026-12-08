@@ -350,6 +350,16 @@ describe("nothing generic reaches the vault", () => {
         return SecurityUserVaultService.getDaysWithRows({
           projectId: PROJECT_ID,
           timestampColumnName: "lastSeenAt",
+          days: [NOW],
+        });
+      },
+    },
+    {
+      name: "getProjectIdsWithRows",
+      call: (): Promise<unknown> => {
+        return SecurityUserVaultService.getProjectIdsWithRows({
+          projectIds: [PROJECT_ID],
+          timestampColumnName: "lastSeenAt",
           startDate: NOW,
           endDate: NOW,
         });
@@ -370,12 +380,13 @@ describe("nothing generic reaches the vault", () => {
   test("every read the base service offers is one the vault's service refuses", () => {
     /*
      * A read added to AnalyticsDatabaseService - a find, a count, an
-     * aggregate, an exists, a grouping - must be refused here too, or the
-     * vault could be read through a list that holds its service
-     * (AnalyticsServices). The statement builders (toFindStatement ...)
-     * read nothing.
+     * aggregate, an exists, a grouping, a question of which days or
+     * projects have rows - must be refused here too, or the vault could be
+     * read through a list that holds its service (AnalyticsServices). The
+     * statement builders (toFindStatement ...) read nothing.
      */
-    const readName: RegExp = /^(find|count|aggregate|exists|group|getDaysWith)/;
+    const readName: RegExp =
+      /^(find|count|aggregate|exists|group|get\w+WithRows$)/;
     const baseReads: Array<string> = Object.getOwnPropertyNames(
       AnalyticsDatabaseService.prototype,
     )

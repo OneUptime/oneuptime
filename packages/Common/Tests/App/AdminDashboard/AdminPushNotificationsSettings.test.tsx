@@ -445,7 +445,7 @@ describe("the page's place in the Admin Dashboard", () => {
     );
 
     expect(app).toContain(
-      'import SettingsPushNotifications from "./Pages/Settings/PushNotifications/Index";',
+      'const SettingsPushNotifications: LazyPage = lazy(() => {\n  return import("./Pages/Settings/PushNotifications/Index");\n});',
     );
 
     const route: string = app.slice(

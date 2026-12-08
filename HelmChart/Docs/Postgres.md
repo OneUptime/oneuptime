@@ -1029,7 +1029,10 @@ Notes on the migration Job:
   for, why, and what to check. The nginx pod's certificate sidecar connects
   until the database answers, and nginx serves meanwhile. Set
   `DATASTORE_BOOT_WAIT_TIMEOUT_MS` in `extraEnv` to make a pod exit after that
-  many milliseconds instead. The Job's own init container waits for the
+  many milliseconds instead. A pod whose image is older than 18.5.0 (Iron
+  Bank's, until it publishes 18.5.0) exits instead, so it waits for the
+  database in an init container (`wait-for-postgres`) first, for up to five
+  minutes. The Job's own init container waits for the
   database first, for as long as it takes, so a slow first-time cluster
   bootstrap may need a longer `helm upgrade --install --timeout`.
 - Finished async Jobs auto-clean after `migrate.ttlSecondsAfterFinished` (default

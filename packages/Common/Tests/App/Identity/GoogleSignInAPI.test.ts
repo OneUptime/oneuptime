@@ -49,6 +49,11 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
     __esModule: true,
     ...jest.requireActual("../../../Server/EnvironmentConfig"),
     GoogleSignInClientSecret: "sign-in-client-secret",
+    /*
+     * A self-hosted server, whose first account is its admin's (#12837):
+     * not whatever config.env says, which turns billing on in Common Test.
+     */
+    IsBillingEnabled: false,
   };
 
   // Read when a request asks for it, not when the module loads.

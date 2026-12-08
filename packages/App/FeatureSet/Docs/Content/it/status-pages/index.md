@@ -94,7 +94,7 @@ Una volta aperta una pagina di stato, il suo menu laterale sinistro è raggruppa
 | --- | --- |
 | **Panoramica** | **Panoramica**, **Annunci**, **Proprietari**. |
 | **Risorse** | Un'unica schermata **Risorse** (i gruppi a sinistra, i monitor del gruppo selezionato a destra). |
-| **Regole** | **Regole dei monitor**: regole che aggiungono alla pagina ogni monitor corrispondente, ora e in seguito. |
+| **Regole** | **Regole dei monitor**: regole che aggiungono alla pagina ogni monitor corrispondente, ora e in seguito. **Regole dei gruppi di monitor**: lo stesso per i gruppi di monitor, ciascuno aggiunto come una sola riga, se nel progetto i gruppi di monitor sono attivi. |
 | **Iscritti** | **Iscritti** (un'unica pagina, con una scheda per ogni canale: E-mail, SMS, Slack, Microsoft Teams e Webhook), **Impostazioni iscritti**, **Log di notifica**: ciò che è stato inviato agli iscritti. |
 | **Branding** | **Aspetto** (logo, titolo, favicon, link, piè di pagina, colori, lingue e HTML, CSS e JavaScript personalizzati con anteprima live), **Domini personalizzati**. |
 | **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistenti IA**: la pagina come codice. |

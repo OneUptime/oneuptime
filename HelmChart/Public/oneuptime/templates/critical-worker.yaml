@@ -70,13 +70,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- if $.Values.criticalWorker.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.criticalWorker.podSecurityContext | nindent 8 }}
-      {{- else if $.Values.podSecurityContext }}
-      securityContext:
-        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
-      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.criticalWorker.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.criticalWorker.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.criticalWorker.hostAliases | nindent 8 }}
@@ -105,8 +99,16 @@ spec:
         {{- . | nindent 8 }}
         {{- end }}
       {{- end }}
-      # No init container waits for PostgreSQL: the critical worker waits for
-      # its datastores itself, live and not ready, and says which and why (#12920).
+      {{- /*
+        The critical worker waits for its datastores itself, live and not
+        ready, and says which and why (#12920). An image older than 18.5.0
+        exits instead, and waits for PostgreSQL in an init container
+        (oneuptime.postgres.runtimeWaitInitContainer).
+      */}}
+      {{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "critical-worker" "ImageName" "app" "Own" $.Values.criticalWorker.containerSecurityContext) }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "critical-worker" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "critical-worker" }}
@@ -143,13 +145,7 @@ spec:
             timeoutSeconds: {{ $.Values.readinessProbe.timeoutSeconds }}
             failureThreshold: {{ $.Values.readinessProbe.failureThreshold | default 3 }}
           {{- end }}
-          {{- if $.Values.criticalWorker.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.criticalWorker.containerSecurityContext | nindent 12 }}
-          {{- else if $.Values.containerSecurityContext }}
-          securityContext:
-            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.criticalWorker.containerSecurityContext "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WorkerConcurrency" $.Values.worker.workerConcurrency "LogLevel" $.Values.criticalWorker.logLevel "ExtraEnv" $criticalWorkerExtraEnv) | nindent 12 }}

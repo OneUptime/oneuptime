@@ -1035,8 +1035,10 @@ app:
 `requests: {}` renders no resources at all, as the chart did before. The
 migration Job's init container that waits for PostgreSQL takes
 `migrate.waitForPostgres.resources` (50m and 64Mi requested, a 128Mi limit),
-and ClickHouse's config init container `clickhouse.configInit.resources` (the
-same, with no CPU limit). After install and upgrade, the chart warns about
+as does the one the app, worker, critical worker, telemetry writer, ingest and
+nginx pods get when they run an image older than 18.5.0, and ClickHouse's
+config init container `clickhouse.configInit.resources` (the same, with no CPU
+limit). After install and upgrade, the chart warns about
 each Node.js service whose `resources` you set without a memory limit.
 
 To see what each container gets before you upgrade:

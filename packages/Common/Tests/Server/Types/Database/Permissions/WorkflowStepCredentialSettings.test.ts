@@ -354,6 +354,12 @@ const WORKFLOW_RECORDS_NAMING_CREDENTIAL_SETTINGS: Array<string> = [
   "ApiKeyPermission.apiKey -> ApiKey",
   // The LLM provider a repository's production reviews read pull requests with.
   "CodeRepository.productionReviewLlmProvider -> LlmProvider",
+  /*
+   * The connection an incident's video call is made through, whose secrets
+   * are a provider's sign-in: a step may create or delete the call since
+   * #13428's @EnableWorkflow, and never names the connection.
+   */
+  "IncidentVideoCall.videoCallConnection -> VideoCallConnection",
   "IncomingCallPolicy.projectCallSMSConfig -> ProjectCallSMSConfig",
   "StatusPage.callSmsConfig -> ProjectCallSMSConfig",
   "StatusPage.smtpConfig -> ProjectSMTPConfig",

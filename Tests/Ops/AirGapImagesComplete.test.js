@@ -173,11 +173,15 @@ const ONLY_AGAINST_A_CLUSTER = [
 
 /*
  * The helpers that write an image inside the pods of the templates that call
- * them, with a name the caller gives: the services' Deployments. They render
- * with those Deployments. (Their wait-for-postgres init container is gone:
- * the app waits for its datastores itself, #12920.)
+ * them, with a name the caller gives: the services' Deployments, and the
+ * wait-for-postgres init container of a runtime pod whose image is older than
+ * 18.5.0, whose process exits rather than wait for its datastores (#12920).
+ * They render with those Deployments, in the pod's own image.
  */
-const HELPERS_OF_RENDERED_PODS = ["oneuptime.deployment"];
+const HELPERS_OF_RENDERED_PODS = [
+  "oneuptime.deployment",
+  "oneuptime.postgres.runtimeWaitInitContainer",
+];
 
 describe("every place the chart writes an image is one air-gap.sh's list follows", () => {
   const sites = imageSites();

@@ -28,6 +28,23 @@ import {
 } from "../../TestingUtils/InMemoryRepository";
 
 /*
+ * A self-hosted server, whose license says which Enterprise features run:
+ * not whatever config.env says of billing, which Common Test's
+ * test-setup.sh turns on, and on OneUptime's cloud every feature is on
+ * (EnterpriseEdition.isFeatureActive).
+ */
+jest.mock("../../../../Server/EnvironmentConfig", () => {
+  return {
+    __esModule: true,
+    ...(jest.requireActual("../../../../Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >),
+    IsBillingEnabled: false,
+  };
+});
+
+/*
  * WHAT THE ENTERPRISE EDITION'S RESTORE DRILLS PROVED (#12907), as the
  * setup checklist reads it: whether drills run weekly, when the first one
  * finished, the newest that passed with how long its restores took, and a

@@ -94,7 +94,7 @@ Depois de abrir uma página de status, o menu lateral esquerdo dela é agrupado 
 | --- | --- |
 | **Visão geral** | **Visão geral**, **Anúncios**, **Proprietários**. |
 | **Recursos** | Uma única tela **Recursos** (os grupos à esquerda, os monitores do grupo selecionado à direita). |
-| **Regras** | **Regras de monitor**: regras que adicionam à página cada monitor que corresponde, agora e depois. |
+| **Regras** | **Regras de monitor**: regras que adicionam à página cada monitor que corresponde, agora e depois. **Regras de grupos de monitores**: o mesmo para os grupos de monitores, cada um adicionado como uma única linha, quando o projeto tem os grupos de monitores ativados. |
 | **Assinantes** | **Assinantes** (uma única página, com uma aba para cada canal: E-mail, SMS, Slack, Microsoft Teams e Webhook), **Configurações de assinantes**, **Logs de notificação**: o que foi enviado aos assinantes. |
 | **Marca** | **Aparência** (logotipo, título, favicon, links, rodapé, cores, idiomas e HTML, CSS e JavaScript personalizados com visualização ao vivo), **Domínios personalizados**. |
 | **Desenvolvedores** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistentes de IA**: a página como código. |

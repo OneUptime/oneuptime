@@ -64,6 +64,8 @@ const RULE_TABLES_CREATED_AFTER_MIGRATION: Readonly<Record<string, string>> = {
   // An XCP-ng pool's label and owner rules, each with lists (#11093).
   XcpNgPoolLabelRule: "1809187720000-AddXcpNgPoolTables",
   XcpNgPoolOwnerRule: "1809187720000-AddXcpNgPoolTables",
+  // A status page's monitor group rules, with a monitor group labels list (#13431).
+  StatusPageMonitorGroupRule: "1809345000000-AddStatusPageMonitorGroupRule",
 };
 
 // The table of every rule kind this migration covers: every model built on RuleBaseModel.
