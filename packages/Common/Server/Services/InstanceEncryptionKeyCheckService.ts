@@ -12,6 +12,7 @@ import EncryptionKeyCheck, {
 } from "../Utils/EncryptionKeyCheck";
 import RotationEnd from "../Utils/EncryptionSecretRotation/RotationEnd";
 import logger from "../Utils/Logger";
+import { getServerInstallKind } from "../Utils/ServerSetup/ServerInstallKind";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { ENCRYPTED_VALUE_PREFIX } from "../../Types/Database/EncryptedValue";
 import { getTableColumnNames } from "../../Types/Database/TableColumn";
@@ -138,6 +139,8 @@ export class Service extends DatabaseService<Model> {
       EncryptionKeyCheck.getBootAction({
         result,
         allowMismatch: options.allowMismatch ?? AllowEncryptionSecretMismatch,
+        // Its fix in this install's words: the quickstart's own (#13059).
+        installKind: getServerInstallKind(process.env),
       });
 
     if (action.log) {

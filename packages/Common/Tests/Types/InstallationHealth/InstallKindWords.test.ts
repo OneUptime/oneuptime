@@ -1,11 +1,64 @@
 import { describe, expect, test } from "@jest/globals";
 import InstallationHealthUtil, {
+  INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX,
+  INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+  INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+  INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+  INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX,
+  INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON,
+  INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
   INSTALLATION_HEALTH_WORDS,
+  INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON,
   InstallationHealthAnswer,
   InstallationHealthFacts,
   InstallationHealthFinding,
   InstallationHealthFindingId,
+  InstallationHealthProbeBehind,
 } from "../../../Types/InstallationHealth/InstallationHealth";
+import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "../../../Types/InstallationHealth/ValkeyFindings";
+import { DATASTORE_VERSION_WORDS } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
+import { INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX } from "../../../Types/InstallationHealth/QueueWorkersHealth";
+import {
+  PROCESS_MIXED_VERSIONS_FIXES,
+  PROCESS_ROLE_MISSING_FIX_ON,
+  PROCESS_SETTINGS_DIFFER_FIXES,
+} from "../../../Types/InstallationHealth/ProcessHealth";
+import { GLOBAL_PROBE_RELEASE_FIXES } from "../../../Types/InstallationHealth/ComponentVersions";
+import {
+  PROXY_FIXES_ON_QUICKSTART,
+  ProxyFixKind,
+} from "../../../Types/InstallationHealth/ProxyFixes";
+import {
+  INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX,
+  INSTALLATION_HEALTH_CUSTOM_PROBE_FIX,
+  INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX,
+} from "../../../Types/InstallationHealth/ProbeFixOnDeployment";
+import {
+  ServedCertificateFact,
+  ServedCertificateState,
+} from "../../../Types/InstallationHealth/ServedCertificate";
+import ProbeDevicePollCapacityUtil, {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCopy,
+} from "../../../Types/Probe/ProbeDevicePollCapacity";
+import {
+  ProbeFleetDiagnosticsSummary,
+  ProbeReplicaDiagnostics,
+  ProbeReplicaIssueKind,
+  parseProbeReplicaDiagnostics,
+} from "../../../Types/Probe/ProbeReplicaDiagnostics";
+import { BUNDLED_GLOBAL_RUNNER_ID } from "../../../Types/Runner/BundledGlobalRunner";
+import {
+  WORKSPACE_APP_PROBLEM_WORDS,
+  WorkspaceApp,
+  WorkspaceAppProblem,
+  WorkspaceAppState,
+  WorkspaceAppStatus,
+} from "../../../Types/Workspace/WorkspaceAppHealth";
 import {
   InstallKindWords,
   getInstallKindWords,
@@ -20,7 +73,11 @@ import InstanceCapacityUtil, {
   InstanceCapacitySettingSentence,
   InstanceCapacityValkey,
 } from "../../../Types/InstanceCapacity/InstanceCapacity";
-import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import {
+  ServerInstallKind,
+  ServerSetupCheckId,
+  ServerSetupChecklistAnswer,
+} from "../../../Types/ServerSetup/ServerSetupChecklist";
 import {
   NetworkCheckOutcome,
   NetworkCheckService,
@@ -255,10 +312,28 @@ function fixesOn(
   return fixes;
 }
 
+// A finding's fixes of an install's own, read as getInstallKindWords reads them.
+function fixOnOf(
+  id: InstallationHealthFindingId,
+): Readonly<Partial<Record<ServerInstallKind, string>>> {
+  return INSTALLATION_HEALTH_WORDS[id].fixOn || {};
+}
+
+/*
+ * The findings with a fix for Docker Compose and one for Kubernetes
+ * (#12793). One with words for the standalone quickstart only (#13059) is
+ * not: every other install reads its words for both.
+ */
 const CONVERTED: Array<InstallationHealthFindingId> = (
   Object.keys(INSTALLATION_HEALTH_WORDS) as Array<InstallationHealthFindingId>
 ).filter((id: InstallationHealthFindingId): boolean => {
-  return Boolean(INSTALLATION_HEALTH_WORDS[id].fixOn);
+  const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
+    fixOnOf(id);
+
+  return Boolean(
+    fixOn[ServerInstallKind.DockerCompose] &&
+      fixOn[ServerInstallKind.Kubernetes],
+  );
 });
 
 /*
@@ -431,8 +506,10 @@ describe("OneUptime Health's fixes", () => {
     (id: InstallationHealthFindingId) => {
       const words: { fix: string; fixOn?: InstallKindWords } =
         INSTALLATION_HEALTH_WORDS[id];
-      const compose: string = words.fixOn![ServerInstallKind.DockerCompose];
-      const kubernetes: string = words.fixOn![ServerInstallKind.Kubernetes];
+      const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
+        fixOnOf(id);
+      const compose: string = fixOn[ServerInstallKind.DockerCompose]!;
+      const kubernetes: string = fixOn[ServerInstallKind.Kubernetes]!;
 
       for (const [installKind, fix] of [
         [ServerInstallKind.DockerCompose, compose],
@@ -689,10 +766,21 @@ describe("OneUptime Health's fixes", () => {
   });
 
   test("every admin locale has each install's fix, with its placeholders", () => {
+    // Both installs' fixes, and the standalone quickstart's own (#13059).
+    const worded: Array<InstallationHealthFindingId> = (
+      Object.keys(
+        INSTALLATION_HEALTH_WORDS,
+      ) as Array<InstallationHealthFindingId>
+    ).filter((id: InstallationHealthFindingId): boolean => {
+      return Boolean(INSTALLATION_HEALTH_WORDS[id].fixOn);
+    });
+
+    expect(worded.length).toBeGreaterThan(CONVERTED.length);
+
     for (const language of ["en", "de", "fa", "ja", "ar", "zh-CN"]) {
       const locale: Record<string, unknown> = readLocale(language);
 
-      for (const id of CONVERTED) {
+      for (const id of worded) {
         for (const fix of Object.values(INSTALLATION_HEALTH_WORDS[id].fixOn!)) {
           expect({ language, fix, has: typeof locale[fix] }).toEqual({
             language,
@@ -705,6 +793,1076 @@ describe("OneUptime Health's fixes", () => {
         }
       }
     }
+  });
+});
+
+/*
+ * THE STANDALONE QUICKSTART'S OWN FIXES (compose.quickstart.yml, #13059).
+ *
+ * The quickstart has no config.env, no npm run, no Compose profile and no
+ * Helm chart: its settings are in the .env beside compose.quickstart.yml,
+ * and docker compose -f compose.quickstart.yml up -d applies them. Each fix
+ * it can show whose words for both name another install's steps says its
+ * own, with the same placeholders; Docker Compose, Kubernetes and a server
+ * that cannot tell read what they read before.
+ */
+const QUICKSTART: ServerInstallKind = ServerInstallKind.DockerComposeQuickstart;
+
+/*
+ * What none of the quickstart's own fixes names: another install's files,
+ * commands and settings, a docker compose without its file, and a Helm
+ * value (a camelCase word, a dotted path). A .env, .yml, .json, .tar or
+ * .dump file is the quickstart's.
+ */
+const NOT_ON_THE_QUICKSTART: RegExp =
+  /config\.env|\bnpm\b|docker-compose\.|diagnose\.sh|COMPOSE_PROFILES|COMPOSE_FILE|--profile|\bHelm\b|\bhelm\b|kubectl|values\.yaml|docker compose (?!-f compose\.quickstart\.yml)|\b[a-z]+[A-Z][A-Za-z]*\b|\b[a-z]+\.(?!env\b|yml\b|json\b|tar\b|dump\b|quickstart\b|seccomp\b)[a-z][A-Za-z]*/;
+
+// The catalogue's findings whose fix for the quickstart is its own.
+const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
+  InstallationHealthFindingId.PostgresConnections,
+  InstallationHealthFindingId.GlobalProbeBehind,
+  InstallationHealthFindingId.GlobalProbeDevicesBehind,
+  InstallationHealthFindingId.SharedVisitorAddresses,
+  InstallationHealthFindingId.ShippedEncryptionSecret,
+  InstallationHealthFindingId.TelemetryFireAndForget,
+  InstallationHealthFindingId.InvalidEnvironmentConfig,
+  InstallationHealthFindingId.MigrationFailed,
+  InstallationHealthFindingId.MigrationsPending,
+  InstallationHealthFindingId.DatastoreVersionEndOfLife,
+  InstallationHealthFindingId.NetworkTlsFailed,
+  InstallationHealthFindingId.InsecureTlsBypass,
+  InstallationHealthFindingId.TrustedCaCertificatesUnreadable,
+  InstallationHealthFindingId.TrustedCaCertificateExpiry,
+  InstallationHealthFindingId.DatabaseTlsUnverified,
+  InstallationHealthFindingId.TwilioCallbacksRefused,
+  InstallationHealthFindingId.TwilioCallbacksNotReaching,
+  InstallationHealthFindingId.ValkeyRestarted,
+  // Words for the quickstart alone: every other install reads those for both.
+  InstallationHealthFindingId.UpgradeStuck,
+  InstallationHealthFindingId.StartupMigrationFailed,
+  InstallationHealthFindingId.DatabaseNewerThanApp,
+  InstallationHealthFindingId.ClickhouseDisk,
+  InstallationHealthFindingId.SelfHeartbeatNotTaken,
+  InstallationHealthFindingId.TelemetryRefusedAll,
+  InstallationHealthFindingId.TelemetryRefusedProject,
+  InstallationHealthFindingId.AddressMismatch,
+  InstallationHealthFindingId.ShippedProbeKey,
+  InstallationHealthFindingId.ShippedClusterKey,
+  InstallationHealthFindingId.ShippedDatastorePassword,
+  InstallationHealthFindingId.InboundEmailSecretMissing,
+  InstallationHealthFindingId.EncryptionSecretMismatch,
+  InstallationHealthFindingId.WorkspaceAppFailing,
+];
+
+// A sentence as it is read, each placeholder filled: {{openedAt}} is camelCase, no value is.
+function filled(sentence: string): string {
+  const values: Record<string, string> = {};
+
+  for (const placeholder of getTemplatePlaceholders(sentence)) {
+    values[placeholder] = "VALUE";
+  }
+
+  return fillTemplate(sentence, values);
+}
+
+// The quickstart's own words, read as getInstallKindWords reads them.
+function quickstartOf(words: InstallKindWords | undefined): string | undefined {
+  const byInstallKind: Readonly<Partial<Record<ServerInstallKind, string>>> =
+    words || {};
+
+  return byInstallKind[QUICKSTART];
+}
+
+/*
+ * One of the quickstart's own sentences: not the words for both, naming
+ * compose.quickstart.yml and nothing the quickstart does not have, with the
+ * placeholders of the words for both.
+ */
+function expectQuickstartWords(sentence: {
+  name: string;
+  quickstart: string | undefined;
+  both: string;
+}): void {
+  const quickstart: string = sentence.quickstart || "";
+
+  expect({
+    name: sentence.name,
+    isOwn: quickstart.length > 0 && quickstart !== sentence.both,
+    forbidden: NOT_ON_THE_QUICKSTART.exec(filled(quickstart))?.[0],
+    namesItsFile: quickstart.includes("compose.quickstart.yml"),
+    placeholders: getTemplatePlaceholders(quickstart).sort(),
+  }).toEqual({
+    name: sentence.name,
+    isOwn: true,
+    forbidden: undefined,
+    namesItsFile: true,
+    placeholders: getTemplatePlaceholders(sentence.both).sort(),
+  });
+}
+
+// A server with nothing wrong, but what is given.
+function quiet(
+  overrides: Partial<InstallationHealthFacts> = {},
+): InstallationHealthFacts {
+  return {
+    isPostgresConnected: true,
+    isClickhouseConnected: true,
+    isValkeyConnected: true,
+    migrations: { pending: 0, failure: null },
+    clickhouseDisks: [],
+    queues: [],
+    version: {
+      current: "18.4.0",
+      latest: "18.4.0",
+      isUpdateAvailable: false,
+      isUpdateCheckDisabled: false,
+    },
+    serverSetup: null,
+    ...overrides,
+  };
+}
+
+// The findings whose id is, or starts with, one of these.
+function findingsOf(
+  findings: Array<InstallationHealthFinding>,
+  ids: ReadonlyArray<string>,
+): Array<InstallationHealthFinding> {
+  return findings.filter((finding: InstallationHealthFinding): boolean => {
+    return ids.some((id: string): boolean => {
+      return finding.id === id || finding.id.startsWith(`${id}-`);
+    });
+  });
+}
+
+// The one finding whose id is, or starts with, this one.
+function findingOn(
+  facts: InstallationHealthFacts,
+  id: string,
+): InstallationHealthFinding {
+  const found: Array<InstallationHealthFinding> = findingsOf(
+    InstallationHealthUtil.evaluate(facts),
+    [id],
+  );
+
+  expect({ id, found: found.length }).toEqual({ id, found: 1 });
+
+  return found[0]!;
+}
+
+// Every install but the quickstart, and a reader that was not told.
+const NOT_QUICKSTART: Array<ServerInstallKind | undefined> = [
+  ServerInstallKind.DockerCompose,
+  ServerInstallKind.Kubernetes,
+  ServerInstallKind.Unknown,
+  undefined,
+];
+
+describe("OneUptime Health on the standalone quickstart (#13059)", () => {
+  test.each(QUICKSTART_WORDED)(
+    "%s: the quickstart reads its own fix, and every other install what it read before",
+    (id: InstallationHealthFindingId) => {
+      const fix: string = INSTALLATION_HEALTH_WORDS[id].fix;
+      const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
+        fixOnOf(id);
+
+      expect(InstallationHealthUtil.getFix(id, QUICKSTART)).toBe(
+        fixOn[QUICKSTART],
+      );
+      expectQuickstartWords({
+        name: id,
+        quickstart: InstallationHealthUtil.getFix(id, QUICKSTART),
+        both: fix,
+      });
+
+      // Each other install its own, where it has them, or the words for both.
+      expect(
+        InstallationHealthUtil.getFix(id, ServerInstallKind.DockerCompose),
+      ).toBe(fixOn[ServerInstallKind.DockerCompose] || fix);
+      expect(
+        InstallationHealthUtil.getFix(id, ServerInstallKind.Kubernetes),
+      ).toBe(fixOn[ServerInstallKind.Kubernetes] || fix);
+      expect(InstallationHealthUtil.getFix(id, ServerInstallKind.Unknown)).toBe(
+        fix,
+      );
+      expect(InstallationHealthUtil.getFix(id, undefined)).toBe(fix);
+
+      for (const installKind of NOT_QUICKSTART) {
+        expect(
+          InstallationHealthUtil.getFix(id, installKind).includes(
+            "compose.quickstart.yml",
+          ),
+        ).toBe(false);
+      }
+    },
+  );
+
+  test("the catalogue's fixes from the queues', processes', global probes' and proxy's modules read their quickstart words there", () => {
+    const roleMissing: Readonly<Partial<Record<ServerInstallKind, string>>> =
+      PROCESS_ROLE_MISSING_FIX_ON;
+    const fromModules: Array<
+      [InstallationHealthFindingId, string | undefined]
+    > = [
+      [
+        InstallationHealthFindingId.NoQueueWorkers,
+        INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.quickstart,
+      ],
+      [InstallationHealthFindingId.ProcessRoleMissing, roleMissing[QUICKSTART]],
+      [
+        InstallationHealthFindingId.ProcessMixedVersions,
+        PROCESS_MIXED_VERSIONS_FIXES.quickstart,
+      ],
+      [
+        InstallationHealthFindingId.ProcessSettingsDiffer,
+        PROCESS_SETTINGS_DIFFER_FIXES.quickstart,
+      ],
+      [
+        InstallationHealthFindingId.GlobalProbeRelease,
+        GLOBAL_PROBE_RELEASE_FIXES.quickstart,
+      ],
+      [
+        InstallationHealthFindingId.ProxyBlocksGrpc,
+        PROXY_FIXES_ON_QUICKSTART[ProxyFixKind.Grpc]?.any,
+      ],
+    ];
+
+    for (const [id, quickstart] of fromModules) {
+      const fix: string = INSTALLATION_HEALTH_WORDS[id].fix;
+
+      expect({
+        id,
+        fix: InstallationHealthUtil.getFix(id, QUICKSTART),
+      }).toEqual({ id, fix: quickstart });
+      expect({
+        id,
+        isOwn: Boolean(quickstart) && quickstart !== fix,
+        placeholders: getTemplatePlaceholders(quickstart || "").sort(),
+      }).toEqual({
+        id,
+        isOwn: true,
+        placeholders: getTemplatePlaceholders(fix).sort(),
+      });
+
+      for (const installKind of NOT_QUICKSTART) {
+        expect({
+          id,
+          installKind,
+          fix: InstallationHealthUtil.getFix(id, installKind),
+        }).toEqual({ id, installKind, fix });
+      }
+    }
+  });
+
+  test("each of its own sentences a finding chooses beside the catalogue names its steps only, with the placeholders of the words for both", () => {
+    const sentences: Array<{
+      name: string;
+      quickstart: string | undefined;
+      both: string;
+    }> = [
+      {
+        name: "ClickHouse refuses OneUptime's password",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX_ON,
+        ),
+        both: INSTALLATION_HEALTH_CLICKHOUSE_AUTHENTICATION_FIX,
+      },
+      {
+        name: "the Admin Dashboard opened at another address",
+        quickstart:
+          INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerComposeQuickstart,
+        both: INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.AddressMismatch
+        ].fix,
+      },
+      {
+        name: "ClickHouse's disk",
+        quickstart:
+          INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerComposeQuickstart,
+        both: INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseDisk
+        ].fix,
+      },
+      {
+        name: "a datastore's end of life",
+        quickstart:
+          DATASTORE_VERSION_WORDS.endOfLife.fixOnDockerComposeQuickstart,
+        both: DATASTORE_VERSION_WORDS.endOfLife.fix,
+      },
+      {
+        name: "a Valkey with no memory limit",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn,
+        ),
+        both: INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix,
+      },
+      {
+        name: "the global Runner the install runs",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON,
+        ),
+        both: INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+      },
+      {
+        name: "probe-1 behind on its monitors",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.monitorChecks,
+        ),
+        both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks,
+      },
+      {
+        name: "probe-1 behind on its devices",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePolls,
+        ),
+        both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls,
+      },
+      {
+        name: "probe-1 behind on its devices, sized for its one copy",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePollsOneCopy,
+        ),
+        both: INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
+      },
+      {
+        name: "a probe behind on its devices, sized for its one copy",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.oneCopy,
+        ),
+        both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
+      },
+      {
+        name: "a probe behind on its devices, sized for more copies",
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.copies,
+        ),
+        both: INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
+      },
+    ];
+
+    // Your own certificate at HOST, in each state with words of its own.
+    for (const state of Object.keys(
+      INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS,
+    ) as Array<ServedCertificateState>) {
+      const own: { fix: string; fixOn?: InstallKindWords | undefined } =
+        INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS[state]!;
+
+      sentences.push({
+        name: `your own certificate, ${state}`,
+        quickstart: quickstartOf(own.fixOn),
+        both: own.fix,
+      });
+    }
+
+    // A Slack or Teams app's problem whose fix names another install's settings.
+    for (const problem of Object.keys(
+      INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON,
+    ) as Array<WorkspaceAppProblem>) {
+      sentences.push({
+        name: `a workspace app's ${problem}`,
+        quickstart: quickstartOf(
+          INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem],
+        ),
+        both: WORKSPACE_APP_PROBLEM_WORDS[problem].fix,
+      });
+    }
+
+    expect(sentences).toHaveLength(11 + 4 + 7);
+
+    for (const sentence of sentences) {
+      expectQuickstartWords(sentence);
+    }
+
+    // The other problems' fixes hold on the quickstart as they are.
+    for (const problem of Object.values(WorkspaceAppProblem)) {
+      if (INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem]) {
+        continue;
+      }
+
+      expect({
+        problem,
+        forbidden: NOT_ON_THE_QUICKSTART.exec(
+          filled(WORKSPACE_APP_PROBLEM_WORDS[problem].fix),
+        )?.[0],
+      }).toEqual({ problem, forbidden: undefined });
+    }
+  });
+
+  /*
+   * What the quickstart can raise, each in its own words there: the base
+   * facts above, and the findings the quickstart has words of its own for.
+   */
+  function scenario(
+    installKind: ServerInstallKind | undefined,
+    overrides: Partial<InstallationHealthFacts>,
+  ): Array<InstallationHealthFinding> {
+    const runtimeConfig: InstallationHealthFacts["runtimeConfig"] = {
+      ...facts().runtimeConfig,
+      isRegisterProbeKeyShipped: true,
+      isClusterKeyShipped: true,
+      shippedDatastorePasswords: ["DATABASE_PASSWORD", "CLICKHOUSE_PASSWORD"],
+      isInboundEmailSecretMissing: true,
+      encryptionKeyCheck: "mismatch",
+      ...overrides.runtimeConfig,
+    };
+
+    return InstallationHealthUtil.evaluate(
+      facts({
+        installKind: installKind,
+        clickhouseDisks: [
+          { name: "default", freeInBytes: 5e9, totalInBytes: 100e9 },
+        ],
+        startupMigrationFailures: [
+          {
+            migrationName: "AddMonitorIndexes",
+            errorMessage: "relation already exists",
+            attemptedAt: EARLIER,
+          },
+        ],
+        selfHeartbeat: {
+          host: "heartbeat.example.com",
+          lastAttempt: { at: EARLIER, statusCode: 404, error: null },
+        },
+        addressMismatch: {
+          openedAt: "https://status.example.com",
+          host: "localhost",
+          httpProtocol: "http",
+          linksAt: "http://localhost",
+          openedHost: "status.example.com",
+          openedProtocol: "https",
+          installKind: installKind,
+        },
+        ...overrides,
+        runtimeConfig: runtimeConfig,
+      }),
+    );
+  }
+
+  // The base facts' TLS, as fixesOn gives them, and a database ahead of this version.
+  const SCENARIOS: Array<Partial<InstallationHealthFacts>> = [
+    {
+      migrations: {
+        pending: 2,
+        failure: { name: "AddColumns1809110968240", reason: "x", at: EARLIER },
+        ahead: { count: 3, migratedBy: null },
+      },
+      runtimeConfig: {
+        isTlsVerifyDisabled: true,
+        trustedCaCertificates: {
+          certificates: [
+            {
+              subject: "CN=Example Corp Root CA",
+              expiresAt: EARLIER,
+              daysUntilExpiry: -3,
+              fingerprint: "AB:CD:EF",
+            },
+          ],
+        },
+      },
+      networkCheck: {
+        checkedAt: EARLIER,
+        resolvers: ["127.0.0.11"],
+        hosts: [
+          {
+            service: NetworkCheckService.Slack,
+            host: "slack.com",
+            port: 443,
+            isTls: true,
+            outcome: NetworkCheckOutcome.TlsFailed,
+            usesProxy: false,
+            via: null,
+            latencyMs: null,
+            addresses: [],
+            issuer: "Corp Inspection CA",
+            error: "SELF_SIGNED_CERT_IN_CHAIN",
+          },
+        ],
+      },
+    },
+    {
+      migrations: { pending: 1, failure: null },
+      runtimeConfig: {
+        trustedCaCertificates: {
+          certificates: [],
+          problem: "unreadable",
+          reason: "ENOENT",
+        },
+      },
+    },
+  ];
+
+  // The findings of the catalogue's ids above that the scenarios raise.
+  function scenarioFindings(
+    installKind: ServerInstallKind | undefined,
+  ): Array<InstallationHealthFinding> {
+    return SCENARIOS.flatMap(
+      (
+        overrides: Partial<InstallationHealthFacts>,
+      ): Array<InstallationHealthFinding> => {
+        return findingsOf(scenario(installKind, overrides), QUICKSTART_WORDED);
+      },
+    );
+  }
+
+  test("every finding with words of its own there, as raised, names the quickstart's steps only", () => {
+    const findings: Array<InstallationHealthFinding> =
+      scenarioFindings(QUICKSTART);
+    const raised: Set<string> = new Set(
+      QUICKSTART_WORDED.filter((id: string): boolean => {
+        return findingsOf(findings, [id]).length > 0;
+      }),
+    );
+
+    // Those the scenarios raise: the rest are each module's own tests'.
+    expect(Array.from(raised).sort()).toEqual(
+      [
+        InstallationHealthFindingId.PostgresConnections,
+        InstallationHealthFindingId.GlobalProbeBehind,
+        InstallationHealthFindingId.GlobalProbeDevicesBehind,
+        InstallationHealthFindingId.SharedVisitorAddresses,
+        InstallationHealthFindingId.ShippedEncryptionSecret,
+        InstallationHealthFindingId.TelemetryFireAndForget,
+        InstallationHealthFindingId.InvalidEnvironmentConfig,
+        InstallationHealthFindingId.MigrationFailed,
+        InstallationHealthFindingId.MigrationsPending,
+        InstallationHealthFindingId.DatastoreVersionEndOfLife,
+        InstallationHealthFindingId.NetworkTlsFailed,
+        InstallationHealthFindingId.InsecureTlsBypass,
+        InstallationHealthFindingId.TrustedCaCertificatesUnreadable,
+        InstallationHealthFindingId.TrustedCaCertificateExpiry,
+        InstallationHealthFindingId.DatabaseTlsUnverified,
+        InstallationHealthFindingId.TwilioCallbacksRefused,
+        InstallationHealthFindingId.TwilioCallbacksNotReaching,
+        InstallationHealthFindingId.StartupMigrationFailed,
+        InstallationHealthFindingId.DatabaseNewerThanApp,
+        InstallationHealthFindingId.ClickhouseDisk,
+        InstallationHealthFindingId.SelfHeartbeatNotTaken,
+        InstallationHealthFindingId.AddressMismatch,
+        InstallationHealthFindingId.ShippedProbeKey,
+        InstallationHealthFindingId.ShippedClusterKey,
+        InstallationHealthFindingId.ShippedDatastorePassword,
+        InstallationHealthFindingId.InboundEmailSecretMissing,
+        InstallationHealthFindingId.EncryptionSecretMismatch,
+      ].sort(),
+    );
+
+    for (const finding of findings) {
+      const fix: string = finding.fix || "";
+
+      expect({
+        id: finding.id,
+        forbidden: NOT_ON_THE_QUICKSTART.exec(filled(fix))?.[0],
+        namesItsFile: fix.includes("compose.quickstart.yml"),
+      }).toEqual({ id: finding.id, forbidden: undefined, namesItsFile: true });
+    }
+  });
+
+  test("the same findings on every other install never read the quickstart's words, and a server that cannot tell reads what a reader that was not told does", () => {
+    for (const installKind of NOT_QUICKSTART) {
+      for (const finding of scenarioFindings(installKind)) {
+        expect({
+          installKind,
+          id: finding.id,
+          isQuickstart: (finding.fix || "").includes("compose.quickstart.yml"),
+        }).toEqual({ installKind, id: finding.id, isQuickstart: false });
+      }
+    }
+
+    const fixes: (
+      installKind: ServerInstallKind | undefined,
+    ) => Array<[string, string | null]> = (
+      installKind: ServerInstallKind | undefined,
+    ): Array<[string, string | null]> => {
+      return scenarioFindings(installKind).map(
+        (finding: InstallationHealthFinding): [string, string | null] => {
+          return [finding.id, finding.fix];
+        },
+      );
+    };
+
+    expect(fixes(ServerInstallKind.Unknown)).toEqual(fixes(undefined));
+  });
+
+  test("a Valkey with no memory limit: VALKEY_MAX_MEMORY in the quickstart's .env, the words for both elsewhere", () => {
+    const noLimit: Partial<InstallationHealthFacts> = {
+      valkeyHealth: {
+        usedMemoryInBytes: 500 * 1024 * 1024,
+        maxMemoryInBytes: 0,
+        maxMemoryPolicy: "noeviction",
+      },
+    };
+
+    expect(
+      findingOn(
+        quiet({ installKind: QUICKSTART, ...noLimit }),
+        InstallationHealthFindingId.ValkeyMemory,
+      ).fix,
+    ).toBe(quickstartOf(INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fixOn));
+
+    for (const installKind of NOT_QUICKSTART) {
+      expect(
+        findingOn(
+          quiet({ installKind: installKind, ...noLimit }),
+          InstallationHealthFindingId.ValkeyMemory,
+        ).fix,
+      ).toBe(INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT.fix);
+    }
+  });
+
+  test("ClickHouse's disk, the address the Admin Dashboard was opened at, and your own certificate: each install's own, the quickstart's there", () => {
+    const disk: Partial<InstallationHealthFacts> = {
+      clickhouseDisks: [
+        { name: "default", freeInBytes: 5e9, totalInBytes: 100e9 },
+      ],
+    };
+    const address: (
+      installKind: ServerInstallKind | undefined,
+    ) => Partial<InstallationHealthFacts> = (
+      installKind: ServerInstallKind | undefined,
+    ): Partial<InstallationHealthFacts> => {
+      return {
+        addressMismatch: {
+          openedAt: "https://status.example.com",
+          host: "localhost",
+          httpProtocol: "http",
+          linksAt: "http://localhost",
+          openedHost: "status.example.com",
+          openedProtocol: "https",
+          installKind: installKind,
+        },
+      };
+    };
+    const certificate: ServedCertificateFact = {
+      state: ServedCertificateState.Expired,
+      address: "oneuptime.example.com",
+      issuer: "Acme CA",
+      expiresAt: "2026-11-30T10:00:00.000Z",
+      daysUntilExpiry: -4,
+      checkedAt: "2026-12-04T10:00:00.000Z",
+      isOwnCertificate: true,
+    };
+    const expired: { fix: string; fixOn?: InstallKindWords | undefined } =
+      INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS[
+        ServedCertificateState.Expired
+      ]!;
+    const fixOf: (
+      facts: InstallationHealthFacts,
+      id: InstallationHealthFindingId,
+    ) => string | null = (
+      facts: InstallationHealthFacts,
+      id: InstallationHealthFindingId,
+    ): string | null => {
+      return findingOn(facts, id).fix;
+    };
+
+    const before: Record<
+      string,
+      { disk: string; address: string; certificate: string }
+    > = {
+      [ServerInstallKind.DockerCompose]: {
+        disk: INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerCompose,
+        address: INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerCompose,
+        certificate: expired.fix,
+      },
+      [ServerInstallKind.Kubernetes]: {
+        disk: INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.kubernetes,
+        address: INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.kubernetes,
+        certificate: expired.fix,
+      },
+      [ServerInstallKind.Unknown]: {
+        disk: INSTALLATION_HEALTH_WORDS[
+          InstallationHealthFindingId.ClickhouseDisk
+        ].fix,
+        address:
+          INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.AddressMismatch]
+            .fix,
+        certificate: expired.fix,
+      },
+      [QUICKSTART]: {
+        disk: INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX.dockerComposeQuickstart,
+        address:
+          INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX.dockerComposeQuickstart,
+        certificate: quickstartOf(expired.fixOn)!,
+      },
+    };
+
+    for (const installKind of Object.keys(before) as Array<ServerInstallKind>) {
+      expect({
+        installKind,
+        disk: fixOf(
+          quiet({ installKind: installKind, ...disk }),
+          InstallationHealthFindingId.ClickhouseDisk,
+        ),
+        address: fixOf(
+          quiet(address(installKind)),
+          InstallationHealthFindingId.AddressMismatch,
+        ),
+        certificate: fixOf(
+          quiet({ installKind: installKind, servedCertificate: certificate }),
+          InstallationHealthFindingId.TlsServedCertificate,
+        ),
+      }).toEqual({ installKind, ...before[installKind] });
+    }
+  });
+
+  test("the global Runner the install runs: the quickstart's service, each install's own elsewhere", () => {
+    const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
+      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX_ON;
+    const runnerFix: (
+      installKind: ServerInstallKind | undefined,
+    ) => string | null = (
+      installKind: ServerInstallKind | undefined,
+    ): string | null => {
+      return InstallationHealthUtil.globalRunnerFindings(
+        quiet({
+          installKind: installKind,
+          globalRunners: {
+            runners: [
+              {
+                id: BUNDLED_GLOBAL_RUNNER_ID,
+                name: "Global Runner",
+                lastAlive: "2026-12-04T11:50:00.000Z",
+                markedOfflineAt: null,
+              },
+            ],
+            silentBefore: "2026-12-04T11:55:00.000Z",
+          },
+        }),
+      )[0]!.fix;
+    };
+
+    expect(runnerFix(QUICKSTART)).toBe(fixOn[QUICKSTART]);
+    expect(runnerFix(ServerInstallKind.DockerCompose)).toBe(
+      fixOn[ServerInstallKind.DockerCompose],
+    );
+    expect(runnerFix(ServerInstallKind.Kubernetes)).toBe(
+      fixOn[ServerInstallKind.Kubernetes],
+    );
+    expect(runnerFix(ServerInstallKind.Unknown)).toBe(
+      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+    );
+    expect(runnerFix(undefined)).toBe(
+      INSTALLATION_HEALTH_BUNDLED_GLOBAL_RUNNER_FIX,
+    );
+  });
+
+  test("a Slack or Teams app: its settings in the quickstart's .env, and each problem's fix as it was elsewhere", () => {
+    const status: WorkspaceAppStatus = {
+      app: WorkspaceApp.Slack,
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.SettingMissing,
+          since: null,
+          code: null,
+          error: null,
+          setting: "SLACK_APP_CLIENT_SECRET",
+        },
+        {
+          problem: WorkspaceAppProblem.SigningSecretRefused,
+          since: EARLIER,
+          code: null,
+          error: null,
+          setting: null,
+        },
+      ],
+      lastWorkedAt: null,
+      lastCheckedAt: null,
+      checkProblem: null,
+    };
+    // The checklist's Slack and Microsoft Teams check, as the findings read it.
+    const serverSetup: ServerSetupChecklistAnswer = {
+      checks: [
+        {
+          id: ServerSetupCheckId.SlackAndMicrosoftTeams,
+          workspaceApps: [status],
+        },
+      ],
+    } as unknown as ServerSetupChecklistAnswer;
+    const fixes: (
+      installKind: ServerInstallKind | undefined,
+    ) => Array<string | null> = (
+      installKind: ServerInstallKind | undefined,
+    ): Array<string | null> => {
+      return InstallationHealthUtil.workspaceAppFindings(
+        quiet({ installKind: installKind, serverSetup: serverSetup }),
+      ).map((finding: InstallationHealthFinding): string | null => {
+        return finding.fix;
+      });
+    };
+
+    expect(fixes(QUICKSTART)).toEqual([
+      quickstartOf(
+        INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[
+          WorkspaceAppProblem.SettingMissing
+        ],
+      ),
+      quickstartOf(
+        INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[
+          WorkspaceAppProblem.SigningSecretRefused
+        ],
+      ),
+    ]);
+
+    for (const installKind of NOT_QUICKSTART) {
+      expect(fixes(installKind)).toEqual([
+        WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SettingMissing].fix,
+        WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SigningSecretRefused]
+          .fix,
+      ]);
+    }
+  });
+
+  describe("a global probe that is behind", () => {
+    const copies: (count: number) => Array<ProbeDevicePollCopy> = (
+      count: number,
+    ): Array<ProbeDevicePollCopy> => {
+      return Array.from({ length: count }, (): ProbeDevicePollCopy => {
+        return { pollsAtOnce: 25, isSaturated: true };
+      });
+    };
+    // One copy that needs only more devices polled at once.
+    const ONE_COPY: ProbeDevicePollCapacity =
+      ProbeDevicePollCapacityUtil.assess({
+        deviceCount: 400,
+        pollsDuePerMinute: 80,
+        pollsPerMinute: 30,
+        copies: copies(1),
+      });
+    // Five copies that need more of them.
+    const FIVE_COPIES: ProbeDevicePollCapacity =
+      ProbeDevicePollCapacityUtil.assess({
+        deviceCount: 6000,
+        pollsDuePerMinute: 1200,
+        pollsPerMinute: 6000 / 31,
+        copies: copies(5),
+      });
+
+    function behind(
+      installKind: ServerInstallKind | undefined,
+      probe: Partial<InstallationHealthProbeBehind>,
+    ): InstallationHealthFinding {
+      const findings: Array<InstallationHealthFinding> =
+        InstallationHealthUtil.probeFindings(
+          quiet({
+            installKind: installKind,
+            globalProbesBehind: [
+              {
+                id: "33333333-3333-4333-8333-333333333333",
+                name: "Probe-1",
+                since: "2026-12-03T11:20:00.000Z",
+                ...probe,
+              },
+            ],
+          }),
+        );
+
+      expect(findings).toHaveLength(1);
+
+      return findings[0]!;
+    }
+
+    const MONITORS: Partial<InstallationHealthProbeBehind> = {
+      work: ProbeBehindWork.MonitorChecks,
+    };
+    const DEVICES: Partial<InstallationHealthProbeBehind> = {
+      work: ProbeBehindWork.DevicePolls,
+    };
+
+    test("probe-1, set by GLOBAL_PROBE_1_* in its .env: its own setting there, then up -d", () => {
+      const probeOne: Partial<InstallationHealthProbeBehind> = {
+        configEnvPrefix: "GLOBAL_PROBE_1",
+      };
+      const cases: Array<
+        [Partial<InstallationHealthProbeBehind>, string | undefined, string]
+      > = [
+        [
+          MONITORS,
+          quickstartOf(INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.monitorChecks),
+          "GLOBAL_PROBE_1_MONITORING_WORKERS",
+        ],
+        [
+          DEVICES,
+          quickstartOf(INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePolls),
+          "GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY",
+        ],
+        [
+          { ...DEVICES, capacity: ONE_COPY },
+          quickstartOf(
+            INSTALLATION_HEALTH_COMPOSE_PROBE_FIX_ON.devicePollsOneCopy,
+          ),
+          "GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY",
+        ],
+        [
+          { ...DEVICES, capacity: FIVE_COPIES },
+          INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX.devicePollsCopies,
+          "GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY",
+        ],
+      ];
+
+      for (const [probe, fix, setting] of cases) {
+        const finding: InstallationHealthFinding = behind(QUICKSTART, {
+          ...probeOne,
+          ...probe,
+        });
+
+        expect(finding.fix).toBe(fix);
+        expect(finding.values["setting"]).toBe(setting);
+        expect(finding.fixSentence).not.toMatch(NOT_ON_THE_QUICKSTART);
+        expect(finding.fixSentence).toContain(
+          `${setting} in .env beside compose.quickstart.yml`,
+        );
+      }
+    });
+
+    test("a probe set by settings the quickstart does not read is one run by hand there, and Compose's own elsewhere", () => {
+      const probeTwo: Partial<InstallationHealthProbeBehind> = {
+        configEnvPrefix: "GLOBAL_PROBE_2",
+      };
+      const cases: Array<[Partial<InstallationHealthProbeBehind>, string]> = [
+        [MONITORS, INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.monitorChecks],
+        [DEVICES, INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePolls],
+        [
+          { ...DEVICES, capacity: ONE_COPY },
+          INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePollsOneCopy,
+        ],
+        [
+          { ...DEVICES, capacity: FIVE_COPIES },
+          INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePollsCopies,
+        ],
+      ];
+
+      for (const [probe, fix] of cases) {
+        const finding: InstallationHealthFinding = behind(QUICKSTART, {
+          ...probeTwo,
+          ...probe,
+        });
+
+        expect(finding.fix).toBe(fix);
+        expect(finding.fixSentence).not.toContain("GLOBAL_PROBE_2");
+        expect(finding.fixSentence).not.toMatch(NOT_ON_THE_QUICKSTART);
+      }
+
+      // Docker Compose, and a server that cannot tell, name probe-2's own, as before.
+      for (const installKind of NOT_QUICKSTART) {
+        const finding: InstallationHealthFinding = behind(installKind, {
+          ...probeTwo,
+          ...MONITORS,
+        });
+
+        expect(finding.fix).toBe(
+          INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks,
+        );
+        expect(finding.values["setting"]).toBe(
+          "GLOBAL_PROBE_2_MONITORING_WORKERS",
+        );
+      }
+    });
+
+    test("one that says nothing of how it is run: probe-1's settings, if it is probe-1, and never a Helm value", () => {
+      const cases: Array<[Partial<InstallationHealthProbeBehind>, string]> = [
+        [
+          MONITORS,
+          InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.GlobalProbeBehind,
+            QUICKSTART,
+          ),
+        ],
+        [
+          DEVICES,
+          InstallationHealthUtil.getFix(
+            InstallationHealthFindingId.GlobalProbeDevicesBehind,
+            QUICKSTART,
+          ),
+        ],
+        [
+          { ...DEVICES, capacity: ONE_COPY },
+          quickstartOf(INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.oneCopy)!,
+        ],
+        [
+          { ...DEVICES, capacity: FIVE_COPIES },
+          quickstartOf(INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX_ON.copies)!,
+        ],
+      ];
+
+      for (const [probe, fix] of cases) {
+        const finding: InstallationHealthFinding = behind(QUICKSTART, probe);
+
+        expect(finding.fix).toBe(fix);
+        expect(filled(finding.fix || "")).not.toMatch(NOT_ON_THE_QUICKSTART);
+        expect(finding.fix).toContain("compose.quickstart.yml");
+      }
+
+      // Every other install reads the sized words for both, as before.
+      for (const installKind of NOT_QUICKSTART) {
+        expect(
+          behind(installKind, { ...DEVICES, capacity: ONE_COPY }).fix,
+        ).toBe(INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy);
+        expect(
+          behind(installKind, { ...DEVICES, capacity: FIVE_COPIES }).fix,
+        ).toBe(INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies);
+        expect(
+          behind(installKind, {
+            ...DEVICES,
+            capacity: ONE_COPY,
+            configEnvPrefix: "GLOBAL_PROBE_1",
+          }).fix,
+        ).toBe(INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy);
+      }
+    });
+
+    test("inverted batching on probe-1 names its settings in the quickstart's .env, and Compose's config.env elsewhere", () => {
+      const batching: (
+        installKind: ServerInstallKind | undefined,
+      ) => InstallationHealthFinding = (
+        installKind: ServerInstallKind | undefined,
+      ): InstallationHealthFinding => {
+        const replica: ProbeReplicaDiagnostics = parseProbeReplicaDiagnostics({
+          instanceId: "a",
+          hostname: "a",
+          reportedAt: "2026-12-03T12:00:00.000Z",
+          monitoringWorkers: 50,
+          monitorFetchLimit: 1,
+          configEnvPrefix: "GLOBAL_PROBE_1",
+        })!;
+        const fleet: ProbeFleetDiagnosticsSummary = {
+          probes: [
+            {
+              probeId: "22222222-2222-4222-8222-222222222222",
+              probeName: "Probe-1",
+              replicas: [replica],
+              evaluation: {
+                replicaCount: 1,
+                healthyReplicaCount: 0,
+                unhealthyReplicaCount: 1,
+                issues: [],
+                issueCountsByKind: {
+                  [ProbeReplicaIssueKind.InvertedBatching]: 1,
+                },
+              },
+            },
+          ],
+          totalReplicaCount: 1,
+          unhealthyReplicaCount: 1,
+          issueCountsByKind: { [ProbeReplicaIssueKind.InvertedBatching]: 1 },
+        };
+
+        return findingsOf(
+          InstallationHealthUtil.probeFleetFindings(
+            quiet({ installKind: installKind, probeFleetDiagnostics: fleet }),
+          ),
+          [InstallationHealthFindingId.ProbeInvertedBatching],
+        )[0]!;
+      };
+
+      expect(batching(QUICKSTART).fix).toBe(
+        INSTALLATION_HEALTH_QUICKSTART_PROBE_MORE_FIX.invertedBatching,
+      );
+
+      for (const installKind of NOT_QUICKSTART) {
+        expect(batching(installKind).fix).toBe(
+          INSTALLATION_HEALTH_COMPOSE_PROBE_MORE_FIX.invertedBatching,
+        );
+      }
+    });
   });
 });
 

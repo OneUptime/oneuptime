@@ -541,10 +541,13 @@ describe("the shared visitor address's fix", () => {
   });
 
   test("never tells the admin to raise trustedProxyHops on Kubernetes", () => {
-    expect(
+    const fixOn: Readonly<Partial<Record<ServerInstallKind, string>>> =
       INSTALLATION_HEALTH_WORDS[
         InstallationHealthFindingId.SharedVisitorAddresses
-      ].fixOn![ServerInstallKind.Kubernetes],
-    ).not.toContain("trustedProxyHops");
+      ].fixOn!;
+
+    expect(fixOn[ServerInstallKind.Kubernetes]).not.toContain(
+      "trustedProxyHops",
+    );
   });
 });

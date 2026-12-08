@@ -5,6 +5,8 @@ import ClickhouseSchemaSyncUtil, {
   ClickhouseSchemaSyncSnapshot,
   ClickhouseSchemaSyncStatus,
 } from "../Database/ClickhouseSchemaSync";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { InstallKindWords, getInstallKindWords } from "./InstallKindWords";
 
 /*
  * WHAT THE CLICKHOUSE SCHEMA SYNC AND THE STARTUP MIGRATIONS COULD NOT DO,
@@ -93,6 +95,19 @@ export const INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX: Readonly<{
   ),
 };
 
+/*
+ * The error's fix on the standalone quickstart (#13059), whose app syncs
+ * the schema as it starts: restarting it runs the sync again. Docker
+ * Compose, Kubernetes and a server that cannot tell read the words for
+ * both.
+ */
+export const INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_ERROR_FIX_ON: InstallKindWords =
+  {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Fix what the error names, such as a ClickHouse host that is down or out of disk, then run the sync again: restart OneUptime with docker compose -f compose.quickstart.yml restart app.",
+    ),
+  };
+
 // What a finding of the ClickHouse schema says: null when the catalogue's.
 export interface ClickhouseSchemaSentence {
   words: string | null;
@@ -158,21 +173,29 @@ export default class MigrationStepsHealthUtil {
 
   /*
    * What a finding of the latest sync says, or null when it found nothing
-   * and got through: a sync that stopped first, then its main issue.
+   * and got through: a sync that stopped first, then its main issue. The
+   * fix of an error is the install's own (installKind); left out, the
+   * words for both.
    */
   public static describeClickhouseSchema(
     schema: InstallationHealthClickhouseSchema,
+    installKind?: ServerInstallKind | null | undefined,
   ): ClickhouseSchemaSentence | null {
     const sync: ClickhouseSchemaSyncSnapshot = schema.sync;
     const fixOfIssue: string | null =
       schema.pendingDataMigrations > 0
         ? INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.dataMigrationsLeft
         : null;
+    const fixOfError: string = getInstallKindWords({
+      installKind: installKind,
+      both: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.error,
+      byInstallKind: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_ERROR_FIX_ON,
+    });
 
     if (sync.status === ClickhouseSchemaSyncStatus.Failed) {
       return {
         words: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS.syncFailed,
-        fix: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.error,
+        fix: fixOfError,
         values: {
           version: sync.appVersion,
           reason: sync.errorMessage || NO_ERROR_RECORDED,
@@ -210,14 +233,14 @@ export default class MigrationStepsHealthUtil {
       case ClickhouseSchemaIssueKind.ViewFailed:
         return {
           words: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS.viewFailed,
-          fix: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.error,
+          fix: fixOfError,
           values: values,
           times: {},
         };
       case ClickhouseSchemaIssueKind.ColumnNotAdded:
         return {
           words: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_WORDS.columnNotAdded,
-          fix: INSTALLATION_HEALTH_CLICKHOUSE_SCHEMA_FIX.error,
+          fix: fixOfError,
           values: values,
           times: {},
         };

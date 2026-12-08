@@ -1,5 +1,10 @@
 import { translationKey } from "../Translator";
 import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import {
+  QUEUE_JOBS_ON_QUICKSTART,
+  QueueJobsRunBy,
+} from "../InstanceCapacity/QueueWait";
+import { InstallKindWords } from "./InstallKindWords";
 import { InstallationHealthQueueFailures } from "./QueueJobFailuresHealth";
 
 /*
@@ -26,6 +31,10 @@ import { InstallationHealthQueueFailures } from "./QueueJobFailuresHealth";
  *   - who works the queues on this install, for each finding's fix: the
  *     app itself, or worker containers or pods of their own, and, for the
  *     critical queues the install leaves to them, critical workers (#12914).
+ *     The standalone quickstart (compose.quickstart.yml, #13059) runs none
+ *     of those: its app works every queue unless its .env says otherwise
+ *     (DISABLE_QUEUE_WORKERS, WORKER_QUEUES, TELEMETRY_WRITER_URL), so its
+ *     fixes give the queues back to the app, in its own steps.
  *
  * Pure, with no Node or browser APIs. Queue names are written here as the
  * server's QueueName values, which this cannot import.
@@ -147,13 +156,18 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_WORDS: Readonly<{
  * Kubernetes, the critical workers when the queues are the ones the
  * install leaves to them (#12914), this server itself when it built a
  * worker for one of them, or, while the server cannot tell how it was
- * installed, each way named.
+ * installed, each way named. The standalone quickstart runs no worker or
+ * critical worker containers (#13059): its fix gives the queues back to
+ * its app, in the .env beside compose.quickstart.yml. Its app working
+ * them yet not connected reads `worksHere`, which holds there as it is.
  */
 export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
   dockerCompose: string;
   kubernetes: string;
+  quickstart: string;
   criticalWorkersOnDockerCompose: string;
   criticalWorkersOnKubernetes: string;
+  criticalWorkersOnQuickstart: string;
   criticalWorkers: string;
   worksHere: string;
   unknown: string;
@@ -164,6 +178,8 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
   kubernetes: translationKey(
     "The worker pods work the queues here (worker.enabled), and none of them takes jobs. See why with kubectl get pods -l app={{workerDeployment}} and kubectl logs deploy/{{workerDeployment}}.",
   ),
+  // The quickstart's app is the one server there that can work them (QueueWait).
+  quickstart: QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.Workers],
   // Each queue without a worker is one the critical workers take (#12914).
   criticalWorkersOnDockerCompose: translationKey(
     "WORKER_QUEUES in config.env leaves these queues to the critical-worker containers, and none of them takes jobs. Check that COMPOSE_PROFILES in config.env names critical-worker, run npm start, and read their log with npm run logs --services=critical-worker.",
@@ -171,6 +187,9 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
   criticalWorkersOnKubernetes: translationKey(
     "The critical worker pods work these queues here (criticalWorker.enabled), and none of them takes jobs. See why with kubectl get pods -l app={{criticalWorkerDeployment}} and kubectl logs deploy/{{criticalWorkerDeployment}}.",
   ),
+  // WORKER_QUEUES in the quickstart's .env, with no critical workers to take them (QueueWait).
+  criticalWorkersOnQuickstart:
+    QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.CriticalWorkers],
   criticalWorkers: translationKey(
     "WORKER_QUEUES leaves these queues to critical workers of their own, and none of them takes jobs. Start them, such as the critical-worker containers (COMPOSE_PROFILES=critical-worker) or the critical worker pods (criticalWorker.enabled in the Helm values), and read their log for why they stopped.",
   ),
@@ -180,6 +199,17 @@ export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX: Readonly<{
   unknown: translationKey(
     "Start a server that works the queues: one without DISABLE_QUEUE_WORKERS=true, such as the worker containers (COMPOSE_PROFILES=worker) or the worker pods (worker.enabled in the Helm values), and read its log for why it stopped.",
   ),
+};
+
+/*
+ * The fix of the queues no server works while the server did not say who
+ * works them, beside `unknown`, which names each install's way (the
+ * catalogue's fix, `fixOn` beside it): the quickstart's own (#13059).
+ * Docker Compose and Kubernetes read `unknown`, as before.
+ */
+export const INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX_ON: InstallKindWords = {
+  [ServerInstallKind.DockerComposeQuickstart]:
+    INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.quickstart,
 };
 
 // How many scheduled jobs are overdue: "1 scheduled job", "12 scheduled jobs".
@@ -196,13 +226,20 @@ export const INSTALLATION_HEALTH_SCHEDULED_JOBS: Readonly<{
  * itself, as on a stock install; the worker containers or pods; the
  * critical workers, for a critical queue the install leaves to them
  * (#12914); or, for telemetry, the telemetry writers the workers hand its
- * inserts to.
+ * inserts to. The standalone quickstart runs no worker, critical worker or
+ * telemetry writer containers (#13059): its own words give the server's
+ * memory and CPU to its app, or give it back the queue its .env took from
+ * it, as Capacity's setting says there (QueueWait).
  */
 export const INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX: Readonly<{
   worksHere: string;
   workerTier: string;
   criticalWorkers: string;
   telemetryWriters: string;
+  worksHereOnQuickstart: string;
+  workerTierOnQuickstart: string;
+  criticalWorkersOnQuickstart: string;
+  telemetryWritersOnQuickstart: string;
 }> = {
   worksHere: translationKey(
     "This server works the queue itself: give it more memory and CPU, or move the queues to worker containers or pods of their own, and read its log for jobs that keep failing.",
@@ -215,6 +252,15 @@ export const INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX: Readonly<{
   ),
   telemetryWriters: translationKey(
     "The workers hand this queue's telemetry to the telemetry writers, which insert it into ClickHouse: run more of them (TELEMETRY_WRITER_REPLICAS on Docker Compose, telemetryWriter.replicaCount in the Helm values), and give the workers more memory and CPU.",
+  ),
+  worksHereOnQuickstart: QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.App],
+  // A queue its app does not work: DISABLE_QUEUE_WORKERS or WORKER_QUEUES in its .env.
+  workerTierOnQuickstart: QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.Workers],
+  criticalWorkersOnQuickstart:
+    QUEUE_JOBS_ON_QUICKSTART[QueueJobsRunBy.CriticalWorkers],
+  // TELEMETRY_WRITER_URL in its .env, though it runs no telemetry writers.
+  telemetryWritersOnQuickstart: translationKey(
+    "The app hands this queue's telemetry to the telemetry writers at TELEMETRY_WRITER_URL, which insert it into ClickHouse. The quickstart runs no telemetry writers: remove TELEMETRY_WRITER_URL from .env beside compose.quickstart.yml so the app inserts it itself, then run docker compose -f compose.quickstart.yml up -d.",
   ),
 };
 
@@ -333,18 +379,26 @@ export default class QueueWorkersHealthUtil {
 
   /*
    * The fix, and the values it names, for this install; null while the
-   * server did not say who works its queues: the catalogue's own fix then.
-   * When the answering server built a worker for one of the queues, that
-   * worker is the one that is not connected. When each of the queues is
-   * one the install leaves to critical workers, those are the ones that
-   * stopped (#12914).
+   * server did not say who works its queues: the catalogue's own fix then,
+   * except on the standalone quickstart (`installKind`, #13059), whose app
+   * is the one server there that can work them: its own fix. When the
+   * answering server built a worker for one of the queues, that worker is
+   * the one that is not connected. When each of the queues is one the
+   * install leaves to critical workers, those are the ones that stopped
+   * (#12914).
    */
   public static getNoWorkersFix(
     queueWorkers: InstallationHealthQueueWorkers | null | undefined,
     withoutWorkers: ReadonlyArray<string>,
+    installKind?: ServerInstallKind | null | undefined,
   ): { fix: string; values: Record<string, string> } | null {
     if (!queueWorkers) {
-      return null;
+      return installKind === ServerInstallKind.DockerComposeQuickstart
+        ? {
+            fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.quickstart,
+            values: {},
+          }
+        : null;
     }
 
     const isWorkedHere: boolean = withoutWorkers.some(
@@ -387,6 +441,11 @@ export default class QueueWorkersHealthUtil {
               "<release>-worker",
           },
         };
+      case ServerInstallKind.DockerComposeQuickstart:
+        return {
+          fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.quickstart,
+          values: {},
+        };
       default:
         return {
           fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.unknown,
@@ -414,6 +473,12 @@ export default class QueueWorkersHealthUtil {
               "<release>-critical-worker",
           },
         };
+      // The quickstart runs no critical workers: WORKER_QUEUES in its .env leaves the queues to none (#13059).
+      case ServerInstallKind.DockerComposeQuickstart:
+        return {
+          fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkersOnQuickstart,
+          values: {},
+        };
       default:
         return {
           fix: INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX.criticalWorkers,
@@ -430,7 +495,11 @@ export default class QueueWorkersHealthUtil {
     return Boolean(queueWorkers?.criticalWorkerQueues?.includes(queueName));
   }
 
-  // A backlog's fix, by who works `queueName` here; null while the server did not say.
+  /*
+   * A backlog's fix, by who works `queueName` here, in the standalone
+   * quickstart's own words on it (#13059); null while the server did not
+   * say: the catalogue's fix, which holds on every install.
+   */
   public static getBacklogFix(
     queueWorkers: InstallationHealthQueueWorkers | null | undefined,
     queueName: string,
@@ -439,19 +508,31 @@ export default class QueueWorkersHealthUtil {
       return null;
     }
 
+    const isQuickstart: boolean =
+      queueWorkers.installKind === ServerInstallKind.DockerComposeQuickstart;
+
     if (queueName === TELEMETRY_QUEUE && queueWorkers.hasTelemetryWriters) {
-      return INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.telemetryWriters;
+      return isQuickstart
+        ? INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.telemetryWritersOnQuickstart
+        : INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.telemetryWriters;
     }
 
     if (queueWorkers.queuesWorkedHere.includes(queueName)) {
-      return INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.worksHere;
+      return isQuickstart
+        ? INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.worksHereOnQuickstart
+        : INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.worksHere;
     }
 
-    return QueueWorkersHealthUtil.isLeftToCriticalWorkers(
-      queueWorkers,
-      queueName,
-    )
-      ? INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkers
+    if (
+      QueueWorkersHealthUtil.isLeftToCriticalWorkers(queueWorkers, queueName)
+    ) {
+      return isQuickstart
+        ? INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkersOnQuickstart
+        : INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.criticalWorkers;
+    }
+
+    return isQuickstart
+      ? INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.workerTierOnQuickstart
       : INSTALLATION_HEALTH_QUEUE_BACKLOG_FIX.workerTier;
   }
 

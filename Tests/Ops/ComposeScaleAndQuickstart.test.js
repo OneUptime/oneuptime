@@ -514,10 +514,15 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(pgb.healthcheck.test.join(" ")).toContain("6432");
   });
 
-  test("compose.quickstart.yml needs no clone: zero relative host mounts, the probe's seccomp profile its one other file, and embedded valid ClickHouse XML configs", () => {
+  test("compose.quickstart.yml needs no clone: no file of the repository mounted, the probe's seccomp profile its one other file, and embedded valid ClickHouse XML configs", () => {
     const raw = readText("compose.quickstart.yml");
 
-    // No relative bind mounts (e.g., ./Clickhouse/..., ./packages/...) anywhere.
+    /*
+     * No bind mount of the repository's files (e.g., ./Clickhouse/...,
+     * ./packages/...) anywhere. The certs folder, which Docker makes, and
+     * the file TRUSTED_CA_CERTIFICATES_FILE names are mounted from the
+     * quickstart's folder (#13117; ComposeQuickstartParity.test.js).
+     */
     expect(raw).not.toMatch(/-\s+\.\/[^\s]+:/);
     expect(raw).not.toMatch(/seccomp=\.\/packages\//);
 
@@ -553,12 +558,13 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(
       quickstart.services.postgres.environment.POSTGRES_PASSWORD_FILE,
     ).toBe("/run/oneuptime-secrets/DATABASE_PASSWORD");
-    expect(quickstart.services["probe-1"].volumes).toEqual([
-      "agent-secrets:/run/oneuptime-agent-secrets:ro",
-    ]);
-    expect(quickstart.services["global-runner"].volumes).toEqual([
-      "agent-secrets:/run/oneuptime-agent-secrets:ro",
-    ]);
+    // The probe and the runner: their own keys, and the file of certificate authorities (#13117).
+    for (const agent of ["probe-1", "global-runner"]) {
+      expect(quickstart.services[agent].volumes).toEqual([
+        "agent-secrets:/run/oneuptime-agent-secrets:ro",
+        quickstart["x-trusted-ca-certificates-file"],
+      ]);
+    }
 
     // No datastore ports published; all services define stop_grace_period and healthchecks.
     for (const ds of ["postgres", "clickhouse", "valkey"]) {

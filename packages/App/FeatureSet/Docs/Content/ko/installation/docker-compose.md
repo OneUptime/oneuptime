@@ -138,9 +138,8 @@ systemd가 있는 서버에서는 설치 프로그램이 Docker도 부팅할 때
 - `npm run backup`과 `npm run restore`, 그리고 Admin Dashboard의 서버 설정이 그 백업에 대해 보여 주는 내용: 대신 [빠른 시작 백업](#빠른-시작-백업)에서 직접 합니다.
 - `npm run doctor`, 그리고 `npm start`가 OneUptime을 시작하기 전후에 하는 점검.
 - 서버에 맞춘 메모리 한도: 메모리가 16 GB 미만이면 파일 머리글에 나온 대로 `.env`에 직접 설정하세요.
-- low-RAM 및 scale 오버레이, 함께 제공되는 ClamAV, Valkey의 append-only 파일(`VALKEY_APPEND_ONLY`).
+- low-RAM 및 scale 오버레이.
 - 전체 설치가 여는 포트 4317의 gRPC를 통한 OTLP: 빠른 시작은 파일 머리글에 나온 대로 `.env`에 `ONEUPTIME_OTLP_GRPC_PORT`가 설정되어 있을 때만 이 포트를 엽니다.
-- 자체 인증 기관(`TRUSTED_CA_CERTIFICATES_FILE`): 빠른 시작은 이런 파일을 마운트하지 않습니다.
 
 Compose v2 플러그인이 포함된 Docker가 이미 설치되어 있고 저장소를 클론하거나 호스트에 Node.js를 설치하지 않고 OneUptime을 시작하려는 경우, 독립형 `compose.quickstart.yml` 파일을 프로브의 seccomp 프로필과 함께 내려받아 그 폴더에서 실행하세요.
 
@@ -484,7 +483,7 @@ npm start
 
 Admin Dashboard의 **OneUptime 상태**는 `HOST`를 제공하는 인증서가 만료되기 14일 전에 경고하고, 서버 관리자에게 이메일을 보냅니다. ingress가 직접 준비한 인증서를 한 번도 제공하지 못해 대신 임시 인증서를 제공할 때도 그렇다고 알리고, 어디를 봐야 하는지 알려 줍니다.
 
-[독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)은 `certs` 폴더를 마운트하지 않습니다. 직접 준비한 인증서를 쓰려면 설치 프로그램으로 OneUptime을 실행하세요.
+[독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)도 같은 방식으로 `compose.quickstart.yml` 옆의 `certs` 폴더를 ingress에 마운트합니다. 파일을 그곳에 복사하고, 같은 줄을 빠른 시작의 `.env`에 넣은 다음 `docker compose -f compose.quickstart.yml up -d`를 실행하세요. 폴더가 없으면 빠른 시작이 시작될 때 Docker가 만들며, Linux에서는 소유자가 root가 됩니다. `sudo` 없이 파일을 복사하려면 먼저 `mkdir certs`로 직접 만드세요. 빠른 시작에는 파일을 확인하는 `npm start`가 없습니다. ingress가 파일을 제공하지 않으면 `docker compose -f compose.quickstart.yml logs ingress`가 그 이유를 알려 줍니다.
 
 ### 직접 운영하는 리버스 프록시 사용
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start`는 먼저 파일을 확인합니다. 파일이 없거나 인증서가 들어 있지 않으면 멈추고, OneUptime이 신뢰하는 인증 기관이 몇 개인지 알려 줍니다.
 :::
 
-Docker Compose는 이 파일을 앱, ingress, 프로브, 글로벌 Runner에, 그리고 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터에 읽기 전용으로 마운트합니다. 이들은 각각 공개 인증 기관과 함께 이 파일도 신뢰합니다. 이메일, SSO, 웹훅, LLM 공급자, Let's Encrypt나 [자체 ACME 서버](#다른-acme-서버에서-또는-dns로-인증서-주문하기), 그리고 모든 모니터가 해당합니다. 프로브는 시작할 때 합성 모니터의 브라우저에도 이 파일을 줍니다. [독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)은 이런 파일을 마운트하지 않습니다. 자체 인증 기관을 신뢰하게 하려면 설치 프로그램으로 OneUptime을 실행하세요.
+Docker Compose는 이 파일을 앱, ingress, 프로브, 글로벌 Runner에, 그리고 확장 오버레이의 워커, 크리티컬 워커, 텔레메트리 라이터에 읽기 전용으로 마운트합니다. 이들은 각각 공개 인증 기관과 함께 이 파일도 신뢰합니다. 이메일, SSO, 웹훅, LLM 공급자, Let's Encrypt나 [자체 ACME 서버](#다른-acme-서버에서-또는-dns로-인증서-주문하기), 그리고 모든 모니터가 해당합니다. 프로브는 시작할 때 합성 모니터의 브라우저에도 이 파일을 줍니다. [독립 실행 빠른 시작](#독립-실행-빠른-시작-클론-없음-nodejs-없음)도 같은 방식으로 앱, ingress, 프로브, 글로벌 Runner, doctor에 이 파일을 마운트합니다. 빠른 시작의 `.env`에 `compose.quickstart.yml`이 있는 폴더를 기준으로 `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`처럼 지정한 다음 `docker compose -f compose.quickstart.yml up -d`를 실행하세요. 파일을 확인하는 `npm start`는 없습니다. 파일이 없으면 어떤 컨테이너도 교체하기 전에 시작이 멈춥니다.
 
 각 컨테이너는 시작할 때 파일을 읽습니다. 파일의 내용을 바꾼 뒤에는 OneUptime을 다시 시작하세요:
 
@@ -1644,6 +1643,10 @@ docker compose -f compose.quickstart.yml up -d
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#기본값이-바뀐-설정) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 `npm run update`와 마찬가지로 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때 실행됩니다. `up -d`는 마이그레이션을 최대 20분까지 기다리며, 앱이 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. `docker compose -f compose.quickstart.yml logs app`이 아직 `Still applying`을 표시하는데 `dependency failed to start`로 멈추면, 마이그레이션이 끝나기를 기다린 다음 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요.
+
+18.4.0 다음 릴리스부터 빠른 시작의 Valkey는 데이터를 `valkey` 볼륨에 보관하고, 전체 설치의 Valkey처럼 `.env`에서 `VALKEY_APPEND_ONLY`를 읽습니다. 지정하지 않으면 `no`가 적용되며, Valkey는 이전처럼 디스크에 아무것도 보관하지 않습니다. Valkey가 다시 시작되어도 실행을 기다리는 작업과 이미 받은 텔레메트리를 유지하려면 그곳에 `VALKEY_APPEND_ONLY=yes`를 설정하세요. 함께 제공되는 ClamAV는 `.env`에 `COMPOSE_PROFILES=clamav`가 있을 때만 시작되며, `CLAMAV_HOST=clamav`도 있으면 OneUptime이 업로드된 파일을 이 ClamAV로 검사합니다.
+
+새 파일은 옆의 `certs` 폴더를 ingress에, `TRUSTED_CA_CERTIFICATES_FILE`이 가리키는 파일을 앱, ingress, 프로브, 글로벌 Runner, doctor에도 전체 설치와 같은 방식으로 마운트합니다. 따라서 직접 준비한 인증서와 자체 인증 기관을 `.env`에서 쓸 수 있습니다. `certs` 폴더가 없으면 Docker가 빈 폴더를 만듭니다. `.env`에 이미 `TRUSTED_CA_CERTIFICATES_FILE`을 설정해 두었다면(이전에는 어떤 컨테이너에도 전달되지 않았습니다), 업데이트하기 전에 그 파일을 제자리에 두세요. 파일이 없는 동안 `up -d`는 어떤 컨테이너도 교체하기 전에 Docker의 `bind source path does not exist`로 멈춥니다.
 
 ### 빠른 시작 백업
 

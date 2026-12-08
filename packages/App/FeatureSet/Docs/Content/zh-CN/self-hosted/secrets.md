@@ -49,9 +49,17 @@ OneUptime 会显示：
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+在[独立快速开始](/docs/installation/docker-compose#独立快速开始无需克隆无需-nodejs)上，如果它的 `.env` 设置过 `ENCRYPTION_SECRET`，就在你对该 `.env` 的备份中查找；否则在 `oneuptime-secrets.tar` 中查找，它是快速开始存放密钥的 `server-secrets` 卷的[备份](/docs/installation/docker-compose#备份快速开始)。下面的命令从备份中打印出它：
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### 把 ENCRYPTION_SECRET 设回该值
 
 在 Docker Compose 上，把它写入 `config.env` 并运行 `npm start`。在 Kubernetes 上，把 `encryptionSecret`（或你提供给 chart 的 Secret）设为该值，然后运行 `helm upgrade`。当 `ENCRYPTION_SECRET_FILE` 指定了一个文件时，OneUptime 会改为从该文件读取密钥，而且只在启动时读取：把该值放进那个文件，或放进该文件所来自的密钥存储，然后重启 OneUptime（`npm start`，或 `kubectl rollout restart deployment -n <namespace>`）。
+
+在独立快速开始上，把它写入 `compose.quickstart.yml` 旁边的 `.env` 中的 `ENCRYPTION_SECRET`，然后运行 `docker compose -f compose.quickstart.yml up -d --force-recreate app ingress`：它的 `init-secrets` 会在 OneUptime 启动前把它写入 `server-secrets` 卷。
 :::
 
 没有该值，存储的凭据就无法读回。如果仍要用现有的密钥启动 OneUptime，请设置 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`：在 Docker Compose 上写入 `config.env`，在 Kubernetes 上写入 chart 的 `extraEnv`：
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+在独立快速开始上，在 `compose.quickstart.yml` 旁边的 `.env` 中设置 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`，然后运行 `docker compose -f compose.quickstart.yml up -d`。
 
 OneUptime 随后会启动，每次启动时都说明密钥不匹配，并从此用现有的密钥加密它写入的内容。请重新输入每个存储的凭据，并创建新的 API、探测器和摄取密钥。`ENCRYPTION_SECRET` 正确之后，请去掉该设置：在两个密钥下混合存放的值，比只用其中任何一个密钥的值都更难恢复。 如果写入数据时所用的密钥已永久丢失，请改为用一个刻意的步骤收尾：把 OneUptime 现有的密钥设为数据库的密钥。该步骤会要求你输入 `adopt`，用该密钥写入数据库的密钥校验值，使 OneUptime 在每次启动时重新检查它，并按表、列和行列出仍无法用它解密的存储值：这些就是需要重新输入的凭据。然后去掉该设置，**OneUptime 健康状况** 中的 **加密密钥** 发现就会消失：
 
@@ -83,6 +93,8 @@ kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.j
 
 然后从 `extraEnv` 中去掉 `ALLOW_ENCRYPTION_SECRET_MISMATCH`，并运行 `helm upgrade`。
 :::
+
+在独立快速开始上，在该发现上点击 **采用 ENCRYPTION_SECRET**，然后从 `compose.quickstart.yml` 旁边的 `.env` 中去掉 `ALLOW_ENCRYPTION_SECRET_MISMATCH`，并运行 `docker compose -f compose.quickstart.yml up -d`。
 
 ## 轮换 ENCRYPTION_SECRET
 

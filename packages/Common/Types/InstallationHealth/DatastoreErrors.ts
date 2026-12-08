@@ -87,7 +87,8 @@ export const isPostgresPoolExhausted: (
 /*
  * What a fix may name for each datastore, by what it sets: config.env's
  * names on Docker Compose, the Helm values on Kubernetes. Names only, which
- * read the same in every language.
+ * read the same in every language. The standalone quickstart reads
+ * config.env's names from the .env beside compose.quickstart.yml (#13059).
  */
 interface DatastoreSettings {
   address: string;
@@ -269,14 +270,34 @@ export const INSTALLATION_HEALTH_POSTGRES_POOL_FIX: Readonly<{
     [ServerInstallKind.Kubernetes]: translationKey(
       "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise deployment.databaseMaxOpenConnections, or the component's own databaseMaxOpenConnections, in your Helm values, within PostgreSQL's max_connections, then run helm upgrade.",
     ),
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Find what holds them: OneUptime Health's PostgreSQL lock waits and long transactions name the sessions in their way. If OneUptime needs more connections, raise DATABASE_MAX_OPEN_CONNECTIONS in .env beside compose.quickstart.yml, within PostgreSQL's max_connections (POSTGRES_MAX_CONNECTIONS), then run docker compose -f compose.quickstart.yml up -d.",
+    ),
   },
 };
+
+/*
+ * A full disk on Docker Compose: the server's own, where Docker keeps the
+ * datastore's volume. The standalone quickstart keeps its datastores in
+ * volumes on the server's disk too, so it reads the same words.
+ */
+const DISK_FULL_FIX_ON_DOCKER_COMPOSE: string = translationKey(
+  "Free space on this host's disk, where Docker keeps the {{datastore}} volume (docker system df shows what Docker holds), and read its log for what it could not write.",
+);
 
 /*
  * What to do, by kind, on each install: {{datastore}} is its name,
  * {{settings}} the settings that kind is fixed with (on a server that
  * cannot tell how it was installed, both installs' with where each is
  * set). A kind with no entry - Unknown - keeps its datastore's own fix.
+ *
+ * The standalone quickstart (#13059) runs its datastores as its postgres,
+ * clickhouse and valkey services, or uses ones of your own its .env points
+ * at. A stopped one starts again with
+ * `docker compose -f compose.quickstart.yml up -d`, and config.env's names
+ * go in its .env. A password there reaches the app and the ingress through
+ * the server-secrets volume, which they read only as they start: hence
+ * `--force-recreate app ingress`, as the quickstart's doctor says of its key.
  */
 export const INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES: Readonly<
   Partial<
@@ -297,6 +318,9 @@ export const INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Check that the {{datastore}} pod is running and ready with kubectl get pods. If it runs outside the cluster, set {{settings}} in your Helm values to its address, then run helm upgrade.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Start {{datastore}} with docker compose -f compose.quickstart.yml up -d, which starts every OneUptime container that has stopped. If it runs elsewhere, set {{settings}} in .env beside compose.quickstart.yml to its address, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   [InstallationHealthDatastoreErrorKind.HostNotFound]: {
@@ -309,6 +333,9 @@ export const INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set {{settings}} in your Helm values to a host name that resolves, then run helm upgrade. For the {{datastore}} the chart runs, check that its Service exists with kubectl get svc.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set {{settings}} in .env beside compose.quickstart.yml to a host name that resolves, then run docker compose -f compose.quickstart.yml up -d. A stopped container's name does not resolve either: docker compose -f compose.quickstart.yml up -d starts the {{datastore}} container if it has stopped.",
       ),
     },
   },
@@ -328,6 +355,9 @@ export const INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set {{settings}} in your Helm values to match {{datastore}}'s TLS: whether it takes TLS at all, and the certificate authority that signed its certificate. Then run helm upgrade.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set {{settings}} in .env beside compose.quickstart.yml to match {{datastore}}'s TLS: whether it takes TLS at all, and the certificate authority that signed its certificate. Then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   [InstallationHealthDatastoreErrorKind.Authentication]: {
@@ -340,6 +370,9 @@ export const INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set {{settings}} in your Helm values to the user name and password {{datastore}} holds, then run helm upgrade.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set {{settings}} in .env beside compose.quickstart.yml to the user name and password {{datastore}} holds, then run docker compose -f compose.quickstart.yml up -d --force-recreate app ingress.",
       ),
     },
   },
@@ -354,6 +387,9 @@ export const INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Set {{settings}} in your Helm values to a database {{datastore}} has, or create that database, then run helm upgrade.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Set {{settings}} in .env beside compose.quickstart.yml to a database {{datastore}} has, or create that database, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   [InstallationHealthDatastoreErrorKind.Starting]: {
@@ -366,12 +402,12 @@ export const INSTALLATION_HEALTH_DATASTORE_ERROR_FIXES: Readonly<
       "Free space on the disk {{datastore}} writes to, or move it to a larger one, and read its log for what it could not write.",
     ),
     byInstallKind: {
-      [ServerInstallKind.DockerCompose]: translationKey(
-        "Free space on this host's disk, where Docker keeps the {{datastore}} volume (docker system df shows what Docker holds), and read its log for what it could not write.",
-      ),
+      [ServerInstallKind.DockerCompose]: DISK_FULL_FIX_ON_DOCKER_COMPOSE,
       [ServerInstallKind.Kubernetes]: translationKey(
         "Grow the {{datastore}} volume: raise {{settings}} in your Helm values, on a StorageClass that allows volume expansion, then run helm upgrade. Its log says what it could not write.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]:
+        DISK_FULL_FIX_ON_DOCKER_COMPOSE,
     },
   },
   [InstallationHealthDatastoreErrorKind.PoolExhausted]: {
@@ -407,6 +443,9 @@ export const INSTALLATION_HEALTH_DATASTORE_TOO_MANY_CLIENTS_FIXES: Readonly<
       [ServerInstallKind.Kubernetes]: translationKey(
         "Raise PostgreSQL's max_connections, in postgresql.primary.configuration for the PostgreSQL the chart runs, or lower the connections each pod opens with deployment.databaseMaxOpenConnections in your Helm values, then run helm upgrade.",
       ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Raise PostgreSQL's max_connections with POSTGRES_MAX_CONNECTIONS in .env beside compose.quickstart.yml, or lower the connections each OneUptime container opens with DATABASE_MAX_OPEN_CONNECTIONS, then run docker compose -f compose.quickstart.yml up -d.",
+      ),
     },
   },
   [InstallationHealthPingedDatastore.Clickhouse]: {
@@ -419,6 +458,9 @@ export const INSTALLATION_HEALTH_DATASTORE_TOO_MANY_CLIENTS_FIXES: Readonly<
       ),
       [ServerInstallKind.Kubernetes]: translationKey(
         "Raise ClickHouse's max_concurrent_queries, in clickhouse.configuration for the ClickHouse the chart runs, or lower the queries each pod runs at once with each component's clickhouseMaxOpenConnections in your Helm values, then run helm upgrade.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Raise ClickHouse's max_concurrent_queries with CLICKHOUSE_MAX_CONCURRENT_QUERIES in .env beside compose.quickstart.yml, or lower the queries each OneUptime container runs at once with CLICKHOUSE_MAX_OPEN_CONNECTIONS, then run docker compose -f compose.quickstart.yml up -d.",
       ),
     },
   },
@@ -461,7 +503,8 @@ export default class DatastoreErrorsUtil {
   /*
    * The settings a kind of error is fixed with on this install - both
    * installs', with where each is set, on a server that cannot tell - or
-   * "" when it is fixed with none.
+   * "" when it is fixed with none. The standalone quickstart's are
+   * config.env's names, which it reads from its .env (#13059).
    */
   public static getSettings(data: {
     datastore: InstallationHealthPingedDatastore;
@@ -477,6 +520,10 @@ export default class DatastoreErrorsUtil {
 
     const settings: DatastoreSettingsByInstall =
       INSTALLATION_HEALTH_DATASTORE_SETTINGS[data.datastore];
+
+    if (data.installKind === ServerInstallKind.DockerComposeQuickstart) {
+      return settings[ServerInstallKind.DockerCompose][key];
+    }
 
     if (
       data.installKind === ServerInstallKind.DockerCompose ||

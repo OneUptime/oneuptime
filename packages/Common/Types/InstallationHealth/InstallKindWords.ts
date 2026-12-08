@@ -30,9 +30,15 @@ import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
  * en.json of every app that shows it.
  *
  * The standalone quickstart (compose.quickstart.yml) is Docker Compose
- * without the repository's npm scripts and config.env: a sentence whose
- * steps differ there too gives it its own words as well, with the same
- * {{placeholders}}. One that does not reads the words for both on it.
+ * without the repository's npm scripts and config.env (#13059): its
+ * settings go in the .env beside compose.quickstart.yml, and
+ * `docker compose -f compose.quickstart.yml up -d` applies them. A sentence
+ * whose steps name config.env, npm, a Helm value or kubectl gives it its
+ * own words as well, with the same {{placeholders}}. A sentence that names
+ * both installs and has no words of each, because it reads well enough on
+ * Docker Compose and on Kubernetes, gives the quickstart its own alone. One
+ * whose steps hold on the quickstart as they are reads the words for both
+ * on it.
  *
  * Each shape names every key it has, none of them optional, so the words
  * of a sentence read as a list of sentences (Object.values), as the
@@ -47,6 +53,9 @@ export type InstallKindWords =
       [ServerInstallKind.DockerCompose]: string;
       [ServerInstallKind.Kubernetes]: string;
       [ServerInstallKind.DockerComposeQuickstart]: string;
+    }>
+  | Readonly<{
+      [ServerInstallKind.DockerComposeQuickstart]: string;
     }>;
 
 // The words for this install: its own, or the ones that name both.
@@ -59,29 +68,20 @@ export const getInstallKindWords: (data: {
   both: string;
   byInstallKind?: InstallKindWords | undefined;
 }): string => {
-  // Every shape is one of these: the quickstart's own words, where it has them.
+  /*
+   * Every shape is one of these: this install's own words, where it has
+   * them. No shape has words of Unknown's own: a server that cannot tell
+   * reads the words for both.
+   */
   const byInstallKind:
     | Readonly<Partial<Record<ServerInstallKind, string>>>
     | undefined = data.byInstallKind;
-  const quickstart: string | undefined =
-    byInstallKind?.[ServerInstallKind.DockerComposeQuickstart];
+  const own: string | undefined =
+    data.installKind && data.installKind !== ServerInstallKind.Unknown
+      ? byInstallKind?.[data.installKind]
+      : undefined;
 
-  if (
-    data.installKind === ServerInstallKind.DockerComposeQuickstart &&
-    quickstart
-  ) {
-    return quickstart;
-  }
-
-  if (
-    data.byInstallKind &&
-    (data.installKind === ServerInstallKind.DockerCompose ||
-      data.installKind === ServerInstallKind.Kubernetes)
-  ) {
-    return data.byInstallKind[data.installKind];
-  }
-
-  return data.both;
+  return own || data.both;
 };
 
 // An install kind read from an answer or a page's environment: undefined when it is none.
