@@ -1,5 +1,7 @@
 import ProjectUtil from "Common/UI/Utils/Project";
-import { RouteUtil } from "../../../Utils/RouteMap";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
 import PageComponentProps from "../../PageComponentProps";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -8,9 +10,9 @@ import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import IncidentPostmortemTemplate from "Common/Models/DatabaseModels/IncidentPostmortemTemplate";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 
-const IncidentPostmortemTemplates: FunctionComponent<PageComponentProps> = (
-  props: PageComponentProps,
-): ReactElement => {
+const IncidentPostmortemTemplates: FunctionComponent<
+  PageComponentProps
+> = (): ReactElement => {
   return (
     <Fragment>
       <ModelTable<IncidentPostmortemTemplate>
@@ -80,7 +82,14 @@ const IncidentPostmortemTemplates: FunctionComponent<PageComponentProps> = (
           },
         ]}
         showRefreshButton={true}
-        viewPageRoute={RouteUtil.populateRouteParams(props.pageRoute)}
+        /*
+         * The list's own route, never the page's: this list is also a tab of
+         * a settings page with a route of its own, where View would build
+         * "<that page>/<id>", a URL no route matches, and open a blank page.
+         */
+        viewPageRoute={RouteUtil.populateRouteParams(
+          RouteMap[PageMap.INCIDENTS_SETTINGS_POSTMORTEM_TEMPLATES] as Route,
+        )}
         filters={[
           {
             field: {
