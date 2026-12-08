@@ -69,7 +69,7 @@ Appen registrerer derefter telefonen i hvert af dine projekter. Hvert projekt vi
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
 
-Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en alarm når telefonen, også om natten med Forstyr ikke slået til. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal adgang til Forstyr ikke tillades i Androids indstillinger, slås kritiske advarsler til, så snart du vender tilbage til appen.
+Ved en ny installation åbner appen derefter **Get Ready for On-Call** én gang: tre trin, så en advarsel når telefonen, også om natten med Forstyr ikke slået til. Tillad notifikationer, tryk på **Turn On Critical Alerts**, derefter på **Send Test Page**, og bekræft testalarmen fra dens notifikation. **Not Now** lægger skærmen væk, og **Settings → Get Ready for On-Call** åbner den igen når som helst. Skal adgang til Forstyr ikke tillades i Androids indstillinger, slås kritiske advarsler til, så snart du vender tilbage til appen.
 
 ## Tjek, at alarmer når telefonen
 
@@ -85,7 +85,7 @@ Dine vagtregler bestemmer, hvilke alarmer der går til telefonen, og hvor hurtig
 
 ## Ring igennem lydløs
 
-Som standard følger en vagtalarm telefonens lydindstillinger: en telefon på lydløs forbliver stille, og Forstyr ikke holder alarmen tilbage. Kritiske advarsler lader vagtalarmer ringe igennem begge. De er slået fra, indtil du slår dem til, telefon for telefon.
+Som standard følger en vagtalarm telefonens lydindstillinger: en telefon på lydløs forbliver stille, og Forstyr ikke holder advarslen tilbage. Kritiske advarsler lader vagtalarmer ringe igennem begge. De er slået fra, indtil du slår dem til, telefon for telefon.
 
 ```mermaid title="Om en vagtalarm ringer igennem på Android"
 flowchart TB
@@ -112,7 +112,7 @@ Android åbner sin liste **Adgang til Forstyr ikke**. Slå adgangen til for OneU
 Tryk på **Alarm Sound** under kontakten. Ud over telefonens egen lyd tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. En kritisk alarm spiller med telefonens alarmlydstyrke, så hold den skruet op.
 :::
 
-Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen på lydløs for at høre, hvad en alarm vil gøre.
+Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen på lydløs for at høre, hvad en advarsel vil gøre.
 
 ## Undgå, at alarmer kommer for sent
 

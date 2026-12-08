@@ -1,6 +1,6 @@
 # Telegram-integration
 
-Forbind en [Telegram](https://telegram.org)-bot til din selvhostede OneUptime-server, så vagthavende modtager alarmer, hændelser og statusopdateringer direkte i Telegram. Opsætningen tager cirka et minut med [@BotFather](https://t.me/BotFather) og fungerer direkte bag en VPN eller firewall uden indgående port og uden en `curl`-kommando.
+Forbind en [Telegram](https://telegram.org)-bot til din selvhostede OneUptime-server, så vagthavende modtager advarsler, hændelser og statusopdateringer direkte i Telegram. Opsætningen tager cirka et minut med [@BotFather](https://t.me/BotFather) og fungerer direkte bag en VPN eller firewall uden indgående port og uden en `curl`-kommando.
 
 :::cards
 - [Forbind din bot](#forbind-din-bot): Opret en bot med `@BotFather` og forbind den i ét trin.
@@ -19,7 +19,7 @@ flowchart TB
     oneuptime -->|"Udgående HTTPS"| alert["Alarm i<br/>vagthavendes chat"]
 ```
 
-Afsendelse af alarmer bruger altid udgående HTTPS fra OneUptime til `api.telegram.org`. For at forbinde en personlig Telegram-konto sender hver vagthavende `/start <code>` til din bot, så OneUptime kan registrere deres chat-id. Som standard poller OneUptime Telegram for disse beskeder over udgående HTTPS (**Poll Telegram for Messages**), så intet behøver at nå din server udefra.
+Afsendelse af advarsler bruger altid udgående HTTPS fra OneUptime til `api.telegram.org`. For at forbinde en personlig Telegram-konto sender hver vagthavende `/start <code>` til din bot, så OneUptime kan registrere deres chat-id. Som standard poller OneUptime Telegram for disse beskeder over udgående HTTPS (**Poll Telegram for Messages**), så intet behøver at nå din server udefra.
 
 ## Forbind din bot
 
@@ -130,7 +130,7 @@ Telegram leverer kun webhooks til offentlige HTTPS-endepunkter med et betroet TL
 
 :::cards
 - [Notifikationsmetoder](/docs/notifications/notification-methods): Sådan forbinder og bekræfter vagthavende deres Telegram-konti.
-- [Bag en VPN eller firewall](/docs/self-hosted/behind-a-firewall#telegram): Hold OneUptime væk fra det offentlige internet, mens du bruger Telegram-alarmer.
-- [Telegram-arbejdsgangstrin](/docs/integrations/telegram): Send alarm- og hændelsesopdateringer til en Telegram-gruppe eller -kanal fra en arbejdsgang.
+- [Bag en VPN eller firewall](/docs/self-hosted/behind-a-firewall#telegram): Hold OneUptime væk fra det offentlige internet, mens du bruger Telegram-advarsler.
+- [Telegram-arbejdsgangstrin](/docs/integrations/telegram): Send advarsels- og hændelsesopdateringer til en Telegram-gruppe eller -kanal fra en arbejdsgang.
 - [Metrikker for notifikationslevering](/docs/self-hosted/notification-delivery-metrics): Mål leveringsrater og fejl for Telegram.
 :::

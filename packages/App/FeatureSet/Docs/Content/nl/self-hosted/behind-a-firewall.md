@@ -1,6 +1,6 @@
 # Achter een VPN of firewall
 
-Een zelf gehoste OneUptime kan van het openbare internet af blijven: elke melding gaat via uitgaande verbindingen. Een paar dingen komen echter wel binnen. Een responder tikt in een bericht op **Acknowledge**, Twilio meldt een toets die tijdens een gesprek is ingedrukt, Slack meldt een klik op een knop. Deze pagina zet ze allemaal op een rij: wie er daarvoor verbinding maakt met uw server en via welk pad, zodat u alleen publiceert wat u gebruikt, of helemaal niets.
+Een zelf gehoste OneUptime kan van het openbare internet af blijven: elke waarschuwing gaat via uitgaande verbindingen. Een paar dingen komen echter wel binnen. Een responder tikt in een bericht op **Acknowledge**, Twilio meldt een toets die tijdens een gesprek is ingedrukt, Slack meldt een klik op een knop. Deze pagina zet ze allemaal op een rij: wie er daarvoor verbinding maakt met uw server en via welk pad, zodat u alleen publiceert wat u gebruikt, of helemaal niets.
 
 :::cards
 - [Wie verbinding maakt met uw server](#wie-verbinding-maakt-met-uw-server): De telefoons van responders, en de providers die callbacks sturen.
@@ -67,7 +67,7 @@ Nadat een responder heeft bevestigd, opent de pagina de waarschuwing in het dash
 
 ### Telegram
 
-Voor het versturen van meldingen is alleen uitgaand HTTPS naar `api.telegram.org` nodig. Een account koppelen betekent dat uw server het bericht `/start` ontvangt dat iemand naar uw bot stuurt, op een van twee manieren:
+Voor het versturen van waarschuwingen is alleen uitgaand HTTPS naar `api.telegram.org` nodig. Een account koppelen betekent dat uw server het bericht `/start` ontvangt dat iemand naar uw bot stuurt, op een van twee manieren:
 
 - **Via polling**: zet **Poll Telegram for Messages** aan in **Admin Dashboard > Instellingen > Telegram**. OneUptime haalt de berichten van de bot om de paar seconden via uitgaand HTTPS bij Telegram op, dus er hoeft niets uw server te bereiken.
 - **Via een webhook**: Telegram post elk bericht naar `POST /api/notification/telegram/webhook`. Telegram [verstuurt webhooks](https://core.telegram.org/bots/webhooks) vanaf `149.154.160.0/20` en `91.108.4.0/22`, dus u kunt alleen die adressen toestaan.

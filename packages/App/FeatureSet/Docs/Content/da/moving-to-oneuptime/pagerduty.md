@@ -65,7 +65,7 @@ En PagerDuty-vagtplan forbliver én OneUptime-vagtplan: Dens lag går forud for 
 ## Hvad overføres ikke
 
 - **Hændelser, alarmer og deres historik.** OneUptime starter med din opsætning, ikke med dine tidligere hændelser.
-- **Integrationer, Event Orchestrations, Incident Workflows og statussider.** Ret i stedet dine monitorer og alarmkilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
+- **Integrationer, Event Orchestrations, Incident Workflows og statussider.** Ret i stedet dine monitorer og advarselskilder mod OneUptime, som beskrevet i [Gør skiftet færdigt](#gør-skiftet-færdigt).
 - **Overstyringer af vagtplaner og lag, der allerede er slut.** Tilføj de overstyringer, du stadig har brug for, i OneUptime efter importen.
 - **Vagtbaserede vagtplaner.** Importen læser PagerDutys vagtplaner med lag, ikke de nyere vagtbaserede vagtplaner (shift-based schedules). Hvis din konto har nogen, siger forhåndsvisningen det øverst, og en eskaleringsregel, der tilkalder en af dem, overføres uden den. Opret dem i OneUptime.
 - **Hver persons notifikationsregler.** Hver person vælger, hvordan de tilkaldes, i deres egne **Brugerindstillinger**, når de har accepteret invitationen.
@@ -94,8 +94,8 @@ Vælg **Test denne politik** i rapporten for at tilkalde en overført politik é
 ### Fortsæt dine hændelsesnumre
 Hvis dit team omtaler hændelser ved nummer, så lad OneUptimes numre starte efter dit sidste i PagerDuty: Under **Hændelser** > **Indstillinger** > **Nummerering** sætter du **Næste hændelsesnummer** på kortet **Næste nummer** til nummeret efter det. Et nummer betyder så aldrig to forskellige hændelser.
 
-### Send dine alarmer til OneUptime
-Ret dine monitorer og de værktøjer, der udløser alarmer, mod OneUptime, og tilkald dig selv én gang for at teste det.
+### Send dine advarsler til OneUptime
+Ret dine monitorer og de værktøjer, der udløser advarsler, mod OneUptime, og tilkald dig selv én gang for at teste det.
 
 ### Slå tilkald fra i PagerDuty
 Når OneUptime tilkalder de rigtige personer, så slå notifikationerne fra i PagerDuty, så ingen tilkaldes to gange.

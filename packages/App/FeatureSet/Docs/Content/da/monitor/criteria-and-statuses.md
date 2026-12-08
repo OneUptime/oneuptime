@@ -130,11 +130,11 @@ Sætningen under vinduets indstillinger gengiver det: »Tjek: "Svartid (i ms)" l
 
 ## Hvornår et kriterium gendannes
 
-Et kriterium holder op med at virke, så snart dets filtre holder op med at matche: ved den kontrol løses dets hændelse og alarm, når **Løs hændelse automatisk** og **Løs advarsel automatisk** er slået til, og monitorens status følger de kriterier, der matcher da.
+Et kriterium holder op med at virke, så snart dets filtre holder op med at matche: ved den kontrol løses dets hændelse og advarsel, når **Løs hændelse automatisk** og **Løs advarsel automatisk** er slået til, og monitorens status følger de kriterier, der matcher da.
 
-**Gendan kun, når en egen betingelse er opfyldt** holder kriteriet gældende, efter at dets filtre holder op med at matche, indtil filtrene under **Gendannes når** matcher. De starter som det modsatte af kriteriets filtre, over de seneste 10 minutter, og kan bruge alt, hvad et filter tilbyder, for eksempel et vindue, der tæller kontroller. Et kriterium er gældende, så længe monitoren har den status, det sætter, eller en hændelse eller alarm, det har erklæret, er åben. Mens det holder, er det et match på sin plads i listen: et kriterium over det, der matcher, overtager stadig.
+**Gendan kun, når en egen betingelse er opfyldt** holder kriteriet gældende, efter at dets filtre holder op med at matche, indtil filtrene under **Gendannes når** matcher. De starter som det modsatte af kriteriets filtre, over de seneste 10 minutter, og kan bruge alt, hvad et filter tilbyder, for eksempel et vindue, der tæller kontroller. Et kriterium er gældende, så længe monitoren har den status, det sætter, eller en hændelse eller advarsel, det har erklæret, er åben. Mens det holder, er det et match på sin plads i listen: et kriterium over det, der matcher, overtager stadig.
 
-Når intet kriterium, der ændrer status, matcher, beholder en monitor, som et kriterium har flyttet væk fra dens **Standardstatus for monitor**, den status, den har, så længe den også har et kriterium, der kun bringer den tilbage til den status og ikke åbner noget. Det er gendannelsesmarginen: skabelonerne udløses over 90 % og vender tilbage ved 81 % eller derunder, så ved 89 % bliver monitoren, hvor den er. Dens hændelser og alarmer løses stadig, når deres eget kriterium holder op med at matche. En monitor uden et sådant kriterium går til sin **Standardstatus for monitor**, som den altid har gjort.
+Når intet kriterium, der ændrer status, matcher, beholder en monitor, som et kriterium har flyttet væk fra dens **Standardstatus for monitor**, den status, den har, så længe den også har et kriterium, der kun bringer den tilbage til den status og ikke åbner noget. Det er gendannelsesmarginen: skabelonerne udløses over 90 % og vender tilbage ved 81 % eller derunder, så ved 89 % bliver monitoren, hvor den er. Dens hændelser og advarsler løses stadig, når deres eget kriterium holder op med at matche. En monitor uden et sådant kriterium går til sin **Standardstatus for monitor**, som den altid har gjort.
 
 ## Kun på bestemte dage og tidspunkter
 
@@ -184,11 +184,11 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | **Vagtregler** | De vagtregler, der matcher den. For en regel, der matcher, hvem der ejer en advarsel, står der, hvilken ejer der får den til at matche. |
 | **Vagtpolitik** | Hver politik, som de regler kører: hvem dens første eskaleringsregel når lige nu og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | De statussider, der viser den, hver med den monitorgruppe, siden viser monitoren gennem. |
-| **Chatkanaler** | Matchende Slack-, Microsoft Teams- og Mattermost-notifikationsregler, der sender ved statusændringer, hændelser eller alarmer. |
-| **Grupperingsregel** | Den alarm- eller hændelsesgrupperingsregel, der grupperer den i en episode, og hvem episoden tilkalder: de episodevagtregler, der matcher den, de episodeetiketregler, hvis etiketter får dem til at matche, og hver politik, den tilkalder gennem, med hvem politikken når lige nu. En regel, der først åbner episoden, når flere matchende hændelser eller advarsler er igangværende, siger hvor mange. |
+| **Chatkanaler** | Matchende Slack-, Microsoft Teams- og Mattermost-notifikationsregler, der sender ved statusændringer, hændelser eller advarsler. |
+| **Grupperingsregel** | Den advarsels- eller hændelsesgrupperingsregel, der grupperer den i en episode, og hvem episoden tilkalder: de episodevagtregler, der matcher den, de episodeetiketregler, hvis etiketter får dem til at matche, og hver politik, den tilkalder gennem, med hvem politikken når lige nu. En regel, der først åbner episoden, når flere matchende hændelser eller advarsler er igangværende, siger hvor mange. |
 | **Hændelsesregel** | For en advarsel: den hændelsesregel for advarsler, der opretter en hændelse ud fra den, straks eller når advarslen er forblevet åben, og den hændelse, beskrevet som enhver hændelse. |
-| **Arbejdsgange** | Aktiverede arbejdsgange, der udløses, når denne monitor opdaterer sin status eller åbner en offentlig hændelse eller alarm. |
-| **Afhængigheder** | Overordnede monitorer, som denne monitor afhænger af, med angivelse af, når en i øjeblikket undertrykker alarmer. |
+| **Arbejdsgange** | Aktiverede arbejdsgange, der udløses, når denne monitor opdaterer sin status eller åbner en offentlig hændelse eller advarsel. |
+| **Afhængigheder** | Overordnede monitorer, som denne monitor afhænger af, med angivelse af, når en i øjeblikket undertrykker advarsler. |
 | **Vedligeholdelse** | Igangværende eller kommende planlagte vedligeholdelsesvinduer, der dækker denne monitor. |
 
 ### Hvad der forhindrer, at nogen får besked

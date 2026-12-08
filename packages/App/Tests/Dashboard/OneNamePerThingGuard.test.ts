@@ -724,6 +724,9 @@ describe("the Products menu and the page it opens", () => {
     ["it", "Logs", "Log"],
     ["ru", "Logs", "Журналы"],
     ["ko", "Alerts", "경고"],
+    // The word #13428's alert grouping strings say too (#13441).
+    ["nl", "Alerts", "Waarschuwingen"],
+    ["da", "Alerts", "Advarsler"],
     ["zh-CN", "Traces", "追踪"],
     ["hi", "Queues", "क्यू"],
     ["es", "AI Insights", "Hallazgos de IA"],
@@ -806,6 +809,24 @@ describe("the sentences that named a thing another way", () => {
       "سیاست آنکال «{{name}}» ایجاد شد",
     ],
     ["no", "Metric names ({{count}} found)", "Målingsnavn ({{count}} funnet)"],
+    /*
+     * #13428's alert grouping strings, which called an alert meldingen (the
+     * Dutch Dashboard's word for notifications) and alarmer in Danish (#13441).
+     */
+    ["nl", "{{count}} Alerts", "{{count}} waarschuwingen"],
+    ["da", "{{count}} Alerts", "{{count}} advarsler"],
+    ["nl", "Linked Alert Count", "Aantal gekoppelde waarschuwingen"],
+    ["da", "Linked Alert Count", "Antal tilknyttede advarsler"],
+    [
+      "nl",
+      "Group Matching Alerts Into One Open Incident",
+      "Overeenkomende waarschuwingen groeperen in één openstaand incident",
+    ],
+    [
+      "da",
+      "Group Matching Alerts Into One Open Incident",
+      "Gruppér matchende advarsler i én åben hændelse",
+    ],
     // Norwegian's on-call policy: the list, one policy and the first one (#8527).
     ["no", "On-Call Policies", "Vaktpolicyer"],
     ["no", "on-call policies", "vaktpolicyer"],

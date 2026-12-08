@@ -162,7 +162,7 @@
       "ecoCliTitle": "OneUptime CLI",
       "ecoCliBody": "Bevraag, maak aan en automatiseer OneUptime-resources direct vanuit je terminal.",
       "ecoTerraformTitle": "Terraform-provider",
-      "ecoTerraformBody": "Beheer monitors, meldingen, standby-schema’s en statuspagina’s als code.",
+      "ecoTerraformBody": "Beheer monitors, waarschuwingen, standby-schema’s en statuspagina’s als code.",
       "ecoMcpTitle": "MCP-server voor AI",
       "ecoMcpBody": "Verbind Claude, Cursor en AI-codeeragenten rechtstreeks met je OneUptime-project.",
       "directoryTitle": "Blader door resources per categorie",

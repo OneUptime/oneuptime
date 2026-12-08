@@ -4,7 +4,7 @@ OneUptime nægter at sende visse udgående forespørgsler til værter, der slås
 
 > Webhook URL resolves to a private, loopback, or link-local address and is not allowed
 
-Den standard er rigtig for det hostede produkt, hvor alle kan oprette sig, og målet for en webhook er input, man ikke kan stole på. På en selvhostet instans står den i vejen for noget helt almindeligt: at sende en alarm til en selvhostet Mattermost, Jira eller et ticketsystem, der kun findes på dit eget netværk.
+Den standard er rigtig for det hostede produkt, hvor alle kan oprette sig, og målet for en webhook er input, man ikke kan stole på. På en selvhostet instans står den i vejen for noget helt almindeligt: at sende en advarsel til en selvhostet Mattermost, Jira eller et ticketsystem, der kun findes på dit eget netværk.
 
 Denne side forklarer, hvordan du tillader det, bevidst og snævert. Tre kontakter afgør det, hver for sin slags forbindelse, og de konfigureres på forskellige maskiner:
 
@@ -59,7 +59,7 @@ Disse destinationer er omfattet, fordi målet er en URL, som et godkendt medlem 
 - **API**-komponenter i arbejdsgange (GET / POST / PUT / PATCH / DELETE)
 - **Mattermost**-komponenten i arbejdsgange
 - HTTP-forespørgsler fra arbejdsgangskomponenten **Custom JavaScript**
-- Projektets webhook-notifikationer (hændelser, alarmer, monitorer, vagt, planlagt vedligeholdelse, hændelser på statussider)
+- Projektets webhook-notifikationer (hændelser, advarsler, monitorer, vagt, planlagt vedligeholdelse, hændelser på statussider)
 - **Bruger-webhooks** til vagt
 - Webhook-abonnenter på statussider, som dit team tilføjer, fra dashboardet, med en API-nøgle eller af en arbejdsgang
 

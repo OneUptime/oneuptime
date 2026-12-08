@@ -14,8 +14,8 @@ flowchart TB
 
 ## Hvilke regler kan køres
 
-- **Etiketregler** og **Ejerregler**, for hver ressource, der har dem: monitorer, hændelser, hændelsesepisoder, alarmer, alarmepisoder, vedligeholdelseshændelser, statussider, tjenester, værter, Kubernetes-klynger, Docker-værter, Docker Swarm-klynger, Podman-værter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, XCP-ng-pools, Ceph-klynger, storage-arrays, databaser, datalagre, tabeller, pipelines, køer, IoT-flåder, serverless-funktioner, cloud-ressourcer, RUM-applikationer, dashboards, vagtpolitikker, vagtplaner, politikker for indgående opkald, arbejdsgange, runbooks, netværksenheder og SLO'er.
-- **Privatlivsregler**, for hændelser, alarmer, hændelsesepisoder og alarmepisoder.
+- **Etiketregler** og **Ejerregler**, for hver ressource, der har dem: monitorer, hændelser, hændelsesepisoder, advarsler, advarselsepisoder, vedligeholdelseshændelser, statussider, tjenester, værter, Kubernetes-klynger, Docker-værter, Docker Swarm-klynger, Podman-værter, Proxmox-klynger, OpenStack-skyer, VMware vCentre, XCP-ng-pools, Ceph-klynger, storage-arrays, databaser, datalagre, tabeller, pipelines, køer, IoT-flåder, serverless-funktioner, cloud-ressourcer, RUM-applikationer, dashboards, vagtpolitikker, vagtplaner, politikker for indgående opkald, arbejdsgange, runbooks, netværksenheder og SLO'er.
+- **Privatlivsregler**, for hændelser, advarsler, hændelsesepisoder og advarselsepisoder.
 - **Monitorregler** på en statusside. De synkroniserer allerede siden igen, hver gang en regel gemmes; at køre en synkroniserer den med det samme.
 - **Monitorgrupperegler** på en statusside, hvor projektet har monitorgrupper slået til. Ligesom monitorregler synkroniserer de allerede siden igen, hver gang en regel gemmes; at køre en synkroniserer den med det samme.
 - **Monitorregler** på et SLO. De synkroniserer allerede SLO'et igen, hver gang en regel gemmes; at køre en synkroniserer SLO'ets monitorer med det samme. Se [Monitorer og monitorregler](/docs/slo/monitor-rules).
@@ -65,7 +65,7 @@ Vælg regler i tabellen, åbn menuen med massehandlinger, og vælg **Kør nu**. 
 ## Hvad en kørsel gør
 
 - **Den tilføjer kun.** Etiketter sættes på, ejere tilføjes, ressourcer gøres private. Intet fjernes, og intet gøres offentligt, så det er sikkert at køre en regel igen: den anden kørsel melder, at alt allerede var anvendt.
-- **Hver ressource i projektet vurderes**, også løste hændelser og alarmer.
+- **Hver ressource i projektet vurderes**, også løste hændelser og advarsler.
 - **Eksisterende ejere springes over**, de tilføjes aldrig to gange.
 - **Kun dit projekts egne etiketter tilføjes.** En etiket, som reglen nævner, og som ikke længere er en af dit projekts etiketter, springes over, og reglens andre etiketter tilføjes alligevel. Det samme gælder, når en regel kører på en ny ressource.
 - **Reglen anvendes på samme måde som ved oprettelse**, inklusive etiketter og ejere, der nedarves fra en hændelses monitorer, værter og tjenester. Hvor ressourcen har et aktivitetsfeed, registrerer feedet, hvilken regel der ændrede den.

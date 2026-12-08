@@ -1,6 +1,6 @@
 # Import og eksport af etiketregler
 
-Kopiér etiketregler mellem projekter, eller opret mange på én gang, som en JSON-fil. Hver side **Etiketregler** har handlingerne **Eksportér JSON** og **Importér JSON** i sin menu **Flere indstillinger** (**⋯**), også for hændelser, alarmer, monitorer og netværksenheder. Den eneste undtagelse er VMware: dets etiketregler for vCentre har ingen af dem.
+Kopiér etiketregler mellem projekter, eller opret mange på én gang, som en JSON-fil. Hver side **Etiketregler** har handlingerne **Eksportér JSON** og **Importér JSON** i sin menu **Flere indstillinger** (**⋯**), også for hændelser, advarsler, monitorer og netværksenheder. Den eneste undtagelse er VMware: dets etiketregler for vCentre har ingen af dem.
 
 ```mermaid title="Flyt etiketregler mellem projekter"
 flowchart TB
@@ -86,14 +86,14 @@ Eksportér en eksisterende regel for at få et eksempel til din ressourcetype, o
 
 Brug JSON-booleans til `isEnabled`, tekst til mønstre og arrays af navne til tilknyttede ressourcer.
 
-Følgende stopper hele batchen før importtrinnet: ugyldige mønstre, ukendte felter, manglende navne og tvetydige henvisninger. Det gør en regel, der ikke tilføjer noget, også (et tomt `labelsToAdd` og, i en regel for hændelser, alarmer eller planlagt vedligeholdelse, ingen kontakt `inheritLabelsFrom…` sat til `true`), fordi OneUptime nægter at oprette sådan en (se [Etiket- og ejerregler](/docs/configuration/label-and-owner-rules#uanset-hvordan-reglen-oprettes)). En eksport kan indeholde sådan en regel, hvis den blev gemt før denne kontrol; giv den en etiket, eller fjern den fra filen, før du importerer.
+Følgende stopper hele batchen før importtrinnet: ugyldige mønstre, ukendte felter, manglende navne og tvetydige henvisninger. Det gør en regel, der ikke tilføjer noget, også (et tomt `labelsToAdd` og, i en regel for hændelser, advarsler eller planlagt vedligeholdelse, ingen kontakt `inheritLabelsFrom…` sat til `true`), fordi OneUptime nægter at oprette sådan en (se [Etiket- og ejerregler](/docs/configuration/label-and-owner-rules#uanset-hvordan-reglen-oprettes)). En eksport kan indeholde sådan en regel, hvis den blev gemt før denne kontrol; giv den en etiket, eller fjern den fra filen, før du importerer.
 
 > [!NOTE]
 > Filer og indsat JSON er begrænset til 10 MB.
 
 ## Kopiér mellem ressourcetyper
 
-Behold den oprindelige `resourceType` i filen, og åbn **Importér JSON** på målsiden. Kompatible mønstre for primært navn eller titel, beskrivelsesmønstre og forudsatte etiketter knyttes til målets felter, og forhåndsvisningen viser disse tilknytninger, så du kan gennemgå dem. Henvisninger til alvorsgrader for hændelser og alarmer sammenholdes med målets navne på alvorsgrader.
+Behold den oprindelige `resourceType` i filen, og åbn **Importér JSON** på målsiden. Kompatible mønstre for primært navn eller titel, beskrivelsesmønstre og forudsatte etiketter knyttes til målets felter, og forhåndsvisningen viser disse tilknytninger, så du kan gennemgå dem. Henvisninger til alvorsgrader for hændelser og advarsler sammenholdes med målets navne på alvorsgrader.
 
 Betingelser eller handlinger, som målet ikke understøtter, blokerer importen. For eksempel kan en hændelsesregel, der er begrænset til bestemte monitorer, ikke kopieres til regler for netværksenheder uden at redigere de betingelser.
 

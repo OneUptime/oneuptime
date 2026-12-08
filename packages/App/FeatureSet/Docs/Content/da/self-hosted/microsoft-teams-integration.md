@@ -1,6 +1,6 @@
 # Microsoft Teams-integration
 
-Forbind din selvhostede OneUptime med Microsoft Teams. Du registrerer en app i Microsoft Entra ID, opretter en Azure Bot til den, giver OneUptime appens loginoplysninger og installerer den Teams-app-pakke, din server genererer. Derefter poster OneUptime alarmer og hændelser i dine kanaler og chats, og dit team handler på dem direkte fra Teams.
+Forbind din selvhostede OneUptime med Microsoft Teams. Du registrerer en app i Microsoft Entra ID, opretter en Azure Bot til den, giver OneUptime appens loginoplysninger og installerer den Teams-app-pakke, din server genererer. Derefter poster OneUptime advarsler og hændelser i dine kanaler og chats, og dit team handler på dem direkte fra Teams.
 
 Denne side er til den, der driver OneUptime-serveren. Når Teams er forbundet, sættes notifikationsregler op pr. projekt: se [Microsoft Teams](/docs/workspace-connections/microsoft-teams).
 
@@ -69,7 +69,7 @@ Vælg **Register**, og tilføj derefter en anden Web-omdirigerings-URI, `https:/
 - **User.Read** - Kræves for at hente den godkendte brugers profiloplysninger (visningsnavn, e-mail) under OAuth-flowet
 - **Team.ReadBasic.All** - Kræves for at liste de teams, brugeren er medlem af, når brugeren vælger, hvilket team der skal forbindes
 - **Channel.ReadBasic.All** - Kræves for at læse kanaloplysninger og liste kanaler i teams til levering af notifikationer
-- **ChannelMessage.Send** - Kræves for at sende notifikationer om alarmer og hændelser til Teams-kanaler
+- **ChannelMessage.Send** - Kræves for at sende notifikationer om advarsler og hændelser til Teams-kanaler
 
 **Tilføj programtilladelser** (når appen handler som sig selv, uden en logget ind bruger):
 
@@ -231,7 +231,7 @@ Microsoft kræver et [offentligt tilgængeligt HTTPS-endpoint til en selvhostet 
 | Fra Microsoft til OneUptime | `POST /api/microsoft-bot/messages` | Botbeskeder, installationshændelser i samtaler og korthandlinger |
 | Fra brugerens browser til OneUptime | `/api/microsoft-teams/auth` og `/api/microsoft-teams/admin-consent/callback` | Omdirigeringer for login og administratorsamtykke |
 
-App-registreringens omdirigeringer til `/api/microsoft-teams/auth` og `/api/microsoft-teams/admin-consent/callback` vender tilbage gennem brugerens browser. Den browser skal kunne nå OneUptime, for eksempel via virksomhedens netværk eller VPN. Botbeskeder og korthandlinger kommer fra Microsofts servere og kræver deres egen tilgængelige ingress. Udgående levering af alarmer alene bekræfter ikke indgående forbindelse.
+App-registreringens omdirigeringer til `/api/microsoft-teams/auth` og `/api/microsoft-teams/admin-consent/callback` vender tilbage gennem brugerens browser. Den browser skal kunne nå OneUptime, for eksempel via virksomhedens netværk eller VPN. Botbeskeder og korthandlinger kommer fra Microsofts servere og kræver deres egen tilgængelige ingress. Udgående levering af advarsler alene bekræfter ikke indgående forbindelse.
 
 ### Udgiv bot-endpointet fra en privat udrulning
 
@@ -282,16 +282,16 @@ Start med disse kontroller:
 
 Disse symptomer betyder som regel, at **Azure Bot Service ikke kan levere godkendte aktiviteter til dit beskedendpoint**. Kontrollér routing, botgodkendelse og projektkonfiguration.
 
-Det forvirrende er, at alarmkort stadig når Teams, hvilket får integrationen til at se næsten sund ud. Det er den ikke: de to retninger er uafhængige, og kun den ene virker:
+Det forvirrende er, at advarselskort stadig når Teams, hvilket får integrationen til at se næsten sund ud. Det er den ikke: de to retninger er uafhængige, og kun den ene virker:
 
 | Retning | Hvordan den rejser | Skal Azure kunne nå dig? |
 | --- | --- | --- |
-| OneUptime poster et alarmkort i en kanal | OneUptime kalder Microsoft og godkender sig med din klienthemmelighed | **Nej** |
+| OneUptime poster et advarselskort i en kanal | OneUptime kalder Microsoft og godkender sig med din klienthemmelighed | **Nej** |
 | Du trykker på en knap på det kort | Azure Bot Service sender en POST til `/api/microsoft-bot/messages` | **Ja** |
 | Du skriver `help` til botten | Azure Bot Service sender en POST til `/api/microsoft-bot/messages` | **Ja** |
 | En chat registreres i **Microsoft Teams Chats** | Azure Bot Service sender en botaktivitet med POST til `/api/microsoft-bot/messages` | **Ja** |
 
-En alarm, der kommer frem, bekræfter altså den udgående afsendelse; den bekræfter ikke hver Graph-tilladelse eller det indgående bot-endpoint. Interaktive funktioner kræver, at indgående botaktiviteter behandles korrekt.
+En advarsel, der kommer frem, bekræfter altså den udgående afsendelse; den bekræfter ikke hver Graph-tilladelse eller det indgående bot-endpoint. Interaktive funktioner kræver, at indgående botaktiviteter behandles korrekt.
 
 OneUptime registrerer chats ud fra botaktiviteter, såsom installation af appen, tilføjelse af botten til samtalen eller en besked til botten i den chat. De kommer alle ind gennem det samme indgående endpoint. En tom **Microsoft Teams Chats**-liste, efter at du har tilføjet appen og skrevet til den, betyder, at der ikke er registreret nogen chat for det projekt; kontrollér indgående forespørgsler, godkendelsesfejl og koblingen mellem tenant og projekt. Et klik på **Refresh Chats** genindlæser de chats, OneUptime har gemt, og genindlæser navnet på hver gemt gruppechat fra Microsoft.
 

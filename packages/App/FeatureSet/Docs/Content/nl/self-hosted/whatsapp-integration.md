@@ -1,6 +1,6 @@
 # WhatsApp-integratie
 
-Verbind uw [Meta WhatsApp Business Platform](https://business.facebook.com/)-account met uw zelfgehoste OneUptime-server zodat oproepbare medewerkers meldingen, incidenten en verificatiecodes via WhatsApp ontvangen. Voor verzenden zijn slechts twee gegevens nodig — een permanent **Access Token** en uw numerieke **Phone Number ID** — via uitgaande HTTPS zonder inkomende poort.
+Verbind uw [Meta WhatsApp Business Platform](https://business.facebook.com/)-account met uw zelfgehoste OneUptime-server zodat oproepbare medewerkers waarschuwingen, incidenten en verificatiecodes via WhatsApp ontvangen. Voor verzenden zijn slechts twee gegevens nodig — een permanent **Access Token** en uw numerieke **Phone Number ID** — via uitgaande HTTPS zonder inkomende poort.
 
 :::cards
 - [Meta WhatsApp verbinden](#meta-whatsapp-verbinden): Maak een System User-token aan en controleer gegevens in één stap.
@@ -20,7 +20,7 @@ flowchart TB
     meta -.->|"Optionele ondertekende webhook<br/>(Delivered / Read / Failed)"| oneuptime
 ```
 
-Elke uitgaande melding en verificatiecode gaat via uitgaande HTTPS van OneUptime naar `graph.facebook.com`. Meta vereist een goedgekeurd sjabloon voor elk zakelijk geïnitieerd WhatsApp-bericht. Bezorgstatus-webhooks zijn optioneel: zonder webhooks worden meldingen gewoon verzonden; met webhooks legt OneUptime `Delivered`, `Read` en `Failed` vast in WhatsApp-logs en oproeptijdlijnen.
+Elke uitgaande waarschuwing en verificatiecode gaat via uitgaande HTTPS van OneUptime naar `graph.facebook.com`. Meta vereist een goedgekeurd sjabloon voor elk zakelijk geïnitieerd WhatsApp-bericht. Bezorgstatus-webhooks zijn optioneel: zonder webhooks worden waarschuwingen gewoon verzonden; met webhooks legt OneUptime `Delivered`, `Read` en `Failed` vast in WhatsApp-logs en oproeptijdlijnen.
 
 ## Meta WhatsApp verbinden
 
@@ -87,7 +87,7 @@ Verificatie voegt direct standaard oproepregels toe. Medewerkers kiezen WhatsApp
 
 ## Bezorgstatus-webhooks (optioneel)
 
-Meldingen en verificatiecodes werken zonder webhooks. Is uw server bereikbaar via openbare HTTPS en wilt u dat Meta `Delivered`, `Read` en `Failed` aan OneUptime doorgeeft:
+Waarschuwingen en verificatiecodes werken zonder webhooks. Is uw server bereikbaar via openbare HTTPS en wilt u dat Meta `Delivered`, `Read` en `Failed` aan OneUptime doorgeeft:
 
 :::steps
 ### Verify Token genereren en App Secret opslaan
@@ -123,7 +123,7 @@ Open **More settings** op **Beheerdashboard → Instellingen → WhatsApp** en c
 
 :::cards
 - [Meldingsmethoden](/docs/notifications/notification-methods): Hoe medewerkers WhatsApp-nummers toevoegen en verifiëren.
-- [Achter een VPN of firewall](/docs/self-hosted/behind-a-firewall#whatsapp): Houd OneUptime buiten het openbare internet terwijl u WhatsApp-meldingen verstuurt.
+- [Achter een VPN of firewall](/docs/self-hosted/behind-a-firewall#whatsapp): Houd OneUptime buiten het openbare internet terwijl u WhatsApp-waarschuwingen verstuurt.
 - [Metrieken voor meldingsbezorging](/docs/self-hosted/notification-delivery-metrics): Meet bezorgpercentages en fouten van WhatsApp.
 - [Telegram-integratie](/docs/self-hosted/telegram-integration): Verbind een Telegram-bot naast WhatsApp.
 :::

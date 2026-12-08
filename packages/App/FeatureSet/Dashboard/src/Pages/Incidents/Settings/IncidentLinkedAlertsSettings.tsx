@@ -34,13 +34,15 @@ export const LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID: string =
 
 /*
  * Incidents → Settings → Linked Alerts: whether the alerts linked to an
- * incident follow it when it is acknowledged or resolved. Both switches are
- * on for new projects; a project that existed before keeps what it had.
+ * incident follow it when it is acknowledged or resolved, and whether the
+ * incident follows them once they are all resolved. The first two switches
+ * are on for new projects and the third is off; a project that existed
+ * before keeps what it had.
  *
  * Each is a switch that saves the moment it is flipped (the shared
  * ModelSwitchesCard), as the AI behaviours beside it in Incidents →
- * Settings are. They used to sit behind an Update button and a dialog. Both
- * take Project Owner or Project Admin, narrower than the Project table's
+ * Settings are. They used to sit behind an Update button and a dialog. Each
+ * takes Project Owner or Project Admin, narrower than the Project table's
  * update list (which also lets Edit Project and Manage Billing in), so for
  * anyone else each switch is locked and says which permission it needs.
  */
@@ -59,7 +61,7 @@ const IncidentLinkedAlertsSettings: FunctionComponent<ComponentProps> = (
       modelId={projectId}
       cardTitle={translationKey("Linked Alerts")}
       cardDescription={translationKey(
-        "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
+        "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.",
       )}
       switches={[
         {

@@ -60127,7 +60127,6 @@
   "Whether a storage server answered /recon (1) or not (0). Only a probe sends this, and only for a server named in the cloud's settings.": "Si un serveur de stockage a répondu à /recon (1) ou non (0). Seule une sonde l'envoie, et seulement pour un serveur nommé dans les paramètres du cloud.",
   "Whether a store's data can be brought back after a mistake or an attack.": "Si les données d'un magasin de données peuvent être récupérées après une erreur ou une attaque.",
   "Whether a time server answers, its stratum, and how far its clock is off.": "Si un serveur de temps répond, sa strate et le décalage de son horloge.",
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.": "Indique si les alertes liées à un incident le suivent lorsqu'il est pris en compte ou résolu. Les deux options sont activées dans les nouveaux projets. Les alertes ne reviennent jamais à un état antérieur.",
   "Whether an IoT device is up (1) or down/offline (0). Reported per device — filter on the device.id label to scope to one device.": "Si un appareil IoT est en marche (1) ou arrêté/hors ligne (0). Remonté par appareil — filtrez sur l'étiquette device.id pour vous limiter à un appareil.",
   "Whether an SLO reads these values could not be checked.": "Impossible de vérifier si un SLO lit ces valeurs.",
   "Whether an SLO reads those metrics could not be checked.": "Impossible de vérifier si un SLO lit ces métriques.",
@@ -69813,5 +69812,6 @@
   "View linked alerts": "Voir les alertes liées",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "Lorsqu'elle est activée, une alerte rejoint un incident ouvert uniquement si elle arrive dans la fenêtre temporelle de la dernière alerte qui lui est liée.",
   "{{count}} Alerts": "{{count}} alertes",
-  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "Résout l'incident dès que toutes ses alertes liées sont résolues. Désactivé par défaut, car cela peut mettre à jour les pages de statut et notifier les abonnés."
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "Résout l'incident dès que toutes ses alertes liées sont résolues. Désactivé par défaut, car cela peut mettre à jour les pages de statut et notifier les abonnés.",
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.": "Indique si les alertes liées suivent leur incident lorsqu'il est pris en compte ou résolu, et si l'incident les suit. Les deux premières options sont activées dans les nouveaux projets. Les alertes ne reviennent jamais à un état antérieur."
 }

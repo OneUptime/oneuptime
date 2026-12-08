@@ -6,7 +6,7 @@ De kaart **Core Web Vitals** in het overzicht van een RUM-applicatie toont LCP, 
 - [Versturen](#versturen-vanuit-je-app): De waarden van de web-vitals-bibliotheek als OpenTelemetry-metrieken doorsturen.
 - [Namen die OneUptime leest](#metrieknamen-die-oneuptime-herkent): De metrieknamen waaronder elke vital kan binnenkomen.
 - [Single-page-apps](#single-page-apps): INP voor elke weergave, niet één waarde per paginalading.
-- [Meldingen voor een vital](#meldingen-voor-een-vital): Kant-en-klare monitors voor slechte vitals.
+- [Waarschuwingen voor een vital](#waarschuwingen-voor-een-vital): Kant-en-klare monitors voor slechte vitals.
 :::
 
 ## Zo werkt het
@@ -290,7 +290,7 @@ histogram.record(metric.value, {
 
 De concrete URL vastleggen in plaats van het routepatroon maakt één tijdreeks per productpagina, waardoor de pagina **Metrieken** traag en de opslagrekening hoog wordt. Hetzelfde geldt voor gebruikers-ID's, sessie-ID's en schermformaten.
 
-## Meldingen voor een vital
+## Waarschuwingen voor een vital
 
 De pagina **Aanbevelingen** van de applicatie biedt voor elke vital een kant-en-klare monitor. Elke monitor leest het vijfminutengemiddelde van zijn metriek en gaat af wanneer dat de slecht-grens van Google bereikt:
 

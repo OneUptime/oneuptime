@@ -60127,7 +60127,6 @@
   "Whether a storage server answered /recon (1) or not (0). Only a probe sends this, and only for a server named in the cloud's settings.": "Om en lagringsserver svarade på /recon (1) eller inte (0). Bara en sond skickar detta, och bara för en server som nämns i molnets inställningar.",
   "Whether a store's data can be brought back after a mistake or an attack.": "Om ett datalagers data kan återställas efter ett misstag eller en attack.",
   "Whether a time server answers, its stratum, and how far its clock is off.": "Om en tidsserver svarar, dess stratum och hur mycket dess klocka avviker.",
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.": "Om larm som är kopplade till en incident följer den när den bekräftas eller löses. Båda är påslagna i nya projekt. Larm går aldrig tillbaka till ett tidigare tillstånd.",
   "Whether an IoT device is up (1) or down/offline (0). Reported per device — filter on the device.id label to scope to one device.": "Om en IoT-enhet är uppe (1) eller nere/offline (0). Rapporteras per enhet — filtrera på etiketten device.id för att avgränsa till en enhet.",
   "Whether an SLO reads these values could not be checked.": "Det gick inte att kontrollera om ett SLO läser dessa värden.",
   "Whether an SLO reads those metrics could not be checked.": "Det gick inte att kontrollera om något SLO läser de mätvärdena.",
@@ -69813,5 +69812,6 @@
   "View linked alerts": "Visa kopplade larm",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "När detta är på kopplas ett larm bara till en öppen incident om det kommer inom tidsfönstret för det senast kopplade larmet.",
   "{{count}} Alerts": "{{count}} larm",
-  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "Löser incidenten när alla kopplade larm har lösts. Av som standard, eftersom det kan uppdatera statussidor och meddela prenumeranter."
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "Löser incidenten när alla kopplade larm har lösts. Av som standard, eftersom det kan uppdatera statussidor och meddela prenumeranter.",
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.": "Om länkade larm följer sin incident när den bekräftas eller löses, och om incidenten följer dem. De två första är påslagna i nya projekt. Larm går aldrig tillbaka till ett tidigare tillstånd."
 }

@@ -204,6 +204,6 @@ Chips er en del af den gemte visning og af sidens URL, så et filter overlever e
 :::cards
 - [Zoom ind på et tidsinterval](/docs/telemetry/charts-and-time-ranges): Indsnævr udforskerne til det øjeblik, der betyder noget.
 - [Logpipelines](/docs/telemetry/log-pipelines): Gør dele af en loglinje til søgbare attributter.
-- [Log-monitor](/docs/monitor/logs-monitor): Få en alarm, når de logs, du søger efter, dukker op.
+- [Log-monitor](/docs/monitor/logs-monitor): Få en advarsel, når de logs, du søger efter, dukker op.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Send logs, metrikker og spor, der kan søges i.
 :::

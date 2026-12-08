@@ -1,6 +1,6 @@
 # WhatsApp-integration
 
-Forbind din [Meta WhatsApp Business Platform](https://business.facebook.com/)-konto med din selvhostede OneUptime-server, så vagthavende modtager alarmer, hændelser og bekræftelseskoder på WhatsApp. Afsendelse af alarmer kræver kun to oplysninger — et permanent **Access Token** og dit numeriske **Phone Number ID** — og fungerer over udgående HTTPS uden indgående port.
+Forbind din [Meta WhatsApp Business Platform](https://business.facebook.com/)-konto med din selvhostede OneUptime-server, så vagthavende modtager advarsler, hændelser og bekræftelseskoder på WhatsApp. Afsendelse af advarsler kræver kun to oplysninger — et permanent **Access Token** og dit numeriske **Phone Number ID** — og fungerer over udgående HTTPS uden indgående port.
 
 :::cards
 - [Forbind Meta WhatsApp](#forbind-meta-whatsapp): Opret et System User-token og bekræft legitimationsoplysninger i ét trin.
@@ -20,7 +20,7 @@ flowchart TB
     meta -.->|"Valgfrit signeret webhook<br/>(Delivered / Read / Failed)"| oneuptime
 ```
 
-Hver udgående alarm og bekræftelseskode sendes over udgående HTTPS fra OneUptime til `graph.facebook.com`. Meta kræver, at enhver virksomhedsinitieret WhatsApp-besked bruger en godkendt beskedskabelon. Leveringsstatus-webhooks er valgfrie: uden dem sendes alarmer stadig normalt, og ved at tilføje dem kan OneUptime registrere `Delivered`, `Read` og `Failed` i WhatsApp-loggene og på vagttidslinjer.
+Hver udgående advarsel og bekræftelseskode sendes over udgående HTTPS fra OneUptime til `graph.facebook.com`. Meta kræver, at enhver virksomhedsinitieret WhatsApp-besked bruger en godkendt beskedskabelon. Leveringsstatus-webhooks er valgfrie: uden dem sendes advarsler stadig normalt, og ved at tilføje dem kan OneUptime registrere `Delivered`, `Read` og `Failed` i WhatsApp-loggene og på vagttidslinjer.
 
 ## Forbind Meta WhatsApp
 
@@ -87,7 +87,7 @@ Når nummeret er bekræftet, tilføjes standardvagtregler med det samme. Vagthav
 
 ## Leveringsstatus-webhooks (valgfrit)
 
-Alarmer og bekræftelseskoder fungerer uden webhooks. Hvis din server kan nås over offentlig HTTPS, og du ønsker, at Meta rapporterer `Delivered`, `Read` og `Failed` tilbage til OneUptime:
+Advarsler og bekræftelseskoder fungerer uden webhooks. Hvis din server kan nås over offentlig HTTPS, og du ønsker, at Meta rapporterer `Delivered`, `Read` og `Failed` tilbage til OneUptime:
 
 :::steps
 ### Generér et Verify Token og gem dit App Secret
@@ -123,7 +123,7 @@ Udvid **More settings** på **Administrationspanel → Indstillinger → WhatsAp
 
 :::cards
 - [Notifikationsmetoder](/docs/notifications/notification-methods): Sådan tilføjer og bekræfter vagthavende WhatsApp-numre.
-- [Bag en VPN eller firewall](/docs/self-hosted/behind-a-firewall#whatsapp): Hold OneUptime væk fra det offentlige internet, mens WhatsApp-alarmer sendes.
+- [Bag en VPN eller firewall](/docs/self-hosted/behind-a-firewall#whatsapp): Hold OneUptime væk fra det offentlige internet, mens WhatsApp-advarsler sendes.
 - [Metrikker for notifikationslevering](/docs/self-hosted/notification-delivery-metrics): Mål leveringsrater og fejl for WhatsApp.
 - [Telegram-integration](/docs/self-hosted/telegram-integration): Forbind en Telegram-bot sammen med WhatsApp.
 :::

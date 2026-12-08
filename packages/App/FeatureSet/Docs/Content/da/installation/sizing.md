@@ -38,7 +38,7 @@ flowchart TB
 | Datalager | Hvad det gemmer | Hvad der bestemmer størrelsen |
 | --- | --- | --- |
 | **ClickHouse** | Al telemetri – logs, metrikker, traces, exceptions, profiler | Telemetri: **indtagelseshastighed × opbevaring**. Det er ~95 % af dit lager og den største omkostning. |
-| **PostgreSQL** | Konfiguration og tilstand – monitorer, hændelser, alarmer, brugere, teams, projekter, arbejdsgange, statussider, dashboards | **Antal objekter og historik**, ikke telemetrimængden. Vokser langsomt. |
+| **PostgreSQL** | Konfiguration og tilstand – monitorer, hændelser, advarsler, brugere, teams, projekter, arbejdsgange, statussider, dashboards | **Antal objekter og historik**, ikke telemetrimængden. Vokser langsomt. |
 | **Valkey** | Cache, arbejdskøer og sessioner | **Kødybde og aktive sessioner**. Hukommelsesbundet og beskedent. Ikke en autoritativ datakilde. |
 
 OneUptime har aldrig brug for objektlager (S3, MinIO) for at køre. Med Helm-chartet kan ClickHouse opbevare ældre telemetri i en S3-, GCS- eller Azure-bucket, du selv har, som sit kolde lag: se [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Backups til objektlager kræver også en bucket: Barman Cloud-pluginet til CloudNativePG eller [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) til ClickHouse. Chartets egen CloudNativePG-backup (`postgresOperator.cnpg.backup`) tager volumen-snapshots og kræver intet objektlager. CloudNativePG sletter aldrig gamle snapshots: Ryd selv op i dem, ellers bliver de ved med at vokse.
@@ -82,7 +82,7 @@ Når serveren kører, viser **Admin Dashboard → OneUptime-tilstand → Kapacit
 
 ## PostgreSQL – konfiguration og tilstand
 
-PostgreSQL gemmer din konfiguration og driftstilstand, ikke telemetri, så det vokser langsomt og forbliver lille ved siden af ClickHouse. Selv store installationer ligger typisk i titalsvis af GB. Standardvolumenet på **25 Gi** er fint til små installationer; planlæg 50–100 GB til større, med plads til historikken for hændelser og alarmer.
+PostgreSQL gemmer din konfiguration og driftstilstand, ikke telemetri, så det vokser langsomt og forbliver lille ved siden af ClickHouse. Selv store installationer ligger typisk i titalsvis af GB. Standardvolumenet på **25 Gi** er fint til små installationer; planlæg 50–100 GB til større, med plads til historikken for hændelser og advarsler.
 
 Løste hændelser og advarsler bliver, indtil hvert projekt vælger, hvor længe de skal beholdes. For at holde alle projekter til en grænse skal du indstille **Behold i højst** under **Admin Dashboard → Indstillinger → Server → Dataopbevaring**: Se [En grænse for hele serveren](/docs/incidents/settings#en-grænse-for-hele-serveren).
 

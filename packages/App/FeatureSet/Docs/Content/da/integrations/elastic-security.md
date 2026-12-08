@@ -19,13 +19,13 @@ flowchart TB
     list --> event["Hver gemmes<br/>som Detection<br/>Finding"]
 ```
 
-Hvert minut poller OneUptime hver aktiveret forbindelse, hvis pollinterval er gået. En poll beder Kibana om de detektionsalarmer, der er oprettet i dit space siden sidste poll, 1.000 ad gangen, og gemmer hver som en [OCSF](https://schema.ocsf.io/) Detection Finding-begivenhed (klasse `2004`). Alle regeltyper tæller med: brugerdefineret forespørgsel, tærskel, EQL, indikatormatch, machine learning og nye termer. Registreringsregler, monitorer og dashboards behandler derefter alarmerne som sikkerhedsbegivenheder fra enhver anden kilde.
+Hvert minut poller OneUptime hver aktiveret forbindelse, hvis pollinterval er gået. En poll beder Kibana om de detektionsalarmer, der er oprettet i dit space siden sidste poll, 1.000 ad gangen, og gemmer hver som en [OCSF](https://schema.ocsf.io/) Detection Finding-begivenhed (klasse `2004`). Alle regeltyper tæller med: brugerdefineret forespørgsel, tærskel, EQL, indikatormatch, machine learning og nye termer. Registreringsregler, monitorer og dashboards behandler derefter advarslerne som sikkerhedsbegivenheder fra enhver anden kilde.
 
 ## Før du går i gang
 
 - I OneUptime rollen Projektejer, Projektadministrator eller Sikkerhedsadministrator. Sikkerhedsmedlem og Sikkerhedsseer kan se forbindelser og deres kørselshistorik, men ikke ændre dem.
 - Elastic Security 8.x eller nyere, på Elastic Cloud eller din egen Elastic-stak, med detektionsregler, der kører i et Kibana-space.
-- Kibana-adgang, der kan se detektionsalarmerne i det space: indeksrettighederne `read` og `view_index_metadata` på `.alerts-security.alerts-<space-id>`, og en Kibana-funktionsrettighed til Security, der lader den læse alarmer dér.
+- Kibana-adgang, der kan se detektionsalarmerne i det space: indeksrettighederne `read` og `view_index_metadata` på `.alerts-security.alerts-<space-id>`, og en Kibana-funktionsrettighed til Security, der lader den læse advarsler dér.
 - Et Kibana, som OneUptime kan nå over HTTPS. OneUptime Cloud forbinder fra internettet, så Kibana skal have en offentlig adresse, som Elastic Cloud-udrulninger har: private adresser afvises. Et selvhostet OneUptime forbinder fra sine app- og workercontainere og kan nå et Kibana på dit private netværk, medmindre `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` er `true`.
 
 ## Opsæt forbindelsen
@@ -40,7 +40,7 @@ Hvert minut poller OneUptime hver aktiveret forbindelse, hvis pollinterval er g�
 
 ### Find dit spaces ID
 
-Alarmer gemmes pr. space. Åbn det space, hvor dine regler kører: dets ID er den del af Kibana-adressen, der kommer efter `/s/`, for eksempel `security` i `https://kibana.example.com/s/security/app/security`. Standard-spacet har ingen `/s/`-del og behøver intet ID.
+Advarsler gemmes pr. space. Åbn det space, hvor dine regler kører: dets ID er den del af Kibana-adressen, der kommer efter `/s/`, for eksempel `security` i `https://kibana.example.com/s/security/app/security`. Standard-spacet har ingen `/s/`-del og behøver intet ID.
 
 ### Tilføj forbindelsen i OneUptime
 
@@ -48,7 +48,7 @@ Alarmer gemmes pr. space. Åbn det space, hvor dine regler kører: dets ID er de
 
 ### Test den, før du gemmer
 
-Klik på **Test disse indstillinger** under **Test, før du gemmer**. Testen godkender og læser alarmer med værdierne i formularen og gemmer intet, så et forkert space eller en manglende rettighed viser sig, før forbindelsen findes. Klik derefter på **Næste**, giv forbindelsen et **Navn**, og opret den.
+Klik på **Test disse indstillinger** under **Test, før du gemmer**. Testen godkender og læser advarsler med værdierne i formularen og gemmer intet, så et forkert space eller en manglende rettighed viser sig, før forbindelsen findes. Klik derefter på **Næste**, giv forbindelsen et **Navn**, og opret den.
 :::
 
 | Indstilling | Hvad du skal angive |
@@ -63,9 +63,9 @@ Trinnet **Hentning** har også en valgfri **Beskrivelse**, **Hentningsinterval (
 
 Hver detektionsalarm bliver en Detection Finding-begivenhed (OCSF-klasse `2004`) med leverandøren `Elastic` og produktet `Elastic Security`:
 
-| Alarmfelt | OneUptime-kolonne |
+| Advarselsfelt | OneUptime-kolonne |
 | --- | --- |
-| `_id`, alarmens ID | Begivenheds-UID, som også dubletter fjernes efter |
+| `_id`, advarslens ID | Begivenheds-UID, som også dubletter fjernes efter |
 | `kibana.alert.original_time`, ellers `kibana.alert.start`, ellers `@timestamp` | Begivenhedens tidspunkt |
 | `kibana.alert.rule.name` | Regelnavn |
 | `kibana.alert.rule.uuid`, ellers `kibana.alert.rule.rule_id` | Regel-ID |
@@ -77,13 +77,13 @@ Hver detektionsalarm bliver en Detection Finding-begivenhed (OCSF-klasse `2004`)
 | `process.name`, `process.executable` og `process.command_line`; `process.parent.name`, `process.parent.executable` og `process.parent.command_line` | Processens navn, sti og kommandolinje; navn, sti og kommandolinje for den overordnede proces |
 | `user.target.name`, `destination.domain`, `destination.ip`, `destination.port`, `file.path` | Målets bruger, vært, IP, port og ressource |
 | Disse samt `related.*`, `dns.question.name`, `url.domain` og filhashes | Observables |
-| Hele alarmen, fladet ud til nøgler med punktummer, med `_index` og `_id` | `attributes` |
+| Hele advarslen, fladet ud til nøgler med punktummer, med `_index` og `_id` | `attributes` |
 
-En alarms tidspunkt er med vilje tidspunktet for den aktivitet, den handler om. Dens `@timestamp`, da reglen oprettede den, er det, pollingen læser, så en alarm, der er oprettet i dag om gårsdagens aktivitet, vises under i går i stifinderen for sikkerhedsbegivenheder. Når en alarm ikke har nogen alvorlighed, afgør dens risikoscore: fra `74` Critical, fra `48` High, fra `22` Medium, og derunder Low.
+En advarsels tidspunkt er med vilje tidspunktet for den aktivitet, den handler om. Dens `@timestamp`, da reglen oprettede den, er det, pollingen læser, så en advarsel, der er oprettet i dag om gårsdagens aktivitet, vises under i går i stifinderen for sikkerhedsbegivenheder. Når en advarsel ikke har nogen alvorlighed, afgør dens risikoscore: fra `74` Critical, fra `48` High, fra `22` Medium, og derunder Low.
 
 ## Sådan fungerer polling
 
-Hver poll viser de alarmer, der er oprettet i dens vindue, de ældste først, 1.000 pr. side. I et andet space end standard-spacet starter stien med `/s/{Kibana space}`:
+Hver poll viser de advarsler, der er oprettet i dens vindue, de ældste først, 1.000 pr. side. I et andet space end standard-spacet starter stien med `/s/{Kibana space}`:
 
 ```text
 POST {Kibana URL}/api/detection_engine/signals/search
@@ -91,25 +91,25 @@ POST {Kibana URL}/api/detection_engine/signals/search
      "size": 1000, "sort": [{"@timestamp": "asc"}]}
 ```
 
-- **Oprettelsestidspunktet er markøren.** Alarmer vises efter deres eget `@timestamp`, da regelkørslen oprettede dem, aldrig efter tidspunktet for den aktivitet, de handler om. En regel, der kører hver time, opretter alarmer om aktivitet, der er op til en time gammel, og en markør på aktivitetstidspunktet ville springe dem alle over.
+- **Oprettelsestidspunktet er markøren.** Advarsler vises efter deres eget `@timestamp`, da regelkørslen oprettede dem, aldrig efter tidspunktet for den aktivitet, de handler om. En regel, der kører hver time, opretter advarsler om aktivitet, der er op til en time gammel, og en markør på aktivitetstidspunktet ville springe dem alle over.
 - **Den første poll ser 24 timer tilbage**, så en ny forbindelse straks viser sine nylige advarsler.
-- **Hver senere poll starter 1 minut før den gemte markør**, så en alarm, der er oprettet på grænsen mellem to vinduer, aldrig går tabt.
+- **Hver senere poll starter 1 minut før den gemte markør**, så en advarsel, der er oprettet på grænsen mellem to vinduer, aldrig går tabt.
 - **En poll læser højst 24 timer forbi markøren.** En forbindelse, hvis markør er kommet bagud, indhenter i en række vinduer på 24 timer, og dens **Sundhed** viser **Indhenter**.
-- **Dubletter fjernes efter alarmens `_id`** i projektet, så overlappet, et gentaget vindue og en import aldrig gemmer en alarm to gange.
+- **Dubletter fjernes efter advarslens `_id`** i projektet, så overlappet, et gentaget vindue og en import aldrig gemmer en advarsel to gange.
 
-Kibanas alarmsøgning tager en størrelse og en sortering, men intet sidetoken. Derfor paginerer OneUptime ved at flytte intervallets start til den sidste alarm på hver side og udelader, efter `_id`, de alarmer, den allerede har læst på det tidspunkt. En regelkørsel stempler ofte mange alarmer med samme tidspunkt, og sådan en gruppe læses side for side, ingen to gange og ingen sprunget over.
+Kibanas advarselssøgning tager en størrelse og en sortering, men intet sidetoken. Derfor paginerer OneUptime ved at flytte intervallets start til den sidste advarsel på hver side og udelader, efter `_id`, de advarsler, den allerede har læst på det tidspunkt. En regelkørsel stempler ofte mange advarsler med samme tidspunkt, og sådan en gruppe læses side for side, ingen to gange og ingen sprunget over.
 
 ### Når et vindue indeholder mere, end én poll kan læse
 
-En poll læser højst 10.000 alarmer i højst 20 anmodninger. Når et vindue indeholder flere, er kørslen **Delvis** med en advarsel som:
+En poll læser højst 10.000 advarsler i højst 20 anmodninger. Når et vindue indeholder flere, er kørslen **Delvis** med en advarsel som:
 
 ```text
 Stopped after collecting 10000 alerts; the window holds more.
 ```
 
-Alarmer læses de ældste først, så OneUptime flytter markøren til oprettelsestidspunktet for den sidst læste alarm, og den næste poll starter der med samme vindueslængde. Et travlt space indhenter 10.000 alarmer pr. poll i stedet for at læse de samme igen. Alarmer, der er oprettet i præcis samme øjeblik, læses to gange, og dubletkontrollen fjerner den anden kopi.
+Advarsler læses de ældste først, så OneUptime flytter markøren til oprettelsestidspunktet for den sidst læste advarsel, og den næste poll starter der med samme vindueslængde. Et travlt space indhenter 10.000 advarsler pr. poll i stedet for at læse de samme igen. Advarsler, der er oprettet i præcis samme øjeblik, læses to gange, og dubletkontrollen fjerner den anden kopi.
 
-De udeladte ID'er sendes med i hver anmodning, og Kibana begrænser størrelsen på en anmodning. Når flere alarmer deler ét øjeblik, end én anmodning kan udelade, omkring 7.800, stopper kørslen dér som **Delvis** med en advarsel, der navngiver øjeblikket.
+De udeladte ID'er sendes med i hver anmodning, og Kibana begrænser størrelsen på en anmodning. Når flere advarsler deler ét øjeblik, end én anmodning kan udelade, omkring 7.800, stopper kørslen dér som **Delvis** med en advarsel, der navngiver øjeblikket.
 
 Når en kørsel slet ikke kan komme forbi den gemte markør, gør OneUptime i stedet vinduet kortere:
 
@@ -136,8 +136,8 @@ Klik på **Diagnosticering** på en forbindelse for at se dens seneste kørsler 
 | --- | --- |
 | **Konfiguration** | Hver indstilling er til stede og velformet. Der kontaktes intet, når dette mislykkes. |
 | **Authenticate with Kibana** | Kibanas `/api/status` svarer fuldt ud. Kibana svarer også kaldere, den ikke har godkendt, med mindre, så et kort svar får denne kontrol til at mislykkes. |
-| **Read detection alerts** | Én alarm, der er oprettet inden for de seneste 24 timer, kan læses. Det beviser rettighederne og spacet. |
-| **Alerts available to import** | Hvor mange alarmer der er oprettet inden for de seneste 24 timer og de seneste 7 dage, med `+`, hvor Elasticsearch kun talte en del af dem. Ingen på 7 dage er en advarsel, ikke en fejl. |
+| **Read detection alerts** | Én advarsel, der er oprettet inden for de seneste 24 timer, kan læses. Det beviser rettighederne og spacet. |
+| **Alerts available to import** | Hvor mange advarsler der er oprettet inden for de seneste 24 timer og de seneste 7 dage, med `+`, hvor Elasticsearch kun talte en del af dem. Ingen på 7 dage er en advarsel, ikke en fejl. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptimes egen side: en proces tager jobbene fra Worker-køen, poll-jobbet kører hvert minut, og lageret for sikkerhedsbegivenheder svarer. |
 | **Planlagt hentning** | For en gemt forbindelse: polling er slået til, ingen kørsel sidder fast og venter på en worker, og polls kører til tiden. |
 
@@ -200,11 +200,11 @@ Forbindelsens **Seneste fejl** gemmer hele fejlmeddelelsen, med legitimationsopl
 :::
 
 :::details Last Error starter med `Elastic Security alerts search`
-- `Elastic Security alerts search failed (HTTP ...)`: Kibana afviste alarmsøgningen.
-  - `HTTP 403`: nøglen logger på, men kan ikke læse spacets alarmer. Giv den rettighederne under [Før du går i gang](#før-du-går-i-gang).
+- `Elastic Security alerts search failed (HTTP ...)`: Kibana afviste advarselssøgningen.
+  - `HTTP 403`: nøglen logger på, men kan ikke læse spacets advarsler. Giv den rettighederne under [Før du går i gang](#før-du-går-i-gang).
   - `HTTP 404`: intet space har det ID i **Kibana-space**, eller Elastic Security er ikke aktiveret i det.
   - `HTTP 429` eller `HTTP 5xx`: Kibana eller Elasticsearch begrænser anmodninger eller fejler. Den næste poll prøver igen.
-- `Elastic Security alerts search returned ...`: Kibana svarede `200`, men uden en læsbar side med alarmer, for eksempel med sin egen fejl. Meddelelsen citerer den. Det rapporteres i stedet for at blive taget som et tomt vindue, så markøren aldrig flytter sig forbi alarmer, som ingen har læst.
+- `Elastic Security alerts search returned ...`: Kibana svarede `200`, men uden en læsbar side med advarsler, for eksempel med sin egen fejl. Meddelelsen citerer den. Det rapporteres i stedet for at blive taget som et tomt vindue, så markøren aldrig flytter sig forbi advarsler, som ingen har læst.
 :::
 
 :::details Last Error slutter med `did not complete`
@@ -216,20 +216,20 @@ Ingen poll er blevet færdig for denne forbindelse. Kør **Test forbindelse**: d
 :::
 
 :::details En kørsel er Partial
-- `Stopped after collecting 10000 alerts; the window holds more`: vinduet indeholdt mere end de 10.000 alarmer, én kørsel læser. Intet går tabt: den næste poll starter efter den sidst læste alarm. En forbindelse, der forbliver **Delvis** poll efter poll, er ved at indhente et efterslæb, og dens **Senest hentet** og **Seneste importerede hændelse** bliver ved med at rykke frem. Hvis den aldrig indhenter, opretter spacet mere end 10.000 alarmer pr. pollinterval: gør **Hentningsinterval (minutter)** kortere.
+- `Stopped after collecting 10000 alerts; the window holds more`: vinduet indeholdt mere end de 10.000 advarsler, én kørsel læser. Intet går tabt: den næste poll starter efter den sidst læste advarsel. En forbindelse, der forbliver **Delvis** poll efter poll, er ved at indhente et efterslæb, og dens **Senest hentet** og **Seneste importerede hændelse** bliver ved med at rykke frem. Hvis den aldrig indhenter, opretter spacet mere end 10.000 advarsler pr. pollinterval: gør **Hentningsinterval (minutter)** kortere.
 - `More records were created in the one minute from ... than one poll can read`: pollingen gik forbi det minut. Importér det med **Importér dette tidsinterval** i **Diagnosticering**. En import læser lige så meget som en poll.
 :::
 
 :::details Testen lykkes, men intet importeres
-Læs **Alerts available to import** i testens rapport. `0` inden for de seneste 7 dage betyder, at ingen regel har oprettet en alarm i det space: kontrollér, at der er aktiverede regler dér, og at **Kibana-space** er det space, de kører i. Hvis der findes alarmer, så udvid tidsintervallet i stifinderen for sikkerhedsbegivenheder: alarmer vises under tidspunktet for deres aktivitet, som kan ligge et godt stykke før deres oprettelse.
+Læs **Alerts available to import** i testens rapport. `0` inden for de seneste 7 dage betyder, at ingen regel har oprettet en advarsel i det space: kontrollér, at der er aktiverede regler dér, og at **Kibana-space** er det space, de kører i. Hvis der findes advarsler, så udvid tidsintervallet i stifinderen for sikkerhedsbegivenheder: advarsler vises under tidspunktet for deres aktivitet, som kan ligge et godt stykke før deres oprettelse.
 :::
 
 ## Hvad du får
 
-- **Søgning.** Filtrér alarmer efter alvorlighed, status, regel, MITRE ATT&CK-teknik, bruger, vært eller enhver observable i stifinderen for sikkerhedsbegivenheder, ved siden af alle andre kilder.
-- **Korrelation.** Hver alarms brugere, værter, IP'er, domæner og hashes indekseres som observables, så én søgning finder alt, der nævner dem.
+- **Søgning.** Filtrér advarsler efter alvorlighed, status, regel, MITRE ATT&CK-teknik, bruger, vært eller enhver observable i stifinderen for sikkerhedsbegivenheder, ved siden af alle andre kilder.
+- **Korrelation.** Hver advarsels brugere, værter, IP'er, domæner og hashes indekseres som observables, så én søgning finder alt, der nævner dem.
 - **Registreringsregler.** Sigma-regler, der kører efter en tidsplan over dine sikkerhedsbegivenheder og åbner advarsler, der kalder vagten op.
-- **Monitorer.** Monitorer for sikkerhedsbegivenheder tæller matchende begivenheder, for eksempel nye kritiske alarmer, og åbner hændelser eller advarsler over en tærskel.
+- **Monitorer.** Monitorer for sikkerhedsbegivenheder tæller matchende begivenheder, for eksempel nye kritiske advarsler, og åbner hændelser eller advarsler over en tærskel.
 
 Sikkerhedsbegivenheder faktureres som resten af din telemetri, pr. indtaget GB. Se [Priser](https://oneuptime.com/pricing).
 

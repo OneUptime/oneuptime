@@ -60127,7 +60127,6 @@
   "Whether a storage server answered /recon (1) or not (0). Only a probe sends this, and only for a server named in the cloud's settings.": "Se un server di archiviazione ha risposto a /recon (1) o no (0). Solo una sonda lo invia, e solo per un server nominato nelle impostazioni del cloud.",
   "Whether a store's data can be brought back after a mistake or an attack.": "Se i dati di un archivio possono essere recuperati dopo un errore o un attacco.",
   "Whether a time server answers, its stratum, and how far its clock is off.": "Se un server dell'ora risponde, il suo stratum e quanto si discosta il suo orologio.",
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.": "Se gli avvisi collegati a un incidente lo seguono quando viene riconosciuto o risolto. Entrambe le opzioni sono attive nei nuovi progetti. Gli avvisi non tornano mai a uno stato precedente.",
   "Whether an IoT device is up (1) or down/offline (0). Reported per device — filter on the device.id label to scope to one device.": "Se un dispositivo IoT è attivo (1) o inattivo/offline (0). Riportato per dispositivo — filtra sull'etichetta device.id per limitarlo a un dispositivo.",
   "Whether an SLO reads these values could not be checked.": "Non è stato possibile verificare se uno SLO legge questi valori.",
   "Whether an SLO reads those metrics could not be checked.": "Non è stato possibile verificare se uno SLO legge queste metriche.",
@@ -69813,5 +69812,6 @@
   "View linked alerts": "Visualizza avvisi collegati",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "Quando attivo, un avviso si unisce a un incidente aperto solo se arriva entro la finestra temporale dell'ultimo avviso collegato.",
   "{{count}} Alerts": "{{count}} avvisi",
-  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "Risolve l'incidente non appena tutti i suoi avvisi collegati sono risolti. Disattivato per impostazione predefinita, perché ciò può aggiornare le pagine di stato e avvisare gli iscritti."
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "Risolve l'incidente non appena tutti i suoi avvisi collegati sono risolti. Disattivato per impostazione predefinita, perché ciò può aggiornare le pagine di stato e avvisare gli iscritti.",
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.": "Se gli avvisi collegati seguono il loro incidente quando viene riconosciuto o risolto, e se l'incidente segue i suoi avvisi. Le prime due opzioni sono attive nei nuovi progetti. Gli avvisi non tornano mai a uno stato precedente."
 }

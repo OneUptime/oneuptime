@@ -25,7 +25,7 @@ Neem een Twilio-telefoonnummer met de sms- en/of spraakmogelijkheden die u nodig
 
 ### Controleer de limieten van het account
 
-Controleer het saldo van het account, de toestemmingen voor bestemmingslanden en de geldende vereisten voor afzenderregistratie. Proefaccounts hebben beperkingen voor ontvangers, regio's en meer, waardoor echte meldingen van OneUptime kunnen mislukken; lees vóór het testen de [documentatie van Twilio over accounts en de proefperiode](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account). Gebruik voor productie een opgewaardeerd account.
+Controleer het saldo van het account, de toestemmingen voor bestemmingslanden en de geldende vereisten voor afzenderregistratie. Proefaccounts hebben beperkingen voor ontvangers, regio's en meer, waardoor echte waarschuwingen van OneUptime kunnen mislukken; lees vóór het testen de [documentatie van Twilio over accounts en de proefperiode](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account). Gebruik voor productie een opgewaardeerd account.
 :::
 
 ## 2. Sla de inloggegevens op in OneUptime
@@ -225,7 +225,7 @@ Inkomende toegang hangt af van de functie:
 | Sms indienen | Nee. Updates van de bezorgstatus hebben wel een callback nodig. |
 | Een eenvoudige spraakoproep als test | Nee. OneUptime levert de gesproken instructies mee met het uitgaande API-verzoek. |
 | Weten of een on-call-oproep is beantwoord | Ja. Twilio meldt hoe elke oproep eindigde, en of een persoon of de voicemail opnam, zodat de feed van het incident kan zeggen wanneer iemand niet opnam. Zonder dit gaan oproepen nog steeds uit. |
-| Op 1 drukken om een on-call-melding te bevestigen | Ja. Twilio stuurt de toetsinvoer naar OneUptime. |
+| Op 1 drukken om een on-call-waarschuwing te bevestigen | Ja. Twilio stuurt de toetsinvoer naar OneUptime. |
 | Beleid voor inkomende oproepen | Ja. Twilio vraagt de oproepinstructies op en meldt de resultaten van het kiezen. |
 
 Dit zijn de externe paden, via de Nginx-gateway van OneUptime. De placeholders verschillen per melding:

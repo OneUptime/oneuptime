@@ -43,7 +43,7 @@ Ved interne selvsignerede certifikater skal du indsætte dit interne CA-certifik
 Opret direkte forbindelse til en intern virksomheds-SMSC, et privat LTE/5G-kernenetværk eller en operatør-MPLS-forbindelse med OneUptimes rene Node SMPP v3.4-transceiverklient:
 
 - Understøtter TCP (standardport `2775`) og TLS (standardport `2776`) med brugerdefineret intern CA-PEM-verifikation.
-- Forhandler automatisk GSM-7- og UCS-2-Unicode-kodning og opdeler lange alarmer i flerdelte UDH-sammenkædede segmenter.
+- Forhandler automatisk GSM-7- og UCS-2-Unicode-kodning og opdeler lange advarsler i flerdelte UDH-sammenkædede segmenter.
 - Vedligeholder vedvarende puljede forbindelser med `enquire_link`-keep-alives og parser `deliver_sm`-leveringskvitteringer (DLR'er) i realtid for at opdatere `SmsLog` og vagttidslinjer.
 
 Konfigurer dette under **Admin Dashboard > Indstillinger > Opkald og SMS** ved at vælge **SMPP** og angive `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber` og valgfrit `customCaPem`.

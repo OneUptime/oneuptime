@@ -718,11 +718,25 @@ describe("the linked alerts lifecycle settings", () => {
     );
   });
 
-  test("say both incident-to-alert switches are on for new projects, not that they are off by default", () => {
+  /*
+   * The card says which switches a new project has on: the first two, which
+   * carry the alerts along with their incident. The third, which resolves
+   * the incident once its alerts are, is off by default and says so under
+   * its own title. The card said "Both are on" over three switches (#13441).
+   */
+  test("say the two incident-to-alert switches are on for new projects, and only the auto-resolve one that it is off by default", () => {
     const code: string = readCode(SETTINGS_PAGE);
+    const autoResolveColumn: string = `column: "${LIFECYCLE_FIELDS[2]}"`;
+    const beforeAutoResolve: string = code.split(autoResolveColumn)[0]!;
+    const autoResolve: string = code.split(autoResolveColumn)[1]!;
+    const cardDescription: string = beforeAutoResolve
+      .split("cardDescription=")[1]!
+      .split("switches=")[0]!;
 
-    expect(code).toContain("Both are on for new projects.");
-    expect(code).not.toMatch(/off by default/i);
+    expect(cardDescription).toContain("The first two are on for new projects.");
+    expect(cardDescription).not.toMatch(/\bboth\b/i);
+    expect(beforeAutoResolve).not.toMatch(/off by default/i);
+    expect(autoResolve).toContain("Off by default");
   });
 
   /*

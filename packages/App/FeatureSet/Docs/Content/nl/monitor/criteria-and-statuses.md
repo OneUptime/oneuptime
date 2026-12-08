@@ -185,10 +185,10 @@ Het stelt de keten vast zoals een echt incident of een echte waarschuwing dat do
 | **Bereikbaarheidsbeleid** | Elk beleid dat die regels uitvoeren: wie de eerste escalatieregel nu bereikt en waarmee, en wie hij niet bereikt, en waarom. |
 | **Statuspagina's** | De statuspagina's die het tonen, elk met de monitorgroep waarlangs ze de monitor toont. |
 | **Chatkanalen** | Overeenkomende meldingsregels voor Slack, Microsoft Teams en Mattermost die berichten plaatsen bij statuswijzigingen, incidenten of meldingen. |
-| **Groeperingsregel** | De groeperingsregel voor meldingen of incidenten die het in een episode groepeert, en wie die episode oproept: de bereikbaarheidsregels voor episodes die erbij passen, de labelregels voor episodes waarvan de labels ze laten overeenkomen, en elk beleid waarmee ze oproept, met wie dat beleid nu bereikt. Een regel die de episode pas opent zodra meerdere overeenkomende incidenten of meldingen lopen, zegt hoeveel. |
+| **Groeperingsregel** | De groeperingsregel voor waarschuwingen of incidenten die het in een episode groepeert, en wie die episode oproept: de bereikbaarheidsregels voor episodes die erbij passen, de labelregels voor episodes waarvan de labels ze laten overeenkomen, en elk beleid waarmee ze oproept, met wie dat beleid nu bereikt. Een regel die de episode pas opent zodra meerdere overeenkomende incidenten of waarschuwingen lopen, zegt hoeveel. |
 | **Incidentregel** | Bij een waarschuwing: de incidentregel voor waarschuwingen die er een incident van maakt, meteen of als de waarschuwing open blijft, en dat incident, beschreven zoals elk incident. |
-| **Workflows** | Ingeschakelde workflows die worden geactiveerd wanneer deze monitor zijn status bijwerkt of een openbaar incident of melding opent. |
-| **Afhankelijkheden** | Bovenliggende monitors waarvan deze monitor afhankelijk is, met vermelding wanneer er een momenteel meldingen onderdrukt. |
+| **Workflows** | Ingeschakelde workflows die worden geactiveerd wanneer deze monitor zijn status bijwerkt of een openbaar incident of waarschuwing opent. |
+| **Afhankelijkheden** | Bovenliggende monitors waarvan deze monitor afhankelijk is, met vermelding wanneer er een momenteel waarschuwingen onderdrukt. |
 | **Onderhoud** | Lopende of aankomende geplande onderhoudsvensters die deze monitor omvatten. |
 
 ### Wat verhindert dat iemand bericht krijgt

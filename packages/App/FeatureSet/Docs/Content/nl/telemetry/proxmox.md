@@ -315,7 +315,7 @@ Elke node pusht alleen zijn eigen status, dus een node die uitvalt, kan dat zelf
 
 - Ongeveer 2 minuten na zijn laatste melding staat de node op **Offline** op de pagina Nodes. **Laatst gezien** op de eigen pagina van de node houdt het tijdstip van zijn laatste eigen melding vast.
 - Na ongeveer 5 minuten gaat **Node Offline** voor hem af. **Cluster Quorum at Risk** telt hem ook als offline; omdat dat sjabloon een volledig venster van 5 minuten aan meldingen nodig heeft, gaat het ongeveer 7–9 minuten nadat de node stil viel af.
-- Met zijn volgende melding is hij weer **Online** en herstelt zijn waarschuwing.
+- Met zijn volgende rapport is hij weer **Online** en herstelt zijn waarschuwing.
 
 Offline betekent hier dat de node niet meer rapporteert, niet per se dat hij down is. Een node die draait maar waarvan `pvestatd` hangt of is beëindigd, waarvan het clusterbestandssysteem (`pmxcfs`) down is, of waarvan het netwerk naar OneUptime is verbroken, wordt op dezelfde manier gemeld.
 

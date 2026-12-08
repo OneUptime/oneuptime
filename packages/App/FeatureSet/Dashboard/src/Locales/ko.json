@@ -60127,7 +60127,6 @@
   "Whether a storage server answered /recon (1) or not (0). Only a probe sends this, and only for a server named in the cloud's settings.": "스토리지 서버가 /recon에 응답했는지(1) 아닌지(0) 나타냅니다. 이것은 프로브만 보내며, 클라우드 설정에 지정된 서버에 대해서만 보냅니다.",
   "Whether a store's data can be brought back after a mistake or an attack.": "실수나 공격 후 저장소의 데이터를 복구할 수 있는지 여부입니다.",
   "Whether a time server answers, its stratum, and how far its clock is off.": "타임 서버가 응답하는지, 계층(stratum), 시계가 얼마나 어긋났는지.",
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.": "인시던트가 인지되거나 해결될 때 연결된 경고가 함께 따라갈지 여부입니다. 새 프로젝트에서는 둘 다 켜져 있습니다. 경고가 이전 상태로 되돌아가지는 않습니다.",
   "Whether an IoT device is up (1) or down/offline (0). Reported per device — filter on the device.id label to scope to one device.": "IoT 장치가 가동 중(1)인지, 다운/오프라인(0)인지 나타냅니다. 장치별로 보고됩니다. 한 장치로 범위를 좁히려면 device.id 레이블로 필터링하세요.",
   "Whether an SLO reads these values could not be checked.": "SLO가 이 값을 읽는지 확인할 수 없습니다.",
   "Whether an SLO reads those metrics could not be checked.": "SLO가 이 메트릭을 읽는지 확인할 수 없었습니다.",
@@ -69813,5 +69812,6 @@
   "View linked alerts": "연결된 경고 보기",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "켜져 있으면 마지막으로 연결된 경고의 시간 창 내에 도착한 경고만 열린 인시던트에 합쳐집니다.",
   "{{count}} Alerts": "경고 {{count}}개",
-  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "연결된 모든 경고가 해결되면 인시던트를 해결합니다. 인시던트 해결 시 상태 페이지 업데이트와 구독자 알림이 함께 발생할 수 있으므로 기본적으로 꺼져 있습니다."
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "연결된 모든 경고가 해결되면 인시던트를 해결합니다. 인시던트 해결 시 상태 페이지 업데이트와 구독자 알림이 함께 발생할 수 있으므로 기본적으로 꺼져 있습니다.",
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.": "인시던트가 인지되거나 해결될 때 연결된 경고가 따라갈지, 그리고 인시던트가 경고를 따라갈지 여부입니다. 새 프로젝트에서는 처음 두 개가 켜져 있습니다. 경고가 이전 상태로 되돌아가지는 않습니다."
 }

@@ -284,7 +284,7 @@ Opslagene holder aldrig flowene tilbage. De travleste adresser slås op først, 
 
 ## Hvad der ikke er med
 
-- **Alarmer på flows.** Der er endnu ingen flowbaseret monitor. For at få alarm om et travlt link skal du bruge alarmerne for grænsefladeudnyttelse i [netværksenhedsmonitoren](/docs/monitor/network-device-monitor), som læser SNMP.
+- **Advarsler på flows.** Der er endnu ingen flowbaseret monitor. For at få advarsel om et travlt link skal du bruge advarslerne for grænsefladeudnyttelse i [netværksenhedsmonitoren](/docs/monitor/network-device-monitor), som læser SNMP.
 - **Applikationsnavne ud over porten.** Der er ingen dyb pakkeinspektion, og Cisco NBAR-applikationsnavne læses ikke.
 - **Samtaler og pakker fra Meraki-dashboardets API.** Det siger, hvad hvert netværk nåede, ikke hvilken klient der talte med det, og det tæller hverken pakker eller fejl på et uplink: send også NetFlow fra MX-appliancerne for at se dem.
 - **Registrering af anomalier** i trafikken.

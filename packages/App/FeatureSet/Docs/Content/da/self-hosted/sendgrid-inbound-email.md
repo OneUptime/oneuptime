@@ -1,6 +1,6 @@
 # SendGrid indgående e-mail
 
-OneUptimes **Incoming Email Monitor** lader dig oprette og løse alarmer ud fra e-mails, der sendes til unikke, monitorspecifikke e-mailadresser. Det er nyttigt til at integrere ældre systemer, alarmeringsværktøjer eller enhver tjeneste, der kan sende e-mails.
+OneUptimes **Incoming Email Monitor** lader dig oprette og løse advarsler ud fra e-mails, der sendes til unikke, monitorspecifikke e-mailadresser. Det er nyttigt til at integrere ældre systemer, alarmeringsværktøjer eller enhver tjeneste, der kan sende e-mails.
 
 Den samme opsætning lader også arbejdsgange modtage e-mail: En arbejdsgang med triggeren **Indgående e-mail** får sin egen adresse på det samme domæne, og hver e-mail til den starter arbejdsgangen. Se [Triggere](/docs/workflows/triggers#incoming-email).
 
@@ -29,7 +29,7 @@ sequenceDiagram
 1. Du opretter en **Incoming Email Monitor** i OneUptime
 2. OneUptime genererer en unik e-mailadresse til den monitor (f.eks. `monitor-abc123@inbound.yourdomain.com`)
 3. Når der sendes en e-mail til den adresse, modtager SendGrid den og videresender den til OneUptime via webhook
-4. OneUptime vurderer e-mailen ud fra de kriterier, du har sat op, for at oprette eller løse alarmer
+4. OneUptime vurderer e-mailen ud fra de kriterier, du har sat op, for at oprette eller løse advarsler
 
 ## Forudsætninger
 
@@ -120,13 +120,13 @@ Anvend dem derefter: Kør `npm run start` på Docker Compose, hvilket genskaber 
 
 ### Opret en Indgående e-mail-monitor
 
-[Opret en Incoming Email-monitor](/docs/monitor/incoming-email-monitor#opret-en-monitor-for-indgående-e-mail). Dens side **Oversigt** viser dens adresse, f.eks. `monitor-abc123def456@inbound.yourdomain.com`, og dens kriterier afgør, hvilke e-mails der opretter en alarm, og hvilke der løser den.
+[Opret en Incoming Email-monitor](/docs/monitor/incoming-email-monitor#opret-en-monitor-for-indgående-e-mail). Dens side **Oversigt** viser dens adresse, f.eks. `monitor-abc123def456@inbound.yourdomain.com`, og dens kriterier afgør, hvilke e-mails der opretter en advarsel, og hvilke der løser den.
 
 Arbejdsgange bruger det samme domæne. Tilføj triggeren **Indgående e-mail** til en arbejdsgang, og klik på den: Dens adresse (`workflow-…@inbound.yourdomain.com`) står øverst i dens indstillinger. Indtil variablerne til indgående e-mail ovenfor er sat, siger triggeren, at serveren ikke er sat op til at modtage e-mail.
 
 ### Send en test-e-mail
 
-Send en e-mail til monitorens adresse med et emne, der matcher dens kriterier. Monitorens oversigt viser e-mailen, og der oprettes en alarm, når kriterierne matcher.
+Send en e-mail til monitorens adresse med et emne, der matcher dens kriterier. Monitorens oversigt viser e-mailen, og der oprettes en advarsel, når kriterierne matcher.
 :::
 
 ## Reference for miljøvariabler
@@ -154,8 +154,8 @@ Hvad en Indgående e-mail-monitor kan matche på – emnet, afsenderen, brødtek
 4. **Kontrollér webhook-hemmeligheden:** Destination URL skal ende med værdien af `INBOUND_EMAIL_WEBHOOK_SECRET`. Så længe variablen er tom eller en pladsholder, afvises hver e-mail med `503`, og loggen for tjenesten `app` siger det, når den starter; en e-mail, der sendes til en URL, der ender med noget andet, afvises med `403`.
 :::
 
-:::details Monitoren opretter ikke alarmer
-1. **Bekræft kriterierne:** Tjek, at dine kriterier for oprettelse af alarmer matcher e-mailens indhold, og test først med eksakte strenge, før du bruger mønstre.
+:::details Monitoren opretter ikke advarsler
+1. **Bekræft kriterierne:** Tjek, at dine kriterier for oprettelse af advarsler matcher e-mailens indhold, og test først med eksakte strenge, før du bruger mønstre.
 2. **Tjek monitoren:** Sørg for, at den ikke er deaktiveret, og at dens type er Incoming Email.
 3. **Gennemgå monitorens oversigt:** Tjek, om e-mailen blev modtaget og behandlet, og læs evalueringslogsene for, hvordan kriterierne matchede.
 :::
