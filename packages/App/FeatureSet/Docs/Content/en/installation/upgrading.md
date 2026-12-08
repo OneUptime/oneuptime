@@ -57,7 +57,7 @@ Minor releases carry breaking changes too: [Breaking changes between releases](#
 git checkout release
 npm run update
 ```
-`npm run update` adds new settings to your `config.env` without changing yours, each under the comment from `config.example.env` that explains it, and prints their names. It pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn.
+`npm run update` adds new settings to your `config.env` without changing yours, each under the comment from `config.example.env` that explains it, and prints their names. It pulls the new images and restarts OneUptime. It updates this folder's files too, once it has checked the version that runs: when the update would skip a major version, it stops before it changes anything and prints the command for each major version in turn. When the pull fails, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the new release's. Once Docker can pull, run `npm run update` again.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -281,7 +281,7 @@ Going back to the release you ran before an upgrade takes OneUptime's code back,
 npm run rollback
 ```
 
-`npm run rollback` goes back to the release that ran before this one, which `npm start` and `npm run update` record. To go back to another release, name it, as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. It checks out the release's tag and sets `APP_TAG` in `config.env` to it, with the `enterprise-` prefix on the Enterprise Edition, then pulls the release's images and starts them with the release's own compose files. Before it changes anything, it reads the schema migrations since that release: when one of them drops or changes what the release uses, it changes nothing, and names the newest backup the release made.
+`npm run rollback` goes back to the release that ran before this one, which `npm start` and `npm run update` record. To go back to another release, name it, as in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. It checks out the release's tag and sets `APP_TAG` in `config.env` to it, with the `enterprise-` prefix on the Enterprise Edition, then pulls the release's images and starts them with the release's own compose files. Before it changes anything, it reads the schema migrations since that release: when one of them drops or changes what the release uses, it changes nothing, and names the newest backup the release made. Like `npm run update`, it checks what the pull needs before it changes anything, and `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` skips those checks. When the older release's images cannot be pulled, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the older release's. Once Docker can pull, run `npm run rollback` again, or `npm start` when the older release has no `npm run rollback`.
 
 To go back on a backup the older release made, name the backup:
 
@@ -289,7 +289,7 @@ To go back on a backup the older release made, name the backup:
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-A backup's name ends with the release that made it, and `npm run restore` shows that release before it restores. `npm run rollback` puts the backup in the database's place with `restore.sh --rollback`, which saves the database it replaces first and keeps the backup's schema as it is, then starts the release that made the backup on it. What was written since the backup is lost.
+A backup's name ends with the release that made it, and `npm run restore` shows that release before it restores. `npm run rollback` puts the backup in the database's place with `restore.sh --rollback`, which saves the database it replaces first and keeps the backup's schema as it is, then starts the release that made the backup on it. What was written since the backup is lost. When that release's images cannot be pulled then, OneUptime stays stopped on the backup, as `npm run rollback` says: once Docker can pull, `npm start` starts the release on it.
 
 `npm run rollback` goes back as far as 14.0.94. To go back to an older release, check out its tag, set `APP_TAG` to it, and run `npm run pull` and `npm start`.
 

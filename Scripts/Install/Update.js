@@ -1,7 +1,7 @@
 // The first step of `npm run update`: reads which release runs here, works
 // out where the checkout goes without moving it, stops a jump across major
-// versions, offers a backup, and only then moves the checkout and merges
-// config.env - before the new images are pulled and npm start starts them.
+// versions, offers a backup, and only then moves the checkout, merges
+// config.env and pulls the new images, for npm start to start them.
 
 const fs = require("fs");
 const path = require("path");
@@ -43,6 +43,7 @@ const {
   notWrittenFixOf,
 } = require("./WriteConfig");
 const { checkBeforeUpdate } = require("./OldImages");
+const { checkBeforePull, pullImages } = require("./PullImages");
 const { scheduleBackups } = require("./BackupSchedule");
 const { askTheApp } = require("./DoctorInContainers");
 const PreUpgradeBackup = require("./PreUpgradeBackup");
@@ -119,6 +120,11 @@ const {
  *      take, and 2 GB for the databases besides, the update stops here. The
  *      images that run are written down, for npm run update's last step to
  *      remove once the new release is up (OldImages.js, #12845).
+ *
+ *      Then what the pull will need, as npm start checks it (PullImages.js,
+ *      #13109): the Docker daemon's proxy, when this server sends through
+ *      one, and an IMAGE_REGISTRY Docker Compose would refuse, which stops
+ *      the update here.
  *   4. A pre-update backup prompt/reminder, so operators do not pull new
  *      images and run their migrations without a PostgreSQL + config.env
  *      backup. With the Enterprise Edition's backups on, the backup is
@@ -139,20 +145,24 @@ const {
  *      default, or is named with what changed and why (#12836), unless
  *      ONEUPTIME_KEEP_OLD_DEFAULTS (config.env's, this update's, or
  *      `--keep-old-defaults`) keeps it.
+ *   7. The new release's images: `docker compose pull`, run here rather than
+ *      by npm run update's chain after this script, so that a pull that
+ *      fails says where things stand (PullImages.js, #13109): the release
+ *      before still runs, this checkout and config.env are the new
+ *      release's, and the same command runs again once Docker can pull.
  *
- * npm run update then pulls the images and runs npm start, which checks the
- * server and gives every new placeholder secret its own value, and ends with
- * OldImages.js, which removes the images of the release it left.
+ * npm run update then runs npm start, which checks the server and gives
+ * every new placeholder secret its own value, and ends with OldImages.js,
+ * which removes the images of the release it left.
  *
  * A server with no internet access reaches neither GitHub nor Docker Hub
  * (#12978). ONEUPTIME_UPDATE_BUNDLE=<folder> takes the release from a
  * bundle `bash air-gap.sh save --compose` wrote instead (ReleaseBundle.js):
  * checked against its checksums first, its tag fetched from the bundle as
  * ONEUPTIME_UPDATE_TO's is from GitHub, through the same guards and backup,
- * and its images loaded into Docker before the checkout moves; npm run
- * update then skips docker compose pull. A git fetch that cannot reach
- * GitHub says so, and names the bundle, rather than leaving git's words to
- * explain it.
+ * and its images loaded into Docker before the checkout moves; nothing is
+ * pulled then. A git fetch that cannot reach GitHub says so, and names the
+ * bundle, rather than leaving git's words to explain it.
  */
 
 const UPGRADING_DOCS_URL = "https://oneuptime.com/docs/installation/upgrading";
@@ -558,6 +568,28 @@ const releaseHasScript = (runGit, cwd, version, script) => {
     return Boolean(scripts && typeof scripts[script] === "string");
   } catch (_error) {
     return false;
+  }
+};
+
+/*
+ * Whether the checkout's own package.json has the command (`script`), once
+ * it has moved: a release npm run rollback went back to may be older than
+ * npm run rollback (#13109). true when its scripts cannot be read, as every
+ * release has npm run update.
+ */
+const checkoutHasScript = (cwd, script, fileSystem) => {
+  try {
+    const scripts = JSON.parse(
+      fileSystem.readFileSync(path.join(cwd, "package.json"), "utf8"),
+    ).scripts;
+
+    return (
+      !scripts ||
+      typeof scripts !== "object" ||
+      typeof scripts[script] === "string"
+    );
+  } catch (_error) {
+    return true;
   }
 };
 
@@ -2070,10 +2102,16 @@ const goingBack = (options) => {
 
 /*
  * Reads what runs, plans the checkout's move, runs the major-version guard
- * (or, going back, the rollback check) and the pre-update backup, then moves
- * the checkout and merges config.env. Resolves to 1 when any of them stops
- * the update, so npm run update stops before pulling images or restarting
- * anything.
+ * (or, going back, the rollback check), the checks of what the pull needs
+ * and the pre-update backup, then moves the checkout, merges config.env and
+ * pulls the new images. Resolves to 1 when any of them stops the update, or
+ * the pull fails, so npm run update stops before restarting anything.
+ *
+ * `runOnTerminal(command, args, { cwd, env })`, spawnSync's signature, runs
+ * the pull with Docker's output on the terminal; `runCommand`, the same
+ * with its output read, asks docker info for the pull's checks
+ * (PullImages.js, #13109). `pull: false`, from npm run upgrade, leaves the
+ * pull to it: Upgrade.js pulls as a step of its own.
  *
  * `rollback`, from npm run rollback (Rollback.js), which says what it does
  * itself: { backup, restore }. restore() puts the backup that `backup` names
@@ -2334,6 +2372,26 @@ const run = async (options) => {
   }
 
   /*
+   * What the pull will need, checked as npm start checks it, before
+   * anything changes (PullImages.js, #13109): the Docker daemon's proxy,
+   * and an IMAGE_REGISTRY Docker Compose refuses, which stops the update
+   * here. A release bundle pulls nothing.
+   */
+  if (
+    flags.bundle === null &&
+    !checkBeforePull({
+      cwd: cwd,
+      env: env,
+      log: log,
+      fileSystem: fileSystem,
+      command: command,
+      runCommand: given.runCommand || runComposeCommand,
+    })
+  ) {
+    return 1;
+  }
+
+  /*
    * The breaking changes between the release that runs and the one this
    * update takes it to (#12885), from the list that release ships, and
    * whether to go on: before the backup, so an update stopped here has
@@ -2448,7 +2506,7 @@ const run = async (options) => {
   /*
    * The bundle's images, into Docker before anything else changes: an image
    * Docker cannot load stops the update with the checkout where it was, and
-   * npm run update skips docker compose pull (#12978).
+   * nothing is pulled (#12978).
    */
   if (
     bundle &&
@@ -2559,6 +2617,32 @@ const run = async (options) => {
     } catch (_error) {
       // npm start still records the release it starts.
     }
+  }
+
+  /*
+   * The new release's images, with Docker's output on the terminal: a pull
+   * that fails says where things stand and what to run once Docker can
+   * pull (PullImages.js, #13109). A release bundle's were loaded above, and
+   * npm run upgrade pulls them as a step of its own (pull: false).
+   */
+  if (
+    flags.bundle === null &&
+    given.pull !== false &&
+    !pullImages({
+      cwd: cwd,
+      env: env,
+      log: log,
+      runOnTerminal: given.runOnTerminal,
+      from: from.version,
+      runs: from.runs,
+      to: targetVersion,
+      command: command,
+      isCheckout: plan.kind !== "not-a-checkout",
+      restored: restoring,
+      canRunAgain: checkoutHasScript(cwd, scriptOf(command), fileSystem),
+    })
+  ) {
+    return 1;
   }
 
   return 0;

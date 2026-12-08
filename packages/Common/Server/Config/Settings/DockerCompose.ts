@@ -145,12 +145,17 @@ const DockerComposeSettings: SettingGroupDefinition = {
       readBy: [SettingReader.Scripts],
       forOneRunOf: "npm run upgrade",
     },
-    // npm start (Scripts/Install/Preflight.js): from config.env too (#13036).
+    /*
+     * npm start (Scripts/Install/Preflight.js): from config.env too (#13036).
+     * npm run update, npm run rollback and npm run upgrade read it too, for
+     * the checks they run before they pull (Scripts/Install/PullImages.js,
+     * #13109).
+     */
     {
       name: "ONEUPTIME_SKIP_PREFLIGHT",
       type: SettingType.String,
       description:
-        "true starts OneUptime without npm start's checks of this server: in config.env for every start, or for one start, ONEUPTIME_SKIP_PREFLIGHT=true npm start.",
+        "true starts OneUptime without npm start's checks of this server, and skips the checks npm run update, npm run rollback and npm run upgrade run before they pull the images: in config.env for every run, or for one run, ONEUPTIME_SKIP_PREFLIGHT=true npm start.",
       readBy: [SettingReader.Scripts],
     },
     {

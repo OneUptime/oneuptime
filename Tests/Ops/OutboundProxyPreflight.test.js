@@ -17,6 +17,7 @@ const path = require("path");
 const {
   CONTAINER_PROXY_SETTINGS,
   DOCS_URL,
+  daemonProxyFindings,
   outboundProxyFindings,
   proxyHostOf,
 } = require("../../Scripts/Install/OutboundProxyPreflight");
@@ -185,6 +186,82 @@ describe("outboundProxyFindings", () => {
         env: { HTTPS_PROXY: "http://proxy.corp.example:3128" },
         settings: new Map([["HTTPS_PROXY", "http://proxy.corp.example:3128"]]),
         runCommand: null,
+      }),
+    ).toEqual([]);
+  });
+});
+
+/*
+ * The daemon's part alone, for npm run update, npm run rollback and npm run
+ * upgrade, which pull before their npm start runs (PullImages.js, #13109):
+ * the same check, naming the command to run again.
+ */
+describe("daemonProxyFindings", () => {
+  test("is the check outboundProxyFindings ends with, word for word", () => {
+    const options = {
+      env: { HTTPS_PROXY: "http://proxy.corp.example:3128" },
+      settings: new Map([["HTTPS_PROXY", "http://proxy.corp.example:3128"]]),
+    };
+    const alone = daemonProxyFindings(
+      Object.assign({ runCommand: daemonWith("", "").runCommand }, options),
+    );
+
+    expect(alone).toHaveLength(1);
+    expect(
+      outboundProxyFindings(
+        Object.assign({ runCommand: daemonWith("", "").runCommand }, options),
+      ),
+    ).toEqual(alone);
+    expect(messagesOf(alone)[0]).toContain(
+      "restart Docker, then run npm start again.",
+    );
+  });
+
+  test("names the command that pulls, as what to run again", () => {
+    const options = {
+      env: { https_proxy: "proxy.corp.example:3128" },
+      settings: new Map(),
+      command: "npm run rollback",
+    };
+
+    expect(
+      messagesOf(
+        daemonProxyFindings(
+          Object.assign({ runCommand: daemonWith("", "").runCommand }, options),
+        ),
+      ),
+    ).toEqual([
+      `This server sends through a proxy (proxy.corp.example:3128), but the Docker daemon has none (docker info), and it is the daemon that pulls OneUptime's images: the pulls will time out. Give the daemon your proxy (sudo systemctl edit docker, as ${DOCS_URL} shows), restart Docker, then run npm run rollback again. If Docker reaches its registry another way, such as a registry mirror, ignore this.`,
+    ]);
+    expect(
+      messagesOf(
+        daemonProxyFindings(
+          Object.assign({ runCommand: commands({}).runCommand }, options),
+        ),
+      ),
+    ).toEqual([
+      `Could not read the Docker daemon's proxy (docker info). If pulling OneUptime's images times out, give the daemon your proxy as ${DOCS_URL} shows, restart Docker, then run npm run rollback again.`,
+    ]);
+  });
+
+  test("asks Docker nothing with no proxy, and says nothing of a daemon that has one", () => {
+    const quiet = daemonWith("", "");
+
+    expect(
+      daemonProxyFindings({
+        env: {},
+        settings: new Map([["HTTPS_PROXY", ""]]),
+        runCommand: quiet.runCommand,
+        command: "npm run update",
+      }),
+    ).toEqual([]);
+    expect(quiet.calls).toEqual([]);
+    expect(
+      daemonProxyFindings({
+        env: { HTTPS_PROXY: "http://proxy.corp.example:3128" },
+        settings: new Map(),
+        runCommand: daemonWith("", "http://proxy.corp.example:3128").runCommand,
+        command: "npm run update",
       }),
     ).toEqual([]);
   });

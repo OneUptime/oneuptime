@@ -300,7 +300,11 @@ const appTagIn = (directory) => {
   ).get("APP_TAG");
 };
 
-// What a script did, with git, the backup, restore.sh and what runs stubbed.
+/*
+ * What a script did, with git, the backup, restore.sh, the pull and what
+ * runs stubbed. `checkedOut(directory, tag)`: what a case's checkout of a
+ * tag leaves in the folder, such as that release's package.json.
+ */
 async function stubbed(script, directory, options) {
   const given = options || {};
   const git = releaseGit(given.git);
@@ -308,10 +312,32 @@ async function stubbed(script, directory, options) {
   const backups = [];
   const restores = [];
   const diskChecks = [];
+  const pulls = [];
   const code = await script({
     cwd: directory,
     log: out.log,
-    runGit: git.runGit,
+    runGit: (args, gitOptions) => {
+      const result = git.runGit(args, gitOptions);
+
+      if (
+        given.checkedOut &&
+        args.indexOf("checkout") !== -1 &&
+        result.status === 0
+      ) {
+        given.checkedOut(directory, args[args.length - 1]);
+      }
+
+      return result;
+    },
+    // The pull, on the terminal (PullImages.js, #13109): after what, and refused when a case says so.
+    runOnTerminal: (command, args) => {
+      pulls.push({
+        line: [command].concat(args).join(" "),
+        after: git.calls.slice(),
+        restores: restores.length,
+      });
+      return { status: given.pullFails ? 1 : 0 };
+    },
     getRunningVersion: () => {
       return given.running === undefined ? null : given.running;
     },
@@ -345,6 +371,7 @@ async function stubbed(script, directory, options) {
     backups: backups,
     restores: restores,
     diskChecks: diskChecks,
+    pulls: pulls,
   };
 }
 
@@ -1012,12 +1039,172 @@ describe("npm run rollback (Scripts/Install/Rollback.js)", () => {
   });
 
   test("is npm run update's chain with Rollback.js first: the images and npm start of the release it went back to", () => {
-    // No docker compose pull with a release bundle, whose images Rollback.js loads (#12978).
+    /*
+     * Rollback.js pulls the images, through Update.js, and says where things
+     * stand when it cannot (#13109); nothing with a release bundle, whose
+     * images it loads (#12978).
+     */
     expect(ROOT_PACKAGE.scripts.rollback).toBe(
-      'node ./Scripts/Install/Rollback.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
+      "node ./Scripts/Install/Rollback.js && npm run start && node ./Scripts/Install/OldImages.js --after-update",
     );
     expect(ROOT_PACKAGE.scripts.rollback.split(" && ").slice(1)).toEqual(
       ROOT_PACKAGE.scripts.update.split(" && ").slice(1),
+    );
+  });
+});
+
+/*
+ * The pull of the release npm run rollback goes back to (#13109): Update.js
+ * runs it once the checkout and config.env have gone back, and one that
+ * fails says where things stand - with ONEUPTIME_ROLLBACK_RESTORE, that
+ * restore.sh has stopped OneUptime on the backup - and what to run once
+ * Docker can pull.
+ */
+describe("the pull of the release npm run rollback goes back to (#13109)", () => {
+  const PULL = "sh ./Scripts/Install/WithConfig.sh docker compose pull";
+  const CHECKOUT = "-c advice.detachedHead=false checkout --quiet 17.3.0";
+
+  test("comes once the checkout has gone back, through WithConfig.sh, and adds nothing to what the rollback says when it works", () => {
+    return inInstall("18.3.0", { previous: "17.3.0" }, async (directory) => {
+      const result = await stubbed(runRollback, directory, {
+        running: "18.3.0",
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.pulls.map((pull) => pull.line)).toEqual([PULL]);
+      expect(result.pulls[0].after.slice(-1)).toEqual([CHECKOUT]);
+      expect(result.out.text()).not.toContain("pulled");
+    });
+  });
+
+  test("one that fails, with no backup restored: the release that ran still runs, this checkout and config.env are the older one's, and npm run rollback runs again", () => {
+    return inInstall("18.3.0", { previous: "17.3.0" }, async (directory) => {
+      const result = await stubbed(runRollback, directory, {
+        running: "18.3.0",
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+        pullFails: true,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.pulls).toHaveLength(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ 17.3.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was; this checkout and config.env are 17.3.0's now. Once Docker can pull them (it says why above), run npm run rollback again.",
+      ]);
+      expect(result.out.text()).not.toContain("npm run update");
+      // As it says: the checkout and APP_TAG went back.
+      expect(result.git.moves()).toEqual([CHECKOUT]);
+      expect(appTagIn(directory)).toBe("17.3.0");
+    });
+  });
+
+  test("one that fails where the release gone back to is older than npm run rollback: npm start starts it, once Docker can pull", () => {
+    return inInstall("18.3.0", { previous: "17.3.0" }, async (directory) => {
+      const result = await stubbed(runRollback, directory, {
+        running: "18.3.0",
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+        pullFails: true,
+        // The release's package.json, with no rollback script yet.
+        checkedOut: (folder, tag) => {
+          fs.writeFileSync(
+            path.join(folder, "package.json"),
+            JSON.stringify({
+              version: tag,
+              scripts: {
+                start: "node ./Scripts/Install/Preflight.js",
+                update: "node ./Scripts/Install/Update.js",
+              },
+            }),
+          );
+        },
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([
+        "  ✗ 17.3.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was; this checkout and config.env are 17.3.0's now. Once Docker can pull them (it says why above), start 17.3.0 with npm start.",
+      ]);
+      expect(result.out.text()).not.toContain("npm run rollback again");
+    });
+  });
+
+  test("one that fails once restore.sh --rollback has put the backup in place: OneUptime is stopped on it, and npm start starts the older release", () => {
+    return inInstall(
+      "18.4.0",
+      { backups: [BACKUP_OF_17] },
+      async (directory) => {
+        const result = await stubbed(runRollback, directory, {
+          running: "18.4.0",
+          git: { head: "18.4.0" },
+          env: { ONEUPTIME_ROLLBACK_RESTORE: BACKUP_OF_17 },
+          pullFails: true,
+        });
+
+        expect(result.code).toBe(1);
+        // After the backup took the database's place and the checkout went back.
+        expect(result.restores).toHaveLength(1);
+        expect(result.pulls).toHaveLength(1);
+        expect(result.pulls[0].restores).toBe(1);
+        expect(result.pulls[0].after.slice(-1)).toEqual([CHECKOUT]);
+        expect(result.out.lines.slice(-2)).toEqual([
+          "  ✗ 17.3.0's images could not be pulled, so 17.3.0 was not started; this checkout and config.env are 17.3.0's now.",
+          `    The database is the backup ${BACKUP_OF_17} now, and OneUptime is stopped. Once Docker can pull them (it says why above), start 17.3.0 on it: npm start`,
+        ]);
+        expect(result.out.text()).not.toContain("still runs");
+        expect(result.out.text()).not.toContain("npm run rollback again");
+        expect(appTagIn(directory)).toBe("17.3.0");
+      },
+    );
+  });
+
+  test("what the pull needs is checked before restore.sh or the checkout change anything: an IMAGE_REGISTRY Docker Compose refuses stops it", () => {
+    return inInstall(
+      "18.4.0",
+      {
+        backups: [BACKUP_OF_17],
+        config: "APP_TAG=release\nIMAGE_REGISTRY=registry.example.com/\n",
+      },
+      async (directory) => {
+        const result = await stubbed(runRollback, directory, {
+          running: "18.4.0",
+          git: { head: "18.4.0" },
+          env: { ONEUPTIME_ROLLBACK_RESTORE: BACKUP_OF_17 },
+        });
+
+        expect(result.code).toBe(1);
+        expect(result.out.lines.slice(-2)).toEqual([
+          "  ✗ IMAGE_REGISTRY in config.env ends with a /, which would put two in front of every image's name. Write it without: IMAGE_REGISTRY=registry.example.com.",
+          "    Nothing was updated or restarted, and the checkout is where it was. Fix what is marked ✗, then run npm run rollback again. To run it without these checks: ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback",
+        ]);
+        expect(result.restores).toEqual([]);
+        expect(result.git.moves()).toEqual([]);
+        expect(result.pulls).toEqual([]);
+        expect(appTagIn(directory)).toBe("release");
+      },
+    );
+  });
+
+  test("ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback skips those checks, as the line above says and the setting's description does", () => {
+    return inInstall(
+      "18.3.0",
+      {
+        previous: "17.3.0",
+        config: "APP_TAG=release\nIMAGE_REGISTRY=registry.example.com/\n",
+      },
+      async (directory) => {
+        const result = await stubbed(runRollback, directory, {
+          running: "18.3.0",
+          env: {
+            ONEUPTIME_SKIP_BACKUP: "true",
+            ONEUPTIME_SKIP_PREFLIGHT: "true",
+          },
+        });
+
+        expect(result.code).toBe(0);
+        expect(result.out.text()).not.toContain("IMAGE_REGISTRY");
+        expect(result.git.moves()).toEqual([CHECKOUT]);
+        expect(result.pulls.map((pull) => pull.line)).toEqual([PULL]);
+        expect(appTagIn(directory)).toBe("17.3.0");
+      },
     );
   });
 });
@@ -1343,7 +1530,8 @@ describe("npm run rollback, with git and npm (#12887)", () => {
 
     /*
      * docker: the app container of the checkout's release, and a pull that
-     * says which APP_TAG and which release's compose file it had.
+     * says which APP_TAG and which release's compose file it had - and,
+     * given pullFails, then fails as Docker Hub's pull limit fails it.
      */
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(
@@ -1354,6 +1542,9 @@ describe("npm run rollback, with git and npm (#12887)", () => {
         '  "compose pull") echo "docker compose pull: APP_TAG=$APP_TAG, $(head -n 1 docker-compose.yml)" >> "$ONEUPTIME_TEST_CALLS" ;;',
         '  *) echo "docker $*" >> "$ONEUPTIME_TEST_CALLS" ;;',
         "esac",
+        given.pullFails
+          ? `[ "$*" = "compose pull" ] && { echo "${PULL_LIMIT}" >&2; exit 18; }`
+          : "",
         'case "$*" in',
         '  "compose ps --all --quiet app") echo 0123456789ab ;;',
         `  "inspect 0123456789ab") echo '[{"State":{"Running":true},"Config":{"Env":["APP_VERSION='"$(node -p "require('./package.json').version")"'"],"Labels":{}}}]' ;;`,
@@ -1364,6 +1555,10 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       { mode: 0o755 },
     );
   };
+
+  // What Docker says when Docker Hub's pull limit refuses a pull.
+  const PULL_LIMIT =
+    "Error response from daemon: toomanyrequests: You have reached your unauthenticated pull rate limit.";
 
   test("Following the guide's Docker Compose rollback from 18.x to 17.x, npm run rollback runs 17.x's images with 17.x's compose files, and says nothing of a major-version upgrade", () => {
     const result = npmRun("rollback", "18.3.0", { previous: "17.3.0" });
@@ -1453,5 +1648,70 @@ describe("npm run rollback, with git and npm (#12887)", () => {
       "docker compose pull: APP_TAG=17.3.0, # OneUptime 17.3.0's services",
       "npm start",
     ]);
+  });
+
+  /*
+   * A pull that fails (#13109): Docker's words, then where things stand and
+   * what to run, and nothing started - as each command's chain stops there.
+   */
+  test("A pull that fails ends npm run update with Docker's words, then where things stand: 17.x still runs, the checkout and config.env are 18.x's, and npm run update runs again", () => {
+    const result = npmRun("update", "17.3.0", {
+      env: { ONEUPTIME_UPDATE_TO: "18.3.0" },
+      pullFails: true,
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.head).toBe(commits["18.3.0"]);
+    expect(result.appTag).toBe("18.3.0");
+    expect(result.calls).toEqual([
+      "docker compose pull: APP_TAG=18.3.0, # OneUptime 18.3.0's services",
+    ]);
+    // Docker's words on the terminal (its standard error), then the update's.
+    expect(result.output).toContain(PULL_LIMIT);
+    expect(result.output).toContain(
+      "  ✗ 18.3.0's images could not be pulled, so OneUptime 17.3.0 still runs as it was; this checkout and config.env are 18.3.0's now. Once Docker can pull them (it says why above), run npm run update again.",
+    );
+  });
+
+  test("A pull that fails ends npm run rollback the same way: 18.x still runs, the checkout and config.env are 17.x's, and npm run rollback runs again", () => {
+    const result = npmRun("rollback", "18.3.0", {
+      previous: "17.3.0",
+      pullFails: true,
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.head).toBe(commits["17.3.0"]);
+    expect(result.appTag).toBe("17.3.0");
+    expect(result.calls).toEqual([
+      "docker compose pull: APP_TAG=17.3.0, # OneUptime 17.3.0's services",
+    ]);
+    expect(result.output).toContain(PULL_LIMIT);
+    expect(result.output).toContain(
+      "  ✗ 17.3.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was; this checkout and config.env are 17.3.0's now. Once Docker can pull them (it says why above), run npm run rollback again.",
+    );
+  });
+
+  test("With that backup, a pull that fails leaves OneUptime stopped on it, and says npm start starts 17.x on it once Docker can pull", () => {
+    const result = npmRun("rollback", "18.4.0", {
+      previous: "17.3.0",
+      backups: [BACKUP_OF_17],
+      env: { ONEUPTIME_ROLLBACK_RESTORE: BACKUP_OF_17 },
+      pullFails: true,
+    });
+
+    expect(result.status).not.toBe(0);
+    expect(result.head).toBe(commits["17.3.0"]);
+    expect(result.appTag).toBe("17.3.0");
+    expect(result.calls).toEqual([
+      `restore.sh --rollback ${BACKUP_OF_17}`,
+      "docker compose pull: APP_TAG=17.3.0, # OneUptime 17.3.0's services",
+    ]);
+    expect(result.output).toContain(PULL_LIMIT);
+    expect(result.output).toContain(
+      [
+        "  ✗ 17.3.0's images could not be pulled, so 17.3.0 was not started; this checkout and config.env are 17.3.0's now.",
+        `    The database is the backup ${BACKUP_OF_17} now, and OneUptime is stopped. Once Docker can pull them (it says why above), start 17.3.0 on it: npm start`,
+      ].join("\n"),
+    );
   });
 });
