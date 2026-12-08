@@ -508,8 +508,11 @@ describe("the rows of a server that has just started", () => {
     ]);
   });
 
-  // #12782: who signs in with a password alone, and where each turns it on.
-  test("two-factor authentication for master admins: who has it off, and their own profile's page", () => {
+  /*
+   * #12782: who signs in with a password alone, and where each turns it on;
+   * or where the server requires it of every master admin (#13125).
+   */
+  test("two-factor authentication for master admins: who has it off, their own profile's page, and where to require it of all", () => {
     const twoFactor: ServerSetupRow = row(
       rows,
       ServerSetupCheckId.MasterAdminTwoFactor,
@@ -525,6 +528,7 @@ describe("the rows of a server that has just started", () => {
     ]);
     expect(actionsOf(twoFactor)).toEqual([
       `guide | Turn it on in your profile | ${MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH}`,
+      "route | Require it of every master admin | /admin/settings/authentication",
     ]);
   });
 
@@ -839,6 +843,30 @@ describe("what done was checked against", () => {
     expect(twoFactor.isFinished).toBe(true);
     expect(words(twoFactor.status)).toBe(
       "Every master admin signs in with a second factor.",
+    );
+    expect(twoFactor.checked).toEqual([]);
+    expect(twoFactor.actions).toEqual([]);
+  });
+
+  /*
+   * Required of every master admin (#13125): done, saying so and naming
+   * nobody, with nothing to do, though some have yet to set it up.
+   */
+  test("two-factor authentication required of every master admin: done, said so, naming nobody", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          masterAdminsWithoutTwoFactor: ["ada@example.com"],
+          isTwoFactorAuthRequiredOfMasterAdmins: true,
+        }),
+      ),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(true);
+    expect(twoFactor.isFailing).toBe(false);
+    expect(words(twoFactor.status)).toBe(
+      "Required of every master admin: they sign in with a second factor, and one without sets it up at their next sign-in.",
     );
     expect(twoFactor.checked).toEqual([]);
     expect(twoFactor.actions).toEqual([]);

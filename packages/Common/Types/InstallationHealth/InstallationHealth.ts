@@ -182,7 +182,10 @@ import {
   InstallationHealthChartFinding,
   judgeChartFindings,
 } from "./ChartFindings";
-import { INSTALLATION_HEALTH_MASTER_ADMINS } from "../ServerSetup/MasterAdminTwoFactor";
+import {
+  INSTALLATION_HEALTH_MASTER_ADMINS,
+  MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS,
+} from "../ServerSetup/MasterAdminTwoFactor";
 import {
   INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
   INSTALLATION_HEALTH_MIGRATIONS,
@@ -2916,7 +2919,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
     ),
     fix: translationKey(
-      "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
+      "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Or require it of every master admin in the Admin Dashboard, under Settings > Authentication, and each of them sets it up at their next sign-in. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
     ),
   },
   [InstallationHealthFindingId.InboundEmailSecretMissing]: {
@@ -10325,6 +10328,44 @@ export default class InstallationHealthUtil {
     const findings: Array<InstallationHealthFinding> = [];
 
     for (const check of facts.serverSetup.checks) {
+      /*
+       * Two-factor authentication required of every master admin (#13125):
+       * said so, naming nobody, and only worth knowing, while some master
+       * admin has yet to set it up - OneUptime asks them at their next
+       * sign-in, and nobody has anything to do.
+       */
+      if (
+        check.id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        check.isRequiredOfMasterAdmins
+      ) {
+        if (
+          check.masterAdminsYetToSetUpCount &&
+          check.masterAdminsYetToSetUpCount > 0
+        ) {
+          findings.push(
+            InstallationHealthUtil.finding({
+              id: InstallationHealthFindingId.MasterAdminWithoutTwoFactor,
+              level: InstallationHealthLevel.Info,
+              title:
+                INSTALLATION_HEALTH_WORDS[
+                  InstallationHealthFindingId.MasterAdminWithoutTwoFactor
+                ].title,
+              words: MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.health,
+              fix: MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.healthFix,
+              plurals: {
+                admins: {
+                  count: check.masterAdminsYetToSetUpCount,
+                  ...INSTALLATION_HEALTH_MASTER_ADMINS,
+                },
+              },
+              adminPath: SERVER_SETUP_ADMIN_PATHS.authentication,
+            }),
+          );
+        }
+
+        continue;
+      }
+
       if (check.isFinished) {
         continue;
       }

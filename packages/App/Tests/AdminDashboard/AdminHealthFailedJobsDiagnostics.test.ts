@@ -14,6 +14,10 @@ import logger from "Common/Server/Utils/Logger";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import JobDictionary from "../../FeatureSet/Workers/Utils/JobDictionary";
 import { getFailedJobsForQueue } from "../../API/AdminHealthProbes";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 describe("AdminHealthProbes.getFailedJobsForQueue diagnostic enrichment (#13007)", () => {
   beforeEach(() => {
@@ -142,5 +146,44 @@ describe("AdminHealthProbes.getFailedJobsForQueue diagnostic enrichment (#13007)
     expect(stalledJob["runDurationMs"]).toBe(60_000);
     expect((stalledJob["data"] as JSONObject)["apiKey"]).toBe("***REDACTED***");
     expect((stalledJob["data"] as JSONObject)["workflowId"]).toBe("wf-123");
+  });
+
+  test("a failed job's reason and stack keep their words, the word after a keyword too, with the secret out (#13393)", async () => {
+    jest.spyOn(JobDictionary, "has").mockReturnValue(false);
+    jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([
+      {
+        id: "1",
+        name: "StatusPageCerts:OrderSSL",
+        data: {},
+        opts: {},
+        returnValue: null,
+        progress: null,
+        failedReason: MESSAGE_WITH_A_SECRET,
+        stackTrace: [
+          `Error: ${MESSAGE_WITH_A_SECRET}\n    at order (Order.ts:1:1)`,
+        ],
+        logs: [],
+        attemptsMade: 1,
+        attemptsStarted: 1,
+        stalledCounter: 0,
+        priority: 0,
+        delay: 0,
+        createdAt: null,
+        processedOn: null,
+        finishedOn: null,
+        queueQualifiedName: "bull:Worker",
+        repeatJobKey: null,
+        deduplicationId: null,
+        processedBy: null,
+        parentKey: null,
+      },
+    ]);
+
+    const jobs: JSONArray = await getFailedJobsForQueue(QueueName.Worker);
+
+    expect(jobs[0]).toMatchObject({
+      failedReason: MESSAGE_WITH_A_SECRET_SCRUBBED,
+      stackTrace: `Error: ${MESSAGE_WITH_A_SECRET_SCRUBBED}\n    at order (Order.ts:1:1)`,
+    });
   });
 });

@@ -196,6 +196,7 @@ interface Account {
   signedInWith: SignedInWith;
   isSessionRevoked: boolean;
   sessionUserId: ObjectID;
+  isMasterAdmin?: boolean;
 }
 
 const PASSWORD_ACCOUNT: Account = {
@@ -392,6 +393,10 @@ beforeEach(() => {
       user.isPasswordGenerated = account.isPasswordGenerated;
     }
 
+    if (account.isMasterAdmin !== undefined) {
+      user.isMasterAdmin = account.isMasterAdmin;
+    }
+
     return user;
   }) as never);
 
@@ -443,6 +448,10 @@ beforeEach(() => {
   jest.spyOn(SsoRequiredSignIn, "isSsoRequired").mockResolvedValue(false);
   jest
     .spyOn(GlobalConfigService, "getMagicLinkLoginTurnedOff")
+    .mockResolvedValue(false);
+  // Nor does it require two-factor authentication of every master admin (#13125).
+  jest
+    .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
     .mockResolvedValue(false);
 
   revokeSession = jest
@@ -522,6 +531,82 @@ describe("what each account confirms with", () => {
       passkey: false,
       signInAgain: false,
     } as ReauthenticationMethods);
+  });
+
+  /*
+   * While the server requires two-factor authentication of every master
+   * admin (#13125), a master admin whose own is off confirms with their
+   * second step as their sign-in asks for it: the app or key they have.
+   */
+  describe("a master admin whose own two-factor authentication is off, while the server requires it of every master admin", () => {
+    const MASTER_ADMIN_WITH_A_SECOND_STEP: Account = {
+      ...PASSWORD_ACCOUNT,
+      isMasterAdmin: true,
+      authenticatorApps: 1,
+      keys: [false],
+      unusedBackupCodes: 3,
+    };
+
+    let switchRead: SpyInstance<
+      typeof GlobalConfigService.getRequireTwoFactorAuthForMasterAdmins
+    >;
+
+    beforeEach(() => {
+      switchRead = jest
+        .spyOn(GlobalConfigService, "getRequireTwoFactorAuthForMasterAdmins")
+        .mockResolvedValue(true);
+    });
+
+    test("confirms with their password and the second step they have set up", async () => {
+      useAccount(MASTER_ADMIN_WITH_A_SECOND_STEP);
+
+      expect(await Reauthentication.getMethods(USER_ID)).toEqual({
+        password: true,
+        secondStep: {
+          authenticatorApp: true,
+          securityKey: true,
+          backupCode: true,
+        },
+        passkey: false,
+        signInAgain: false,
+      } as ReauthenticationMethods);
+    });
+
+    test("without the switch, with their password alone, as before", async () => {
+      switchRead.mockResolvedValue(false);
+      useAccount(MASTER_ADMIN_WITH_A_SECOND_STEP);
+
+      expect((await Reauthentication.getMethods(USER_ID)).secondStep).toBe(
+        null,
+      );
+    });
+
+    test("with nothing set up, no second step - their sign-in walks them through one - and the switch is not read", async () => {
+      useAccount({ ...PASSWORD_ACCOUNT, isMasterAdmin: true });
+
+      expect((await Reauthentication.getMethods(USER_ID)).secondStep).toBe(
+        null,
+      );
+      expect(switchRead).not.toHaveBeenCalled();
+    });
+
+    test("an account that is no master admin is not asked, and the switch is not read", async () => {
+      useAccount({ ...MASTER_ADMIN_WITH_A_SECOND_STEP, isMasterAdmin: false });
+
+      expect((await Reauthentication.getMethods(USER_ID)).secondStep).toBe(
+        null,
+      );
+      expect(switchRead).not.toHaveBeenCalled();
+    });
+
+    test("a switch that cannot be read says nothing it might weaken: the methods are not answered", async () => {
+      switchRead.mockRejectedValue(new Error("connection refused"));
+      useAccount(MASTER_ADMIN_WITH_A_SECOND_STEP);
+
+      await expect(Reauthentication.getMethods(USER_ID)).rejects.toThrow(
+        "connection refused",
+      );
+    });
   });
 
   test("backup codes all spent are no second step", async () => {

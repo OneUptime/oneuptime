@@ -26,6 +26,10 @@ import { INSTALLATION_HEALTH_HISTORY_DEFAULT_DAYS } from "Common/Types/Installat
 import { RECEIVING_HISTORY_BUNDLE_DAYS } from "Common/Types/InstallationHealth/ReceivingHistory";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import type { SpyInstance } from "jest-mock";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 /*
  * THE LAST 30 DAYS OF HEALTH HISTORY IN THE SUPPORT BUNDLE (#12796): the
@@ -189,6 +193,30 @@ describe("getSupportBundleHistory", () => {
     expect(log["error"]).toContain("could not be read");
     expect(JSON.stringify(history)).not.toContain(SECRET);
     expect(history["note"]).toBe(HISTORY_ELSEWHERE_NOTE);
+  });
+
+  test("a log entry, and why the log could not be read, keep their words, the word after a keyword too, with the secret out (#13393)", async () => {
+    findBy.mockResolvedValue([
+      healthLog({ createdAt: ago(DAY_MS), message: MESSAGE_WITH_A_SECRET }),
+    ]);
+
+    let log: JSONObject = (await getSupportBundleHistory(NOW))[
+      "instanceHealthLog"
+    ] as JSONObject;
+
+    expect((log["entries"] as JSONArray)[0]).toMatchObject({
+      message: MESSAGE_WITH_A_SECRET_SCRUBBED,
+    });
+
+    findBy.mockRejectedValue(new Error(MESSAGE_WITH_A_SECRET));
+
+    log = (await getSupportBundleHistory(NOW))[
+      "instanceHealthLog"
+    ] as JSONObject;
+
+    expect(log["error"]).toBe(
+      `The instance health log could not be read: ${MESSAGE_WITH_A_SECRET_SCRUBBED}`,
+    );
   });
 
   test("with Postgres not connected, reads nothing and says so", async () => {

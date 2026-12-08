@@ -41,7 +41,10 @@ import ServerCredentialsChecks, {
 import TwilioHttpClient from "../../FeatureSet/Notification/Utils/TwilioHttpClient";
 import { TransporterPool } from "../../FeatureSet/Notification/Services/MailService";
 import SMTPOAuthService from "../../FeatureSet/Notification/Services/SMTPOAuthService";
-import { scrubSecretsFromText } from "../../API/AdminHealthProbes";
+import {
+  scrubSecretsFromMessage,
+  scrubSecretsFromText,
+} from "../../API/AdminHealthProbes";
 import AwsDefaultCredentialChain, {
   AwsCredentialChainError,
 } from "Common/Server/Utils/Aws/AwsDefaultCredentialChain";
@@ -804,10 +807,12 @@ describe("Microsoft Graph: a token, as the emails are sent with", () => {
 
 /*
  * OneUptime Health and the doctor scrub secrets from what they show
- * (scrubSecretsFromText), and read a value after "token", "secret" or
- * "password" and a space as one: a refusal worded "the bot token (HTTP
- * 401..." read "the bot token '***REDACTED***' 401...". Each refusal is
- * worded so the scrub leaves it as it is.
+ * (scrubSecretsFromMessage, #13393), and the command-line support bundles
+ * with SecretPatterns.json's rules (scrubSecretsFromText's), which read a
+ * value after "token", "secret" or "password" and a space as one: there a
+ * refusal worded "the bot token (HTTP 401..." read "the bot token
+ * '***REDACTED***' 401...". Each refusal is worded so both leave it as it
+ * is.
  */
 describe("the words of a refusal, where OneUptime Health shows them", () => {
   test("Telegram's, Postmark's and an OAuth provider's refusals read the same once scrubbed of secrets", async () => {
@@ -870,6 +875,7 @@ describe("the words of a refusal, where OneUptime Health shows them", () => {
     ]);
 
     for (const reason of reasons) {
+      expect(scrubSecretsFromMessage(reason)).toBe(reason);
       expect(scrubSecretsFromText(reason)).toBe(reason);
     }
   });

@@ -7,7 +7,7 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { JSONObject } from "Common/Types/JSON";
 import {
   redactValueForSupportBundle,
-  scrubSecretsFromText,
+  scrubSecretsFromMessage,
   toIsoOrNull,
 } from "./AdminHealthProbes";
 
@@ -52,7 +52,7 @@ const unreadable: (what: string, err: unknown) => string = (
   logger.error(`AdminHealth: could not read ${what} for the support bundle`);
   logger.error(err);
 
-  return scrubSecretsFromText(
+  return scrubSecretsFromMessage(
     `${what} could not be read: ${err instanceof Error ? err.message : String(err)}`,
   );
 };
@@ -99,7 +99,7 @@ const readInstanceHealthLog: (since: Date) => Promise<JSONObject> = async (
             createdAt: toIsoOrNull(log.createdAt),
             eventType: log.eventType || null,
             status: log.status || null,
-            message: scrubSecretsFromText(log.message || ""),
+            message: scrubSecretsFromMessage(log.message || ""),
             completedAt: toIsoOrNull(log.completedAt),
             nextCheckAt: toIsoOrNull(log.nextCheckAt),
             capacityBeforePercent: log.capacityBeforePercent ?? null,

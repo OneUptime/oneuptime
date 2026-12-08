@@ -11,7 +11,9 @@ import { translationKey } from "../Translator";
  * once every master admin who signs in with a password has two-factor
  * authentication on (User.enableTwoFactorAuth, what sign-in asks for), and
  * names the others by email; the Health page and npm run doctor name them
- * too (InstallationHealth's MasterAdminWithoutTwoFactor).
+ * too (InstallationHealth's MasterAdminWithoutTwoFactor). While the server
+ * requires it of every master admin (#13125), the check is done, and names
+ * nobody (MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS).
  *
  * Left out: an account whose password OneUptime generated when a provider
  * or SCIM made it (User.isPasswordGenerated), which signs in through
@@ -34,6 +36,31 @@ const EMAIL_LIMIT: number = 100;
 // The setup checklist's row: who has it off, by email.
 export const SERVER_SETUP_MASTER_ADMINS_WITHOUT_TWO_FACTOR_WORDS: string =
   translationKey("Without it: {{emails}}.");
+
+/*
+ * WHILE THE SERVER REQUIRES IT OF EVERY MASTER ADMIN (#13125,
+ * GlobalConfig.requireTwoFactorAuthForMasterAdmins, Types/Accounts/
+ * MasterAdminTwoFactorRequirement): no master admin who signs in with a
+ * password signs in without a second step, so the check is done, and says
+ * so instead of naming anyone. OneUptime Health says so too, only as worth
+ * knowing, while some master admin has yet to set one up: OneUptime asks
+ * them at their next sign-in, and nobody has anything to do.
+ */
+export const MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS: Readonly<{
+  checklist: string;
+  health: string;
+  healthFix: string;
+}> = {
+  checklist: translationKey(
+    "Required of every master admin: they sign in with a second factor, and one without sets it up at their next sign-in.",
+  ),
+  health: translationKey(
+    "Two-factor authentication is required of every master admin: OneUptime asks {{admins}} without it to set it up at their next sign-in.",
+  ),
+  healthFix: translationKey(
+    "Nothing to do: each of them sets up an authenticator app or a security key when they next sign in, before they are let in. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
+  ),
+};
 
 // How many master admins, in the reader's language.
 export const INSTALLATION_HEALTH_MASTER_ADMINS: Readonly<{

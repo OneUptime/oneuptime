@@ -1,7 +1,7 @@
 import {
   CH_DIAG_QUERY_SETTINGS,
   ClickhouseJsonResult,
-  scrubSecretsFromText,
+  scrubSecretsFromMessage,
   toIsoOrNull,
   toNumberOrNull,
 } from "./AdminHealthProbes";
@@ -114,7 +114,7 @@ export async function getClickhouseMutations(): Promise<ClickhouseMutationsAnswe
           createdAt: toIsoOrNull(row["create_time"]),
           failedAt: reason ? toIsoOrNull(row["latest_fail_time"]) : null,
           failReason: reason
-            ? scrubSecretsFromText(reason).substring(0, FAIL_REASON_LENGTH)
+            ? scrubSecretsFromMessage(reason).substring(0, FAIL_REASON_LENGTH)
             : null,
         };
       }),

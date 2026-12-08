@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
-import { scrubSecretsFromText } from "../../API/AdminHealthProbes";
+import {
+  scrubSecretsFromMessage,
+  scrubSecretsFromText,
+} from "../../API/AdminHealthProbes";
 import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
 
 /*
@@ -14,6 +17,11 @@ import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
  * characters it is made of, so 400,000 characters of the most awkward text
  * are read in well under two seconds - and every password and token is
  * still masked, the text around it as it was.
+ *
+ * So is a message (scrubSecretsFromMessage, #13393), whose rule for a
+ * setting tells a word of a sentence from a value: the shapes a keyword,
+ * a separator and a long value that is almost a word make are read in
+ * well under two seconds too.
  * ---------------------------------------------------------------------------
  */
 
@@ -26,19 +34,57 @@ const repeat: (unit: string, length: number) => string = (
   return unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
 };
 
+const SHAPES: Array<[string, string]> = [
+  ["letters", repeat("a", LENGTH)],
+  ["letters and dots", repeat("a.", LENGTH)],
+  ["a scheme and a user with no password", "a://" + repeat("b", LENGTH)],
+  [
+    "a scheme, a user and a password with no end",
+    "a://b:" + repeat("c", LENGTH),
+  ],
+  ["token starts between hyphens", repeat("-eyJ-", LENGTH)],
+  ["short token starts after hyphens", repeat("eyJab-", LENGTH)],
+  ["token starts run together", repeat("eyJ", LENGTH)],
+];
+
+// The shapes a keyword, its separator and a value that is almost a word make.
+const MESSAGE_SHAPES: Array<[string, string]> = [
+  ["a keyword and a long word", "token " + repeat("a", LENGTH)],
+  [
+    "a keyword and a long word ending in a symbol",
+    "token " + repeat("a", LENGTH) + "#",
+  ],
+  [
+    "a keyword and a word of many parts",
+    "token " + repeat("a-_.'", LENGTH) + "#",
+  ],
+  [
+    "a keyword and a long run of hyphens",
+    "token a" + repeat("-", LENGTH) + "#",
+  ],
+  [
+    "a keyword and a long run of punctuation",
+    "token a" + repeat(".'", LENGTH) + "#",
+  ],
+  [
+    "a keyword and letters with marks",
+    "token " + repeat("e\u0301", LENGTH) + "1",
+  ],
+  ["keywords and spaces", repeat("token ", LENGTH)],
+  ["keywords and words", repeat("password is ", LENGTH)],
+  ["keywords run together", repeat("token", LENGTH)],
+  ["keywords and colons", repeat('token":', LENGTH)],
+  ["a keyword, spaces and no value", "token" + repeat(" ", LENGTH)],
+  ["keywords and quotes never closed", repeat("password 'a ", LENGTH)],
+  ["a keyword and opening brackets", "token " + repeat("(", LENGTH)],
+  [
+    "the start of a keyword, again and again",
+    repeat("secret_access_ke", LENGTH),
+  ],
+];
+
 describe("scrubSecretsFromText reads a long text in time in line with its length", () => {
-  test.each([
-    ["letters", repeat("a", LENGTH)],
-    ["letters and dots", repeat("a.", LENGTH)],
-    ["a scheme and a user with no password", "a://" + repeat("b", LENGTH)],
-    [
-      "a scheme, a user and a password with no end",
-      "a://b:" + repeat("c", LENGTH),
-    ],
-    ["token starts between hyphens", repeat("-eyJ-", LENGTH)],
-    ["short token starts after hyphens", repeat("eyJab-", LENGTH)],
-    ["token starts run together", repeat("eyJ", LENGTH)],
-  ])("%s", (_label: string, text: string) => {
+  test.each(SHAPES)("%s", (_label: string, text: string) => {
     const timed: FastestRun<void> = fastestRun({
       run: (): void => {
         scrubSecretsFromText(text);
@@ -48,6 +94,22 @@ describe("scrubSecretsFromText reads a long text in time in line with its length
 
     expect(timed.inMs).toBeLessThan(2000);
   });
+});
+
+describe("scrubSecretsFromMessage reads a long text in time in line with its length", () => {
+  test.each([...SHAPES, ...MESSAGE_SHAPES])(
+    "%s",
+    (_label: string, text: string) => {
+      const timed: FastestRun<void> = fastestRun({
+        run: (): void => {
+          scrubSecretsFromMessage(text);
+        },
+        limitInMs: 2000,
+      });
+
+      expect(timed.inMs).toBeLessThan(2000);
+    },
+  );
 });
 
 describe("scrubSecretsFromText masks what it masked before", () => {
@@ -93,5 +155,7 @@ describe("scrubSecretsFromText masks what it masked before", () => {
     ],
   ])("%s", (_label: string, text: string, masked: string) => {
     expect(scrubSecretsFromText(text)).toBe(masked);
+    // A message hides them as text does.
+    expect(scrubSecretsFromMessage(text)).toBe(masked);
   });
 });

@@ -38,7 +38,11 @@ import { SERVER_SETUP_CREDENTIALS_WORDS } from "./ServerSetupCredentialsWords";
 import ServerSetUpProblem, {
   ServerSetUpProblemWords,
 } from "../ServerSending/ServerSetUpProblem";
-import { readMasterAdminEmails } from "./MasterAdminTwoFactor";
+import {
+  MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS,
+  MASTER_ADMINS_NAMED_LIMIT,
+  readMasterAdminEmails,
+} from "./MasterAdminTwoFactor";
 import WorkspaceAppHealthUtil, {
   WORKSPACE_APP_GUIDES,
   WORKSPACE_APPS_TITLE,
@@ -770,6 +774,12 @@ export interface ServerSetupFacts {
    * blocked. Null when they could not be read; left out by an older server.
    */
   masterAdminsWithoutTwoFactor?: Array<string> | null | undefined;
+  /*
+   * Whether the server requires two-factor authentication of every master
+   * admin (#13125, GlobalConfig.requireTwoFactorAuthForMasterAdmins): the
+   * check is done then, and names nobody. Left out by an older server.
+   */
+  isTwoFactorAuthRequiredOfMasterAdmins?: boolean | undefined;
   email: ServerChannelStatus;
   sms: ServerChannelStatus;
   call: ServerChannelStatus;
@@ -938,6 +948,18 @@ export interface ServerSetupCheckResult {
   // The master admins without two-factor authentication, by email (MasterAdminTwoFactor only).
   masterAdminsWithoutTwoFactor?: Array<string> | undefined;
   /*
+   * The server requires it of every master admin (MasterAdminTwoFactor
+   * only, #13125): done, naming nobody.
+   */
+  isRequiredOfMasterAdmins?: boolean | undefined;
+  /*
+   * How many master admins have yet to set it up while it is required, at
+   * most MASTER_ADMINS_NAMED_LIMIT (MasterAdminTwoFactor only, #13125): each
+   * does at their next sign-in. Left out when none has, or none could be
+   * read.
+   */
+  masterAdminsYetToSetUpCount?: number | undefined;
+  /*
    * What else the check says, as the server wrote it: what is wrong with a
    * setting that leaves the check as it stands - GLOBAL_TWILIO_CALL_VOICE's
    * voice, for SMS and calls (#11064). Left out when there is none, and by
@@ -989,6 +1011,20 @@ const readText: (value: unknown, limit?: number) => string | null = (
   const text: string = value.trim();
 
   return text ? text.slice(0, limit) : null;
+};
+
+/*
+ * A count of master admins a row carries: a whole number, at most
+ * MASTER_ADMINS_NAMED_LIMIT, as the server counts them. None otherwise.
+ */
+const readMasterAdminCount: (value: unknown) => number = (
+  value: unknown,
+): number => {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    return 0;
+  }
+
+  return Math.min(value, MASTER_ADMINS_NAMED_LIMIT);
 };
 
 export default class ServerSetupChecklistUtil {
@@ -1900,10 +1936,37 @@ export default class ServerSetupChecklistUtil {
    * master admin who signs in with a password has it on, and naming the
    * others. Failing while they could not be read: never done for want of
    * an answer. Left out by facts that do not say (an older server).
+   *
+   * Done, naming nobody, while the server requires it of every master
+   * admin (#13125): none signs in with a password alone then, and one
+   * without it sets it up at their next sign-in. How many have yet to is
+   * kept for OneUptime Health, when they could be read.
    */
   private static evaluateMasterAdminTwoFactor(
     facts: ServerSetupFacts,
   ): Array<ServerSetupCheckResult> {
+    if (facts.isTwoFactorAuthRequiredOfMasterAdmins === true) {
+      const yetToSetUp: number = Array.isArray(
+        facts.masterAdminsWithoutTwoFactor,
+      )
+        ? readMasterAdminEmails(facts.masterAdminsWithoutTwoFactor).length
+        : 0;
+
+      return [
+        {
+          ...ServerSetupChecklistUtil.result({
+            id: ServerSetupCheckId.MasterAdminTwoFactor,
+            status: ServerSetupStatus.Done,
+            facts: facts,
+          }),
+          isRequiredOfMasterAdmins: true,
+          ...(yetToSetUp > 0
+            ? { masterAdminsYetToSetUpCount: yetToSetUp }
+            : {}),
+        },
+      ];
+    }
+
     if (facts.masterAdminsWithoutTwoFactor === undefined) {
       return [];
     }
@@ -2100,7 +2163,17 @@ export default class ServerSetupChecklistUtil {
     isUndelivered?: boolean | undefined;
     installKind?: ServerInstallKind | undefined;
     isCredentialsRefused?: boolean | undefined;
+    isRequiredOfMasterAdmins?: boolean | undefined;
   }): string {
+    // Required of every master admin (#13125): said so, naming nobody.
+    if (
+      check.id === ServerSetupCheckId.MasterAdminTwoFactor &&
+      check.status === ServerSetupStatus.Done &&
+      check.isRequiredOfMasterAdmins
+    ) {
+      return MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.checklist;
+    }
+
     /*
      * The credentials refused when they were checked (#12949): said so,
      * not that nothing went out - nothing may have been sent.
@@ -2389,6 +2462,19 @@ export default class ServerSetupChecklistUtil {
           ? {
               masterAdminsWithoutTwoFactor: readMasterAdminEmails(
                 row["masterAdminsWithoutTwoFactor"],
+              ),
+            }
+          : {}),
+        // Required of every master admin (#13125); an older server says nothing.
+        ...(id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        row["isRequiredOfMasterAdmins"] === true
+          ? { isRequiredOfMasterAdmins: true }
+          : {}),
+        ...(id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        readMasterAdminCount(row["masterAdminsYetToSetUpCount"]) > 0
+          ? {
+              masterAdminsYetToSetUpCount: readMasterAdminCount(
+                row["masterAdminsYetToSetUpCount"],
               ),
             }
           : {}),

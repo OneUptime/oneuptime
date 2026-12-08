@@ -21,6 +21,10 @@ import InstallationHealthUtil, {
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 /*
  * A database a newer OneUptime migrated, on the Health page and in POST
@@ -219,6 +223,60 @@ describe("the migrations status", () => {
 
     expect(finding?.sentence).toBe(
       "The database was migrated by a newer version of OneUptime than this one: it has 1 migration this version does not know.",
+    );
+  });
+});
+
+describe("why a migration failed, in words (#13393)", () => {
+  test("a failed attempt's error and stack, and why a status could not be read, keep the word after a keyword, with the secret out", async () => {
+    const stack: (message: string) => string = (message: string): string => {
+      return `Error: ${message}\n    at migrate (Migration.ts:1:1)`;
+    };
+    let isReadable: boolean = true;
+
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+      query: async (sql: string): Promise<unknown> => {
+        if (sql.includes('FROM "MigrationFailure"')) {
+          return [
+            {
+              migrationName: "AddRecordCreatedBy1809187400000",
+              errorMessage: MESSAGE_WITH_A_SECRET,
+              errorStack: stack(MESSAGE_WITH_A_SECRET),
+              attemptedAt: "2026-12-04T09:00:00.000Z",
+              hostName: "oneuptime-app-1",
+              appVersion: "14.0.108",
+            },
+          ];
+        }
+
+        if (!isReadable) {
+          throw new Error(MESSAGE_WITH_A_SECRET);
+        }
+
+        return sql.includes("FROM migrations") ? APPLIED : [];
+      },
+    } as unknown as ReturnType<typeof PostgresAppInstance.getDataSource>);
+
+    let status: JSONObject =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.migrations();
+
+    for (const kind of ["postgres", "dataMigrations"]) {
+      expect(
+        ((status[kind] as JSONObject)["recentFailures"] as JSONArray)[0],
+      ).toMatchObject({
+        errorMessage: MESSAGE_WITH_A_SECRET_SCRUBBED,
+        errorStack: stack(MESSAGE_WITH_A_SECRET_SCRUBBED),
+      });
+    }
+
+    isReadable = false;
+    status = await DEFAULT_INSTALLATION_HEALTH_READERS.migrations();
+
+    expect((status["postgres"] as JSONObject)["error"]).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
+    );
+    expect((status["dataMigrations"] as JSONObject)["error"]).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
     );
   });
 });

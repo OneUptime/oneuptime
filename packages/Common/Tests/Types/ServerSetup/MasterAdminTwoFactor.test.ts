@@ -5,6 +5,7 @@ import {
   ServerSendingState,
 } from "../../../Types/ServerSending/ServerSendingStatus";
 import {
+  MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS,
   MASTER_ADMINS_NAMED_LIMIT,
   readMasterAdminEmails,
 } from "../../../Types/ServerSetup/MasterAdminTwoFactor";
@@ -22,7 +23,8 @@ import ServerSetupChecklistUtil, {
  * Two-factor authentication for master admins, on the setup checklist
  * (#12782): recommended, done once every master admin who signs in with a
  * password has it on, naming the others by email, and failing - never
- * done - while they could not be read.
+ * done - while they could not be read. Done, saying so and naming nobody,
+ * while the server requires it of every master admin (#13125).
  */
 
 function channel(name: ServerSendingChannel): ServerChannelStatus {
@@ -39,11 +41,18 @@ function channel(name: ServerSendingChannel): ServerChannelStatus {
 
 function facts(
   masterAdminsWithoutTwoFactor: ServerSetupFacts["masterAdminsWithoutTwoFactor"],
+  isTwoFactorAuthRequiredOfMasterAdmins?: boolean,
 ): ServerSetupFacts {
   return {
     isHttpsSetUp: true,
     areSignupsClosed: true,
     masterAdminsWithoutTwoFactor: masterAdminsWithoutTwoFactor,
+    ...(isTwoFactorAuthRequiredOfMasterAdmins === undefined
+      ? {}
+      : {
+          isTwoFactorAuthRequiredOfMasterAdmins:
+            isTwoFactorAuthRequiredOfMasterAdmins,
+        }),
     email: channel(ServerSendingChannel.Email),
     sms: channel(ServerSendingChannel.SMS),
     call: channel(ServerSendingChannel.Call),
@@ -63,12 +72,14 @@ function facts(
 
 const checkOf: (
   value: ServerSetupFacts["masterAdminsWithoutTwoFactor"],
+  isRequired?: boolean,
 ) => ServerSetupCheckResult | null = (
   value: ServerSetupFacts["masterAdminsWithoutTwoFactor"],
+  isRequired?: boolean,
 ): ServerSetupCheckResult | null => {
   return ServerSetupChecklistUtil.getCheck(
     ServerSetupChecklistUtil.getAnswer({
-      facts: facts(value),
+      facts: facts(value, isRequired),
       readerUserId: null,
     }),
     ServerSetupCheckId.MasterAdminTwoFactor,
@@ -161,5 +172,105 @@ describe("two-factor authentication for master admins", () => {
       read &&
         ServerSetupChecklistUtil.getCheck(read, ServerSetupCheckId.Signups),
     ).not.toHaveProperty("masterAdminsWithoutTwoFactor");
+  });
+});
+
+describe("two-factor authentication required of every master admin (#13125)", () => {
+  test("is done, says so, and names nobody, though some have yet to set it up", () => {
+    const check: ServerSetupCheckResult | null = checkOf(
+      ["admin@example.com", "ops@example.com"],
+      true,
+    );
+
+    expect(check).toMatchObject({
+      tier: ServerSetupCheckTier.Recommended,
+      status: ServerSetupStatus.Done,
+      isFinished: true,
+      isRequiredOfMasterAdmins: true,
+      masterAdminsYetToSetUpCount: 2,
+    });
+    expect(check).not.toHaveProperty("masterAdminsWithoutTwoFactor");
+    expect(ServerSetupChecklistUtil.getStatusWords(check!)).toBe(
+      MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.checklist,
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(check!)).not.toContain(
+      "admin@example.com",
+    );
+  });
+
+  test("counts nobody once every master admin has set it up, or while they could not be read", () => {
+    for (const value of [[], null]) {
+      const check: ServerSetupCheckResult | null = checkOf(value, true);
+
+      expect(check?.status).toBe(ServerSetupStatus.Done);
+      expect(check?.isRequiredOfMasterAdmins).toBe(true);
+      expect(check).not.toHaveProperty("masterAdminsYetToSetUpCount");
+    }
+  });
+
+  test("turned off, the check names them again", () => {
+    const check: ServerSetupCheckResult | null = checkOf(
+      ["admin@example.com"],
+      false,
+    );
+
+    expect(check?.status).toBe(ServerSetupStatus.NotSetUp);
+    expect(check?.masterAdminsWithoutTwoFactor).toEqual(["admin@example.com"]);
+    expect(check).not.toHaveProperty("isRequiredOfMasterAdmins");
+    expect(ServerSetupChecklistUtil.getStatusWords(check!)).toBe(
+      SERVER_SETUP_STATUS_WORDS[ServerSetupCheckId.MasterAdminTwoFactor][
+        ServerSetupStatus.NotSetUp
+      ],
+    );
+  });
+
+  test("a browser reads it back on this check only, and a count it cannot trust as none", () => {
+    const answer: ServerSetupChecklistAnswer =
+      ServerSetupChecklistUtil.getAnswer({
+        facts: facts(["admin@example.com"], true),
+        readerUserId: null,
+      });
+    const read: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(JSON.parse(JSON.stringify(answer)));
+
+    expect(
+      read &&
+        ServerSetupChecklistUtil.getCheck(
+          read,
+          ServerSetupCheckId.MasterAdminTwoFactor,
+        ),
+    ).toMatchObject({
+      status: ServerSetupStatus.Done,
+      isRequiredOfMasterAdmins: true,
+      masterAdminsYetToSetUpCount: 1,
+    });
+
+    const sent: Record<string, unknown> = JSON.parse(JSON.stringify(answer));
+    const rows: Array<Record<string, unknown>> = sent["checks"] as Array<
+      Record<string, unknown>
+    >;
+
+    for (const row of rows) {
+      row["isRequiredOfMasterAdmins"] = true;
+
+      if (row["id"] === ServerSetupCheckId.MasterAdminTwoFactor) {
+        row["masterAdminsYetToSetUpCount"] = "many";
+      }
+    }
+
+    const tampered: ServerSetupChecklistAnswer | null =
+      ServerSetupChecklistUtil.parseAnswer(sent);
+
+    expect(
+      tampered &&
+        ServerSetupChecklistUtil.getCheck(
+          tampered,
+          ServerSetupCheckId.MasterAdminTwoFactor,
+        ),
+    ).not.toHaveProperty("masterAdminsYetToSetUpCount");
+    expect(
+      tampered &&
+        ServerSetupChecklistUtil.getCheck(tampered, ServerSetupCheckId.Signups),
+    ).not.toHaveProperty("isRequiredOfMasterAdmins");
   });
 });

@@ -110,7 +110,7 @@ For i stedet at levere et certifikat, du allerede har, skal du lade `ssl.provisi
 
 ## Gør opsætningen af serveren færdig
 
-Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Tofaktorgodkendelse for hver hovedadministrator, sms og opkald, en global sonde, backup og opdateringstjek anbefales: hver hovedadministrator slår tofaktorgodkendelse til i sin egen profil i Dashboard, og indtil da nævner tjeklisten og siden OneUptime-tilstand dem, der ikke har gjort det endnu. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
+Siden **Serveropsætning** i Admin Dashboard, på `/admin/setup`, viser, hvad en ny server har brug for, det vigtigste først. E-mail, HTTPS og hvem der kan tilmelde sig, er påkrævet. Tofaktorgodkendelse for hver hovedadministrator, sms og opkald, en global sonde, backup og opdateringstjek anbefales: hver hovedadministrator slår tofaktorgodkendelse til i sin egen profil i Dashboard, og indtil da nævner tjeklisten og siden OneUptime-tilstand dem, der ikke har gjort det endnu. Eller kræv det af alle hovedadministratorer under **Indstillinger > Godkendelse**: så markerer tjeklisten punktet som klaret, og hver af dem opsætter det, næste gang de logger ind. Hvert punkt har en knap, der åbner stedet, hvor det indstilles, og `npm start` slutter med at udskrive sidens adresse.
 
 :::steps
 ### Opsæt e-mail
