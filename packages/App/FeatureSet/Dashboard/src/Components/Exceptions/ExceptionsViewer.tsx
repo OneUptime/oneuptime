@@ -877,6 +877,15 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    * sends the read - which is not a list that came back empty.
    */
   const [hasListAnswered, setHasListAnswered] = useState<boolean>(false);
+  /*
+   * The query the rows above were read for, set with them. A change of the
+   * list's query - a filter, the status, the window, Split by a scrub rule -
+   * is drawn a render before its read goes out (longer while the reads are
+   * held), and until its answer is in the rows are the last list's.
+   */
+  const [listQuery, setListQuery] = useState<Query<TelemetryException> | null>(
+    null,
+  );
 
   /*
    * The services the page names - its rows' and its Service facet's - read
@@ -2091,11 +2100,16 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
    * what lies outside (#13131). Not for a view its host scopes to a moment
    * (an incident's), nor one an instance scope narrows: there the window
    * picks the occurrences, not a clause the query could drop.
+   *
+   * Judged on the answer for the list's own query (listQuery). Judged on the
+   * last list's, a change of an empty list - a filter, the status, Split by
+   * a scrub rule - counted the new query before its read went out, and then
+   * again once that read came back empty.
    */
   const isEmptyInItsWindow: boolean =
     !hostOwnsView &&
     !instanceScopeKey &&
-    hasListAnswered &&
+    listQuery === query &&
     !isLoading &&
     !holdsReads &&
     !error &&
@@ -2183,6 +2197,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
         });
       setExceptions(result.data || []);
       setListWindow(readWindow);
+      setListQuery(query);
       setTotalCount(result.count);
       setHasListAnswered(true);
     } catch (err) {
