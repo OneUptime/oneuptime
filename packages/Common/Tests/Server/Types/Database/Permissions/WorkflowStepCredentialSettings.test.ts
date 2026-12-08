@@ -12,6 +12,7 @@ import ApiKeyPermission from "../../../../../Models/DatabaseModels/ApiKeyPermiss
 import BaseModel from "../../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import CodeRepositoryConnection from "../../../../../Models/DatabaseModels/CodeRepositoryConnection";
 import ExternalMcpServer from "../../../../../Models/DatabaseModels/ExternalMcpServer";
+import Form from "../../../../../Models/DatabaseModels/Form";
 import IncomingCallPolicy from "../../../../../Models/DatabaseModels/IncomingCallPolicy";
 import LlmProvider from "../../../../../Models/DatabaseModels/LlmProvider";
 import NetworkSnmpCredentialProfile from "../../../../../Models/DatabaseModels/NetworkSnmpCredentialProfile";
@@ -65,6 +66,7 @@ const SMTP_A: string = "0193c0de-dddd-4aaa-8bbb-0000000000a1";
 const SMTP_B: string = "0193c0de-dddd-4aaa-8bbb-0000000000a2";
 const CALL_A: string = "0193c0de-dddd-4aaa-8bbb-0000000000b1";
 const API_KEY_A: string = "0193c0de-dddd-4aaa-8bbb-0000000000f1";
+const FORM_A: string = "0193c0de-dddd-4aaa-8bbb-000000000131";
 
 const step: () => DatabaseCommonInteractionProps =
   (): DatabaseCommonInteractionProps => {
@@ -283,6 +285,25 @@ describe("a workflow's step naming a setting that holds credentials", () => {
     ).toBeUndefined();
   });
 
+  /*
+   * A status page's forms are named only by who may read forms, as a
+   * setting that holds credentials is by who may read it; but a form holds
+   * none, and a step reads forms as the Project Admin it acts as.
+   */
+  test("lets a step name a form a status page shows, which holds no credentials", async () => {
+    expect(
+      RelationListPermission.isReadWithheldFromWorkflow(Form, step()),
+    ).toBe(false);
+    expect(RelationListPermission.mayReadTable(Form, step())).toBe(true);
+    expect(
+      await check({
+        modelType: StatusPage,
+        data: { forms: [{ _id: FORM_A }] },
+        props: step(),
+      }),
+    ).toBeUndefined();
+  });
+
   test("answers a step as no reader of any setting that holds credentials, and a reader of the rest", () => {
     for (const modelType of [
       ApiKey,
@@ -380,8 +401,12 @@ describe("the workflow records that can name a setting that holds credentials", 
       for (const relation of RelationListPermission.getCheckedRelations(
         modelType,
       ) as Array<CheckedRelationList>) {
+        /*
+         * A setting that holds credentials, not every record held to its
+         * table's read: a status page's forms are, and a step names them.
+         */
         if (
-          RelationListPermission.isHeldToTableRead(relation.listedModelType)
+          RelationListPermission.isCredentialSetting(relation.listedModelType)
         ) {
           found.push(
             `${model.tableName}.${relation.column} -> ${
