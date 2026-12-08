@@ -8,6 +8,11 @@ import { PluralTemplate, translationKey } from "Common/Types/Translator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
+import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import ResizableHeaderCell from "Common/UI/Components/Table/ColumnResize/ResizableHeaderCell";
+import useResizableColumns, {
+  ResizableColumns,
+} from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import API from "Common/UI/Utils/API/API";
 import { APP_API_URL } from "Common/UI/Config";
@@ -90,29 +95,93 @@ export const describeValkeyRelease: (valkey: JSONObject) => string = (
 const ProcessRows: FunctionComponent<{
   processes: JSONArray;
   testId: string;
-}> = (props: { processes: JSONArray; testId: string }): ReactElement => {
+  tableKey: string;
+}> = (props: {
+  processes: JSONArray;
+  testId: string;
+  tableKey: string;
+}): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * Its columns as wide as a person makes them (Common's
+   * Table/ColumnResize), as Fleet's: a role or a host gives way, a release
+   * or a moment never.
+   */
+  const columns: ResizableColumns = useResizableColumns({
+    tableKey: props.tableKey,
+    columns: [
+      { id: "process", cellNumber: 1 },
+      { id: "host", cellNumber: 2 },
+      { id: "version", cellNumber: 3 },
+      { id: "started", cellNumber: 4 },
+      { id: "lastSeen", cellNumber: 5 },
+    ],
+  });
+  const processTitle: string = translator.translateText("Process") as string;
+  const hostTitle: string = translator.translateText("Host") as string;
+  const versionTitle: string = translator.translateText("Version") as string;
+  const startedTitle: string = translator.translateText("Started") as string;
+  const lastSeenTitle: string = translator.translateText("Last seen") as string;
 
   return (
     <div className="overflow-x-auto">
-      <table className="min-w-full text-left text-sm">
+      {columns.styles}
+      <table
+        className={`${columns.getTableWidthClassName("min-w-full")} text-left text-sm`}
+        {...columns.tableAttributes}
+      >
         <thead>
           <tr className="border-b border-gray-200 text-xs uppercase tracking-wide text-gray-500">
-            <th className="py-2 pr-4 font-medium">
-              {translator.translateText("Process")}
-            </th>
-            <th className="py-2 pr-4 font-medium">
-              {translator.translateText("Host")}
-            </th>
-            <th className="py-2 pr-4 font-medium">
-              {translator.translateText("Version")}
-            </th>
-            <th className="py-2 pr-4 font-medium">
-              {translator.translateText("Started")}
-            </th>
-            <th className="py-2 font-medium">
-              {translator.translateText("Last seen")}
-            </th>
+            <ResizableHeaderCell
+              className="py-2 pr-4 font-medium"
+              resize={columns.getResize(
+                "process",
+                processTitle,
+                ColumnWidthKind.Name,
+              )}
+            >
+              <span>{processTitle}</span>
+            </ResizableHeaderCell>
+            <ResizableHeaderCell
+              className="py-2 pr-4 font-medium"
+              resize={columns.getResize(
+                "host",
+                hostTitle,
+                ColumnWidthKind.Text,
+              )}
+            >
+              <span>{hostTitle}</span>
+            </ResizableHeaderCell>
+            <ResizableHeaderCell
+              className="py-2 pr-4 font-medium"
+              resize={columns.getResize(
+                "version",
+                versionTitle,
+                ColumnWidthKind.Whole,
+              )}
+            >
+              <span>{versionTitle}</span>
+            </ResizableHeaderCell>
+            <ResizableHeaderCell
+              className="py-2 pr-4 font-medium"
+              resize={columns.getResize(
+                "started",
+                startedTitle,
+                ColumnWidthKind.Whole,
+              )}
+            >
+              <span>{startedTitle}</span>
+            </ResizableHeaderCell>
+            <ResizableHeaderCell
+              className="py-2 font-medium"
+              resize={columns.getResize(
+                "lastSeen",
+                lastSeenTitle,
+                ColumnWidthKind.Whole,
+              )}
+            >
+              <span>{lastSeenTitle}</span>
+            </ResizableHeaderCell>
           </tr>
         </thead>
         <tbody>
@@ -230,7 +299,11 @@ const RunningProcesses: FunctionComponent = (): ReactElement => {
             <></>
           )}
 
-          <ProcessRows processes={processes} testId="fleet-process" />
+          <ProcessRows
+            processes={processes}
+            testId="fleet-process"
+            tableKey="admin-health-running-processes-table"
+          />
 
           <p
             className="mt-4 text-sm text-gray-500"
@@ -254,6 +327,7 @@ const RunningProcesses: FunctionComponent = (): ReactElement => {
                 <ProcessRows
                   processes={stopped}
                   testId="fleet-process-stopped"
+                  tableKey="admin-health-stopped-processes-table"
                 />
               </div>
             </details>

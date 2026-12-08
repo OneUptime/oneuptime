@@ -512,7 +512,14 @@ test.describe("Code opens on the request box, like Claude Code and Codex", () =>
     await expect(sendButton(page)).toHaveAccessibleName("Aufgabe starten");
     await expectOneLine();
     if (!isPhone(testInfo)) {
-      // German's hint has no room beside Aufgabe starten: it hides, never wraps it.
+      // On the page's full width (#13166), German's hint fits beside Aufgabe starten too.
+      expect(await isHintShown()).toBe(true);
+      /*
+       * At the narrowest width that offers it (lg), it has no room there: it
+       * hides, never wraps the row.
+       */
+      await page.setViewportSize({ width: 1024, height: 900 });
+      await expectOneLine();
       expect(await isHintShown()).toBe(false);
     }
     await expectNoSidewaysScroll(page);

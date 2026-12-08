@@ -398,7 +398,7 @@ describe("static rule criteria runtime coverage", () => {
   const inheritedRuleModelNames: Array<string> = getInheritedRuleModelNames();
 
   /*
-   * 86 forms and 94 models: the investigation rules' form and model went
+   * 87 forms and 95 models: the investigation rules' form and model went
    * when they became AI rules - AiRulesTable for incidents and alerts,
    * TelemetryAiRulesTable for the telemetry products,
    * DataSecurityAiRulesTable for Data Security's issues and
@@ -409,11 +409,12 @@ describe("static rule criteria runtime coverage", () => {
    * owner rules for clouds, Data Observability's for data assets, the
    * network devices' naming rules (issue #6619), Data Observability's
    * owner rules for pipelines, on the page of its table owner rules (issue
-   * #9527), and XCP-ng's label and owner rules for pools (issue #10995).
+   * #9527), XCP-ng's label and owner rules for pools (issue #10995), and
+   * the status page monitor group rules (#13431).
    */
-  test("all 86 static match-criteria forms route their 94 rule models through ModelForm", () => {
-    expect(formFiles).toHaveLength(86);
-    expect(formsByModel.size).toBe(94);
+  test("all 87 static match-criteria forms route their 95 rule models through ModelForm", () => {
+    expect(formFiles).toHaveLength(87);
+    expect(formsByModel.size).toBe(95);
     expect([...secondFormsByModel.keys()]).toEqual(
       Object.keys(SECOND_RULE_FORMS),
     );
