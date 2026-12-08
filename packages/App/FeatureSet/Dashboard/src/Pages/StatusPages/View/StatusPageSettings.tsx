@@ -10,6 +10,7 @@ import React, {
   useState,
 } from "react";
 import StatusPageDisplaySettingsCard from "../../../Components/StatusPage/StatusPageDisplaySettingsCard";
+import StatusPageFormsCard from "../../../Components/StatusPage/StatusPageFormsCard";
 import StatusPagePoweredBySettings from "../../../Components/StatusPage/StatusPagePoweredBySettings";
 import { getPoweredByFoldedItem } from "../../../Components/StatusPage/StatusPagePoweredByCopy";
 import AdvancedPageSection from "Common/UI/Components/AdvancedPageSection/AdvancedPageSection";
@@ -56,6 +57,8 @@ const StatusPageSettings: FunctionComponent<
   return (
     <Fragment>
       <StatusPageDisplaySettingsCard statusPageId={modelId} />
+
+      <StatusPageFormsCard statusPageId={modelId} />
 
       {/*
        * The Powered by OneUptime line, under what the page shows: hiding it

@@ -204,6 +204,14 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       announcementApiPath: PUBLIC_PAGE,
       episodesListApiPath: PUBLIC_PAGE,
       episodeApiPath: PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/submit`": PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up`": PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up/reply`":
+        PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up/people`":
+        PUBLIC_PAGE,
+      "`${statusPageFormsBase}/:statusPageId/:formId/follow-up/stop`":
+        PUBLIC_PAGE,
       /*
        * #12976: the address check's bodies, sent to HOST through the proxy
        * in front of OneUptime and counted, never kept: what it reads is how

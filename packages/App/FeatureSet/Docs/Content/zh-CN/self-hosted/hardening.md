@@ -278,6 +278,20 @@ OneUptime 的镜像不是经过 FIPS 140 验证的构建。它的服务运行在
 - 用你的存储平台中经过验证的模块加密数据库的卷。
 - 就你的要求与 [OneUptime](mailto:sales@oneuptime.com) 联系。
 
+### 后量子密码学（TLS 1.3 混合密钥交换）
+
+当 OneUptime 的 nginx 入口终止 TLS 时（用于自定义域名状态页，或通过 `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` 为你的安装地址提供 HTTPS），它默认使用 `TLSv1.2 TLSv1.3`，并将后量子混合 ML-KEM 密钥交换组置于经典 ECDHE 回退之前：
+
+- **默认混合组：** `X25519MLKEM768`、`SecP256r1MLKEM768` 和 `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM 与经典 X25519 / NIST P-256 / P-384 结合），对未通告混合组的客户端自动回退到 `X25519`、`prime256v1`、`secp384r1` 和 `secp521r1`。
+- **严格 TLS 1.3 或自定义组：** 设置 `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm 中为 `nginx.sslProtocols: "TLSv1.3"`）可禁用 TLS 1.2，或覆盖 `NGINX_SSL_ECDH_CURVE`（Helm 中为 `nginx.sslEcdhCurve`）以自定义 OpenSSL 组列表。绝不接受已弃用的协议（`TLSv1`、`TLSv1.1`、`SSLv3`）。
+- **可观测性与验证：** 入口访问日志中的每条 HTTPS 记录都会写入 `tls_proto`、`tls_cipher` 和 `tls_group`（`$ssl_curve`），便于审计使用混合 ML-KEM 与经典 ECDHE 的流量占比。你也可以使用 OpenSSL 3.5+ 测试实时端点：
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+这可以保护 TLS 1.3 密钥协商免受“先截获、后解密”威胁。在公共 CA 和浏览器完成对后量子签名的标准化之前，X.509 服务器证书仍保持经典算法（ECDSA/RSA），且上方的 FIPS 140 说明仍然适用。
+
 ## 检查清单
 
 | 要求 | 在哪里满足 |

@@ -4,6 +4,7 @@ import FormSubmissionFollowerService from "../../Services/FormSubmissionFollower
 import FormSubmissionMessageService from "../../Services/FormSubmissionMessageService";
 import FormSubmissionService from "../../Services/FormSubmissionService";
 import MailService from "../../Services/MailService";
+import StatusPageService from "../../Services/StatusPageService";
 import UserService from "../../Services/UserService";
 import Markdown, { MarkdownContentType } from "../../Types/Markdown";
 import FormRateLimit from "../../Middleware/FormRateLimit";
@@ -26,6 +27,7 @@ import Form from "../../../Models/DatabaseModels/Form";
 import FormSubmission from "../../../Models/DatabaseModels/FormSubmission";
 import FormSubmissionFollower from "../../../Models/DatabaseModels/FormSubmissionFollower";
 import FormSubmissionMessage from "../../../Models/DatabaseModels/FormSubmissionMessage";
+import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import User from "../../../Models/DatabaseModels/User";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
@@ -96,6 +98,8 @@ import {
 import FormTargetType, {
   readFormTargetType,
 } from "../../../Types/Form/FormTargetType";
+import { isStatusPageMasterPasswordRequired } from "../../../Types/StatusPage/StatusPageAccess";
+import { STATUS_PAGE_FORM_ID_PARAMETER } from "../../../Types/StatusPage/StatusPageForms";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
 import EmailColorUtil from "../../../Utils/Email/EmailColorUtil";
@@ -194,6 +198,7 @@ const SUBMISSION_SELECT: {
   incidentId: true;
   alertId: true;
   scheduledMaintenanceId: true;
+  statusPageId: true;
   createdAt: true;
 } = {
   _id: true,
@@ -207,14 +212,18 @@ const SUBMISSION_SELECT: {
   incidentId: true,
   alertId: true,
   scheduledMaintenanceId: true,
+  statusPageId: true,
   createdAt: true,
 };
 
-// The person reading a request on the form's page, as they were found.
+// The person reading a request on the form's page or a status page.
 interface FormFollowUpReader {
-  follower: FormSubmissionFollower;
-  // On a form that asks its visitors to sign in: the address signed in.
+  submissionId: ObjectID;
+  // Null when viewing another person's request via allowSignedInVisitorsToSeeAllRequests without following yet.
+  follower: FormSubmissionFollower | null;
+  // On a form that asks its visitors to sign in, or a private status page: the address signed in.
   signedInAs?: string | undefined;
+  isFollowing: boolean;
 }
 
 // What every public route hands over: the form, already read and checked.
@@ -224,6 +233,8 @@ export interface FormFollowUpPublicRequest {
   // The form's link key, which its hourly ceilings are counted by.
   shareKey: string;
   formSession?: FormSessionReader | undefined;
+  // Verified email from an authenticated StatusPagePrivateUser session.
+  verifiedVisitorEmail?: string | null | undefined;
 }
 
 // Who wrote a message the people following are emailed about.
@@ -231,6 +242,8 @@ interface FormFollowUpMessageAuthor {
   name: string;
   // The person following who wrote it, who is not emailed about it.
   followerId?: ObjectID | undefined;
+  // Lowercase email of the requester author, excluded from self-email even if not following.
+  email?: string | undefined;
 }
 
 /*
@@ -262,11 +275,16 @@ export default class FormFollowUp {
     submitterName?: string | undefined;
     submitterEmail?: string | undefined;
     signedInEmail?: string | null | undefined;
+    statusPageId?: ObjectID | undefined;
   }): Promise<PublicFormSubmissionFollowUp | undefined> {
     try {
+      const verifiedSignedInEmail: string | null = readFormFollowUpEmail(
+        data.signedInEmail,
+      );
+
       const email: string | null = data.form.requireSignIn
-        ? readFormFollowUpEmail(data.signedInEmail)
-        : readFormFollowUpEmail(data.submitterEmail);
+        ? verifiedSignedInEmail
+        : verifiedSignedInEmail || readFormFollowUpEmail(data.submitterEmail);
 
       if (!email) {
         return undefined;
@@ -280,10 +298,12 @@ export default class FormFollowUp {
         isSubmitter: true,
       });
 
-      const link: string = await this.getLink({
-        form: data.form,
-        follower: follower,
-      });
+      const linkInfo: { url: string; isSignInRequired: boolean } =
+        await this.getLinkWithContext({
+          form: data.form,
+          follower: follower,
+          statusPageId: data.statusPageId,
+        });
 
       await this.sendEmail({
         form: data.form,
@@ -299,12 +319,12 @@ export default class FormFollowUp {
             title: data.title,
             reference: data.reference,
           }),
-          requestUrl: link,
-          isSignInRequired: data.form.requireSignIn ? "true" : "",
+          requestUrl: linkInfo.url,
+          isSignInRequired: linkInfo.isSignInRequired ? "true" : "",
         },
       });
 
-      if (data.form.requireSignIn) {
+      if (data.form.requireSignIn || Boolean(verifiedSignedInEmail)) {
         return {
           submissionId: data.submissionId.toString(),
           emailedTo: email,
@@ -366,7 +386,7 @@ export default class FormFollowUp {
       this.readReply(data.answers);
 
     const submission: FormSubmission = await this.getSubmission(
-      reader.follower.formSubmissionId!,
+      reader.submissionId,
     );
 
     const target: { type: FormTargetType; id: ObjectID } | null =
@@ -388,9 +408,49 @@ export default class FormFollowUp {
       context: "a form's follow-up message",
     });
 
+    /*
+     * When a signed-in visitor replies to a teammate's request visible via
+     * allowSignedInVisitorsToSeeAllRequests, add them as a follower if there
+     * is room so they hear back on subsequent team replies and state changes.
+     */
+    let activeFollower: FormSubmissionFollower | null = reader.follower;
+
+    if (!activeFollower && reader.signedInAs) {
+      try {
+        const people: Array<FormSubmissionFollower> = await this.getPeople(
+          submission.id!,
+        );
+
+        const existing: FormSubmissionFollower | undefined = people.find(
+          (person: FormSubmissionFollower): boolean => {
+            return person.email?.toString().toLowerCase() === reader.signedInAs;
+          },
+        );
+
+        if (existing) {
+          activeFollower = existing;
+        } else if (people.length < FORM_FOLLOW_UP_MAX_PEOPLE) {
+          activeFollower = await this.addFollower({
+            form: data.form,
+            submissionId: submission.id!,
+            email: reader.signedInAs,
+            isSubmitter: false,
+          });
+        }
+      } catch (err) {
+        logger.error(
+          `FormFollowUp: could not auto-follow submission ${submission.id?.toString()} on reply.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
+
+    const authorEmailText: string =
+      activeFollower?.email?.toString() || reader.signedInAs || "";
     const authorName: string = getFormFollowUpPersonLabel({
-      name: reader.follower.name,
-      email: reader.follower.email?.toString(),
+      name: activeFollower?.name,
+      email: authorEmailText,
     });
 
     // Made inert where it is shown: on the page, in emails, on the note.
@@ -404,9 +464,19 @@ export default class FormFollowUp {
       created.formId = data.form.id!;
       created.formSubmissionId = submission.id!;
       created.author = FormFollowUpAuthor.Requester;
-      created.formSubmissionFollowerId = reader.follower.id!;
+
+      if (activeFollower?.id) {
+        created.formSubmissionFollowerId = activeFollower.id;
+      }
+
       created.authorName = authorName;
-      created.authorEmail = reader.follower.email!;
+
+      if (activeFollower?.email) {
+        created.authorEmail = activeFollower.email;
+      } else if (authorEmailText) {
+        created.authorEmail = new Email(authorEmailText);
+      }
+
       created.message = message;
       created.files = files as unknown as JSONArray;
 
@@ -430,8 +500,8 @@ export default class FormFollowUp {
         createdId: target.id,
         note: getFormFollowUpNote({
           formName: data.form.name,
-          authorName: reader.follower.name,
-          authorEmail: reader.follower.email?.toString(),
+          authorName: activeFollower?.name,
+          authorEmail: authorEmailText,
           message: reply.message,
         }),
         attachments: files,
@@ -447,14 +517,25 @@ export default class FormFollowUp {
     await this.emailPeopleFollowing({
       form: data.form,
       submission: submission,
-      author: { name: authorName, followerId: reader.follower.id! },
+      author: {
+        name: authorName,
+        followerId: activeFollower?.id || undefined,
+        email: authorEmailText ? authorEmailText.toLowerCase() : undefined,
+      },
       message: message,
       fileNames: files.map((file: CustomFieldFile): string => {
         return file.name;
       }),
     });
 
-    return await this.buildRequest({ form: data.form, reader: reader });
+    return await this.buildRequest({
+      form: data.form,
+      reader: {
+        ...reader,
+        follower: activeFollower,
+        isFollowing: Boolean(activeFollower),
+      },
+    });
   }
 
   /**
@@ -475,7 +556,7 @@ export default class FormFollowUp {
       this.readPerson({ email: data.email, name: data.name });
 
     const submission: FormSubmission = await this.getSubmission(
-      reader.follower.formSubmissionId!,
+      reader.submissionId,
     );
 
     await FormRateLimit.reserveFormSubmission({ shareKey: data.shareKey });
@@ -486,8 +567,8 @@ export default class FormFollowUp {
       email: person.email,
       name: person.name,
       addedBy: getFormFollowUpPersonLabel({
-        name: reader.follower.name,
-        email: reader.follower.email?.toString(),
+        name: reader.follower?.name,
+        email: reader.follower?.email?.toString() || reader.signedInAs,
       }),
     });
 
@@ -501,6 +582,10 @@ export default class FormFollowUp {
   ): Promise<void> {
     const reader: FormFollowUpReader = await this.findReader(data);
 
+    if (!reader.follower) {
+      throw new NotFoundException(FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE);
+    }
+
     await FormSubmissionFollowerService.deleteOneById({
       id: reader.follower.id!,
       props: { isRoot: true },
@@ -508,9 +593,11 @@ export default class FormFollowUp {
   }
 
   /**
-   * My requests: on a form that asks its visitors to sign in, every request
-   * of the form the signed-in visitor's address follows, newest activity
-   * first.
+   * My requests: on a form that asks its visitors to sign in, or when accessed
+   * by an authenticated private status page visitor, every request of the form
+   * the signed-in visitor may view (those their address follows, or all
+   * requests of the form when allowSignedInVisitorsToSeeAllRequests is on),
+   * newest activity first.
    */
   @CaptureSpan()
   public static async getMyRequests(
@@ -518,11 +605,17 @@ export default class FormFollowUp {
   ): Promise<PublicFormMyRequests> {
     this.assertFollowUpsOn(data.form);
 
-    if (!data.form.requireSignIn) {
+    const hasVerifiedVisitor: boolean = Boolean(
+      readFormFollowUpEmail(data.verifiedVisitorEmail),
+    );
+
+    if (!data.form.requireSignIn && !hasVerifiedVisitor) {
       throw new NotFoundException(FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE);
     }
 
     const signedInAs: string = await this.getSignedInEmail(data);
+    const showsAllRequests: boolean =
+      data.form.allowSignedInVisitorsToSeeAllRequests === true;
 
     const following: Array<FormSubmissionFollower> =
       await FormSubmissionFollowerService.findBy({
@@ -537,25 +630,39 @@ export default class FormFollowUp {
         props: { isRoot: true },
       });
 
-    const submissionIds: Array<string> = following
-      .map((follower: FormSubmissionFollower): string => {
-        return follower.formSubmissionId?.toString() || "";
-      })
-      .filter(Boolean);
+    const followedSubmissionIds: Set<string> = new Set(
+      following
+        .map((follower: FormSubmissionFollower): string => {
+          return follower.formSubmissionId?.toString() || "";
+        })
+        .filter(Boolean),
+    );
 
-    const submissions: Array<FormSubmission> =
-      submissionIds.length === 0
-        ? []
-        : await FormSubmissionService.findBy({
-            query: {
-              _id: QueryHelper.any(submissionIds),
-              formId: data.form.id!,
-            },
-            select: SUBMISSION_SELECT,
-            limit: MY_REQUESTS_LIMIT,
-            skip: 0,
-            props: { isRoot: true },
-          });
+    let submissions: Array<FormSubmission> = [];
+
+    if (showsAllRequests) {
+      submissions = await FormSubmissionService.findBy({
+        query: {
+          formId: data.form.id!,
+        },
+        select: SUBMISSION_SELECT,
+        sort: { createdAt: SortOrder.Descending },
+        limit: MY_REQUESTS_LIMIT,
+        skip: 0,
+        props: { isRoot: true },
+      });
+    } else if (followedSubmissionIds.size > 0) {
+      submissions = await FormSubmissionService.findBy({
+        query: {
+          _id: QueryHelper.any(Array.from(followedSubmissionIds)),
+          formId: data.form.id!,
+        },
+        select: SUBMISSION_SELECT,
+        limit: MY_REQUESTS_LIMIT,
+        skip: 0,
+        props: { isRoot: true },
+      });
+    }
 
     const requests: Array<PublicFormRequestSummary> = [];
 
@@ -578,6 +685,7 @@ export default class FormFollowUp {
         submittedAt: submittedAt.toISOString(),
         lastActivityAt: (lastMessage?.createdAt || submittedAt).toISOString(),
         state: facts?.state || null,
+        isFollowing: followedSubmissionIds.has(submission.id!.toString()),
       };
 
       if (facts?.reference) {
@@ -601,6 +709,7 @@ export default class FormFollowUp {
       formName: this.getFormName(data.form),
       ...branding,
       signedInAs: signedInAs,
+      showsAllRequests: showsAllRequests,
       requests: requests,
     };
   }
@@ -993,6 +1102,13 @@ export default class FormFollowUp {
       }
 
       try {
+        const linkInfo: { url: string; isSignInRequired: boolean } =
+          await this.getLinkWithContext({
+            form: form,
+            follower: person,
+            statusPageId: submission.statusPageId,
+          });
+
         await this.sendEmail({
           form: form,
           to: email,
@@ -1005,8 +1121,8 @@ export default class FormFollowUp {
             // The state's colour, as the email may draw it: #rrggbb or nothing.
             ...EmailColorUtil.getTemplateVariables("currentState", state.color),
             isClosed: state.isClosed ? "true" : "",
-            requestUrl: await this.getLink({ form: form, follower: person }),
-            isSignInRequired: form.requireSignIn ? "true" : "",
+            requestUrl: linkInfo.url,
+            isSignInRequired: linkInfo.isSignInRequired ? "true" : "",
           },
         });
 
@@ -1040,7 +1156,11 @@ export default class FormFollowUp {
 
     const access: PublicFormRequestAccess = data.access || {};
 
-    if (data.form.requireSignIn) {
+    const hasVerifiedVisitor: boolean = Boolean(
+      readFormFollowUpEmail(data.verifiedVisitorEmail),
+    );
+
+    if (data.form.requireSignIn || (hasVerifiedVisitor && !access.credential)) {
       const signedInAs: string = await this.getSignedInEmail(data);
 
       const submissionId: ObjectID | null = await this.getSubmissionIdOfAccess({
@@ -1063,11 +1183,37 @@ export default class FormFollowUp {
           props: { isRoot: true },
         });
 
-      if (!follower) {
-        throw new NotFoundException(FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE);
+      if (follower) {
+        return {
+          submissionId: submissionId,
+          follower: follower,
+          signedInAs: signedInAs,
+          isFollowing: true,
+        };
       }
 
-      return { follower: follower, signedInAs: signedInAs };
+      if (data.form.allowSignedInVisitorsToSeeAllRequests === true) {
+        const submission: FormSubmission | null =
+          await FormSubmissionService.findOneBy({
+            query: {
+              _id: submissionId.toString(),
+              formId: data.form.id!,
+            },
+            select: { _id: true },
+            props: { isRoot: true },
+          });
+
+        if (submission) {
+          return {
+            submissionId: submissionId,
+            follower: null,
+            signedInAs: signedInAs,
+            isFollowing: false,
+          };
+        }
+      }
+
+      throw new NotFoundException(FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE);
     }
 
     const credential: { followerId: string; token: string } | null =
@@ -1094,7 +1240,11 @@ export default class FormFollowUp {
       throw new NotFoundException(FORM_FOLLOW_UP_NOT_AVAILABLE_MESSAGE);
     }
 
-    return { follower: follower };
+    return {
+      submissionId: follower.formSubmissionId!,
+      follower: follower,
+      isFollowing: true,
+    };
   }
 
   /*
@@ -1134,6 +1284,14 @@ export default class FormFollowUp {
   private static async getSignedInEmail(
     data: FormFollowUpPublicRequest,
   ): Promise<string> {
+    const verifiedVisitor: string | null = readFormFollowUpEmail(
+      data.verifiedVisitorEmail,
+    );
+
+    if (verifiedVisitor) {
+      return verifiedVisitor;
+    }
+
     const signedInAs: string | null = await FormService.findSignedInEmail({
       form: data.form,
       formSession: data.formSession,
@@ -1413,10 +1571,12 @@ export default class FormFollowUp {
       isSubmitter: false,
     });
 
-    const link: string = await this.getLink({
-      form: data.form,
-      follower: follower,
-    });
+    const linkInfo: { url: string; isSignInRequired: boolean } =
+      await this.getLinkWithContext({
+        form: data.form,
+        follower: follower,
+        statusPageId: data.submission.statusPageId,
+      });
 
     const title: string = this.getRequestTitle({
       form: data.form,
@@ -1432,8 +1592,8 @@ export default class FormFollowUp {
         formName: this.getFormName(data.form),
         requestTitle: title,
         addedBy: data.addedBy,
-        requestUrl: link,
-        isSignInRequired: data.form.requireSignIn ? "true" : "",
+        requestUrl: linkInfo.url,
+        isSignInRequired: linkInfo.isSignInRequired ? "true" : "",
       },
     });
   }
@@ -1480,7 +1640,7 @@ export default class FormFollowUp {
     reader: FormFollowUpReader;
   }): Promise<PublicFormRequest> {
     const submission: FormSubmission = await this.getSubmission(
-      data.reader.follower.formSubmissionId!,
+      data.reader.submissionId,
     );
 
     const people: Array<FormSubmissionFollower> = await this.getPeople(
@@ -1491,7 +1651,12 @@ export default class FormFollowUp {
       submission.id!,
     );
 
-    const readerId: string = data.reader.follower.id!.toString();
+    const readerId: string = data.reader.follower?.id?.toString() || "";
+    const readerEmailLower: string = (
+      data.reader.follower?.email?.toString() ||
+      data.reader.signedInAs ||
+      ""
+    ).toLowerCase();
 
     const toPerson: (
       person: FormSubmissionFollower,
@@ -1502,7 +1667,7 @@ export default class FormFollowUp {
         id: person.id!.toString(),
         email: person.email?.toString() || "",
         isSubmitter: Boolean(person.isSubmitter),
-        isYou: person.id!.toString() === readerId,
+        isYou: Boolean(readerId) && person.id!.toString() === readerId,
       };
 
       if (person.name) {
@@ -1511,6 +1676,15 @@ export default class FormFollowUp {
 
       return shown;
     };
+
+    const youPerson: PublicFormRequestPerson = data.reader.follower
+      ? toPerson(data.reader.follower)
+      : {
+          id: "",
+          email: data.reader.signedInAs || "",
+          isSubmitter: false,
+          isYou: true,
+        };
 
     const branding: PublicFormBranding = FormService.getFollowUpBranding(
       data.form,
@@ -1536,14 +1710,22 @@ export default class FormFollowUp {
       ),
       messages: messages.map(
         (message: FormSubmissionMessage): PublicFormRequestMessage => {
+          const isYouMessage: boolean = Boolean(
+            (readerId &&
+              message.formSubmissionFollowerId &&
+              message.formSubmissionFollowerId.toString() === readerId) ||
+              (!readerId &&
+                readerEmailLower &&
+                message.authorEmail?.toString().toLowerCase() ===
+                  readerEmailLower),
+          );
+
           return {
             id: message.id!.toString(),
             createdAt: (message.createdAt || new Date()).toISOString(),
             author: this.readAuthor(message.author),
             authorName: (message.authorName || "").trim(),
-            isYou:
-              Boolean(message.formSubmissionFollowerId) &&
-              message.formSubmissionFollowerId!.toString() === readerId,
+            isYou: isYouMessage,
             text: message.message || "",
             files: readCustomFieldFiles(message.files).map(
               (file: CustomFieldFile): { name: string; size: number } => {
@@ -1555,7 +1737,8 @@ export default class FormFollowUp {
       ),
       stateChanges: stateChanges,
       people: people.map(toPerson),
-      you: toPerson(data.reader.follower),
+      you: youPerson,
+      isFollowing: data.reader.isFollowing,
       canAddPeople: people.length < FORM_FOLLOW_UP_MAX_PEOPLE,
     };
 
@@ -1788,14 +1971,100 @@ export default class FormFollowUp {
    */
 
   /*
-   * A person's link to the request: on a form anybody can open, the form's
-   * own address with their credential; on a form that asks its visitors to
-   * sign in, with the submission alone - they sign in to open it.
+   * A person's link to the request: when the submission came through a status
+   * page that is still live and still attaches this form, links straight back
+   * to that status page's Requests tab (so private status page visitors reuse
+   * their status page SSO/session with no second sign-in); otherwise links to
+   * the form's own public address.
    */
-  private static async getLink(data: {
+  private static async getLinkWithContext(data: {
     form: Form;
     follower: FormSubmissionFollower;
-  }): Promise<string> {
+    statusPageId?: ObjectID | null | undefined;
+  }): Promise<{ url: string; isSignInRequired: boolean }> {
+    if (data.statusPageId && data.form.id) {
+      try {
+        const statusPage: StatusPage | null =
+          await StatusPageService.findOneById({
+            id: data.statusPageId,
+            select: {
+              _id: true,
+              isArchived: true,
+              isPublicStatusPage: true,
+              enableMasterPassword: true,
+              masterPassword: true,
+              forms: {
+                _id: true,
+              },
+            },
+            props: {
+              isRoot: true,
+              ignoreHooks: true,
+            },
+          });
+
+        const isStillAttached: boolean = Boolean(
+          statusPage &&
+            !statusPage.isArchived &&
+            statusPage.forms?.some((attached: Form): boolean => {
+              return attached.id?.toString() === data.form.id?.toString();
+            }),
+        );
+
+        if (statusPage && isStillAttached) {
+          const baseUrl: string = (
+            await StatusPageService.getStatusPageURL(statusPage.id!)
+          ).toString();
+          const link: globalThis.URL = new globalThis.URL(baseUrl);
+          link.pathname = `${link.pathname.replace(/\/$/, "")}/requests`;
+          link.searchParams.set(
+            STATUS_PAGE_FORM_ID_PARAMETER,
+            data.form.id.toString(),
+          );
+
+          const isMasterPasswordOnly: boolean = Boolean(
+            !statusPage.isPublicStatusPage &&
+              isStatusPageMasterPasswordRequired({
+                isPublicStatusPage: false,
+                enableMasterPassword: statusPage.enableMasterPassword,
+                hasMasterPassword: Boolean(statusPage.masterPassword),
+              }),
+          );
+
+          const usesIndividualSignIn: boolean = Boolean(
+            data.form.requireSignIn ||
+              (!statusPage.isPublicStatusPage && !isMasterPasswordOnly),
+          );
+
+          if (usesIndividualSignIn) {
+            link.searchParams.set(
+              FORM_REQUEST_PARAMETER,
+              data.follower.formSubmissionId!.toString(),
+            );
+          } else {
+            link.searchParams.set(
+              FORM_FOLLOW_UP_PARAMETER,
+              formatFormFollowUpCredential({
+                followerId: data.follower.id!.toString(),
+                token: data.follower.accessToken!,
+              }),
+            );
+          }
+
+          return {
+            url: link.toString(),
+            isSignInRequired: usesIndividualSignIn,
+          };
+        }
+      } catch (err) {
+        logger.error(
+          `FormFollowUp: could not build status page link for status page ${data.statusPageId.toString()}; falling back to form link.`,
+          this.getLogAttributes(data.form),
+        );
+        logger.error(err, this.getLogAttributes(data.form));
+      }
+    }
+
     const link: globalThis.URL = new globalThis.URL(
       await FormService.getPublicFormUrl(data.form.id!),
     );
@@ -1815,7 +2084,10 @@ export default class FormFollowUp {
       );
     }
 
-    return link.toString();
+    return {
+      url: link.toString(),
+      isSignInRequired: Boolean(data.form.requireSignIn),
+    };
   }
 
   // Everybody following a request but the author, told about a message.
@@ -1859,7 +2131,21 @@ export default class FormFollowUp {
         continue;
       }
 
+      if (
+        data.author.email &&
+        email.toLowerCase() === data.author.email.toLowerCase()
+      ) {
+        continue;
+      }
+
       try {
+        const linkInfo: { url: string; isSignInRequired: boolean } =
+          await this.getLinkWithContext({
+            form: data.form,
+            follower: person,
+            statusPageId: data.submission.statusPageId,
+          });
+
         await this.sendEmail({
           form: data.form,
           to: email,
@@ -1871,11 +2157,8 @@ export default class FormFollowUp {
             authorName: data.author.name || "The team",
             message: messageHtml,
             fileNames: data.fileNames.join(", "),
-            requestUrl: await this.getLink({
-              form: data.form,
-              follower: person,
-            }),
-            isSignInRequired: data.form.requireSignIn ? "true" : "",
+            requestUrl: linkInfo.url,
+            isSignInRequired: linkInfo.isSignInRequired ? "true" : "",
           },
         });
       } catch (err) {

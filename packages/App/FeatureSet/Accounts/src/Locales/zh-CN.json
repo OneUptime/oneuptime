@@ -369,7 +369,12 @@
     "stopped": "您已不再关注此请求。",
     "stopFailed": "未能将您从此请求中移除。请过几分钟再试。",
     "loadFailed": "此请求未能加载。请过几分钟再试。",
-    "backToForm": "返回表单"
+    "backToForm": "返回表单",
+    "allRequests": "所有请求",
+    "filterAll": "全部 ({{count}})",
+    "filterOpen": "未关闭 ({{count}})",
+    "filterClosed": "已关闭 ({{count}})",
+    "noMatchingRequests": "没有与此筛选条件匹配的请求。"
   },
   "formFollowUpStates": {
     "identified": "已识别",

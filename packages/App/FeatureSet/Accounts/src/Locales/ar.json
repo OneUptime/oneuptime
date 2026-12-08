@@ -369,7 +369,12 @@
     "stopped": "لم تعد تتابع هذا الطلب.",
     "stopFailed": "تعذّرت إزالتك من هذا الطلب. يُرجى المحاولة مرة أخرى بعد بضع دقائق.",
     "loadFailed": "تعذّر تحميل هذا الطلب. يُرجى المحاولة مرة أخرى بعد بضع دقائق.",
-    "backToForm": "العودة إلى النموذج"
+    "backToForm": "العودة إلى النموذج",
+    "allRequests": "جميع الطلبات",
+    "filterAll": "الكل ({{count}})",
+    "filterOpen": "مفتوحة ({{count}})",
+    "filterClosed": "مغلقة ({{count}})",
+    "noMatchingRequests": "لا توجد طلبات تطابق هذا الفلتر."
   },
   "formFollowUpStates": {
     "identified": "تم التحديد",

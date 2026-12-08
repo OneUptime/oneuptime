@@ -268,6 +268,12 @@ spec:
             # off, so values without the key keep it on, as it always was.
             - name: NGINX_HTTP2
               value: {{ ternary "off" "on" (eq (toString $.Values.nginx.http2) "false") | quote }}
+            # TLS protocol policy and post-quantum hybrid ML-KEM key-exchange
+            # group preference (nginx.sslProtocols, nginx.sslEcdhCurve).
+            - name: NGINX_SSL_PROTOCOLS
+              value: {{ default "TLSv1.2 TLSv1.3" $.Values.nginx.sslProtocols | quote }}
+            - name: NGINX_SSL_ECDH_CURVE
+              value: {{ default "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1" $.Values.nginx.sslEcdhCurve | quote }}
             # OTLP over gRPC without TLS on 4317 (#12977): the gateway's
             # script keeps the server for it only for "true", while
             # nginx.ports.otlpGrpc names a port.

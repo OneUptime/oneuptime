@@ -369,7 +369,12 @@
     "stopped": "अब आप इस अनुरोध को फ़ॉलो नहीं करते।",
     "stopFailed": "आपको इस अनुरोध से हटाया नहीं जा सका। कृपया कुछ मिनट बाद फिर से कोशिश करें।",
     "loadFailed": "यह अनुरोध लोड नहीं हो सका। कृपया कुछ मिनट बाद फिर से कोशिश करें।",
-    "backToForm": "फ़ॉर्म पर वापस जाएँ"
+    "backToForm": "फ़ॉर्म पर वापस जाएँ",
+    "allRequests": "सभी अनुरोध",
+    "filterAll": "सभी ({{count}})",
+    "filterOpen": "खुले ({{count}})",
+    "filterClosed": "बंद ({{count}})",
+    "noMatchingRequests": "कोई भी अनुरोध इस फ़िल्टर से मेल नहीं खाता।"
   },
   "formFollowUpStates": {
     "identified": "पहचाना गया",

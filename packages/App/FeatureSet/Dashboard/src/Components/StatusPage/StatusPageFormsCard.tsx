@@ -1,0 +1,470 @@
+import Form from "Common/Models/DatabaseModels/Form";
+import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import Route from "Common/Types/API/Route";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import SubscriptionPlan, {
+  PlanType,
+} from "Common/Types/Billing/SubscriptionPlan";
+import { Yellow } from "Common/Types/BrandColors";
+import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
+import { JSONObject } from "Common/Types/JSON";
+import ObjectID from "Common/Types/ObjectID";
+import { StatusPageAccess } from "Common/Types/StatusPage/StatusPageAccess";
+import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
+import Card from "Common/UI/Components/Card/Card";
+import Dropdown, {
+  DropdownOption,
+  DropdownValue,
+} from "Common/UI/Components/Dropdown/Dropdown";
+import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import Link from "Common/UI/Components/Link/Link";
+import Pill from "Common/UI/Components/Pill/Pill";
+import SaveStatus from "Common/UI/Components/SaveStatus/SaveStatus";
+import useSaveOnChange, {
+  SaveOnChange,
+} from "Common/UI/Components/SaveStatus/useSaveOnChange";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
+import { BILLING_ENABLED, getAllEnvVars } from "Common/UI/Config";
+import API from "Common/UI/Utils/API/API";
+import DropdownUtil from "Common/UI/Utils/Dropdown";
+import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate, {
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
+import ProjectUtil from "Common/UI/Utils/Project";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+} from "react";
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import StatusPageFormsCopy, {
+  isSameFormIdList,
+  STATUS_PAGE_FORMS_CARD_TEST_ID,
+  STATUS_PAGE_FORMS_PICKER_TEST_ID,
+} from "./StatusPageFormsCopy";
+import useStatusPageAccess, {
+  StatusPageAccessRead,
+} from "./useStatusPageAccess";
+
+/*
+ * Status Page -> Settings -> Forms: attach one or more project forms to this
+ * status page. Saves immediately on change (like Downtime Monitor Statuses)
+ * with no extra Edit modal.
+ */
+
+export interface ComponentProps {
+  statusPageId: ObjectID;
+}
+
+const getFormId: (form: Form) => string = (form: Form): string => {
+  return form._id?.toString() || form.id?.toString() || "";
+};
+
+const getFormIds: (forms: Array<Form>) => Array<string> = (
+  forms: Array<Form>,
+): Array<string> => {
+  return forms.map(getFormId).filter((id: string): boolean => {
+    return Boolean(id);
+  });
+};
+
+const isPlanLockedForForms: () => boolean = (): boolean => {
+  if (!BILLING_ENABLED) {
+    return false;
+  }
+
+  const currentPlan: PlanType | null = ProjectUtil.getCurrentPlan();
+
+  if (!currentPlan) {
+    return false;
+  }
+
+  return !SubscriptionPlan.isFeatureAccessibleOnCurrentPlan(
+    PlanType.Growth,
+    currentPlan,
+    getAllEnvVars(),
+  );
+};
+
+interface InnerPickerProps {
+  statusPageId: ObjectID;
+  hasPrivateUserSession: boolean;
+  initialForms: Array<Form>;
+  projectForms: Array<Form>;
+}
+
+const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
+  props: InnerPickerProps,
+): ReactElement => {
+  const translator: Translator = useTranslator();
+  const id: string = useId();
+  const labelId: string = `status-page-forms-label-${id}`;
+
+  const statusPageModel: StatusPage = useMemo((): StatusPage => {
+    return new StatusPage();
+  }, []);
+
+  const updateGate: PermissionGateResult = PermissionGate.checkColumnUpdate(
+    statusPageModel,
+    "forms",
+  );
+  const planLocked: boolean = isPlanLockedForForms();
+  const isDisabled: boolean = !updateGate.isAllowed || planLocked;
+
+  const knownForms: Map<string, Form> = useMemo((): Map<string, Form> => {
+    const map: Map<string, Form> = new Map();
+
+    for (const form of [...props.initialForms, ...props.projectForms]) {
+      const formId: string = getFormId(form);
+
+      if (formId) {
+        map.set(formId, form);
+      }
+    }
+
+    return map;
+  }, [props.initialForms, props.projectForms]);
+
+  const setting: SaveOnChange<Array<string>> = useSaveOnChange<Array<string>>({
+    initialValue: getFormIds(props.initialForms),
+    isSame: isSameFormIdList,
+    save: async (formIds: Array<string>): Promise<void> => {
+      await ModelAPI.updateById<StatusPage>({
+        modelType: StatusPage,
+        id: props.statusPageId,
+        data: { forms: [...formIds] } as JSONObject,
+      });
+    },
+  });
+
+  const options: Array<DropdownOption> = useMemo((): Array<DropdownOption> => {
+    const listed: Array<Form> =
+      props.projectForms.length > 0 ? props.projectForms : props.initialForms;
+
+    const offered: Array<DropdownOption> =
+      DropdownUtil.getDropdownOptionsFromEntityArray<Form>({
+        array: listed,
+        labelField: "name",
+        valueField: "_id",
+      });
+
+    const offeredIds: Set<string> = new Set(
+      offered.map((option: DropdownOption): string => {
+        return String(option.value);
+      }),
+    );
+
+    const missing: Array<Form> = getFormIds(props.initialForms)
+      .filter((formId: string): boolean => {
+        return !offeredIds.has(formId);
+      })
+      .map((formId: string): Form => {
+        return knownForms.get(formId)!;
+      });
+
+    return [
+      ...offered,
+      ...DropdownUtil.getDropdownOptionsFromEntityArray<Form>({
+        array: missing,
+        labelField: "name",
+        valueField: "_id",
+      }),
+    ];
+  }, [props.projectForms, props.initialForms, knownForms]);
+
+  const selectedOptions: Array<DropdownOption> =
+    useMemo((): Array<DropdownOption> => {
+      const byValue: Map<string, DropdownOption> = new Map(
+        options.map((option: DropdownOption): [string, DropdownOption] => {
+          return [String(option.value), option];
+        }),
+      );
+
+      return setting.value
+        .map((formId: string): DropdownOption | undefined => {
+          return byValue.get(formId);
+        })
+        .filter((option: DropdownOption | undefined): boolean => {
+          return Boolean(option);
+        }) as Array<DropdownOption>;
+    }, [options, setting.value]);
+
+  const selectedForms: Array<Form> = useMemo((): Array<Form> => {
+    return setting.value
+      .map((formId: string): Form | undefined => {
+        return knownForms.get(formId);
+      })
+      .filter((form: Form | undefined): boolean => {
+        return Boolean(form);
+      }) as Array<Form>;
+  }, [setting.value, knownForms]);
+
+  const hasSignInFormWithoutPrivateUsers: boolean =
+    !props.hasPrivateUserSession &&
+    selectedForms.some((form: Form): boolean => {
+      return form.requireSignIn === true;
+    });
+
+  const hasDisabledSelectedForm: boolean = selectedForms.some(
+    (form: Form): boolean => {
+      return form.isEnabled === false;
+    },
+  );
+
+  const handleChange: (
+    value: DropdownValue | Array<DropdownValue> | null,
+  ) => void = (value: DropdownValue | Array<DropdownValue> | null): void => {
+    if (isDisabled) {
+      return;
+    }
+
+    const nextIds: Array<string> = Array.isArray(value)
+      ? value
+          .map((item: DropdownValue): string => {
+            return String(item);
+          })
+          .filter(Boolean)
+      : value
+        ? [String(value)]
+        : [];
+
+    setting.change(nextIds);
+  };
+
+  const formsRoute: Route = RouteUtil.populateRouteParams(
+    RouteMap[PageMap.FORMS] as Route,
+  );
+
+  const pickerElement: ReactElement = (
+    <div data-testid={STATUS_PAGE_FORMS_PICKER_TEST_ID}>
+      <Dropdown
+        key={setting.revision}
+        id={id}
+        ariaLabelledby={labelId}
+        isMultiSelect={true}
+        options={options}
+        value={selectedOptions}
+        placeholder={StatusPageFormsCopy.pickerPlaceholder}
+        disabled={isDisabled}
+        onChange={handleChange}
+      />
+    </div>
+  );
+
+  return (
+    <div
+      className="space-y-3"
+      data-testid={`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-row`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <label
+            id={labelId}
+            htmlFor={id}
+            className="text-sm font-medium text-gray-900"
+          >
+            {translator.translateText(StatusPageFormsCopy.pickerLabel)}
+          </label>
+          {planLocked ? (
+            <Pill
+              color={Yellow}
+              text={`${PlanType.Growth}+`}
+              isUserContent={true}
+            />
+          ) : (
+            <></>
+          )}
+        </div>
+        <SaveStatus
+          state={setting.saveState}
+          dataTestId={`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-status`}
+        />
+      </div>
+
+      {!updateGate.isAllowed && updateGate.disabledReason ? (
+        <Tooltip text={updateGate.disabledReason} isTextTranslated={true}>
+          <div>{pickerElement}</div>
+        </Tooltip>
+      ) : (
+        pickerElement
+      )}
+
+      <p className="text-xs text-gray-500">
+        {translator.translateText(StatusPageFormsCopy.pickerDescription)}
+      </p>
+
+      {props.projectForms.length === 0 && selectedForms.length === 0 ? (
+        <p className="text-xs text-gray-500">
+          {translator.translateText(StatusPageFormsCopy.noFormsYet)}{" "}
+          <Link
+            to={formsRoute}
+            className="font-medium text-indigo-600 hover:text-indigo-500"
+          >
+            {translator.translateText(StatusPageFormsCopy.openFormsLink)}
+          </Link>
+        </p>
+      ) : (
+        <></>
+      )}
+
+      {hasSignInFormWithoutPrivateUsers ? (
+        <Alert
+          type={AlertType.INFO}
+          title={StatusPageFormsCopy.publicPageSignInFormNotice}
+          dataTestId="status-page-forms-public-signin-notice"
+        />
+      ) : (
+        <></>
+      )}
+
+      {hasDisabledSelectedForm ? (
+        <Alert
+          type={AlertType.WARNING}
+          title={StatusPageFormsCopy.disabledFormNotice}
+          dataTestId="status-page-forms-disabled-notice"
+        />
+      ) : (
+        <></>
+      )}
+
+      {setting.error ? (
+        <Alert
+          type={AlertType.DANGER}
+          title={
+            <span>
+              <ErrorInSentence message={setting.error} showWhereToLook={true} />
+            </span>
+          }
+          dataTestId={`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-error`}
+        />
+      ) : (
+        <></>
+      )}
+    </div>
+  );
+};
+
+const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
+  props: ComponentProps,
+): ReactElement => {
+  const accessRead: StatusPageAccessRead = useStatusPageAccess(
+    props.statusPageId,
+  );
+  const [statusPage, setStatusPage] = useState<StatusPage | null>(null);
+  const [projectForms, setProjectForms] = useState<Array<Form>>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string>("");
+
+  useEffect(() => {
+    let isCurrent: boolean = true;
+
+    const load: () => Promise<void> = async (): Promise<void> => {
+      setIsLoading(true);
+      setError("");
+
+      try {
+        const [loadedPage, formsList]: [
+          StatusPage | null,
+          ListResult<Form> | null,
+        ] = await Promise.all([
+          ModelAPI.getItem<StatusPage>({
+            modelType: StatusPage,
+            id: props.statusPageId,
+            select: {
+              forms: {
+                _id: true,
+                name: true,
+                isEnabled: true,
+                requireSignIn: true,
+              },
+            },
+          }),
+          ModelAPI.getList<Form>({
+            modelType: Form,
+            query: {},
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            select: {
+              _id: true,
+              name: true,
+              isEnabled: true,
+              requireSignIn: true,
+            },
+            sort: {
+              name: SortOrder.Ascending,
+            },
+          }).catch((): null => {
+            // A user without ReadForm or below Growth can still view this page cleanly.
+            return null;
+          }),
+        ]);
+
+        if (!isCurrent) {
+          return;
+        }
+
+        setStatusPage(loadedPage);
+        setProjectForms(formsList?.data || []);
+      } catch (err) {
+        if (isCurrent) {
+          setError(API.getFriendlyMessage(err));
+        }
+      } finally {
+        if (isCurrent) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    void load();
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [props.statusPageId.toString()]);
+
+  const getBody: () => ReactElement = (): ReactElement => {
+    if (isLoading) {
+      return <DetailListSkeleton fields={1} columns={1} />;
+    }
+
+    if (error || !statusPage) {
+      return <ErrorMessage message={error || "Status Page not found"} />;
+    }
+
+    const hasPrivateUserSession: boolean =
+      accessRead.access === undefined ||
+      accessRead.access === StatusPageAccess.SignIn;
+
+    return (
+      <StatusPageFormsPicker
+        statusPageId={props.statusPageId}
+        hasPrivateUserSession={hasPrivateUserSession}
+        initialForms={statusPage.forms || []}
+        projectForms={projectForms}
+      />
+    );
+  };
+
+  return (
+    <div data-testid={STATUS_PAGE_FORMS_CARD_TEST_ID}>
+      <Card
+        title={StatusPageFormsCopy.cardTitle}
+        description={StatusPageFormsCopy.cardDescription}
+      >
+        {getBody()}
+      </Card>
+    </div>
+  );
+};
+
+export default StatusPageFormsCard;

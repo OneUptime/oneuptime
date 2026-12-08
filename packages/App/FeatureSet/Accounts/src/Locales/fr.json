@@ -369,7 +369,12 @@
     "stopped": "Vous ne suivez plus cette demande.",
     "stopFailed": "Vous n'avez pas pu être retiré de cette demande. Veuillez réessayer dans quelques minutes.",
     "loadFailed": "Cette demande n'a pas pu être chargée. Veuillez réessayer dans quelques minutes.",
-    "backToForm": "Retour au formulaire"
+    "backToForm": "Retour au formulaire",
+    "allRequests": "Toutes les demandes",
+    "filterAll": "Toutes ({{count}})",
+    "filterOpen": "Ouvertes ({{count}})",
+    "filterClosed": "Fermées ({{count}})",
+    "noMatchingRequests": "Aucune demande ne correspond à ce filtre."
   },
   "formFollowUpStates": {
     "identified": "Identifié",

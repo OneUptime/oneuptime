@@ -369,7 +369,12 @@
     "stopped": "이제 이 요청을 팔로우하지 않습니다.",
     "stopFailed": "이 요청에서 빠지지 못했습니다. 몇 분 후에 다시 시도해 주세요.",
     "loadFailed": "이 요청을 불러오지 못했습니다. 몇 분 후에 다시 시도해 주세요.",
-    "backToForm": "양식으로 돌아가기"
+    "backToForm": "양식으로 돌아가기",
+    "allRequests": "모든 요청",
+    "filterAll": "전체 ({{count}})",
+    "filterOpen": "열림 ({{count}})",
+    "filterClosed": "닫힘 ({{count}})",
+    "noMatchingRequests": "이 필터와 일치하는 요청이 없습니다."
   },
   "formFollowUpStates": {
     "identified": "식별됨",

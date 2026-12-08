@@ -369,7 +369,12 @@
     "stopped": "Você não acompanha mais esta solicitação.",
     "stopFailed": "Não foi possível tirar você desta solicitação. Tente novamente em alguns minutos.",
     "loadFailed": "Não foi possível carregar esta solicitação. Tente novamente em alguns minutos.",
-    "backToForm": "Voltar ao formulário"
+    "backToForm": "Voltar ao formulário",
+    "allRequests": "Todas as solicitações",
+    "filterAll": "Todas ({{count}})",
+    "filterOpen": "Abertas ({{count}})",
+    "filterClosed": "Fechadas ({{count}})",
+    "noMatchingRequests": "Nenhuma solicitação corresponde a este filtro."
   },
   "formFollowUpStates": {
     "identified": "Identificado",

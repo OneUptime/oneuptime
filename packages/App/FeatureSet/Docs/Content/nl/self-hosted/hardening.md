@@ -278,6 +278,20 @@ Waar FIPS 140-gevalideerde cryptografie vereist is:
 - Versleutel de volumes van de databases met de gevalideerde module van uw opslagplatform.
 - Bespreek uw eisen met [OneUptime](mailto:sales@oneuptime.com).
 
+### Post-kwantumcryptografie (hybride TLS 1.3-sleuteluitwisseling)
+
+Wanneer de nginx-ingress van OneUptime TLS beëindigt (voor statuspagina's op eigen domeinen of voor het adres van uw installatie met `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), gebruikt deze standaard `TLSv1.2 TLSv1.3` en geeft voorrang aan hybride post-kwantum ML-KEM-sleuteluitwisselingsgroepen boven klassieke ECDHE-fallback:
+
+- **Standaard hybride groepen:** `X25519MLKEM768`, `SecP256r1MLKEM768` en `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM gecombineerd met klassieke X25519 / NIST P-256 / P-384), met automatische fallback naar `X25519`, `prime256v1`, `secp384r1` en `secp521r1` voor clients die geen hybride groepen aanbieden.
+- **Strikt TLS 1.3 of aangepaste groepen:** Stel `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm) in om TLS 1.2 uit te schakelen, of overschrijf `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm) om de OpenSSL-groepenlijst aan te passen. Verouderde protocollen (`TLSv1`, `TLSv1.1`, `SSLv3`) worden nooit geaccepteerd.
+- **Waarneembaarheid en verificatie:** Elke HTTPS-regel in het toegangslogboek van de ingress legt `tls_proto`, `tls_cipher` en `tls_group` (`$ssl_curve`) vast, zodat u kunt controleren hoeveel verkeer hybride ML-KEM onderhandelt ten opzichte van klassieke ECDHE. U kunt een live eindpunt ook testen met OpenSSL 3.5+:
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+Dit beschermt TLS 1.3-sleutelovereenkomst tegen harvest-now, decrypt-later-verzameling. X.509-servercertificaten blijven klassiek (ECDSA/RSA) totdat publieke CA's en browsers post-kwantumhandtekeningen standaardiseren, en de bovenstaande FIPS 140-opmerking blijft van toepassing.
+
 ## Checklist
 
 | Eis | Waar eraan wordt voldaan |

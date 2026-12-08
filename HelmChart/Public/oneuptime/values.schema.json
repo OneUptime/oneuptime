@@ -1095,6 +1095,13 @@
                 "http2": {
                     "type": "boolean"
                 },
+                "sslProtocols": {
+                    "type": "string",
+                    "enum": ["TLSv1.2 TLSv1.3", "TLSv1.3"]
+                },
+                "sslEcdhCurve": {
+                    "type": "string"
+                },
                 "ingestAccessLog": {
                     "type": "string"
                 },

@@ -27,8 +27,9 @@ import ProbeNetworkFailureUtil, {
   ProbeNetworkOperation,
 } from "Common/Utils/ProbeNetworkFailureUtil";
 import logger, { EXTERNAL_FAULT } from "Common/Server/Utils/Logger";
+import crypto from "crypto";
 import { ClientRequest, IncomingMessage } from "http";
-import { Socket } from "net";
+import { isIP, Socket } from "net";
 import https, { RequestOptions } from "https";
 import tls, { TLSSocket } from "tls";
 import { writeProbeTimeoutFailureCause } from "Common/Utils/Monitor/ProbeFailureReading";
@@ -104,7 +105,28 @@ const DEFAULT_RETRIES_WHEN_UNSET: number = 4;
  */
 const DEFAULT_CERTIFICATE_RETRIES_WHEN_UNSET: number = 2;
 
+const PQC_HYBRID_GROUPS: ReadonlyArray<string> = [
+  "X25519MLKEM768",
+  "SecP256r1MLKEM768",
+  "SecP384r1MLKEM1024",
+];
+
+const DEFAULT_PQC_PROBE_TIMEOUT_IN_MS: number = 2000;
+
+interface TlsConnectionInfo {
+  protocol?: string | undefined;
+  cipher?: string | undefined;
+}
+
+interface PostQuantumKeyExchangeResult {
+  supportsPostQuantumKeyExchange?: boolean | undefined;
+  postQuantumKeyExchangeGroup?: string | undefined;
+}
+
+type PqcHandshakeOutcome = "supported" | "rejected" | "indeterminate";
+
 export default class SSLMonitor {
+  private static cachedSupportedPqcGroups: ReadonlyArray<string> | null = null;
   // burn domain names into the code to see if this probe is online.
 
   public static async ping(
@@ -341,6 +363,7 @@ export default class SSLMonitor {
 
     const checkRevocation: boolean = CertificateRevocationChecker.isEnabled();
     let stapledOcspResponse: Buffer | null = null;
+    let tlsConnectionInfo: TlsConnectionInfo = {};
 
     /*
      * Two passes, and the FIRST one is the one that produces the verdict.
@@ -362,6 +385,9 @@ export default class SSLMonitor {
               stapledOcspResponse = response;
             }
           : undefined,
+        onTlsConnectionInfo: (info: TlsConnectionInfo): void => {
+          tlsConnectionInfo = info;
+        },
       });
     } catch (strictError) {
       validationErrorCode = SSLMonitor.getErrorCode(strictError);
@@ -424,6 +450,9 @@ export default class SSLMonitor {
            */
           timeoutInMs: MonitorCheckBudget.capToTimeLeftInMs(timeoutInMs),
           retry: 0,
+          onTlsConnectionInfo: (info: TlsConnectionInfo): void => {
+            tlsConnectionInfo = info;
+          },
         });
       } catch (lenientError) {
         return {
@@ -488,6 +517,17 @@ export default class SSLMonitor {
       SELF_SIGNED_ERROR_CODES.has(validationErrorCode) ||
       Boolean(issuer && subject && issuer === subject);
 
+    const publicKeyAlgorithm: string | undefined =
+      SSLMonitor.describePublicKeyAlgorithm(certificate);
+
+    const pqcResult: PostQuantumKeyExchangeResult =
+      await SSLMonitor.probePostQuantumKeyExchange({
+        host,
+        port,
+        tlsProtocol: tlsConnectionInfo.protocol,
+        timeoutInMs,
+      });
+
     const res: SslResponse = {
       /*
        * isOnline describes reachability: we completed a TLS handshake and
@@ -518,6 +558,11 @@ export default class SSLMonitor {
       serialNumber: certificate.serialNumber,
       fingerprint: certificate.fingerprint,
       fingerprint256: certificate.fingerprint256,
+      tlsProtocol: tlsConnectionInfo.protocol,
+      tlsCipher: tlsConnectionInfo.cipher,
+      publicKeyAlgorithm: publicKeyAlgorithm,
+      supportsPostQuantumKeyExchange: pqcResult.supportsPostQuantumKeyExchange,
+      postQuantumKeyExchangeGroup: pqcResult.postQuantumKeyExchangeGroup,
       /*
        * failureCause carries the validation problem so it reaches whoever
        * gets paged, instead of being discarded as it was when every failure
@@ -703,6 +748,11 @@ export default class SSLMonitor {
      * and to be handed it (null when the server staples none).
      */
     onStapledOcspResponse?: ((response: Buffer | null) => void) | undefined;
+    /*
+     * Set to capture the negotiated TLS protocol and cipher suite from the
+     * primary handshake without changing getCertificate's return type.
+     */
+    onTlsConnectionInfo?: ((info: TlsConnectionInfo) => void) | undefined;
   }): Promise<tls.PeerCertificate> {
     const { host, rejectUnauthorized, retry } = data;
 
@@ -768,9 +818,26 @@ export default class SSLMonitor {
              * Detailed, so the certificate links to the one that issued it
              * (issuerCertificate): the revocation check needs the issuer.
              */
-            const certificate: tls.PeerCertificate = (
-              res.socket as TLSSocket
-            ).getPeerCertificate(true);
+            const tlsSocket: TLSSocket = res.socket as TLSSocket;
+            const certificate: tls.PeerCertificate =
+              tlsSocket.getPeerCertificate(true);
+
+            if (data.onTlsConnectionInfo) {
+              const protocol: string | null =
+                typeof tlsSocket.getProtocol === "function"
+                  ? tlsSocket.getProtocol()
+                  : null;
+              const cipherInfo: tls.CipherNameAndProtocol | undefined =
+                typeof tlsSocket.getCipher === "function"
+                  ? tlsSocket.getCipher()
+                  : undefined;
+
+              data.onTlsConnectionInfo({
+                protocol: protocol || undefined,
+                cipher:
+                  cipherInfo?.standardName || cipherInfo?.name || undefined,
+              });
+            }
 
             /*
              * Null-check FIRST. ObjectUtil.isEmpty(null) would throw a
@@ -889,6 +956,7 @@ export default class SSLMonitor {
           retry,
           currentRetryCount: currentRetryCount + 1,
           onStapledOcspResponse: data.onStapledOcspResponse,
+          onTlsConnectionInfo: data.onTlsConnectionInfo,
         });
       }
       throw err;
@@ -966,5 +1034,291 @@ export default class SSLMonitor {
     }
 
     return options;
+  }
+
+  public static describePublicKeyAlgorithm(
+    certificate: tls.PeerCertificate,
+  ): string | undefined {
+    if (!Buffer.isBuffer(certificate.raw)) {
+      return undefined;
+    }
+
+    try {
+      const x509: crypto.X509Certificate = new crypto.X509Certificate(
+        certificate.raw,
+      );
+      const publicKey: crypto.KeyObject = x509.publicKey;
+      const keyType: string | undefined = publicKey.asymmetricKeyType;
+      const details: crypto.AsymmetricKeyDetails | undefined =
+        publicKey.asymmetricKeyDetails;
+
+      if (!keyType) {
+        return undefined;
+      }
+
+      if (keyType === "ec") {
+        const curveLabel: string | undefined = SSLMonitor.formatEcCurveName(
+          details?.namedCurve,
+        );
+
+        return curveLabel ? `ECDSA (${curveLabel})` : "ECDSA";
+      }
+
+      if (keyType === "rsa" || keyType === "rsa-pss") {
+        const prefix: string = keyType === "rsa-pss" ? "RSA-PSS" : "RSA";
+        const modulusLength: number | undefined = details?.modulusLength;
+
+        return modulusLength ? `${prefix} (${modulusLength}-bit)` : prefix;
+      }
+
+      if (keyType === "ed25519") {
+        return "Ed25519";
+      }
+
+      if (keyType === "ed448") {
+        return "Ed448";
+      }
+
+      return keyType.toUpperCase();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private static formatEcCurveName(
+    namedCurve: string | undefined,
+  ): string | undefined {
+    if (!namedCurve) {
+      return undefined;
+    }
+
+    switch (namedCurve.toLowerCase()) {
+      case "prime256v1":
+      case "secp256r1":
+      case "p-256":
+        return "P-256";
+      case "secp384r1":
+      case "p-384":
+        return "P-384";
+      case "secp521r1":
+      case "p-521":
+        return "P-521";
+      default:
+        return namedCurve;
+    }
+  }
+
+  public static getSupportedPqcGroups(): ReadonlyArray<string> {
+    if (SSLMonitor.cachedSupportedPqcGroups !== null) {
+      return SSLMonitor.cachedSupportedPqcGroups;
+    }
+
+    const supported: Array<string> = [];
+
+    for (const group of PQC_HYBRID_GROUPS) {
+      try {
+        tls.createSecureContext({ ecdhCurve: group });
+        supported.push(group);
+      } catch {
+        // OpenSSL in this runtime does not support this group.
+      }
+    }
+
+    SSLMonitor.cachedSupportedPqcGroups = supported;
+    return supported;
+  }
+
+  private static isTlsHandshakeRejection(err: unknown): boolean {
+    const candidate: { code?: unknown; library?: unknown } = (err || {}) as {
+      code?: unknown;
+      library?: unknown;
+    };
+    const code: string =
+      typeof candidate.code === "string" ? candidate.code : "";
+    const library: string =
+      typeof candidate.library === "string" ? candidate.library : "";
+
+    return library === "SSL routines" || code.startsWith("ERR_SSL_");
+  }
+
+  private static probePqcHandshake(data: {
+    host: string;
+    port: number;
+    ecdhCurve: string;
+    timeoutInMs: number;
+  }): Promise<PqcHandshakeOutcome> {
+    return new Promise<PqcHandshakeOutcome>(
+      (resolve: (outcome: PqcHandshakeOutcome) => void) => {
+        let settled: boolean = false;
+        let socket: TLSSocket | null = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+
+        const finish: (outcome: PqcHandshakeOutcome) => void = (
+          outcome: PqcHandshakeOutcome,
+        ): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+
+          if (socket && !socket.destroyed) {
+            socket.destroy();
+          }
+
+          resolve(outcome);
+        };
+
+        timer = setTimeout(() => {
+          finish("indeterminate");
+        }, data.timeoutInMs);
+
+        try {
+          const connectOptions: tls.ConnectionOptions = {
+            host: data.host,
+            port: data.port,
+            minVersion: "TLSv1.3",
+            maxVersion: "TLSv1.3",
+            ecdhCurve: data.ecdhCurve,
+            rejectUnauthorized: false,
+            lookup: ProbeDnsLookup.lookupWithoutAddrConfig,
+          };
+
+          if (!isIP(data.host)) {
+            connectOptions.servername = data.host;
+          }
+
+          socket = tls.connect(connectOptions, () => {
+            finish("supported");
+          });
+
+          socket.once("error", (err: Error) => {
+            finish(
+              SSLMonitor.isTlsHandshakeRejection(err)
+                ? "rejected"
+                : "indeterminate",
+            );
+          });
+
+          socket.once("close", () => {
+            finish("indeterminate");
+          });
+        } catch {
+          finish("indeterminate");
+        }
+      },
+    );
+  }
+
+  public static async probePostQuantumKeyExchange(data: {
+    host: string;
+    port: number;
+    tlsProtocol: string | undefined;
+    timeoutInMs: number;
+  }): Promise<PostQuantumKeyExchangeResult> {
+    // Post-quantum hybrid ML-KEM key exchange requires TLS 1.3.
+    if (data.tlsProtocol && data.tlsProtocol !== "TLSv1.3") {
+      return {
+        supportsPostQuantumKeyExchange: false,
+        postQuantumKeyExchangeGroup: undefined,
+      };
+    }
+
+    // Do not bypass a configured outbound HTTP/HTTPS proxy with a raw socket.
+    if (ProxyConfig.isProxyConfigured()) {
+      const proxyTarget: string = `https://${HostAddressUtil.formatHostAndPort({
+        host: data.host,
+        port: data.port,
+      })}`;
+
+      if (
+        ProxyConfig.getHttpsProxyAgent(proxyTarget) ||
+        ProxyConfig.getHttpProxyAgent(proxyTarget)
+      ) {
+        return {};
+      }
+    }
+
+    const supportedGroups: ReadonlyArray<string> =
+      SSLMonitor.getSupportedPqcGroups();
+
+    if (supportedGroups.length === 0) {
+      return {};
+    }
+
+    const boundedTimeoutInMs: number = Math.min(
+      DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
+      MonitorCheckBudget.capToTimeLeftInMs(data.timeoutInMs),
+    );
+
+    if (boundedTimeoutInMs < 200) {
+      return {};
+    }
+
+    /*
+     * Single-RTT check offering every probe-supported ML-KEM hybrid group at
+     * once. A classical-only server rejects this in one handshake so we never
+     * multiply latency on non-PQC endpoints.
+     */
+    const combinedOutcome: PqcHandshakeOutcome =
+      await SSLMonitor.probePqcHandshake({
+        host: data.host,
+        port: data.port,
+        ecdhCurve: supportedGroups.join(":"),
+        timeoutInMs: boundedTimeoutInMs,
+      });
+
+    if (combinedOutcome === "rejected") {
+      return {
+        supportsPostQuantumKeyExchange: false,
+        postQuantumKeyExchangeGroup: undefined,
+      };
+    }
+
+    if (combinedOutcome === "indeterminate") {
+      return {};
+    }
+
+    if (supportedGroups.length === 1) {
+      return {
+        supportsPostQuantumKeyExchange: true,
+        postQuantumKeyExchangeGroup: supportedGroups[0],
+      };
+    }
+
+    // Identify the highest-preference hybrid group the endpoint accepts.
+    for (const group of supportedGroups) {
+      const groupTimeoutInMs: number = Math.min(
+        DEFAULT_PQC_PROBE_TIMEOUT_IN_MS,
+        MonitorCheckBudget.capToTimeLeftInMs(data.timeoutInMs),
+      );
+
+      if (groupTimeoutInMs < 200) {
+        break;
+      }
+
+      const outcome: PqcHandshakeOutcome = await SSLMonitor.probePqcHandshake({
+        host: data.host,
+        port: data.port,
+        ecdhCurve: group,
+        timeoutInMs: groupTimeoutInMs,
+      });
+
+      if (outcome === "supported") {
+        return {
+          supportsPostQuantumKeyExchange: true,
+          postQuantumKeyExchangeGroup: group,
+        };
+      }
+    }
+
+    return {
+      supportsPostQuantumKeyExchange: true,
+      postQuantumKeyExchangeGroup: undefined,
+    };
   }
 }

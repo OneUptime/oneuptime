@@ -26,6 +26,7 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
   readTemplate,
   readNginxConf,
   withoutOtlpGrpcPort,
@@ -237,6 +238,10 @@ function baseEnvironment(overrides = {}) {
     ...primaryServerNameEnvironment(host),
     ...overrides,
     ...primaryHttp2Environment(overrides.NGINX_HTTP2),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
   };
 }
 

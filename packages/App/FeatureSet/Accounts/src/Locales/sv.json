@@ -369,7 +369,12 @@
     "stopped": "Du följer inte längre den här förfrågan.",
     "stopFailed": "Du kunde inte tas bort från den här förfrågan. Försök igen om några minuter.",
     "loadFailed": "Den här förfrågan kunde inte läsas in. Försök igen om några minuter.",
-    "backToForm": "Tillbaka till formuläret"
+    "backToForm": "Tillbaka till formuläret",
+    "allRequests": "Alla förfrågningar",
+    "filterAll": "Alla ({{count}})",
+    "filterOpen": "Öppna ({{count}})",
+    "filterClosed": "Stängda ({{count}})",
+    "noMatchingRequests": "Inga förfrågningar matchar detta filter."
   },
   "formFollowUpStates": {
     "identified": "Identifierad",

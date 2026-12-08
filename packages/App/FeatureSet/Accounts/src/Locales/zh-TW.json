@@ -369,7 +369,12 @@
     "stopped": "您已不再追蹤此請求。",
     "stopFailed": "無法將您從此請求中移除。請過幾分鐘再試。",
     "loadFailed": "無法載入此請求。請過幾分鐘再試。",
-    "backToForm": "返回表單"
+    "backToForm": "返回表單",
+    "allRequests": "所有請求",
+    "filterAll": "全部 ({{count}})",
+    "filterOpen": "未關閉 ({{count}})",
+    "filterClosed": "已關閉 ({{count}})",
+    "noMatchingRequests": "沒有符合此篩選條件的請求。"
   },
   "formFollowUpStates": {
     "identified": "已識別",

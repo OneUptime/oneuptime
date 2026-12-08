@@ -369,7 +369,12 @@
     "stopped": "Du følger ikke længere denne anmodning.",
     "stopFailed": "Du kunne ikke fjernes fra denne anmodning. Prøv igen om et par minutter.",
     "loadFailed": "Denne anmodning kunne ikke indlæses. Prøv igen om et par minutter.",
-    "backToForm": "Tilbage til formularen"
+    "backToForm": "Tilbage til formularen",
+    "allRequests": "Alle anmodninger",
+    "filterAll": "Alle ({{count}})",
+    "filterOpen": "Åbne ({{count}})",
+    "filterClosed": "Lukkede ({{count}})",
+    "noMatchingRequests": "Ingen anmodninger matcher dette filter."
   },
   "formFollowUpStates": {
     "identified": "Identificeret",
