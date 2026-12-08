@@ -123,7 +123,32 @@ callProvider:
 
 ### Installer offline nevrale Piper-stemmer
 
-Containerimaget leveres med **eSpeak-NG** forhåndsinstallert, slik at taleanrop fungerer rett ut av boksen uten ekstra filer. For naturlig nevral tale offline plasserer du en Piper `.onnx`-modellfil og den tilhørende `.onnx.json`-metadatafilen i volumet `/voices` (for eksempel `en_US-lessac-medium.onnx`). Bekreft funnede modeller ved å sende `GET /voices` til gatewaycontaineren.
+Containerbildet inneholder både den neurale **Piper ONNX**-TTS-binærfilen (`piper`) og **eSpeak-NG** uten nedlastinger under kjøring, slik at taleanrop fungerer frakoblet med én gang. For å bytte fra eSpeak-NG til naturlige flerspråklige neurale stemmer (for eksempel fransk `fr_FR`, tysk `de_DE` eller engelsk `en_US`) legger du parede `.onnx`- og `.onnx.json`-filer i `/voices`:
+
+1. Last ned stemmepakkeparene på en internettkoblet klargjøringsvert (hver `.onnx`-modell krever sin tilhørende `.onnx.json`-sidecarfil):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. Overfør `./piper-voices` over luftgapet og fyll et Kubernetes PersistentVolumeClaim referert til av `sipVoiceGateway.tts.voicesPvcName` (eller kopier filene til Docker Compose-volumet `sip-voice-gateway-voices`; små stemmepakker kan også monteres via en ConfigMap):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. Bekreft at `GET /voices` på gateway-containeren rapporterer `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, modellene dine i `piperVoices` og en tom `orphanedPiperVoices`-liste uten `warning`. OneUptime ruter automatisk språket for hvert anrop (som `fr-FR`, `de-DE` eller `en-US`) til den tilhørende stemmefilen.
 
 ## Neste steg
 

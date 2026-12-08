@@ -123,7 +123,32 @@ callProvider:
 
 ### Neuronale Offline-Piper-Stimmen installieren
 
-Das Container-Image enthält **eSpeak-NG** bereits vorinstalliert, sodass Sprachanrufe ohne zusätzliche Dateien sofort funktionieren. Für natürliche neuronale Sprachausgabe im Offline-Betrieb legen Sie eine beliebige Piper-`.onnx`-Modelldatei und die zugehörige `.onnx.json`-Metadatendatei im Volume `/voices` ab (zum Beispiel `en_US-lessac-medium.onnx`). Prüfen Sie erkannte Modelle mit einer Anfrage an `GET /voices` auf dem Gateway-Container.
+Das Container-Image enthält sowohl die neuronale **Piper ONNX**-TTS-Binärdatei (`piper`) als auch **eSpeak-NG** ohne Downloads zur Laufzeit, sodass Sprachanrufe sofort offline funktionieren. Um von eSpeak-NG auf natürliche mehrsprachige neuronale Stimmen (z. B. Französisch `fr_FR`, Deutsch `de_DE` oder Englisch `en_US`) umzustellen, legen Sie zusammengehörige `.onnx`- und `.onnx.json`-Dateien in `/voices` ab:
+
+1. Laden Sie die Stimmpaket-Paare auf einem mit dem Internet verbundenen Staging-Host herunter (jedes `.onnx`-Modell benötigt seine zugehörige `.onnx.json`-Metadatendatei):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. Übertragen Sie `./piper-voices` in das abgeschottete Netzwerk und befüllen Sie einen Kubernetes-PersistentVolumeClaim, der unter `sipVoiceGateway.tts.voicesPvcName` angegeben ist (oder kopieren Sie die Dateien in das Docker-Compose-Volume `sip-voice-gateway-voices`; kleine Stimmpakete lassen sich auch über eine ConfigMap einbinden):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. Prüfen Sie, ob `GET /voices` auf dem Gateway-Container `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, Ihre bereitgestellten Modelle in `piperVoices` sowie eine leere `orphanedPiperVoices`-Liste ohne `warning` meldet. OneUptime leitet die Sprache jedes Anrufs (z. B. `fr-FR`, `de-DE` oder `en-US`) automatisch an die passende Stimmdatei weiter.
 
 ## Nächste Schritte
 

@@ -123,7 +123,32 @@ callProvider:
 
 ### نصب صداهای عصبی آفلاین Piper
 
-ایمیج کانتینر به‌صورت پیش‌فرض با **eSpeak-NG** عرضه می‌شود تا تماس‌های صوتی بدون نیاز به فایل اضافی بلافاصله کار کنند. برای گفتار عصبی طبیعی به‌صورت آفلاین، هر فایل مدل `.onnx` از Piper و فایل فراداده متناظر `.onnx.json` آن را در حجم `/voices` قرار دهید (برای نمونه `en_US-lessac-medium.onnx`). مدل‌های شناسایی‌شده را با ارسال درخواست `GET /voices` به کانتینر درگاه بررسی کنید.
+ایمیج کانتینر هر دو باینری گفتار عصبی **Piper ONNX** (`piper`) و **eSpeak-NG** را بدون هیچ دانلودی در زمان اجرا در خود جای داده است تا تماس‌های صوتی به‌صورت آفلاین فوراً کار کنند. برای تغییر از eSpeak-NG به صداهای عصبی چندزبانه طبیعی (برای نمونه فرانسوی `fr_FR`، آلمانی `de_DE` یا انگلیسی `en_US`)، فایل‌های جفت‌شده `.onnx` و `.onnx.json` را در `/voices` قرار دهید:
+
+1. جفت‌های بسته صوتی را روی یک میزبان آماده‌سازی متصل به اینترنت دانلود کنید (هر مدل `.onnx` به فایل جانبی `.onnx.json` متناظر خود نیاز دارد):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. پوشه `./piper-voices` را به شبکه ایزوله منتقل کرده و در یک PersistentVolumeClaim کوبرنتیز معرفی‌شده در `sipVoiceGateway.tts.voicesPvcName` قرار دهید (یا فایل‌ها را در حجم `sip-voice-gateway-voices` در Docker Compose کپی کنید؛ بسته‌های صوتی کوچک را می‌توان از طریق ConfigMap نیز مانت کرد):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. بررسی کنید که `GET /voices` روی کانتینر درگاه مقادیر `"activeEngine": "piper"` و `"piperBinaryAvailable": true`، مدل‌های شما را در `piperVoices` و فهرست خالی `orphanedPiperVoices` بدون `warning` برمی‌گرداند. OneUptime زبان هر تماس (مانند `fr-FR`، `de-DE` یا `en-US`) را به‌طور خودکار به فایل صوتی متناظر هدایت می‌کند.
 
 ## گام‌های بعدی
 

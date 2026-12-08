@@ -48,7 +48,7 @@ flowchart TB
 | HTTP 템플릿 (SMSEagle / Teltonika / 사용자 지정) | 예 | 예 | 사용자 지정 | 아니요 | 예 |
 | 네이티브 SMPP v3.4 | 예 | 아니요 | 아니요 | 아니요 | 예 |
 | 네이티브 SNPP (RFC 1861) | 예 | 아니요 | 아니요 | 아니요 | 예 |
-| SIP Voice Gateway | 아니요 | 예 | 예 | 아니요 | 예 |
+| SIP Voice Gateway | 아니요 | 예 | 예 | 예 | 예 |
 | 사용자 지정 SMS 및 통화 게이트웨이 | 예 | 예 | 액션 URL 경유 | 아니요 | 예 |
 
 ## 대시보드에서 구성
