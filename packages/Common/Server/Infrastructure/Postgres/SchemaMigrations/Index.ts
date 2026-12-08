@@ -1375,6 +1375,8 @@ import { AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000 } from 
 import { AddAlertIncidentGroupingAndAffectedResourceGrouping1809343000000 } from "./1809343000000-AddAlertIncidentGroupingAndAffectedResourceGrouping";
 import { AddAlertIncidentGroupingIndexAndKey1809343010000 } from "./1809343010000-AddAlertIncidentGroupingIndexAndKey";
 import { AddIncidentReminderTargetAndMessage1809344000000 } from "./1809344000000-AddIncidentReminderTargetAndMessage";
+import { AddStatusPageMonitorGroupRule1809345000000 } from "./1809345000000-AddStatusPageMonitorGroupRule";
+import { AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000 } from "./1809345010000-AddStatusPageMonitorGroupRuleResourceIndexAndKey";
 
 export default [
   InitialMigration,
@@ -2754,4 +2756,6 @@ export default [
   AddAlertIncidentGroupingAndAffectedResourceGrouping1809343000000,
   AddAlertIncidentGroupingIndexAndKey1809343010000,
   AddIncidentReminderTargetAndMessage1809344000000,
+  AddStatusPageMonitorGroupRule1809345000000,
+  AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000,
 ];

@@ -22,6 +22,8 @@ import ObjectID from "../../Types/ObjectID";
 import SliType from "../../Types/ServiceLevelObjective/SliType";
 import SideMenuItem from "../../UI/Components/SideMenu/SideMenuItem";
 import UserUtil from "../../UI/Utils/User";
+import ProjectUtil from "../../UI/Utils/Project";
+import Project from "../../Models/DatabaseModels/Project";
 import AdminPageMap from "../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import AdminRouteMap from "../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
 import AdminSettingsSideMenu from "../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/SideMenu";
@@ -685,6 +687,16 @@ describe("every page with a side menu highlights where the person is", () => {
   beforeEach(() => {
     setViewportWidth(DESKTOP_WIDTH);
     jest.spyOn(UserUtil, "isMasterAdmin").mockReturnValue(true);
+    /*
+     * A menu that reads the current project itself (a status page's, for its
+     * Monitor Group Rules entry) sees the same project MENU_PROPS hands the
+     * others: monitor groups on, so every entry it can show is there.
+     */
+    jest
+      .spyOn(ProjectUtil, "getCurrentProject")
+      .mockReturnValue(
+        Object.assign(new Project(), MENU_PROPS["project"] as object),
+      );
   });
 
   afterEach(() => {

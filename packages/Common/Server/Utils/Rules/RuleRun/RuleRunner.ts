@@ -23,6 +23,11 @@ import StatusPageMonitorRuleEngineService, {
   StatusPageMonitorRuleSyncResult,
 } from "../../../Services/StatusPageMonitorRuleEngineService";
 import StatusPageMonitorRuleService from "../../../Services/StatusPageMonitorRuleService";
+import StatusPageMonitorGroupRule from "../../../../Models/DatabaseModels/StatusPageMonitorGroupRule";
+import StatusPageMonitorGroupRuleEngineService, {
+  StatusPageMonitorGroupRuleSyncResult,
+} from "../../../Services/StatusPageMonitorGroupRuleEngineService";
+import StatusPageMonitorGroupRuleService from "../../../Services/StatusPageMonitorGroupRuleService";
 import Query from "../../../Types/Database/Query";
 import QueryHelper from "../../../Types/Database/QueryHelper";
 import logger, { LogAttributes } from "../../Logger";
@@ -84,6 +89,10 @@ export default class RuleRunner {
     const action: RuleRunAction = RuleRunTypeUtil.getAction(data.ruleType);
 
     if (action === RuleRunAction.SyncStatusPageMonitors) {
+      if (data.ruleType === RuleRunType.StatusPageMonitorGroupRule) {
+        return await RuleRunner.syncStatusPageMonitorGroupRule(data);
+      }
+
       return await RuleRunner.syncStatusPageMonitorRule(data);
     }
 
@@ -288,6 +297,48 @@ export default class RuleRunner {
       ...RuleRunResultUtil.emptyCounts(),
       resourcesUpdated: sync.statusPageResourceIdsUpdated.length,
       itemsAdded: sync.monitorIdsAdded.length,
+      itemsRemoved: sync.statusPageResourceIdsRemoved.length,
+      nextCursor: null,
+      ownersNotified: false,
+    };
+  }
+
+  /*
+   * A status page monitor group rule's Run now (#13167): the monitor rule's,
+   * for the monitor groups it matches. One page, one pass, and every write
+   * is on behalf of whoever ran it.
+   */
+  private static async syncStatusPageMonitorGroupRule(
+    data: RuleRunPassData,
+  ): Promise<RuleRunPassResult> {
+    const rule: StatusPageMonitorGroupRule | null =
+      await StatusPageMonitorGroupRuleService.findOneBy({
+        query: {
+          _id: data.ruleId,
+          projectId: data.projectId,
+        },
+        select: {
+          _id: true,
+          isEnabled: true,
+        },
+        props: { isRoot: true },
+      });
+
+    RuleRunner.assertRuleCanRun({
+      rule: rule,
+      action: RuleRunAction.SyncStatusPageMonitors,
+    });
+
+    const sync: StatusPageMonitorGroupRuleSyncResult =
+      await StatusPageMonitorGroupRuleEngineService.syncResourcesForRule({
+        statusPageMonitorGroupRuleId: data.ruleId,
+        props: data.props,
+      });
+
+    return {
+      ...RuleRunResultUtil.emptyCounts(),
+      resourcesUpdated: sync.statusPageResourceIdsUpdated.length,
+      itemsAdded: sync.monitorGroupIdsAdded.length,
       itemsRemoved: sync.statusPageResourceIdsRemoved.length,
       nextCursor: null,
       ownersNotified: false,

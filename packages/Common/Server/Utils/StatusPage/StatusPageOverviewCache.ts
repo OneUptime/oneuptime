@@ -335,6 +335,7 @@ export const STATUS_PAGE_CONFIGURATION_TABLES: ReadonlyArray<string> = [
   "StatusPageGroup",
   "StatusPageResource",
   "StatusPageMonitorRule",
+  "StatusPageMonitorGroupRule",
   "StatusPageHeaderLink",
   "StatusPageFooterLink",
   "StatusPageSSO",
