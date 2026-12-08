@@ -778,6 +778,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "The alert incident rule that declared an incident (#13428), by its name, as an episode names the grouping rule that grouped it: the incident's readers read which rule that is on the incident itself (alertIncidentRuleId), and the Incident tiers read its name in the entry the incident's feed opens with, \"Alert Incident Rule executed: <name>\", which its Slack and Microsoft Teams channels are sent too. Nothing else of the rule: what it matches, how long it waits and how it groups alerts are no relation's label.",
+    columns: {
+      AlertIncidentRule: ["name"],
+    },
+  },
+  {
+    reason:
       "Which feed a watchlist follows, which connection a feed reads through, which kind of scan last read a finding, which case a data security issue is worked in or a block was made for (#10338), which automatic response policy made a block (#10350), which cloud account and connection a data store is in, and which connection a cloud resource is read through: by its name, its kind or provider and whether it is on, and a case by its number. A custom role given the first reads which of the second it names, as the Security tiers read a store's cloud account and connection by name, and App Platforms' levels a resource's connection (#10289). Never what the second holds: a feed's URLs, cursor and page token, a connection's settings and errors, a scan's figures, a case's title, verdict, assignees and due dates, what a policy acts on and whether it is on, a cloud connection's configuration and an account's id follow the record's own read through every relation (#10310).",
     columns: {
       CloudAccount: ["name", "provider"],

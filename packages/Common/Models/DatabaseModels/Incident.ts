@@ -4127,7 +4127,10 @@ export default class Incident extends BaseModel {
     required: true,
     isDefaultValueColumn: true,
     computed: true,
-    canReadOnRelationQuery: true,
+    /*
+     * Read on the incident itself (its page, the incidents list), as its
+     * other counts are: no relation's label (RelationReadsNoWiderThanTheColumn).
+     */
     title: "Linked Alert Count",
     description: "Number of alerts currently linked to this incident.",
     defaultValue: 0,
