@@ -32,11 +32,7 @@ import {
   CallAndSmsProvider,
   DEFAULT_CALL_AND_SMS_PROVIDER,
 } from "../../Types/CallAndSMS/CallAndSmsProvider";
-import {
-  CALL_CAPABLE_PROVIDER_TYPES,
-  CallAndSmsProviderType,
-  SMS_CAPABLE_PROVIDER_TYPES,
-} from "../../Types/CallAndSMS/CallAndSmsProviderType";
+import { CallAndSmsProviderType } from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import { Column, Entity } from "typeorm";
 
 /*
@@ -919,7 +915,24 @@ export default class GlobalConfig extends GlobalConfigModel {
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
-    allowedValues: [...SMS_CAPABLE_PROVIDER_TYPES],
+    /*
+     * The providers that send SMS (SMS_CAPABLE_PROVIDER_TYPES): every one
+     * but the SIP Voice Gateway, which only places calls.
+     */
+    allowedValues: [
+      CallAndSmsProviderType.Twilio,
+      CallAndSmsProviderType.AwsEndUserMessaging,
+      CallAndSmsProviderType.AmazonSns,
+      CallAndSmsProviderType.Telnyx,
+      CallAndSmsProviderType.Vonage,
+      CallAndSmsProviderType.Plivo,
+      CallAndSmsProviderType.AzureCommunicationServices,
+      CallAndSmsProviderType.Sinch,
+      CallAndSmsProviderType.Gateway,
+      CallAndSmsProviderType.HttpTemplate,
+      CallAndSmsProviderType.Smpp,
+      CallAndSmsProviderType.Snpp,
+    ],
     title: "SMS Provider",
     description:
       "Independent provider used to send server SMS messages. When unset, falls back to Send SMS and Calls Through.",
@@ -940,7 +953,22 @@ export default class GlobalConfig extends GlobalConfigModel {
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
-    allowedValues: [...CALL_CAPABLE_PROVIDER_TYPES],
+    /*
+     * The providers that place calls (CALL_CAPABLE_PROVIDER_TYPES): every
+     * one but Amazon SNS, SMPP and SNPP, which only send SMS.
+     */
+    allowedValues: [
+      CallAndSmsProviderType.Twilio,
+      CallAndSmsProviderType.AwsEndUserMessaging,
+      CallAndSmsProviderType.Telnyx,
+      CallAndSmsProviderType.Vonage,
+      CallAndSmsProviderType.Plivo,
+      CallAndSmsProviderType.AzureCommunicationServices,
+      CallAndSmsProviderType.Sinch,
+      CallAndSmsProviderType.Gateway,
+      CallAndSmsProviderType.HttpTemplate,
+      CallAndSmsProviderType.SipVoiceGateway,
+    ],
     title: "Call Provider",
     description:
       "Independent provider used to place server voice calls. When unset, falls back to Send SMS and Calls Through.",

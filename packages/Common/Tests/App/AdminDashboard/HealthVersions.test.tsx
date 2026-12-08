@@ -349,13 +349,16 @@ describe("the versions", () => {
         serverRelease: "18.4.0",
       }),
     );
+    // The quickstart's own words, read as getInstallKindWords reads any shape of them.
+    const quickstartRunnerFix: string | undefined = (
+      GLOBAL_RUNNER_RELEASE_FIX_ON as Readonly<
+        Partial<Record<ServerInstallKind, string>>
+      >
+    )[ServerInstallKind.DockerComposeQuickstart];
+
+    expect(quickstartRunnerFix).toBeDefined();
     expect(text(within(runner).getByTestId("version-fix"))).toBe(
-      fillTemplate(
-        GLOBAL_RUNNER_RELEASE_FIX_ON[
-          ServerInstallKind.DockerComposeQuickstart
-        ]!,
-        { serverRelease: "18.4.0" },
-      ),
+      fillTemplate(quickstartRunnerFix!, { serverRelease: "18.4.0" }),
     );
 
     for (const fix of [oldReplica, runner]) {

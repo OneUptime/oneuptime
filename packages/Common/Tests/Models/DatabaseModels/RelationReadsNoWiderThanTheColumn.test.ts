@@ -725,6 +725,13 @@ const WIDER_ON_PURPOSE: Array<WiderOnPurpose> = [
   },
   {
     reason:
+      "Which provider an SMS and call configuration sends through - Twilio, Telnyx, Vonage, an SMPP or HTTP gateway, a SIP voice gateway (#13311): its kind, beside its name and what it is used for. A status page's and an incoming call policy's relations already read those two (above), for the same readers by the same read, and this says no more than which kind of provider it is. Never the provider's settings or secrets: providerConfig is read on the configuration alone, and providerSecrets is encrypted and write-only (EncryptedColumnsStayOffRelations).",
+    columns: {
+      ProjectCallSMSConfig: ["providerType"],
+    },
+  },
+  {
+    reason:
       "The whole a part belongs to, named by the part a custom role is given to read: a log or trace pipeline by its processors, a call - who called and when - by its steps, a call policy and its escalation rule by the calls they routed, a form by its submissions, a runbook by its runs, a grouping rule by the episodes it grouped, a RUM application by its sessions, replays and requests. A reader of the parts reads which whole they are parts of.",
     columns: {
       AlertGroupingRule: ["name"],

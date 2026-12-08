@@ -59,6 +59,32 @@ interface DownloadCall {
 
 const mockDownloads: Array<DownloadCall> = [];
 
+/*
+ * Whether billing is on, as the pages read it (Common/UI/Config's
+ * BILLING_ENABLED): the run lists say what they cover by it (#12500,
+ * WorkflowRunListCopy). OneUptime Cloud, which keeps a run 30 days, unless a
+ * test says otherwise, so the words checked are the same wherever the suite
+ * runs: CI's config.env turns billing on, and config.example.env leaves it
+ * off. Read each time a page draws, so a test can switch it.
+ */
+let mockBillingEnabled: boolean = true;
+
+jest.mock("../../../UI/Config", () => {
+  const mocked: Record<string, unknown> = {
+    ...(jest.requireActual("../../../UI/Config") as Record<string, unknown>),
+    __esModule: true,
+  };
+
+  Object.defineProperty(mocked, "BILLING_ENABLED", {
+    enumerable: true,
+    get: (): boolean => {
+      return mockBillingEnabled;
+    },
+  });
+
+  return mocked;
+});
+
 jest.mock("../../../UI/Utils/DownloadFile", () => {
   return {
     __esModule: true,
@@ -268,8 +294,14 @@ interface RunPage {
   path: string;
   pageKey: PageMap;
   render: () => React.ReactElement;
+  // What it says it covers on OneUptime Cloud, and with no runs.
   description: string;
   emptySentence: string;
+  // The same on a self-hosted server, which keeps runs as long as run logs.
+  selfHosted: {
+    description: string;
+    emptySentence: string;
+  };
 }
 
 function pageProps(pageKey: PageMap): PageComponentProps {
@@ -291,6 +323,12 @@ const RUN_PAGES: Array<RunPage> = [
     description:
       "Every run of every workflow in this project, from the last 30 days.",
     emptySentence: "Looks like no workflow ran so far in the last 30 days.",
+    selfHosted: {
+      description:
+        "Every run of every workflow in this project, for as long as this server keeps run logs.",
+      emptySentence:
+        "Looks like no workflow ran in the time this server keeps run logs.",
+    },
   },
   {
     name: "One workflow's runs",
@@ -302,6 +340,12 @@ const RUN_PAGES: Array<RunPage> = [
     description: "Every run of this workflow, from the last 30 days.",
     emptySentence:
       "Looks like this workflow did not run so far in the last 30 days.",
+    selfHosted: {
+      description:
+        "Every run of this workflow, for as long as this server keeps run logs.",
+      emptySentence:
+        "Looks like this workflow did not run in the time this server keeps run logs.",
+    },
   },
 ];
 
@@ -339,6 +383,7 @@ async function renderRunPage(page: RunPage): Promise<void> {
 beforeEach(() => {
   listCalls.length = 0;
   mockDownloads.length = 0;
+  mockBillingEnabled = true;
   runsForTest = TWO_RUNS;
   PermissionGate.clearPermissionPropsCache();
   TableFilterUrlState.resetClaimedKeys();
@@ -396,6 +441,25 @@ describe.each(RUN_PAGES)("$name", (page: RunPage) => {
     // The page's sentence heads the table's empty state, without its stop.
     expect(
       await screen.findByText(toHeadline(page.emptySentence)),
+    ).toBeInTheDocument();
+  });
+
+  test("on a self-hosted server, it says it covers as long as the server keeps run logs, and no number of days", async () => {
+    mockBillingEnabled = false;
+    await renderRunPage(page);
+
+    expect(screen.getByTestId("card-description")).toHaveTextContent(
+      page.selfHosted.description,
+    );
+  });
+
+  test("with no runs on a self-hosted server, it says nothing ran in the time the server keeps run logs", async () => {
+    mockBillingEnabled = false;
+    runsForTest = [];
+    await renderRunPage(page);
+
+    expect(
+      await screen.findByText(toHeadline(page.selfHosted.emptySentence)),
     ).toBeInTheDocument();
   });
 

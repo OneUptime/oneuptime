@@ -20,7 +20,8 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  *
  *   - nothing is read until the dialog opens, and then the most recent
  *     records are listed newest first, labelled with their number, while the
- *     dropdown still searches every record by title on the server;
+ *     dropdown searches every record on the server by title and by number,
+ *     newest first, and labels what it finds by number too (#13156);
  *   - submitting creates one IncidentAlert between the page's record and the
  *     chosen one, closes the dialog and refreshes the table;
  *   - a refusal keeps the dialog open with the reason in it (a duplicate in
@@ -363,7 +364,7 @@ describe("the link dialog on the Linked pages", () => {
       expect(dialogIsOpen()).toBe(false);
     });
 
-    test("lists recent alerts newest first, by number, and still searches by title", async () => {
+    test("lists recent alerts newest first, by number, and searches every alert by title and by number", async () => {
       await openPage(IncidentViewAlerts);
       await openDialog("Link Alert");
 
@@ -386,10 +387,25 @@ describe("the link dialog on the Linked pages", () => {
       expect(field["title"]).toBe("Alert");
       expect(field["placeholder"]).toBe("Select an alert");
       expect(field["required"]).toBe(true);
+      // A typed search reads newest first, and its finds read by number.
       expect(field["dropdownModal"]).toEqual({
         type: Alert,
         labelField: "title",
         valueField: "_id",
+        searchFields: ["title", "alertNumberWithPrefix"],
+        extraSelect: { alertNumber: true, alertNumberWithPrefix: true },
+        sort: { createdAt: SortOrder.Descending },
+        formatOption: expect.any(Function),
+      });
+      expect(
+        field["dropdownModal"].formatOption(
+          { label: "Checkout API is offline", value: ALERT_63_ID },
+          recentAlerts()[0],
+        ),
+      ).toEqual({
+        label: "ALT-63: Checkout API is offline",
+        value: ALERT_63_ID,
+        isUserContent: true,
       });
 
       const labels: Array<string> = Array.from(
@@ -588,7 +604,7 @@ describe("the link dialog on the Linked pages", () => {
   });
 
   describe("an alert's Link Incident", () => {
-    test("lists recent incidents newest first, by number", async () => {
+    test("lists recent incidents newest first, by number, and searches every incident by title and by number", async () => {
       await openPage(AlertViewIncidents);
 
       expect(optionRequests()).toHaveLength(0);
@@ -611,10 +627,25 @@ describe("the link dialog on the Linked pages", () => {
 
       expect(field["title"]).toBe("Incident");
       expect(field["placeholder"]).toBe("Select an incident");
+      // A typed search reads newest first, and its finds read by number.
       expect(field["dropdownModal"]).toEqual({
         type: Incident,
         labelField: "title",
         valueField: "_id",
+        searchFields: ["title", "incidentNumberWithPrefix"],
+        extraSelect: { incidentNumber: true, incidentNumberWithPrefix: true },
+        sort: { createdAt: SortOrder.Descending },
+        formatOption: expect.any(Function),
+      });
+      expect(
+        field["dropdownModal"].formatOption(
+          { label: "Checkout outage", value: INCIDENT_11_ID },
+          recentIncidents()[1],
+        ),
+      ).toEqual({
+        label: "#11: Checkout outage",
+        value: INCIDENT_11_ID,
+        isUserContent: true,
       });
       expect(field["dropdownOptions"]).toEqual([
         { label: "INC-12: Checkout outage", value: INCIDENT_12_ID },
