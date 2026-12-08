@@ -1823,6 +1823,10 @@ services:
       # gRPC needs it. "on" here too, so a config.env from before the setting
       # keeps it on. off in config.env turns it off (see config.example.env).
       NGINX_HTTP2: ${NGINX_HTTP2:-on}
+      # TLS protocol versions and key-exchange groups for ingress HTTPS ports
+      # (post-quantum hybrid ML-KEM groups prioritized ahead of classical ECDHE).
+      NGINX_SSL_PROTOCOLS: ${NGINX_SSL_PROTOCOLS:-TLSv1.2 TLSv1.3}
+      NGINX_SSL_ECDH_CURVE: ${NGINX_SSL_ECDH_CURVE:-X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1}
       # OTLP over gRPC without TLS, on 4317 in the ingress (#12977): "true",
       # which keeps the server for it in nginx's config, while
       # ONEUPTIME_OTLP_GRPC_PORT publishes it (the ports below).

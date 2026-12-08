@@ -82,6 +82,36 @@ export default interface SslMonitorResponse {
   fingerprint256?: string | undefined;
 
   /*
+   * Negotiated TLS protocol version ("TLSv1.3", "TLSv1.2", ...) and cipher
+   * suite standard name ("TLS_AES_256_GCM_SHA384", ...) observed on the
+   * handshake.
+   */
+  tlsProtocol?: string | undefined;
+  tlsCipher?: string | undefined;
+
+  /*
+   * Leaf certificate public key algorithm and parameter summary, e.g.
+   * "ECDSA (P-256)", "RSA (2048-bit)", "Ed25519".
+   */
+  publicKeyAlgorithm?: string | undefined;
+
+  /*
+   * Whether the endpoint negotiated a post-quantum hybrid TLS 1.3 key-exchange
+   * group (X25519MLKEM768, SecP256r1MLKEM768, or SecP384r1MLKEM1024). Absent
+   * when the check could not run (the probe's TLS stack predates OpenSSL 3.5,
+   * traffic went through an HTTP proxy, or the probe is older than the check).
+   */
+  supportsPostQuantumKeyExchange?: boolean | undefined;
+
+  /*
+   * Post-quantum hybrid key-exchange group negotiated by the endpoint
+   * ("X25519MLKEM768", "SecP256r1MLKEM768", or "SecP384r1MLKEM1024"). Absent
+   * when the endpoint only supports classical key exchange or the check did
+   * not run.
+   */
+  postQuantumKeyExchangeGroup?: string | undefined;
+
+  /*
    * How long the successful TLS handshake took. Recorded so SSL monitors
    * produce a ResponseTime metric like every other probe monitor type.
    */

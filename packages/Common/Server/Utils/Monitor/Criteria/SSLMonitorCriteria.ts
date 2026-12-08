@@ -216,6 +216,39 @@ export default class ServerMonitorCriteria {
       }
     }
 
+    if (
+      input.criteriaFilter.checkOn === CheckOn.SupportsPostQuantumKeyExchange
+    ) {
+      /*
+       * Only evaluate when the probe actually ran the check. An absent value
+       * (older probe, proxy-routed check, or OpenSSL < 3.5) is indeterminate
+       * rather than a false negative, so it does not trigger false incidents.
+       */
+      if (
+        !dataToProcess.isOnline ||
+        !sslResponse ||
+        typeof sslResponse.supportsPostQuantumKeyExchange !== "boolean"
+      ) {
+        return null;
+      }
+
+      const supportsPqc: boolean = sslResponse.supportsPostQuantumKeyExchange;
+      const isTrue: boolean =
+        input.criteriaFilter.filterType === FilterType.True;
+      const isFalse: boolean =
+        input.criteriaFilter.filterType === FilterType.False;
+
+      if (supportsPqc && isTrue) {
+        return sslResponse.postQuantumKeyExchangeGroup
+          ? `Endpoint supports post-quantum hybrid TLS key exchange (${sslResponse.postQuantumKeyExchangeGroup}).`
+          : "Endpoint supports post-quantum hybrid TLS key exchange.";
+      }
+
+      if (!supportsPqc && isFalse) {
+        return "Endpoint does not support post-quantum hybrid TLS key exchange (classical key exchange only).";
+      }
+    }
+
     if (input.criteriaFilter.checkOn === CheckOn.ExpiresInHours) {
       threshold = CompareCriteria.convertToNumber(threshold);
 

@@ -312,3 +312,47 @@ describe("the Is Revoked Certificate observation", () => {
     );
   });
 });
+
+describe("the Supports Post-Quantum Key Exchange observation", () => {
+  test("names the negotiated hybrid group when supported", () => {
+    expect(
+      observe(
+        CheckOn.SupportsPostQuantumKeyExchange,
+        probeResponse({
+          sslResponse: {
+            ...VALID,
+            supportsPostQuantumKeyExchange: true,
+            postQuantumKeyExchangeGroup: "SecP256r1MLKEM768",
+          },
+        }),
+      ),
+    ).toBe(
+      "Endpoint supports post-quantum hybrid TLS key exchange (SecP256r1MLKEM768).",
+    );
+  });
+
+  test("says classical only when the endpoint does not support PQC hybrid key exchange", () => {
+    expect(
+      observe(
+        CheckOn.SupportsPostQuantumKeyExchange,
+        probeResponse({
+          sslResponse: {
+            ...VALID,
+            supportsPostQuantumKeyExchange: false,
+          },
+        }),
+      ),
+    ).toBe(
+      "Endpoint does not support post-quantum hybrid TLS key exchange (classical key exchange only).",
+    );
+  });
+
+  test("says it could not be checked when absent", () => {
+    expect(
+      observe(
+        CheckOn.SupportsPostQuantumKeyExchange,
+        probeResponse({ sslResponse: VALID }),
+      ),
+    ).toBe("Post-quantum TLS key exchange support could not be checked.");
+  });
+});

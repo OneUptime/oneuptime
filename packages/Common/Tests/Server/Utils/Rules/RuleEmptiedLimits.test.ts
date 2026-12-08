@@ -824,8 +824,8 @@ describe("RuleEmptiedLimits.switchOffRulesLimitedOnlyToDeletedRecords", () => {
       await RuleEmptiedLimits.switchOffRulesLimitedOnlyToDeletedRecords(),
     ).toBe(1);
 
-    // One read a list, 158 of them (an XCP-ng pool's label and owner rules' pool labels, #11093, the latest).
-    expect(database.statements(/GROUP BY r\."_id"/)).toHaveLength(158);
+    // One read a list, 159 of them (a status page's monitor group rules' monitor group labels, #13431, the latest).
+    expect(database.statements(/GROUP BY r\."_id"/)).toHaveLength(159);
     expect(database.statements(/^UPDATE/)).toHaveLength(1);
     expect(
       JSON.parse(

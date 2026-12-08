@@ -373,6 +373,25 @@ class BuildTest(unittest.TestCase):
         public = build.ValuesEditor((build.PUBLIC_CHART / "values.yaml").read_text())
         self.assertEqual(public.get_scalar(["instanceCheckIn", "disabled"]), "false")
 
+    def test_google_alone_leaves_out_the_scheduled_doctor(self) -> None:
+        # The scheduled doctor (#12820) runs as a service account of its own,
+        # with a Role and a RoleBinding: Google's edition creates neither (the
+        # marketplace suite renders it so), and the other editions keep it.
+        charts = {"aws": "oneuptime", "azure": "oneuptime", "google-cloud": "chart/oneuptime"}
+        runs = {"aws": "true", "azure": "true", "google-cloud": "false"}
+
+        for marketplace in build.MARKETPLACES:
+            build.build(marketplace, "1.2.3", self.out / marketplace)
+            values_path: Path = self.out / marketplace / charts[marketplace] / "values.yaml"
+            values = build.ValuesEditor(values_path.read_text())
+
+            self.assertEqual(
+                values.get_scalar(["doctor", "schedule", "enabled"]), runs[marketplace], marketplace
+            )
+
+        public = build.ValuesEditor((build.PUBLIC_CHART / "values.yaml").read_text())
+        self.assertEqual(public.get_scalar(["doctor", "schedule", "enabled"]), "true")
+
     def test_every_edition_carries_the_version_it_packages_the_chart_as(self) -> None:
         # The chart's notes warn when chartDefaultsVersion is not the chart's
         # version, as after `helm upgrade --reuse-values` (#12863): a values.yaml

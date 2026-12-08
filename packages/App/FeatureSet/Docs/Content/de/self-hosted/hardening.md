@@ -278,6 +278,20 @@ Wo nach FIPS 140 validierte Kryptografie verlangt wird:
 - Verschlüsseln Sie die Volumes der Datenbanken mit dem validierten Modul Ihrer Speicherplattform.
 - Sprechen Sie mit [OneUptime](mailto:sales@oneuptime.com) über Ihre Anforderungen.
 
+### Post-Quanten-Kryptographie (hybrider TLS-1.3-Schlüsselaustausch)
+
+Wenn OneUptimes nginx-Ingress TLS terminiert (für Statusseiten auf eigenen Domains oder für die Adresse Ihrer Installation mit `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), verwendet er standardmäßig `TLSv1.2 TLSv1.3` und priorisiert hybride Post-Quanten-ML-KEM-Schlüsselaustauschgruppen vor klassischem ECDHE-Fallback:
+
+- **Standard-Hybridgruppen:** `X25519MLKEM768`, `SecP256r1MLKEM768` und `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM kombiniert mit klassischem X25519 / NIST P-256 / P-384), mit automatischem Fallback auf `X25519`, `prime256v1`, `secp384r1` und `secp521r1` für Clients, die keine Hybridgruppen ankündigen.
+- **Striktes TLS 1.3 oder eigene Gruppen:** Setzen Sie `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm), um TLS 1.2 abzulehnen, oder überschreiben Sie `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm), um die OpenSSL-Gruppenliste anzupassen. Veraltete Protokolle (`TLSv1`, `TLSv1.1`, `SSLv3`) werden niemals akzeptiert.
+- **Beobachtbarkeit und Prüfung:** Jede HTTPS-Zeile im Ingress-Zugriffsprotokoll erfasst `tls_proto`, `tls_cipher` und `tls_group` (`$ssl_curve`), sodass Sie prüfen können, welcher Anteil des Datenverkehrs hybrides ML-KEM statt klassischem ECDHE aushandelt. Sie können einen Live-Endpunkt auch mit OpenSSL 3.5+ testen:
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+Dies schützt die TLS-1.3-Schlüsselvereinbarung vor Harvest-now-decrypt-later-Angriffen. X.509-Serverzertifikate bleiben klassisch (ECDSA/RSA), bis öffentliche CAs und Browser Post-Quanten-Signaturen standardisieren, und der obige FIPS-140-Hinweis gilt weiterhin.
+
 ## Checkliste
 
 | Anforderung | Wo sie erfüllt wird |

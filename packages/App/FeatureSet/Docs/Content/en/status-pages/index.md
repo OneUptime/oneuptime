@@ -94,7 +94,7 @@ Once a status page is open, its own left side menu is grouped into seven section
 | --- | --- |
 | **Overview** | **Overview**, **Announcements**, **Owners**. |
 | **Resources** | A single **Resources** screen — groups on the left, the selected group's monitors on the right. |
-| **Rules** | **Monitor Rules** — rules that add every monitor that matches to the page, now and later. |
+| **Rules** | **Monitor Rules** — rules that add every monitor that matches to the page, now and later. **Monitor Group Rules** — the same for monitor groups, each added as one row, where the project has monitor groups turned on. |
 | **Subscribers** | **Subscribers** (one page, with a tab for each channel: Email, SMS, Slack, Microsoft Teams and Webhook), **Subscriber Settings**, **Notification Logs** — what was sent to subscribers. |
 | **Branding** | **Appearance** (logo, title, favicon, links, footer, colors, languages and custom HTML, CSS & JavaScript with a live preview), **Custom Domains**. |
 | **Developer** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI Assistants** — the page as code. |

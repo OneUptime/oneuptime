@@ -6,6 +6,22 @@ import NetworkCheckTargets, {
   NetworkCheckSettings,
 } from "../../../../Server/Utils/Network/NetworkCheckTargets";
 import { PushNotificationRelayUrl } from "../../../../Server/EnvironmentConfig";
+
+/*
+ * A self-hosted server, which checks in (INSTANCE_CHECK_IN_URL): not
+ * whatever config.env says of billing, which Common Test's test-setup.sh
+ * turns on, and on OneUptime's cloud nothing checks in.
+ */
+jest.mock("../../../../Server/EnvironmentConfig", () => {
+  return {
+    __esModule: true,
+    ...(jest.requireActual("../../../../Server/EnvironmentConfig") as Record<
+      string,
+      unknown
+    >),
+    IsBillingEnabled: false,
+  };
+});
 import { INSTANCE_CHECK_IN_URL } from "../../../../Server/Utils/InstanceCheckIn";
 import UserPushService from "../../../../Server/Services/UserPushService";
 import UserPush from "../../../../Models/DatabaseModels/UserPush";

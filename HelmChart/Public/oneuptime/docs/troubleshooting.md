@@ -241,6 +241,15 @@ exit after a time instead, set `DATASTORE_BOOT_WAIT_TIMEOUT_MS` to that time in
 milliseconds in `extraEnv`. An error that waiting cannot fix, such as a failed
 database migration, still ends the pod after three more tries.
 
+An image older than 18.5.0, such as Iron Bank's until it publishes 18.5.0,
+exits instead when PostgreSQL does not answer as it starts. Each of those pods,
+and the nginx pod when its image is that old, waits for PostgreSQL first in an
+init container, `wait-for-postgres`, for up to five minutes:
+
+```console
+kubectl logs deployment/<release>-app -n <namespace> -c wait-for-postgres
+```
+
 While a pod applies the database migrations itself, with
 `migrate.enabled: false`, `/status/ready` answers 503 with the migration it
 applies and since when, and its log says so every 30 seconds. With the migrate

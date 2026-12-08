@@ -610,6 +610,16 @@ nginx:
   # it off when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade
   # OneUptime yet; upgrading is the fix. See /docs/self-hosted/hardening.
   http2: true
+  # TLS protocol versions accepted by the gateway on HTTPS ports (custom-domain
+  # status pages, and host with ssl.provision or ssl.certificate.existingSecret).
+  # Defaults to "TLSv1.2 TLSv1.3"; set to "TLSv1.3" for strict TLS 1.3-only
+  # deployments. Deprecated protocols (TLS 1.0/1.1, SSLv3) are never enabled.
+  sslProtocols: "TLSv1.2 TLSv1.3"
+  # OpenSSL TLS key-exchange group list (ssl_ecdh_curve) offered by the gateway.
+  # Prioritizes post-quantum hybrid ML-KEM groups (X25519MLKEM768,
+  # SecP256r1MLKEM768, SecP384r1MLKEM1024) ahead of classical ECDHE fallback
+  # (X25519, prime256v1, secp384r1, secp521r1).
+  sslEcdhCurve: "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"
   # Per-request access logging for the high-volume ingest locations (/otlp,
   # /telemetry, /session-replay, /kubernetes-cost, /pyroscope). "on" keeps every
   # ingest line, which is the default because per-request status and client IP
@@ -1947,7 +1957,10 @@ migrate:
   # containerSecurityContext).
   containerSecurityContext: {}
   # Resources for this Job's wait-for-postgres init container, so it complies
-  # with LimitRange / ResourceQuota admission policies.
+  # with LimitRange / ResourceQuota admission policies. The app, worker,
+  # critical worker, telemetry writer, ingest and nginx pods take them too for
+  # the one they get when their image is older than 18.5.0, whose process
+  # exits rather than wait for PostgreSQL itself.
   waitForPostgres:
     resources:
       requests:

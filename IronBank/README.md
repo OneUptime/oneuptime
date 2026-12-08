@@ -203,6 +203,11 @@ What differs from a stock install:
 - **For new installs.** An existing install's data cannot move onto these
   images: ClickHouse does not support going back from 26.7 to 26.3, and
   PostgreSQL's data directory belongs to one major version.
+- **OneUptime's images can be older than the chart.** Iron Bank publishes each
+  release after its review, so these values may run an earlier release than
+  the chart's. Before 18.5.0, OneUptime's processes exited when PostgreSQL did
+  not answer as they started, so the chart gives the pods of an image that old
+  an init container, `wait-for-postgres`, that waits for it first.
 - **ClickHouse is older than the chart's.** Iron Bank carries the 26.3 long-term
   support line, and OneUptime's other tests run on 26.7. The install job above is
   what shows OneUptime's schema, its background jobs and a metric's way to its

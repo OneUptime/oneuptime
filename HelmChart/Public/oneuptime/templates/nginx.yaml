@@ -129,8 +129,17 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.nginx.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-        {{- if and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      {{- $sysctlTuning := and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      {{- /*
+        The certificate sidecar connects until PostgreSQL answers, with its
+        status server up meanwhile (Nginx/Utils/PostgresConnection.ts). An
+        image older than 18.5.0 exits instead, and waits for PostgreSQL in an
+        init container (oneuptime.postgres.runtimeWaitInitContainer).
+      */}}
+      {{- $postgresWait := include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "nginx" "Own" $.Values.nginx.containerSecurityContext) }}
+      {{- if or $sysctlTuning $postgresWait }}
       initContainers:
+        {{- if $sysctlTuning }}
         # Widen the ephemeral source-port range and enable TIME_WAIT reuse so
         # the ingress never runs out of local ports while proxying the ingest
         # and telemetry firehose to the backend Service. These net.* sysctls
@@ -165,9 +174,10 @@ spec:
               cpu: 50m
               memory: 32Mi
         {{- end }}
-      # No init container waits for PostgreSQL: the certificate sidecar
-      # connects until it answers, with its status server up meanwhile
-      # (Nginx/Utils/PostgresConnection.ts).
+        {{- with $postgresWait }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- end }}
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx") }}
           name: {{ printf "%s-%s" $.Release.Name "nginx"  }}
@@ -258,6 +268,12 @@ spec:
             # off, so values without the key keep it on, as it always was.
             - name: NGINX_HTTP2
               value: {{ ternary "off" "on" (eq (toString $.Values.nginx.http2) "false") | quote }}
+            # TLS protocol policy and post-quantum hybrid ML-KEM key-exchange
+            # group preference (nginx.sslProtocols, nginx.sslEcdhCurve).
+            - name: NGINX_SSL_PROTOCOLS
+              value: {{ default "TLSv1.2 TLSv1.3" $.Values.nginx.sslProtocols | quote }}
+            - name: NGINX_SSL_ECDH_CURVE
+              value: {{ default "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1" $.Values.nginx.sslEcdhCurve | quote }}
             # OTLP over gRPC without TLS on 4317 (#12977): the gateway's
             # script keeps the server for it only for "true", while
             # nginx.ports.otlpGrpc names a port.

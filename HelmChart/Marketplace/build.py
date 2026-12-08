@@ -669,6 +669,12 @@ def build_google_cloud(
     )
     # Google does not let a chart create service accounts; the deployer runs it.
     editor.set(["clickhouse", "serviceAccount", "create"], False)
+    # Nor RBAC. The scheduled doctor (templates/doctor-cron-job.yaml, #12820)
+    # runs as a service account of its own, with a Role and a RoleBinding that
+    # read the namespace, and doctor.schedule.enabled=false leaves all four
+    # out. OneUptime Health then lists nothing under "Seen from the cluster";
+    # the AWS and Microsoft editions keep the doctor.
+    editor.set(["doctor", "schedule", "enabled"], False)
     values_path.write_text(editor.text(), encoding="utf-8")
 
     schema_path: Path = chart / "values.schema.json"

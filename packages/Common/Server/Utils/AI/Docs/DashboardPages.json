@@ -359,6 +359,23 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Project Settings",
+      "Workspace"
+    ],
+    "keywords": [
+      "connect matrix",
+      "matrix integration",
+      "element",
+      "tchap",
+      "bwmessenger",
+      "chat"
+    ],
+    "path": "/dashboard/:projectId/settings/matrix-integration",
+    "kind": "page"
+  },
+  {
     "title": "Notification Rules",
     "where": [
       "Project Settings",
@@ -1740,6 +1757,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Monitors",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/monitors/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "Owner Rules",
     "where": [
       "Monitors",
@@ -2088,6 +2121,22 @@
       "mattermost notifications"
     ],
     "path": "/dashboard/:projectId/incidents/workspace-connection-mattermost",
+    "kind": "page"
+  },
+  {
+    "title": "Matrix",
+    "where": [
+      "Incidents",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/incidents/workspace-connection-matrix",
     "kind": "page"
   },
   {
@@ -2719,6 +2768,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Alerts",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/alerts/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "All Rules",
     "where": [
       "Alerts",
@@ -3335,6 +3400,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "On-Call",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/on-call-duty/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "Custom Fields",
     "where": [
       "On-Call",
@@ -3713,6 +3794,22 @@
     "kind": "page"
   },
   {
+    "title": "Matrix",
+    "where": [
+      "Scheduled Maintenance",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/scheduled-maintenance-events/workspace-connection-matrix",
+    "kind": "page"
+  },
+  {
     "title": "Owner Rules",
     "where": [
       "Scheduled Maintenance",
@@ -3989,6 +4086,22 @@
       "mattermost notifications"
     ],
     "path": "/dashboard/:projectId/slos/workspace-connection-mattermost",
+    "kind": "page"
+  },
+  {
+    "title": "Matrix",
+    "where": [
+      "SLOs",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/slos/workspace-connection-matrix",
     "kind": "page"
   },
   {
@@ -5269,6 +5382,22 @@
       "mattermost notifications"
     ],
     "path": "/dashboard/:projectId/security-events/workspace-connection-mattermost",
+    "kind": "page"
+  },
+  {
+    "title": "Matrix",
+    "where": [
+      "Security Events",
+      "Workspace"
+    ],
+    "keywords": [
+      "matrix room",
+      "matrix notifications",
+      "element",
+      "tchap",
+      "bwmessenger"
+    ],
+    "path": "/dashboard/:projectId/security-events/workspace-connection-matrix",
     "kind": "page"
   },
   {
@@ -10920,6 +11049,20 @@
       "link my mattermost account"
     ],
     "path": "/dashboard/:projectId/user-settings/mattermost-integration",
+    "kind": "page"
+  },
+  {
+    "title": "Matrix",
+    "where": [
+      "User Settings",
+      "Workspace"
+    ],
+    "keywords": [
+      "link my matrix account",
+      "tchap",
+      "element"
+    ],
+    "path": "/dashboard/:projectId/user-settings/matrix-integration",
     "kind": "page"
   },
   {

@@ -436,6 +436,8 @@ empty and see [Use your own certificate](#use-your-own-certificate).
 | `nginx.listenAddress`        | The one address the gateway listens on inside its pod, such as `0.0.0.0:` (IPv4 only). Empty: every IPv4 and IPv6 address it has. | `""` |
 | `nginx.listenOptions`        | Options of the gateway's listening socket, such as `backlog=4096`.  | `""`           |
 | `nginx.http2`                | HTTP/2 for `host` on the gateway's HTTPS port, which it serves itself only with `ssl.provision: true` or your own certificate (`ssl.certificate.existingSecret`), and on `nginx.ports.otlpGrpc`. `false` turns it off there: OTLP over gRPC to the gateway stops, and OTLP over HTTP and browsers keep working over HTTP/1.1. For an nginx vulnerability in HTTP/2 that you cannot upgrade past yet; upgrading is the fix. See [Turn HTTP/2 off until you can upgrade](https://oneuptime.com/docs/self-hosted/hardening#turn-http2-off-until-you-can-upgrade). | `true` |
+| `nginx.sslProtocols`         | TLS protocol versions accepted by the gateway on HTTPS ports (`TLSv1.2 TLSv1.3` or `TLSv1.3`). Deprecated protocols (TLS 1.0/1.1, SSLv3) are never enabled. | `"TLSv1.2 TLSv1.3"` |
+| `nginx.sslEcdhCurve`         | OpenSSL TLS key-exchange group list (`ssl_ecdh_curve`) offered by the gateway. Prioritizes post-quantum hybrid ML-KEM groups (`X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`) ahead of classical ECDHE fallback. | `"X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"` |
 | `nginx.statusPageProxyCache.enabled` | The status page micro-cache: the gateway keeps what the app answers about a status page that is open to everyone, answers the next visitors itself, and serves what it kept while the app restarts or fails. See [Status page micro-cache](#status-page-micro-cache). | `true` |
 | `nginx.edgeRateLimit.enabled` | Rate limits the public status page and dashboard APIs at the gateway, per visitor address, and answers `429` past the limit. Turn it on only where the gateway sees each visitor's own address: see [Visitor addresses](#visitor-addresses). | `false` |
 | `nginx.edgeRateLimit.requestsPerSecond` | Requests a second each visitor address may send, from 1 to 999999. | `60` |
@@ -1033,8 +1035,10 @@ app:
 `requests: {}` renders no resources at all, as the chart did before. The
 migration Job's init container that waits for PostgreSQL takes
 `migrate.waitForPostgres.resources` (50m and 64Mi requested, a 128Mi limit),
-and ClickHouse's config init container `clickhouse.configInit.resources` (the
-same, with no CPU limit). After install and upgrade, the chart warns about
+as does the one the app, worker, critical worker, telemetry writer, ingest and
+nginx pods get when they run an image older than 18.5.0, and ClickHouse's
+config init container `clickhouse.configInit.resources` (the same, with no CPU
+limit). After install and upgrade, the chart warns about
 each Node.js service whose `resources` you set without a memory limit.
 
 To see what each container gets before you upgrade:

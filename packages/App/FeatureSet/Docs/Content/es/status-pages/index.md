@@ -94,7 +94,7 @@ Una vez abierta una página de estado, su propio menú lateral izquierdo se agru
 | --- | --- |
 | **Vista general** | **Vista general**, **Anuncios**, **Propietarios**. |
 | **Recursos** | Una sola pantalla **Recursos** (los grupos a la izquierda, los monitores del grupo seleccionado a la derecha). |
-| **Reglas** | **Reglas de monitores**: reglas que añaden a la página cada monitor que coincida, ahora y más adelante. |
+| **Reglas** | **Reglas de monitores**: reglas que añaden a la página cada monitor que coincida, ahora y más adelante. **Reglas de grupos de monitores**: lo mismo para los grupos de monitores, cada uno añadido como una sola fila, cuando el proyecto tiene activados los grupos de monitores. |
 | **Suscriptores** | **Suscriptores** (una sola página, con una pestaña para cada canal: Correo electrónico, SMS, Slack, Microsoft Teams y Webhook), **Ajustes de suscriptores**, **Registros de notificación**: lo que se envió a los suscriptores. |
 | **Marca** | **Apariencia** (logotipo, título, favicon, enlaces, pie de página, colores, idiomas y HTML, CSS y JavaScript personalizados con vista previa en vivo), **Dominios personalizados**. |
 | **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI**, **Asistentes de IA**: la página como código. |

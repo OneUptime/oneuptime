@@ -329,7 +329,7 @@ describe("User > Authentication route", () => {
 describe("User > Authentication page registration", () => {
   test("App.tsx imports the page", () => {
     expect(appSource).toContain(
-      'import UserAuthentication from "./Pages/Users/View/Authentication"',
+      'const UserAuthentication: LazyPage = lazy(() => {\n  return import("./Pages/Users/View/Authentication");\n});',
     );
   });
 
