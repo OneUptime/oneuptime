@@ -191,7 +191,7 @@ Con los valores de arriba, OneUptime no hace ninguna conexión hacia fuera de tu
 
 | Conexión | Cuándo | Dentro de la red aislada |
 | --- | --- | --- |
-| Push de la app móvil | Alguien inicia sesión en la app móvil de OneUptime en este servidor: el push pasa por el relé de push de OneUptime en `oneuptime.com`, o por Expo con tu propio token. | Avisa a las personas por correo, por webhook o por un servidor de chat de tu red en su lugar. Consulta [Notificaciones push](/docs/self-hosted/push-notifications). |
+| Push de la app móvil | Alguien inicia sesión en la app móvil de OneUptime en este servidor: el push pasa por el relé de push de OneUptime en `oneuptime.com`, o por Expo con tu propio token. | Avisa a las personas por correo, por webhook o por un servidor de chat de tu red en su lugar. Consulta [Notificaciones push](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | Comprobaciones DNSSEC de los monitores DNS | Un monitor DNS sin un servidor DNS propio comprueba DNSSEC contra `8.8.8.8`. | Da a cada monitor DNS tu propio servidor DNS. |
 | Monitores de dominio | Leen los datos de registro de los servidores RDAP de los registros de dominios, que encuentran a través de la IANA. | Deja fuera los monitores de dominio. |
 | Inicio de sesión de MCP | Los metadatos de un cliente MCP que los nombra con una dirección se leen desde esa dirección. | Define `mcpOAuth.disableClientIdMetadataDocuments: true`. |

@@ -191,7 +191,7 @@ Mit den Werten oben baut OneUptime von sich aus keine Verbindung aus Ihrem Netzw
 
 | Verbindung | Wann | Im abgeschotteten Netzwerk |
 | --- | --- | --- |
-| Push der mobilen App | Jemand meldet sich in der mobilen App von OneUptime an diesem Server an: Push läuft über das Push-Relay von OneUptime unter `oneuptime.com` oder über Expo mit Ihrem eigenen Token. | Alarmieren Sie Personen stattdessen per E-Mail, Webhook oder über einen Chat-Server in Ihrem Netzwerk. Siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications). |
+| Push der mobilen App | Jemand meldet sich in der mobilen App von OneUptime an diesem Server an: Push läuft über das Push-Relay von OneUptime unter `oneuptime.com` oder über Expo mit Ihrem eigenen Token. | Alarmieren Sie Personen stattdessen per E-Mail, Webhook oder über einen Chat-Server in Ihrem Netzwerk. Siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | DNSSEC-Prüfungen von DNS-Monitoren | Ein DNS-Monitor ohne eigenen DNS-Server prüft DNSSEC gegen `8.8.8.8`. | Geben Sie jedem DNS-Monitor Ihren eigenen DNS-Server. |
 | Domain-Monitore | Sie lesen Registrierungsdaten von den RDAP-Servern der Registrierungsstellen, die über IANA gefunden werden. | Verzichten Sie auf Domain-Monitore. |
 | Anmeldung über MCP | Ein MCP-Client, der seine Metadaten über eine Adresse angibt, wird von dieser Adresse gelesen. | Setzen Sie `mcpOAuth.disableClientIdMetadataDocuments: true`. |

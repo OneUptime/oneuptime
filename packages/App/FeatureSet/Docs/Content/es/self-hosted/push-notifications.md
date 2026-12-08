@@ -135,7 +135,7 @@ Mientras el push está desactivado:
 - Un aviso a través de una regla push no se envía. El registro de guardia de la persona dice `Push notification not sent: Push notifications are turned off on this server.`
 - La preparación de guardia cuenta los dispositivos push como inutilizables, y la alternativa los omite. Quien tiene un dispositivo push como único método verificado aparece como inaccesible.
 
-Para seguir llegando a las personas en su teléfono, añade un [canal personalizado](/docs/self-hosted/custom-notification-channels) para tu propia aplicación o pasarela. Cada servidor de OneUptime vuelve a leer el interruptor en los 10 segundos siguientes a un cambio. Cuando el push se vuelve a activar, los dispositivos se registran de nuevo desde la aplicación móvil la próxima vez que se inicia, o desde el navegador.
+Para seguir llegando a las personas en su teléfono, añade un [canal personalizado](/docs/self-hosted/custom-notification-channels) para tu propia aplicación o pasarela. Cada servidor de OneUptime vuelve a leer el interruptor en los 10 segundos siguientes a un cambio. Cuando el push se vuelve a activar, los dispositivos se registran de nuevo desde la aplicación móvil la próxima vez que se inicia, o desde el navegador. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Alertas críticas de guardia (anular el modo silencio)
 

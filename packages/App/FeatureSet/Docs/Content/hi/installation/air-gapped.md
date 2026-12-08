@@ -191,7 +191,7 @@ IMAGE_REGISTRY=registry.example.com
 
 | कनेक्शन | कब | एयर-गैप्ड नेटवर्क के भीतर |
 | --- | --- | --- |
-| मोबाइल ऐप पुश | कोई इस सर्वर पर OneUptime मोबाइल ऐप में साइन इन करता है: पुश `oneuptime.com` पर OneUptime के पुश रिले से होकर जाता है, या आपके अपने टोकन के साथ Expo से। | इसके बजाय लोगों को ईमेल, वेबहुक या अपने नेटवर्क पर किसी चैट सर्वर से पेज करें। [पुश सूचनाएँ](/docs/self-hosted/push-notifications) देखें। |
+| मोबाइल ऐप पुश | कोई इस सर्वर पर OneUptime मोबाइल ऐप में साइन इन करता है: पुश `oneuptime.com` पर OneUptime के पुश रिले से होकर जाता है, या आपके अपने टोकन के साथ Expo से। | इसके बजाय लोगों को ईमेल, वेबहुक या अपने नेटवर्क पर किसी चैट सर्वर से पेज करें। [पुश सूचनाएँ](/docs/self-hosted/push-notifications) देखें। For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | DNS मॉनिटर की DNSSEC जाँच | जिस DNS मॉनिटर का अपना कोई DNS सर्वर नहीं है, वह DNSSEC को `8.8.8.8` से जाँचता है। | हर DNS मॉनिटर को अपना DNS सर्वर दें। |
 | डोमेन मॉनिटर | वे पंजीकरण डेटा रजिस्ट्रियों के RDAP सर्वर से पढ़ते हैं, जो IANA के ज़रिए मिलते हैं। | डोमेन मॉनिटर इस्तेमाल न करें। |
 | MCP साइन-इन | जो MCP क्लाइंट अपने मेटाडेटा को किसी पते से बताता है, उसे उसी पते से पढ़ा जाता है। | `mcpOAuth.disableClientIdMetadataDocuments: true` सेट करें। |

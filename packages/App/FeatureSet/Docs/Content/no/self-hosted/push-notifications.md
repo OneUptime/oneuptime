@@ -135,7 +135,7 @@ Mens push er slått av:
 - En varsling gjennom en push-regel sendes ikke. Vaktloggen til personen sier `Push notification not sent: Push notifications are turned off on this server.`
 - Beredskapen teller push-enheter som ubrukelige, og reserveløsningen hopper over dem. Den som bare har en push-enhet som verifisert metode, vises som utilgjengelig.
 
-For fortsatt å nå folk på telefonen kan du legge til en [egendefinert kanal](/docs/self-hosted/custom-notification-channels) for din egen app eller gateway. Hver OneUptime-server leser bryteren på nytt innen 10 sekunder etter en endring. Når push slås på igjen, registreres enhetene på nytt fra mobilappen neste gang den starter, eller fra nettleseren.
+For fortsatt å nå folk på telefonen kan du legge til en [egendefinert kanal](/docs/self-hosted/custom-notification-channels) for din egen app eller gateway. Hver OneUptime-server leser bryteren på nytt innen 10 sekunder etter en endring. Når push slås på igjen, registreres enhetene på nytt fra mobilappen neste gang den starter, eller fra nettleseren. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Kritiske vaktvarsler (overstyre lydløs modus)
 

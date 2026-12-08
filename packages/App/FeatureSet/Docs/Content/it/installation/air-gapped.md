@@ -191,7 +191,7 @@ Con i valori qui sopra, OneUptime non apre di sua iniziativa alcuna connessione 
 
 | Connessione | Quando | Nella rete isolata |
 | --- | --- | --- |
-| Notifiche push dell'app mobile | Qualcuno accede all'app mobile di OneUptime su questo server: le notifiche push passano dal relay push di OneUptime su `oneuptime.com`, oppure da Expo con un tuo token. | Contatta invece le persone via email, webhook o un server di chat nella tua rete. Vedi [Notifiche push](/docs/self-hosted/push-notifications). |
+| Notifiche push dell'app mobile | Qualcuno accede all'app mobile di OneUptime su questo server: le notifiche push passano dal relay push di OneUptime su `oneuptime.com`, oppure da Expo con un tuo token. | Contatta invece le persone via email, webhook o un server di chat nella tua rete. Vedi [Notifiche push](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | Controlli DNSSEC dei monitor DNS | Un monitor DNS senza un proprio server DNS controlla DNSSEC tramite `8.8.8.8`. | Dai a ogni monitor DNS il tuo server DNS. |
 | Monitor dei domini | Leggono i dati di registrazione dai server RDAP dei registri dei domini, trovati tramite IANA. | Non usare i monitor dei domini. |
 | Accesso MCP | I metadati di un client MCP che li indica con un indirizzo vengono letti da quell'indirizzo. | Imposta `mcpOAuth.disableClientIdMetadataDocuments: true`. |

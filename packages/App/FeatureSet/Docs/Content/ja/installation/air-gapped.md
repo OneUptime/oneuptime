@@ -191,7 +191,7 @@ IMAGE_REGISTRY=registry.example.com
 
 | 接続 | いつ | エアギャップ内では |
 | --- | --- | --- |
-| モバイルアプリのプッシュ | 誰かがこのサーバーで OneUptime のモバイルアプリにサインインしたとき: プッシュは `oneuptime.com` にある OneUptime のプッシュリレーか、自分のトークンを使った Expo を経由します。 | 代わりに、メール、Webhook、ネットワーク内のチャットサーバーで人を呼び出します。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。 |
+| モバイルアプリのプッシュ | 誰かがこのサーバーで OneUptime のモバイルアプリにサインインしたとき: プッシュは `oneuptime.com` にある OneUptime のプッシュリレーか、自分のトークンを使った Expo を経由します。 | 代わりに、メール、Webhook、ネットワーク内のチャットサーバーで人を呼び出します。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。 For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | DNS モニターの DNSSEC チェック | 独自の DNS サーバーを指定していない DNS モニターは、`8.8.8.8` に対して DNSSEC をチェックします。 | 各 DNS モニターに自分の DNS サーバーを指定します。 |
 | ドメインモニター | IANA を通じて見つけたレジストリの RDAP サーバーから、登録データを読み取ります。 | ドメインモニターは使いません。 |
 | MCP のサインイン | アドレスでメタデータを示す MCP クライアントについて、そのアドレスからメタデータを読み取ります。 | `mcpOAuth.disableClientIdMetadataDocuments: true` を設定します。 |

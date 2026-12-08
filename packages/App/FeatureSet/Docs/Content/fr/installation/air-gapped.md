@@ -191,7 +191,7 @@ Avec les valeurs ci-dessus, OneUptime n'établit de lui-même aucune connexion h
 
 | Connexion | Quand | Dans le réseau isolé |
 | --- | --- | --- |
-| Notifications push de l'application mobile | Quelqu'un se connecte à l'application mobile OneUptime sur ce serveur : les notifications push passent par le relais push de OneUptime sur `oneuptime.com`, ou par Expo avec votre propre jeton. | Prévenez plutôt les gens par e-mail, par webhook ou par un serveur de chat de votre réseau. Voir [Notifications push](/docs/self-hosted/push-notifications). |
+| Notifications push de l'application mobile | Quelqu'un se connecte à l'application mobile OneUptime sur ce serveur : les notifications push passent par le relais push de OneUptime sur `oneuptime.com`, ou par Expo avec votre propre jeton. | Prévenez plutôt les gens par e-mail, par webhook ou par un serveur de chat de votre réseau. Voir [Notifications push](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
 | Vérifications DNSSEC des moniteurs DNS | Un moniteur DNS sans serveur DNS propre vérifie DNSSEC auprès de `8.8.8.8`. | Donnez à chaque moniteur DNS votre propre serveur DNS. |
 | Moniteurs de domaine | Ils lisent les données d'enregistrement sur les serveurs RDAP des registres, trouvés via l'IANA. | N'utilisez pas de moniteurs de domaine. |
 | Connexion MCP | Les métadonnées d'un client MCP qui les désigne par une adresse sont lues à cette adresse. | Définissez `mcpOAuth.disableClientIdMetadataDocuments: true`. |

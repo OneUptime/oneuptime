@@ -135,7 +135,7 @@ Enquanto o push estiver desativado:
 - Um alerta por uma regra de push não é enviado. O registro de plantão da pessoa diz `Push notification not sent: Push notifications are turned off on this server.`
 - A prontidão do plantão conta os dispositivos de push como inutilizáveis, e a alternativa os ignora. Quem tem um dispositivo de push como único método verificado aparece como inacessível.
 
-Para continuar alcançando as pessoas no celular, adicione um [canal personalizado](/docs/self-hosted/custom-notification-channels) para o seu próprio app ou gateway. Cada servidor do OneUptime lê o interruptor de novo em até 10 segundos depois de uma mudança. Quando o push é ativado de novo, os dispositivos são registrados de novo pelo app móvel na próxima vez que ele abrir, ou pelo navegador.
+Para continuar alcançando as pessoas no celular, adicione um [canal personalizado](/docs/self-hosted/custom-notification-channels) para o seu próprio app ou gateway. Cada servidor do OneUptime lê o interruptor de novo em até 10 segundos depois de uma mudança. Quando o push é ativado de novo, os dispositivos são registrados de novo pelo app móvel na próxima vez que ele abrir, ou pelo navegador. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Alertas críticos de plantão (ignorando o modo silencioso)
 
