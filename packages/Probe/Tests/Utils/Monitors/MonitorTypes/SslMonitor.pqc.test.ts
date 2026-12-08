@@ -4,7 +4,9 @@ process.env["PROBE_KEY"] = "test-probe-key";
 
 import {
   afterAll,
+  afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   jest,
@@ -40,6 +42,9 @@ import net, { AddressInfo } from "net";
 import os from "os";
 import path from "path";
 import tls from "tls";
+import URL from "Common/Types/API/URL";
+import PositiveNumber from "Common/Types/PositiveNumber";
+import Sleep from "Common/Types/Sleep";
 import SSLMonitor, {
   SslResponse,
 } from "../../../../Utils/Monitors/MonitorTypes/SslMonitor";
@@ -316,5 +321,101 @@ describe("SSLMonitor TLS and post-quantum key-exchange inspection", () => {
     expect(response.postQuantumKeyExchangeGroup).toBeUndefined();
     // Strict handshake + lenient fallback only (no extra PQC probe handshake).
     expect(running.connectionCount()).toBe(2);
+  }, 30000);
+});
+
+/*
+ * A monitor's check goes through ping(), which retries a certificate that
+ * fails validation, as every self-signed one here does. Each attempt opens
+ * a strict handshake and one more for the certificate's details; the
+ * post-quantum probe runs once per check, for the result the check keeps.
+ */
+describe("SSLMonitor.ping asks about post-quantum key exchange once per check", () => {
+  const RETRIES: number = 2;
+  const ATTEMPT_CONNECTIONS: number = 2 * (RETRIES + 1);
+
+  beforeEach(() => {
+    jest.spyOn(Sleep, "sleep").mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function check(port: number): Promise<SslResponse | null> {
+    return SSLMonitor.ping(URL.fromString(`https://127.0.0.1:${port}`), {
+      retry: RETRIES,
+      timeout: new PositiveNumber(5000),
+      isOnlineCheckRequest: true,
+    });
+  }
+
+  test("a hybrid server's retried certificate reports the group it takes, from one probe", async () => {
+    if (!runtimeSupportsPqc) {
+      return;
+    }
+
+    const running: RunningServer = await startTlsServer({
+      cert: ecCert,
+      key: ecKey,
+      ecdhCurve: "X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1",
+      minVersion: "TLSv1.3",
+    });
+
+    const response: SslResponse | null = await check(running.port);
+
+    expect(response?.isOnline).toBe(true);
+    expect(response?.isValidCertificate).toBe(false);
+    expect(response?.totalAttempts).toBe(RETRIES + 1);
+    expect(response?.supportsPostQuantumKeyExchange).toBe(true);
+    expect(response?.postQuantumKeyExchangeGroup).toBe("X25519MLKEM768");
+    /*
+     * The probe: a handshake offering every hybrid group, then - when this
+     * runtime has more than one - one naming X25519MLKEM768, the first it
+     * tries.
+     */
+    const probeHandshakes: number =
+      SSLMonitor.getSupportedPqcGroups().length > 1 ? 2 : 1;
+    expect(running.connectionCount()).toBe(
+      ATTEMPT_CONNECTIONS + probeHandshakes,
+    );
+  }, 30000);
+
+  test("a classical-only server's retried certificate is answered false from one probe handshake", async () => {
+    if (!runtimeSupportsPqc) {
+      return;
+    }
+
+    const running: RunningServer = await startTlsServer({
+      cert: ecCert,
+      key: ecKey,
+      ecdhCurve: "X25519:prime256v1",
+      minVersion: "TLSv1.3",
+    });
+
+    const response: SslResponse | null = await check(running.port);
+
+    expect(response?.isOnline).toBe(true);
+    expect(response?.totalAttempts).toBe(RETRIES + 1);
+    expect(response?.supportsPostQuantumKeyExchange).toBe(false);
+    expect(response?.postQuantumKeyExchangeGroup).toBeUndefined();
+    expect(running.connectionCount()).toBe(ATTEMPT_CONNECTIONS + 1);
+  }, 30000);
+
+  test("a TLS 1.2-only server's retried certificate is answered false without a probe handshake", async () => {
+    const running: RunningServer = await startTlsServer({
+      cert: ecCert,
+      key: ecKey,
+      minVersion: "TLSv1.2",
+      maxVersion: "TLSv1.2",
+    });
+
+    const response: SslResponse | null = await check(running.port);
+
+    expect(response?.isOnline).toBe(true);
+    expect(response?.tlsProtocol).toBe("TLSv1.2");
+    expect(response?.totalAttempts).toBe(RETRIES + 1);
+    expect(response?.supportsPostQuantumKeyExchange).toBe(false);
+    expect(running.connectionCount()).toBe(ATTEMPT_CONNECTIONS);
   }, 30000);
 });
