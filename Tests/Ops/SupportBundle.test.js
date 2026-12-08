@@ -118,15 +118,28 @@ const APP_LOG = [
 /*
  * What ClickHouse logged of two statements it ran (#13399): a user's
  * password and an S3 secret key that no setting names, so only the
- * patterns find them.
+ * patterns find them. And of the statements that hold the password of a
+ * table function and of a database engine, an S3 session token and an
+ * Azure storage account's key, as an argument and in a connection string
+ * (#13408).
  */
 const STATEMENT_SECRETS = {
   userPassword: "ch-User-Pa55word-13399",
   s3SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  tableFunctionPassword: "mysql-Pa55word-13408",
+  remotePassword: "remote-Pa55word-13408",
+  databaseEnginePassword: "pg-Db-Pa55word-13408",
+  s3SessionToken: "IQoJb3JpZ2luX2VjEJr/Session+Token=13408",
+  azureAccountKey: "acct-Key-13408/AbCdEf+GhIj==",
+  azureConnectionStringKey: "conn-Key-13408/AbCd+Ef==",
 };
 const CLICKHOUSE_LOG = [
   `2026-12-04T09:59:00.000Z clickhouse  | executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '${STATEMENT_SECRETS.userPassword}'`,
   `2026-12-04T09:59:00.500Z clickhouse  | executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', 'AKIAIOSFODNN7EXAMPLE', '${STATEMENT_SECRETS.s3SecretKey}')`,
+  `2026-12-04T09:59:00.600Z clickhouse  | executeQuery: SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', '${STATEMENT_SECRETS.tableFunctionPassword}') JOIN remoteSecure('ch-2:9440', shop.t, 'reader', '${STATEMENT_SECRETS.remotePassword}', rand()) USING (id)`,
+  `2026-12-04T09:59:00.700Z clickhouse  | executeQuery: CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', '${STATEMENT_SECRETS.databaseEnginePassword}', 'schema_name', 1)`,
+  `2026-12-04T09:59:00.800Z clickhouse  | executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/y.csv', 'AKIAIOSFODNN7EXAMPLE', '${STATEMENT_SECRETS.s3SecretKey}', '${STATEMENT_SECRETS.s3SessionToken}', 'CSV')`,
+  `2026-12-04T09:59:00.900Z clickhouse  | executeQuery: SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', '${STATEMENT_SECRETS.azureAccountKey}', 'CSV') UNION ALL SELECT * FROM azureBlobStorage('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=${STATEMENT_SECRETS.azureConnectionStringKey};EndpointSuffix=core.windows.net', 'c', 'x.csv')`,
   "",
 ].join("\n");
 
@@ -726,6 +739,11 @@ describe("npm run doctor -- --bundle", () => {
       [
         "executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '***REDACTED***'",
         "2026-12-04T09:59:00.500Z clickhouse  | executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', '***REDACTED***', '***REDACTED***')",
+        // A table function's and a database engine's password, an S3 session token and an Azure key; the host, database and table kept (#13408).
+        "2026-12-04T09:59:00.600Z clickhouse  | executeQuery: SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', '***REDACTED***') JOIN remoteSecure('ch-2:9440', shop.t, 'reader', '***REDACTED***', rand()) USING (id)",
+        "2026-12-04T09:59:00.700Z clickhouse  | executeQuery: CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', '***REDACTED***', 'schema_name', 1)",
+        "2026-12-04T09:59:00.800Z clickhouse  | executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/y.csv', '***REDACTED***', '***REDACTED***', '***REDACTED***', 'CSV')",
+        "2026-12-04T09:59:00.900Z clickhouse  | executeQuery: SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', '***REDACTED***', 'CSV') UNION ALL SELECT * FROM azureBlobStorage('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=***REDACTED***;EndpointSuffix=core.windows.net', 'c', 'x.csv')",
       ].join("\n"),
     );
     expect(entryOf(archive, "versions.txt").text).toContain(
