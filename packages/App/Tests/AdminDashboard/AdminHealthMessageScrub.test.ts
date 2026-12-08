@@ -230,3 +230,61 @@ describe("SQL keeps its secrets hidden, exactly as before", () => {
     );
   });
 });
+
+/*
+ * A STACK FRAME KEEPS ITS LOCATION, AND "BEARER" ITS WORD (#13400).
+ *
+ * In a message, "(" after a space and a keyword that ends a longer word -
+ * a function's name, as validateToken - opens a stack frame's location,
+ * not a value; and "Bearer" hides what follows it when that reads as a
+ * token, not as a word. A token is hidden as ever, and text that may hold
+ * SQL, a command or data hides both as it always did.
+ */
+describe("scrubSecretsFromMessage keeps a stack frame's location and the word after Bearer (#13400)", () => {
+  test.each([
+    "A Bearer token is required",
+    "at validateToken (/app/x.js:1:2)",
+    "    at Object.getAccessToken (/usr/src/app/Server/Utils/Auth.ts:42:17)",
+    "at async refreshToken (node:internal/process/task_queues:95:5)",
+    "Missing Bearer token in the Authorization header",
+    "the Bearer scheme is not supported",
+  ])("%s", (message: string) => {
+    expect(scrubSecretsFromMessage(message)).toBe(message);
+  });
+
+  test.each([
+    [
+      "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+      "Authorization: Bearer ***REDACTED***",
+    ],
+    [
+      "upstream refused Bearer 3f9a2b7c4d5e6f708192a3b4c5d6e7f8",
+      "upstream refused Bearer ***REDACTED***",
+    ],
+    [
+      "sent bearer tok_live_51HxYz rejected",
+      "sent bearer ***REDACTED*** rejected",
+    ],
+    [
+      "the job failed: Bearer dXNlcjpwYXNz was refused",
+      "the job failed: Bearer ***REDACTED*** was refused",
+    ],
+    // After a keyword that ends a longer word, a value that opens with no "(" is hidden as ever.
+    [
+      "githubToken ghp_16C7e42F292c6912E7710c838347Ae178B4a was refused",
+      "githubToken '***REDACTED***' was refused",
+    ],
+    ["clientSecret 'two words'", "clientSecret '***REDACTED***'"],
+  ])("%s", (message: string, scrubbed: string) => {
+    expect(scrubSecretsFromMessage(message)).toBe(scrubbed);
+  });
+
+  test("as text, both are hidden as they always were", () => {
+    expect(scrubSecretsFromText("at validateToken (/app/x.js:1:2)")).toBe(
+      "at validateToken '***REDACTED***')",
+    );
+    expect(scrubSecretsFromText("A Bearer token is required")).toBe(
+      "A Bearer ***REDACTED*** '***REDACTED***' required",
+    );
+  });
+});

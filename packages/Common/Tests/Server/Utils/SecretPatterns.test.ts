@@ -27,6 +27,7 @@ interface CorpusLine {
   secrets: Array<string>;
   scrubbed: string;
   app: string;
+  message: string;
 }
 
 interface Corpus {

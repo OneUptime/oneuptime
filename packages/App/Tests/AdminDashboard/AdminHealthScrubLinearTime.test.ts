@@ -22,7 +22,8 @@ import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
  * setting tells a word of a sentence from a value: the shapes a keyword,
  * a separator and a long value that is almost a word make are read in
  * well under two seconds too. And so are the shapes of a ClickHouse
- * user's password, an S3 call's secret key and a run of keywords (#13399).
+ * user's password, an S3 call's secret key and a run of keywords (#13399),
+ * and of "Bearer" and what follows it (#13400).
  * ---------------------------------------------------------------------------
  */
 
@@ -70,6 +71,11 @@ const SHAPES: Array<[string, string]> = [
     "x_token " + repeat("token ", LENGTH),
   ],
   ["a name's keyword and BY, again and again", repeat("x_token by ", LENGTH)],
+  // Bearer and what follows it (#13400).
+  ["Bearer, again and again", repeat("Bearer ", LENGTH)],
+  ["Bearer and a long word", "Bearer " + repeat("a", LENGTH) + "1"],
+  ["Bearer and a word of many parts", "Bearer " + repeat("a-", LENGTH) + "1"],
+  ["Bearer and a token, again and again", repeat("Bearer abcdefgh1 ", LENGTH)],
 ];
 
 // The shapes a keyword, its separator and a value that is almost a word make.
@@ -106,6 +112,10 @@ const MESSAGE_SHAPES: Array<[string, string]> = [
     "the start of a keyword, again and again",
     repeat("secret_access_ke", LENGTH),
   ],
+  // A keyword that ends a longer word, then a space (#13400).
+  ["a name's keyword and opening brackets", "getToken " + repeat("(", LENGTH)],
+  ["a name's keyword and a long word", "getToken " + repeat("a", LENGTH) + "1"],
+  ["names' keywords and spaces", repeat("getToken ", LENGTH)],
 ];
 
 describe("scrubSecretsFromText reads a long text in time in line with its length", () => {
