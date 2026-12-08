@@ -259,10 +259,7 @@ describe("a template list's View opens the template's page", () => {
       const TabbedPage: TabbedPage = list.tabbedPage!;
 
       await draw(
-        <TabbedPage
-          {...propsOn(tabbedRoute)}
-          initialTabName={list.tabName}
-        />,
+        <TabbedPage {...propsOn(tabbedRoute)} initialTabName={list.tabName} />,
       );
 
       const table: RecordedTable = tableOf(list);
