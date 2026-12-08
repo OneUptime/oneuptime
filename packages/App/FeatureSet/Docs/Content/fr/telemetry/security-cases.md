@@ -225,7 +225,7 @@ Les cartes sont affichées pour les lecteurs du dossier qui peuvent aussi lire l
 
 ## Priorités et statuts des dossiers
 
-Chaque projet a ses propres priorités et statuts de dossier, sous **Produits → Événements de sécurité → Paramètres → Priorités des dossiers** et **Statuts des dossiers**. Renommez-les, changez leur couleur, faites-les glisser dans un autre ordre et ajoutez les vôtres, comme un statut « Triage » ou une priorité « Urgence » au-dessus de **Critique**. Un nouveau nom s'affiche partout à la fois : dans la file, sur les pages des dossiers et la vue d'ensemble, dans les notifications, dans Slack, Microsoft Teams et Mattermost, et dans les messages des playbooks.
+Chaque projet a ses propres priorités et statuts de dossier, sous **Produits → Événements de sécurité → Paramètres → Priorités des dossiers** et **Statuts des dossiers**. Renommez-les, changez leur couleur, faites-les glisser dans un autre ordre et ajoutez les vôtres, comme un statut « Triage » ou une priorité « Urgence » au-dessus de **Critique**. Un nouveau nom s'affiche partout à la fois : dans la file, sur les pages des dossiers et la vue d'ensemble, dans les notifications, dans Slack, Microsoft Teams, Mattermost et Matrix, et dans les messages des playbooks.
 
 Certains sont prédéfinis, car OneUptime lit ce qu'ils signifient. On peut les renommer et changer leur couleur, mais pas les supprimer ni les archiver, et ils gardent leur ordre :
 
@@ -238,7 +238,7 @@ Certains sont prédéfinis, car OneUptime lit ce qu'ils signifient. On peut les 
 | Les priorités Critique, Élevé, Medium, Low et Informatifs | Une détection ouvre son dossier à la priorité de sa gravité, et un dossier ouvert par quelqu'un commence à Medium |
 
 - L'emplacement d'un statut décide de ce que compte un dossier qui s'y trouve, comme le montre la colonne **Compte comme** : à partir du statut pris en charge, pris en charge ; à partir du statut confiné, confiné ; à partir du statut fermé, fermé. Un statut que vous ajoutez se place juste au-dessus du statut fermé, et faire passer un dossier dans un statut qui le ferme demande d'abord un verdict.
-- Le rang d'une priorité indique son urgence, la plus urgente en premier : **Pour les dossiers d'au moins**, les choix de notification et les règles Slack, Microsoft Teams et Mattermost lisent cet ordre. Une priorité que vous ajoutez se place à la fin, et la colonne **Gravité de la détection** indique quelles détections ouvrent leurs dossiers à chaque priorité prédéfinie.
+- Le rang d'une priorité indique son urgence, la plus urgente en premier : **Pour les dossiers d'au moins**, les choix de notification et les règles Slack, Microsoft Teams, Mattermost et Matrix lisent cet ordre. Une priorité que vous ajoutez se place à la fin, et la colonne **Gravité de la détection** indique quelles détections ouvrent leurs dossiers à chaque priorité prédéfinie.
 
 Pour ne plus utiliser un statut ou une priorité à vous, utilisez **Archiver** sur sa ligne. Plus personne ne peut le choisir, et l'API, Terraform et MCP le refusent, mais les dossiers qui l'ont le gardent, et vous pouvez toujours filtrer dessus. Les valeurs archivées sont listées dans la section repliée **Statuts de dossier archivés** ou **Priorités de dossier archivées** sous le tableau, où **Désarchiver** en rétablit une. **Supprimer** est refusé tant que des dossiers ont la valeur ou qu'un playbook part de la priorité.
 
@@ -319,7 +319,7 @@ Aucun message WhatsApp n'est envoyé pour les dossiers de sécurité. Une notifi
 
 Une étape en attente de votre approbation vous arrive dans Slack ou Microsoft Teams sous forme d'un message depuis lequel vous pouvez l'approuver, et son e-mail dit ce que l'étape va faire et pourquoi : voir [Approuver depuis Slack et Microsoft Teams](#approuver-depuis-slack-et-microsoft-teams).
 
-### Publier dans des canaux Slack, Microsoft Teams et Mattermost
+### Publier dans des canaux Slack, Microsoft Teams, Mattermost et Matrix
 
 Pour publier dans un canal, ajoutez une règle sous **Produits → Événements de sécurité → Espace de travail → Slack** (ou **Microsoft Teams**, **Mattermost** ou **Matrice**). Si aucun n'est connecté, la seule entrée de la section est **Connecter un espace de travail**. Une règle nomme les canaux où publier (et, dans Microsoft Teams, les conversations) et, si vous le souhaitez, les dossiers qu'elle concerne :
 

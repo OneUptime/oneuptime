@@ -2097,12 +2097,15 @@ describe("Project Settings", () => {
       "An OpenStack budget opens on its cloud's **Spend** page",
     );
 
-    // A summary on the Summary tab of its workspace's page.
+    // A summary on the Summary tab of its workspace's page, Matrix's too.
     expect(
       readDashboardSource("Components/Workspace/WorkspaceSummaryTab.ts"),
     ).toContain('WORKSPACE_SUMMARY_TAB_NAME: string = "Summary"');
+    expect(recordPages).toContain(
+      "incidents: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,",
+    );
     expect(unique).toContain(
-      "a workspace summary on the **Summary** tab of its Slack, Microsoft Teams or Mattermost page",
+      "a workspace summary on the **Summary** tab of its Slack, Microsoft Teams, Mattermost or Matrix page",
     );
 
     // AI agents have no page, and the card says so.
