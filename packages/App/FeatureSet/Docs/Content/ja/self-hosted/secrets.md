@@ -59,7 +59,7 @@ tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
 
 Docker Compose では、その値を `config.env` に書いて `npm start` を実行します。Kubernetes では、`encryptionSecret` (またはチャートに渡す Secret) をその値にして `helm upgrade` を実行します。`ENCRYPTION_SECRET_FILE` がファイルを指定している場合、OneUptime は代わりにそのファイルからキーを読み込み、それも起動時にだけ読み込みます。その値をそのファイル、またはファイルの取得元のシークレットストアに入れてから、OneUptime を再起動します (`npm start`、または `kubectl rollout restart deployment -n <namespace>`)。
 
-スタンドアロン・クイックスタートでは、その値を `compose.quickstart.yml` の横にある `.env` の `ENCRYPTION_SECRET` に書き、`docker compose -f compose.quickstart.yml up -d` を実行します: `init-secrets` が、OneUptime の起動前にその値を `server-secrets` ボリュームに書き込みます。
+スタンドアロン・クイックスタートでは、その値を `compose.quickstart.yml` の横にある `.env` の `ENCRYPTION_SECRET` に書き、`docker compose -f compose.quickstart.yml up -d --force-recreate app ingress` を実行します: `init-secrets` が、OneUptime の起動前にその値を `server-secrets` ボリュームに書き込みます。
 :::
 
 その値がなければ、保存された認証情報を読み戻すことはできません。それでも今あるキーで OneUptime を起動するには、`ALLOW_ENCRYPTION_SECRET_MISMATCH=true` を設定します。Docker Compose では `config.env` に、Kubernetes ではチャートの `extraEnv` に設定します:

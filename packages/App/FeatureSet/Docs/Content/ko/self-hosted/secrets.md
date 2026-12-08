@@ -59,7 +59,7 @@ tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
 
 Docker Compose에서는 그 값을 `config.env`에 넣고 `npm start`를 실행하세요. Kubernetes에서는 `encryptionSecret`(또는 차트에 넘겨준 Secret)을 그 값으로 설정하고 `helm upgrade`를 실행하세요. `ENCRYPTION_SECRET_FILE`이 파일을 지정하면 OneUptime은 대신 그 파일에서 키를 읽으며, 시작할 때만 읽습니다. 그 값을 그 파일이나 파일을 가져오는 시크릿 저장소에 넣은 다음 OneUptime을 다시 시작하세요(`npm start` 또는 `kubectl rollout restart deployment -n <namespace>`).
 
-독립 실행 빠른 시작에서는 그 값을 `compose.quickstart.yml` 옆의 `.env`에 `ENCRYPTION_SECRET`으로 넣고 `docker compose -f compose.quickstart.yml up -d`를 실행하세요. `init-secrets`가 OneUptime이 시작되기 전에 그 값을 `server-secrets` 볼륨에 씁니다.
+독립 실행 빠른 시작에서는 그 값을 `compose.quickstart.yml` 옆의 `.env`에 `ENCRYPTION_SECRET`으로 넣고 `docker compose -f compose.quickstart.yml up -d --force-recreate app ingress`를 실행하세요. `init-secrets`가 OneUptime이 시작되기 전에 그 값을 `server-secrets` 볼륨에 씁니다.
 :::
 
 그 값이 없으면 저장된 자격 증명을 다시 읽을 수 없습니다. 그래도 지금 있는 키로 OneUptime을 시작하려면 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`를 설정하세요. Docker Compose에서는 `config.env`에, Kubernetes에서는 차트의 `extraEnv`에 설정합니다:

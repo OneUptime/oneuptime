@@ -74,12 +74,14 @@ export const ENCRYPTION_SECRET_MISMATCH_MESSAGE: string = `${ENCRYPTION_SECRET_M
  * The fix in the words of the standalone quickstart (#13059), which has no
  * config.env and no Secret: its init-secrets keeps the key in the
  * server-secrets volume, and its backup is oneuptime-secrets.tar (the Docker
- * Compose guide, "Back up the quickstart"). The same words as
+ * Compose guide, "Back up the quickstart"). The app and the ingress read the
+ * key from the volume only as they start, so they are recreated with it,
+ * as the quickstart's doctor says of its cluster key. The same words as
  * InstallationHealth's EncryptionSecretMismatch on the quickstart.
  */
 export const ENCRYPTION_SECRET_MISMATCH_FIX_ON: InstallKindWords = {
   [ServerInstallKind.DockerComposeQuickstart]:
-    "Set ENCRYPTION_SECRET back to the value it had when the data was written: the quickstart keeps it in its server-secrets volume, which oneuptime-secrets.tar backs up (tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET prints it). Put that value in ENCRYPTION_SECRET in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+    "Set ENCRYPTION_SECRET back to the value it had when the data was written: the quickstart keeps it in its server-secrets volume, which oneuptime-secrets.tar backs up (tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET prints it). Put that value in ENCRYPTION_SECRET in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d --force-recreate app ingress.",
 };
 
 // What is wrong, and what to do on this install: the message above anywhere else.

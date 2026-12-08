@@ -59,7 +59,7 @@ tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
 
 В Docker Compose укажите его в `config.env` и выполните `npm start`. В Kubernetes задайте его в `encryptionSecret` (или в Secret, который вы передаёте чарту) и выполните `helm upgrade`. Если `ENCRYPTION_SECRET_FILE` указывает на файл, OneUptime берёт ключ из этого файла и читает его только при запуске: запишите значение в этот файл или в хранилище секретов, из которого он берётся, а затем перезапустите OneUptime (`npm start` или `kubectl rollout restart deployment -n <namespace>`).
 
-В автономном быстром старте укажите его в `ENCRYPTION_SECRET` в файле `.env` рядом с `compose.quickstart.yml` и выполните `docker compose -f compose.quickstart.yml up -d`: его `init-secrets` записывает значение в том `server-secrets` до запуска OneUptime.
+В автономном быстром старте укажите его в `ENCRYPTION_SECRET` в файле `.env` рядом с `compose.quickstart.yml` и выполните `docker compose -f compose.quickstart.yml up -d --force-recreate app ingress`: его `init-secrets` записывает значение в том `server-secrets` до запуска OneUptime.
 :::
 
 Без этого значения сохранённые учётные данные прочитать не удастся. Чтобы всё равно запустить OneUptime с тем ключом, который у него есть, задайте `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: в `config.env` в Docker Compose или в `extraEnv` чарта в Kubernetes:
