@@ -375,6 +375,11 @@ export const CASCADES: ReadonlyArray<PublishedCascade> = [
     tableName: "StatusPageResource",
     foreignKey: "statusPageMonitorRuleId",
   },
+  {
+    parentTable: "StatusPageMonitorGroupRule",
+    tableName: "StatusPageResource",
+    foreignKey: "statusPageMonitorGroupRuleId",
+  },
   // A page's or a group's monitor rules go with it, and their resources too.
   {
     parentTable: "StatusPage",
@@ -384,6 +389,17 @@ export const CASCADES: ReadonlyArray<PublishedCascade> = [
   {
     parentTable: "StatusPageGroup",
     tableName: "StatusPageMonitorRule",
+    foreignKey: "statusPageGroupId",
+  },
+  // A page's or a group's monitor group rules, the same way.
+  {
+    parentTable: "StatusPage",
+    tableName: "StatusPageMonitorGroupRule",
+    foreignKey: "statusPageId",
+  },
+  {
+    parentTable: "StatusPageGroup",
+    tableName: "StatusPageMonitorGroupRule",
     foreignKey: "statusPageGroupId",
   },
 ];

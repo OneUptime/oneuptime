@@ -1,4 +1,5 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import Includes from "Common/Types/BaseDatabase/Includes";
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import PageComponentProps from "../../PageComponentProps";
 import ObjectID from "Common/Types/ObjectID";
@@ -18,10 +19,14 @@ import {
 } from "Common/UI/Components/ModelTable/BaseModelTable";
 import IncidentAlert from "Common/Models/DatabaseModels/IncidentAlert";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import AlertState from "Common/Models/DatabaseModels/AlertState";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import AlertElement from "../../../Components/Alert/Alert";
+import MonitorElement from "../../../Components/Monitor/Monitor";
 import UserElement from "../../../Components/User/User";
+import OneUptimeDate from "Common/Types/Date";
 import {
   createIncidentAlertLink,
   fetchAlertLinkOptions,
@@ -69,39 +74,75 @@ const IncidentViewAlerts: FunctionComponent<
   const [refreshToggle, setRefreshToggle] = useState<boolean>(false);
 
   /*
-   * Relations are only joined one level deep, so an alert's current state
-   * cannot be selected through the link row - it is looked up here by id.
+   * Relations are only joined one level deep, so an alert's current state,
+   * severity and monitor cannot be selected through the link row - they are
+   * looked up here by id.
    */
   const [alertStates, setAlertStates] = useState<AlertState[]>([]);
+  const [alertSeverities, setAlertSeverities] = useState<AlertSeverity[]>([]);
+  const [monitorsById, setMonitorsById] = useState<Record<string, Monitor>>({});
 
   useEffect(() => {
-    const fetchStates: () => Promise<void> = async (): Promise<void> => {
-      try {
-        const result: ListResult<AlertState> =
-          await ModelAPI.getList<AlertState>({
-            modelType: AlertState,
-            query: {
-              projectId: ProjectUtil.getCurrentProjectId()!,
-            },
-            limit: LIMIT_PER_PROJECT,
-            skip: 0,
-            select: {
-              _id: true,
-              name: true,
-              color: true,
-              order: true,
-            },
-            sort: {
-              order: SortOrder.Ascending,
-            },
-          });
-        setAlertStates(result.data);
-      } catch {
-        // Silently fail - states just won't show
+    const fetchLookups: () => Promise<void> = async (): Promise<void> => {
+      const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+      if (!projectId) {
+        return;
+      }
+
+      const [statesResult, severitiesResult]: [
+        ListResult<AlertState> | null,
+        ListResult<AlertSeverity> | null,
+      ] = await Promise.all([
+        ModelAPI.getList<AlertState>({
+          modelType: AlertState,
+          query: {
+            projectId: projectId,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            _id: true,
+            name: true,
+            color: true,
+            order: true,
+          },
+          sort: {
+            order: SortOrder.Ascending,
+          },
+        }).catch(() => {
+          return null;
+        }),
+        ModelAPI.getList<AlertSeverity>({
+          modelType: AlertSeverity,
+          query: {
+            projectId: projectId,
+          },
+          limit: LIMIT_PER_PROJECT,
+          skip: 0,
+          select: {
+            _id: true,
+            name: true,
+            color: true,
+            order: true,
+          },
+          sort: {
+            order: SortOrder.Ascending,
+          },
+        }).catch(() => {
+          return null;
+        }),
+      ]);
+
+      if (statesResult) {
+        setAlertStates(statesResult.data);
+      }
+      if (severitiesResult) {
+        setAlertSeverities(severitiesResult.data);
       }
     };
 
-    fetchStates();
+    void fetchLookups();
   }, []);
 
   const getStateById: (
@@ -116,6 +157,72 @@ const IncidentViewAlerts: FunctionComponent<
     return alertStates.find((state: AlertState) => {
       return state._id?.toString() === stateIdStr;
     });
+  };
+
+  const getSeverityById: (
+    severityId: ObjectID | string | undefined,
+  ) => AlertSeverity | undefined = (
+    severityId: ObjectID | string | undefined,
+  ): AlertSeverity | undefined => {
+    if (!severityId) {
+      return undefined;
+    }
+    const severityIdStr: string = severityId.toString();
+    return alertSeverities.find((severity: AlertSeverity) => {
+      return severity._id?.toString() === severityIdStr;
+    });
+  };
+
+  const loadMonitorsForLinks: (links: Array<IncidentAlert>) => void = (
+    links: Array<IncidentAlert>,
+  ): void => {
+    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+    if (!projectId) {
+      return;
+    }
+
+    const ids: Array<ObjectID> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const link of links) {
+      const idStr: string = link.alert?.monitorId?.toString() || "";
+      if (idStr && !seen.has(idStr)) {
+        seen.add(idStr);
+        ids.push(new ObjectID(idStr));
+      }
+    }
+
+    if (ids.length === 0) {
+      return;
+    }
+
+    ModelAPI.getList<Monitor>({
+      modelType: Monitor,
+      query: {
+        projectId: projectId,
+        _id: new Includes(ids),
+      },
+      limit: ids.length,
+      skip: 0,
+      select: {
+        _id: true,
+        name: true,
+      },
+      sort: {},
+    })
+      .then((result: ListResult<Monitor>) => {
+        const next: Record<string, Monitor> = {};
+        for (const monitor of result.data) {
+          if (monitor._id) {
+            next[monitor._id.toString()] = monitor;
+          }
+        }
+        setMonitorsById(next);
+      })
+      .catch(() => {
+        // Silently ignore if caller lacks monitor read permission.
+      });
   };
 
   const getAlertNumber: (item: IncidentAlert) => string = (
@@ -195,6 +302,9 @@ const IncidentViewAlerts: FunctionComponent<
         }}
         noItemsMessage="No alerts are linked to this incident."
         showRefreshButton={true}
+        onFetchSuccess={(data: Array<IncidentAlert>) => {
+          loadMonitorsForLinks(data);
+        }}
         actionButtons={[
           {
             title: "View Alert",
@@ -284,6 +394,88 @@ const IncidentViewAlerts: FunctionComponent<
             },
             getExportValue: (item: IncidentAlert): string => {
               return getStateById(item.alert?.currentAlertStateId)?.name || "";
+            },
+          },
+          {
+            field: {
+              alert: {
+                alertSeverityId: true,
+              },
+            },
+            title: "Severity",
+            type: FieldType.Element,
+            getElement: (item: IncidentAlert): ReactElement => {
+              const severity: AlertSeverity | undefined = getSeverityById(
+                item.alert?.alertSeverityId,
+              );
+              if (!severity) {
+                return <TableEmptyValue />;
+              }
+              return (
+                <Pill
+                  isMinimal={true}
+                  color={severity.color || Black}
+                  text={severity.name || "Unknown"}
+                  isUserContent={isRecordNameAsWritten(
+                    StateListType.AlertSeverity,
+                    severity.name,
+                  )}
+                />
+              );
+            },
+            getExportValue: (item: IncidentAlert): string => {
+              return getSeverityById(item.alert?.alertSeverityId)?.name || "";
+            },
+          },
+          {
+            field: {
+              alert: {
+                monitorId: true,
+              },
+            },
+            title: "Monitor",
+            type: FieldType.Element,
+            getElement: (item: IncidentAlert): ReactElement => {
+              const monitorId: string = item.alert?.monitorId?.toString() || "";
+              const monitor: Monitor | undefined = monitorId
+                ? monitorsById[monitorId]
+                : undefined;
+              if (!monitor) {
+                return <TableEmptyValue />;
+              }
+              return <MonitorElement monitor={monitor} />;
+            },
+            getExportValue: (item: IncidentAlert): string => {
+              const monitorId: string = item.alert?.monitorId?.toString() || "";
+              return (monitorId && monitorsById[monitorId]?.name) || "";
+            },
+          },
+          {
+            field: {
+              alert: {
+                createdAt: true,
+              },
+            },
+            title: "Alert Created",
+            type: FieldType.Element,
+            getElement: (item: IncidentAlert): ReactElement => {
+              if (!item.alert?.createdAt) {
+                return <TableEmptyValue />;
+              }
+              return (
+                <>
+                  {OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                    item.alert.createdAt,
+                  )}
+                </>
+              );
+            },
+            getExportValue: (item: IncidentAlert): string => {
+              return item.alert?.createdAt
+                ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+                    item.alert.createdAt,
+                  )
+                : "";
             },
           },
           {

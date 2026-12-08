@@ -1,7 +1,10 @@
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalNote";
+import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
 import IncidentReminderRule from "Common/Models/DatabaseModels/IncidentReminderRule";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import IncidentState from "Common/Models/DatabaseModels/IncidentState";
+import IncidentVideoCall from "Common/Models/DatabaseModels/IncidentVideoCall";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import Project from "Common/Models/DatabaseModels/Project";
 import User from "Common/Models/DatabaseModels/User";
@@ -10,8 +13,12 @@ import Dictionary from "Common/Types/Dictionary";
 import { EmailEnvelope } from "Common/Types/Email/EmailMessage";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
 import ObjectID from "Common/Types/ObjectID";
+import ReminderTarget from "Common/Types/Reminder/ReminderTarget";
 import Timezone from "Common/Types/Timezone";
+import VideoCallProvider from "Common/Types/VideoCall/VideoCallProvider";
 import { NotificationRuleUpdateKind } from "Common/Types/Workspace/NotificationRules/NotificationRuleUpdates";
+import { WorkspacePayloadButtons } from "Common/Types/Workspace/WorkspaceMessagePayload";
+import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 
 /*
  * Regression tests for the IncidentOwner:SendUnresolvedReminderNotification
@@ -151,6 +158,33 @@ jest.mock("Common/Server/Services/IncidentFeedService", () => {
   };
 });
 
+jest.mock("Common/Server/Services/IncidentVideoCallService", () => {
+  return {
+    __esModule: true,
+    default: {
+      getCallsForIncident: jest.fn(),
+    },
+  };
+});
+
+jest.mock("Common/Server/Services/IncidentInternalNoteService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findOneBy: jest.fn(),
+    },
+  };
+});
+
+jest.mock("Common/Server/Services/IncidentPublicNoteService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findOneBy: jest.fn(),
+    },
+  };
+});
+
 jest.mock("Common/Server/Utils/PushNotificationUtil", () => {
   return {
     __esModule: true,
@@ -172,12 +206,16 @@ jest.mock("Common/Server/Utils/WhatsAppTemplateUtil", () => {
 });
 
 import IncidentFeedService from "Common/Server/Services/IncidentFeedService";
+import IncidentInternalNoteService from "Common/Server/Services/IncidentInternalNoteService";
+import IncidentPublicNoteService from "Common/Server/Services/IncidentPublicNoteService";
 import IncidentReminderRuleService from "Common/Server/Services/IncidentReminderRuleService";
 import IncidentService from "Common/Server/Services/IncidentService";
+import IncidentVideoCallService from "Common/Server/Services/IncidentVideoCallService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import UserService from "Common/Server/Services/UserService";
 import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
+import SlackActionType from "Common/Server/Utils/Workspace/Slack/Actions/ActionTypes";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import { useInMemoryOwnerNotificationDeliveries } from "Common/Tests/Helpers/InMemoryOwnerNotificationDeliveries";
@@ -213,6 +251,12 @@ const userService: { getUserMarkdownString: jest.Mock } =
   UserService as unknown as { getUserMarkdownString: jest.Mock };
 const feedService: { createIncidentFeedItem: jest.Mock } =
   IncidentFeedService as unknown as { createIncidentFeedItem: jest.Mock };
+const videoCallService: { getCallsForIncident: jest.Mock } =
+  IncidentVideoCallService as unknown as { getCallsForIncident: jest.Mock };
+const internalNoteService: { findOneBy: jest.Mock } =
+  IncidentInternalNoteService as unknown as { findOneBy: jest.Mock };
+const publicNoteService: { findOneBy: jest.Mock } =
+  IncidentPublicNoteService as unknown as { findOneBy: jest.Mock };
 
 const NOW: Date = new Date("2026-08-18T10:00:00.000Z");
 const DECLARED_AT: Date = new Date("2026-08-18T08:00:00.000Z");
@@ -357,6 +401,9 @@ describe("IncidentOwner:SendUnresolvedReminderNotification worker", () => {
       FeedMarkdown.asMarkdown("[Owner](profile)"),
     );
     feedService.createIncidentFeedItem.mockResolvedValue(undefined);
+    videoCallService.getCallsForIncident.mockResolvedValue([]);
+    internalNoteService.findOneBy.mockResolvedValue(null);
+    publicNoteService.findOneBy.mockResolvedValue(null);
   });
 
   test("converts the description ONCE per incident for 3 owners - not once per owner - and every owner gets byte-identical vars", async () => {
@@ -556,16 +603,214 @@ describe("IncidentOwner:SendUnresolvedReminderNotification worker", () => {
     await runWorkerTick();
 
     expect(feedService.createIncidentFeedItem).toHaveBeenCalledTimes(1);
+    const feedCall: {
+      feedInfoInMarkdown: string;
+      workspaceNotification: {
+        sendWorkspaceNotification: boolean;
+        updateKinds: Array<NotificationRuleUpdateKind>;
+        appendMessageBlocks?: Array<{
+          workspaceType: WorkspaceType;
+          messageBlocks: Array<WorkspacePayloadButtons>;
+        }>;
+      };
+    } = feedService.createIncidentFeedItem.mock.calls[0]![0] as never;
+
+    expect(feedCall.workspaceNotification.sendWorkspaceNotification).toBe(true);
+    expect(feedCall.workspaceNotification.updateKinds).toEqual([
+      NotificationRuleUpdateKind.Reminders,
+    ]);
+    expect(feedCall.workspaceNotification.appendMessageBlocks).toHaveLength(2);
     expect(
-      (
-        feedService.createIncidentFeedItem.mock.calls[0]![0] as {
-          workspaceNotification: unknown;
-        }
-      ).workspaceNotification,
-    ).toEqual({
-      sendWorkspaceNotification: true,
-      updateKinds: [NotificationRuleUpdateKind.Reminders],
+      feedCall.workspaceNotification.appendMessageBlocks!.map(
+        (b: { workspaceType: WorkspaceType }) => {
+          return b.workspaceType;
+        },
+      ),
+    ).toEqual([WorkspaceType.Slack, WorkspaceType.MicrosoftTeams]);
+  });
+
+  test("enriches workspace reminder cards with active bridge join button, latest update note, affected resources, and custom rule message", async () => {
+    const rule: IncidentReminderRule = new IncidentReminderRule();
+    rule.reminderIntervalInMinutes = 30;
+    rule.reminderTarget = ReminderTarget.OwnersAndWorkspaceChannels;
+    rule.reminderMessage =
+      "Please join the Teams bridge and share your 30-minute status update.";
+    reminderRuleService.findMatchingRule.mockResolvedValue(rule);
+
+    const call: IncidentVideoCall = new IncidentVideoCall();
+    call.provider = VideoCallProvider.MicrosoftTeams;
+    call.joinUrl =
+      "https://teams.microsoft.com/l/meetup-join/19%3ameeting_12345/0";
+    videoCallService.getCallsForIncident.mockResolvedValue([call]);
+
+    // Older internal note vs newer public note: the newer public note wins.
+    const internalNote: IncidentInternalNote = new IncidentInternalNote();
+    internalNote.note = "Older internal triage note.";
+    internalNote.createdAt = new Date(NOW.getTime() - 25 * 60 * 1000);
+    internalNoteService.findOneBy.mockResolvedValue(internalNote);
+
+    const publicNote: IncidentPublicNote = new IncidentPublicNote();
+    publicNote.note = "Mitigation deployed to eu-west-1; monitoring recovery.";
+    publicNote.postedAt = new Date(NOW.getTime() - 8 * 60 * 1000);
+    publicNoteService.findOneBy.mockResolvedValue(publicNote);
+
+    due(makeIncident(DESCRIPTION_MARKDOWN));
+    incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+
+    await runWorkerTick();
+
+    expect(feedService.createIncidentFeedItem).toHaveBeenCalledTimes(1);
+    const feedCall: {
+      feedInfoInMarkdown: string;
+      workspaceNotification: {
+        sendWorkspaceNotification: boolean;
+        updateKinds: Array<NotificationRuleUpdateKind>;
+        appendMessageBlocks: Array<{
+          workspaceType: WorkspaceType;
+          messageBlocks: Array<WorkspacePayloadButtons>;
+        }>;
+      };
+    } = feedService.createIncidentFeedItem.mock.calls[0]![0] as never;
+
+    expect(feedCall.feedInfoInMarkdown).toContain("API is down");
+    expect(feedCall.feedInfoInMarkdown).toContain("**Critical**");
+    expect(feedCall.feedInfoInMarkdown).toContain("**Investigating**");
+    expect(feedCall.feedInfoInMarkdown).toContain("API Monitor, Web Monitor");
+    expect(feedCall.feedInfoInMarkdown).toContain("Public note, 8 minutes ago");
+    expect(feedCall.feedInfoInMarkdown).toContain(
+      "Mitigation deployed to eu-west-1; monitoring recovery.",
+    );
+    expect(feedCall.feedInfoInMarkdown).not.toContain(
+      "Older internal triage note.",
+    );
+    expect(feedCall.feedInfoInMarkdown).toContain(
+      "https://teams.microsoft.com/l/meetup-join/19%3ameeting_12345/0",
+    );
+    expect(feedCall.feedInfoInMarkdown).toContain(
+      "Please join the Teams bridge and share your 30-minute status update.",
+    );
+
+    const teamsButtons: WorkspacePayloadButtons =
+      feedCall.workspaceNotification.appendMessageBlocks.find(
+        (entry: { workspaceType: WorkspaceType }) => {
+          return entry.workspaceType === WorkspaceType.MicrosoftTeams;
+        },
+      )!.messageBlocks[0]!;
+
+    expect(teamsButtons.buttons[0]!.actionId).toBe(
+      SlackActionType.JoinVideoCall,
+    );
+    expect(teamsButtons.buttons[0]!.isPrimary).toBe(true);
+    expect(teamsButtons.buttons[0]!.url?.toString()).toBe(call.joinUrl);
+  });
+
+  test("WorkspaceChannelsOnly posts status check-ins to workspace channels without notifying owners or converting email HTML, even when owners exist or when there are zero owners", async () => {
+    const rule: IncidentReminderRule = new IncidentReminderRule();
+    rule.reminderIntervalInMinutes = 30;
+    rule.reminderTarget = ReminderTarget.WorkspaceChannelsOnly;
+    rule.reminderMessage = "30-minute status check-in.";
+    reminderRuleService.findMatchingRule.mockResolvedValue(rule);
+
+    // Case 1: Incident has owners, yet WorkspaceChannelsOnly skips all owner notifications.
+    due(makeIncident(DESCRIPTION_MARKDOWN));
+    incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+    markdownSpy.mockClear();
+
+    await runWorkerTick();
+
+    expect(notificationService.sendUserNotification).not.toHaveBeenCalled();
+    expect(markdownSpy).not.toHaveBeenCalled();
+    expect(
+      incidentService.compareAndSetColumnsByIdWithoutHooks,
+    ).toHaveBeenCalledTimes(1);
+    expect(feedService.createIncidentFeedItem).toHaveBeenCalledTimes(1);
+    const firstFeedCall: {
+      feedInfoInMarkdown: string;
+      workspaceNotification: {
+        sendWorkspaceNotification: boolean;
+        updateKinds: Array<NotificationRuleUpdateKind>;
+      };
+    } = feedService.createIncidentFeedItem.mock.calls[0]![0] as never;
+    expect(firstFeedCall.feedInfoInMarkdown).toContain(
+      "Incident status check-in for",
+    );
+    expect(firstFeedCall.feedInfoInMarkdown).toContain(
+      "30-minute status check-in.",
+    );
+    expect(firstFeedCall.workspaceNotification.sendWorkspaceNotification).toBe(
+      true,
+    );
+    expect(firstFeedCall.workspaceNotification.updateKinds).toEqual([
+      NotificationRuleUpdateKind.Reminders,
+    ]);
+
+    // Case 2: Incident has ZERO owners (neither incident nor project owners): still posts!
+    jest.clearAllMocks();
+    incidentService.compareAndSetColumnsByIdWithoutHooks.mockResolvedValue(
+      true,
+    );
+    incidentService.isIncidentResolved.mockResolvedValue(false);
+    incidentService.isIncidentAcknowledged.mockResolvedValue(false);
+    incidentService.getIncidentLinkInDashboard.mockResolvedValue({
+      toString: (): string => {
+        return INCIDENT_LINK;
+      },
     });
+    reminderRuleService.findMatchingRule.mockResolvedValue(rule);
+    videoCallService.getCallsForIncident.mockResolvedValue([]);
+    internalNoteService.findOneBy.mockResolvedValue(null);
+    publicNoteService.findOneBy.mockResolvedValue(null);
+    due(makeIncident(DESCRIPTION_MARKDOWN));
+    incidentService.findOwners.mockResolvedValue([]);
+    projectService.getOwners.mockResolvedValue([]);
+
+    await runWorkerTick();
+
+    expect(notificationService.sendUserNotification).not.toHaveBeenCalled();
+    expect(feedService.createIncidentFeedItem).toHaveBeenCalledTimes(1);
+  });
+
+  test("OwnersOnly reminds owners directly and writes feed entry without workspaceNotification", async () => {
+    const rule: IncidentReminderRule = new IncidentReminderRule();
+    rule.reminderIntervalInMinutes = 30;
+    rule.reminderTarget = ReminderTarget.OwnersOnly;
+    reminderRuleService.findMatchingRule.mockResolvedValue(rule);
+
+    due(makeIncident(DESCRIPTION_MARKDOWN));
+    incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+
+    await runWorkerTick();
+
+    expect(notificationService.sendUserNotification).toHaveBeenCalledTimes(1);
+    expect(feedService.createIncidentFeedItem).toHaveBeenCalledTimes(1);
+    const feedCall: { workspaceNotification?: unknown } = feedService
+      .createIncidentFeedItem.mock.calls[0]![0] as never;
+    expect(feedCall.workspaceNotification).toBeUndefined();
+  });
+
+  test("continues sending reminders even if reading video calls or latest notes throws", async () => {
+    videoCallService.getCallsForIncident.mockRejectedValue(
+      new Error("video call query failed"),
+    );
+    internalNoteService.findOneBy.mockRejectedValue(
+      new Error("internal note query failed"),
+    );
+    publicNoteService.findOneBy.mockRejectedValue(
+      new Error("public note query failed"),
+    );
+
+    due(makeIncident(DESCRIPTION_MARKDOWN));
+    incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+
+    await runWorkerTick();
+
+    expect(notificationService.sendUserNotification).toHaveBeenCalledTimes(1);
+    expect(feedService.createIncidentFeedItem).toHaveBeenCalledTimes(1);
+    const feedCall: { feedInfoInMarkdown: string } = feedService
+      .createIncidentFeedItem.mock.calls[0]![0] as never;
+    expect(feedCall.feedInfoInMarkdown).toContain(
+      "No updates posted yet — please share the latest status.",
+    );
   });
 
   /*

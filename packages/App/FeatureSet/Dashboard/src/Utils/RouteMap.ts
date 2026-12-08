@@ -1453,6 +1453,8 @@ export const StatusPagesRoutePath: Dictionary<string> = {
   [PageMap.STATUS_PAGE_VIEW_GROUPS]: `${RouteParams.ModelID}/groups`,
   [PageMap.STATUS_PAGE_VIEW_MONITOR_RULES]: `${RouteParams.ModelID}/monitor-rules`,
   [PageMap.STATUS_PAGE_VIEW_MONITOR_RULE_VIEW]: `${RouteParams.ModelID}/monitor-rules/${RouteParams.SubModelID}`,
+  [PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES]: `${RouteParams.ModelID}/monitor-group-rules`,
+  [PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULE_VIEW]: `${RouteParams.ModelID}/monitor-group-rules/${RouteParams.SubModelID}`,
   [PageMap.STATUS_PAGE_VIEW_DELETE]: `${RouteParams.ModelID}/delete`,
   [PageMap.STATUS_PAGE_VIEW_AUDIT_LOGS]: `${RouteParams.ModelID}/audit-logs`,
   [PageMap.STATUS_PAGE_VIEW_CUSTOM_FIELDS]: `${RouteParams.ModelID}/custom-fields`,
@@ -8457,6 +8459,18 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.STATUS_PAGE_VIEW_MONITOR_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/status-pages/${
       StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_MONITOR_RULE_VIEW]
+    }`,
+  ),
+
+  [PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/status-pages/${
+      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES]
+    }`,
+  ),
+
+  [PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULE_VIEW]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/status-pages/${
+      StatusPagesRoutePath[PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULE_VIEW]
     }`,
   ),
 

@@ -4005,6 +4005,44 @@ export default class Project extends TenantModel {
   public resolveLinkedAlertsWhenIncidentResolved?: boolean = undefined;
 
   /*
+   * Opt-in reverse sync (Incidents -> Settings -> Linked Alerts): when on,
+   * once every alert linked to an open incident has reached the project's
+   * Resolved alert state (triggered as a linked alert resolves, never on
+   * unlink or delete), the incident is resolved automatically. Off by
+   * default so customer-facing incidents on status pages are never resolved
+   * unexpectedly by a flapping monitor.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: true,
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    title: "Resolve Incident When All Linked Alerts Are Resolved",
+    description:
+      "When enabled, an open incident with linked alerts is resolved automatically once every alert linked to it is resolved. Off by default, because resolving an incident can also update status pages and notify subscribers.",
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    nullable: false,
+    default: false,
+    type: ColumnType.Boolean,
+  })
+  public resolveIncidentWhenAllLinkedAlertsResolved?: boolean = undefined;
+
+  /*
    * Whether an incident can be in only one incident episode (Incidents ->
    * Settings -> Episode Membership). Off by default: an incident can be in
    * several, as it always could. On, every way an incident joins an episode refuses one

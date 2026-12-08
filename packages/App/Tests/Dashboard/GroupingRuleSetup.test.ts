@@ -106,13 +106,14 @@ const marked: GroupingRuleTranslateFunction = (
   return `«${english(text, values)}»`;
 };
 
-// Every combination of the six group-by switches, for one kind.
+// Every combination of the seven group-by switches, for one kind.
 function everySwitchCombination(
   kind: GroupingRuleKind,
 ): Array<Record<string, boolean>> {
   const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
   const fields: Array<string> = [
     names.monitor,
+    names.affectedResource,
     names.severity,
     names.title,
     names.labels,
@@ -121,7 +122,7 @@ function everySwitchCombination(
   ];
   const combinations: Array<Record<string, boolean>> = [];
 
-  for (let mask: number = 0; mask < 64; mask++) {
+  for (let mask: number = 0; mask < 128; mask++) {
     const values: Record<string, boolean> = {};
 
     fields.forEach((field: string, index: number): void => {
@@ -142,6 +143,7 @@ describe("the group-by switches each model has", () => {
   test("incidents and alerts name their title and label switches after what they group", () => {
     expect(GROUP_BY_FIELD_NAMES[GroupingRuleKind.Incident]).toEqual({
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByIncidentTitle",
       labels: "groupByIncidentLabels",
@@ -150,6 +152,7 @@ describe("the group-by switches each model has", () => {
     });
     expect(GROUP_BY_FIELD_NAMES[GroupingRuleKind.Alert]).toEqual({
       monitor: "groupByMonitor",
+      affectedResource: "groupByAffectedResource",
       severity: "groupBySeverity",
       title: "groupByAlertTitle",
       labels: "groupByAlertLabels",
@@ -161,7 +164,7 @@ describe("the group-by switches each model has", () => {
 
 describe("getGroupingMode", () => {
   test.each(KINDS)(
-    "%s: reads every one of the 64 switch combinations",
+    "%s: reads every one of the 128 switch combinations",
     (kind: GroupingRuleKind) => {
       const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
 
@@ -173,6 +176,8 @@ describe("getGroupingMode", () => {
           expected = GroupingMode.Everything;
         } else if (on === 1 && values[names.monitor]) {
           expected = GroupingMode.Monitor;
+        } else if (on === 1 && values[names.affectedResource]) {
+          expected = GroupingMode.AffectedResource;
         } else if (on === 1 && values[names.severity]) {
           expected = GroupingMode.Severity;
         } else if (on === 1 && values[names.title]) {
@@ -238,6 +243,18 @@ describe("getGroupByValuesForMode", () => {
 
       expect(getGroupByValuesForMode(GroupingMode.Monitor, kind)).toEqual({
         [names.monitor]: true,
+        [names.affectedResource]: false,
+        [names.severity]: false,
+        [names.title]: false,
+        [names.labels]: false,
+        [names.monitorLabels]: false,
+        [names.connectedServices]: false,
+      });
+      expect(
+        getGroupByValuesForMode(GroupingMode.AffectedResource, kind),
+      ).toEqual({
+        [names.monitor]: false,
+        [names.affectedResource]: true,
         [names.severity]: false,
         [names.title]: false,
         [names.labels]: false,
@@ -246,6 +263,7 @@ describe("getGroupByValuesForMode", () => {
       });
       expect(getGroupByValuesForMode(GroupingMode.Severity, kind)).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: true,
         [names.title]: false,
         [names.labels]: false,
@@ -254,6 +272,7 @@ describe("getGroupByValuesForMode", () => {
       });
       expect(getGroupByValuesForMode(GroupingMode.Title, kind)).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: false,
         [names.title]: true,
         [names.labels]: false,
@@ -262,6 +281,7 @@ describe("getGroupByValuesForMode", () => {
       });
       expect(getGroupByValuesForMode(GroupingMode.Everything, kind)).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: false,
         [names.title]: false,
         [names.labels]: false,
@@ -272,6 +292,7 @@ describe("getGroupByValuesForMode", () => {
         getGroupByValuesForMode(GroupingMode.ConnectedServices, kind),
       ).toEqual({
         [names.monitor]: false,
+        [names.affectedResource]: false,
         [names.severity]: false,
         [names.title]: false,
         [names.labels]: false,
@@ -292,6 +313,7 @@ describe("getGroupByValuesForMode", () => {
     (kind: GroupingRuleKind) => {
       for (const mode of [
         GroupingMode.Monitor,
+        GroupingMode.AffectedResource,
         GroupingMode.Severity,
         GroupingMode.Title,
         GroupingMode.Everything,
@@ -399,13 +421,14 @@ describe("getSelectedGroupingMode", () => {
 });
 
 describe("the ready-made rules", () => {
-  test("there are five, one per named answer, in the order the page offers them", () => {
+  test("there are six, one per named answer, in the order the page offers them", () => {
     expect(
       GROUPING_RULE_TEMPLATES.map((template: GroupingRuleTemplate) => {
         return [template.id, template.mode];
       }),
     ).toEqual([
       ["same-monitor", GroupingMode.Monitor],
+      ["same-affected-resource", GroupingMode.AffectedResource],
       ["happen-together", GroupingMode.Everything],
       ["connected-services", GroupingMode.ConnectedServices],
       ["same-severity", GroupingMode.Severity],
@@ -426,8 +449,8 @@ describe("the ready-made rules", () => {
         },
       );
 
-      expect(new Set(names).size).toBe(5);
-      expect(new Set(descriptions).size).toBe(5);
+      expect(new Set(names).size).toBe(6);
+      expect(new Set(descriptions).size).toBe(6);
     }
   });
 
@@ -445,6 +468,7 @@ describe("the ready-made rules", () => {
 
   test.each([
     ["same-monitor", 30, "30 minutes"],
+    ["same-affected-resource", 30, "30 minutes"],
     ["happen-together", 10, "10 minutes"],
     ["connected-services", 30, "30 minutes"],
     ["same-severity", 30, "30 minutes"],
@@ -496,6 +520,9 @@ describe("the ready-made rules", () => {
     expect(getGroupingRuleTemplate(GroupingMode.Monitor)?.id).toBe(
       "same-monitor",
     );
+    expect(getGroupingRuleTemplate(GroupingMode.AffectedResource)?.id).toBe(
+      "same-affected-resource",
+    );
     expect(getGroupingRuleTemplate(GroupingMode.Everything)?.id).toBe(
       "happen-together",
     );
@@ -511,6 +538,7 @@ describe("the ready-made rules", () => {
 
   test("each answer starts with its template's time window", () => {
     expect(getDefaultTimeWindowMinutes(GroupingMode.Monitor)).toBe(30);
+    expect(getDefaultTimeWindowMinutes(GroupingMode.AffectedResource)).toBe(30);
     expect(getDefaultTimeWindowMinutes(GroupingMode.Everything)).toBe(10);
     expect(getDefaultTimeWindowMinutes(GroupingMode.Severity)).toBe(30);
     expect(getDefaultTimeWindowMinutes(GroupingMode.Title)).toBe(60);
@@ -522,13 +550,14 @@ describe("the ready-made rules", () => {
 });
 
 describe("the cards of the Group-by question", () => {
-  test("offer the five answers and Custom, the recommended one first", () => {
+  test("offer the six answers and Custom, the recommended one first", () => {
     expect(
       GROUPING_MODE_OPTIONS.map((option: GroupingModeOption) => {
         return option.mode;
       }),
     ).toEqual([
       GroupingMode.Monitor,
+      GroupingMode.AffectedResource,
       GroupingMode.Everything,
       GroupingMode.ConnectedServices,
       GroupingMode.Severity,
@@ -1130,6 +1159,12 @@ describe("getGroupingRuleSummary", () => {
         details: [],
       },
       {
+        grouping: "One episode per affected resource",
+        timing:
+          "New incidents join while they arrive within 30 minutes of the last one",
+        details: [],
+      },
+      {
         grouping: "All matching incidents share one episode",
         timing:
           "New incidents join while they arrive within 10 minutes of the last one",
@@ -1328,6 +1363,7 @@ describe("getGroupingRuleSummarySelect", () => {
 
       for (const column of [
         names.monitor,
+        names.affectedResource,
         names.severity,
         names.title,
         names.labels,

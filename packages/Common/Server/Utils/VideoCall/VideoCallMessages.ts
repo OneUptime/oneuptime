@@ -11,7 +11,7 @@ import FeedMarkdown, {
   MarkdownText,
   mdText,
 } from "../../../Utils/Markdown/FeedMarkdown";
-import { MessageBlocksByWorkspaceType } from "../../Services/WorkspaceNotificationRuleService";
+import type { MessageBlocksByWorkspaceType } from "../../Services/WorkspaceNotificationRuleService";
 import SlackActionType from "../Workspace/Slack/Actions/ActionTypes";
 
 /*

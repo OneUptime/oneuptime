@@ -436,6 +436,10 @@ import StatusPageMonitorRuleService, {
   Service as StatusPageMonitorRuleServiceType,
 } from "Common/Server/Services/StatusPageMonitorRuleService";
 
+import StatusPageMonitorGroupRuleService, {
+  Service as StatusPageMonitorGroupRuleServiceType,
+} from "Common/Server/Services/StatusPageMonitorGroupRuleService";
+
 import HostOwnerRuleService, {
   Service as HostOwnerRuleServiceType,
 } from "Common/Server/Services/HostOwnerRuleService";
@@ -1752,6 +1756,7 @@ import WorkflowLabelRule from "Common/Models/DatabaseModels/WorkflowLabelRule";
 import StatusPageOwnerRule from "Common/Models/DatabaseModels/StatusPageOwnerRule";
 import StatusPageLabelRule from "Common/Models/DatabaseModels/StatusPageLabelRule";
 import StatusPageMonitorRule from "Common/Models/DatabaseModels/StatusPageMonitorRule";
+import StatusPageMonitorGroupRule from "Common/Models/DatabaseModels/StatusPageMonitorGroupRule";
 import HostOwnerRule from "Common/Models/DatabaseModels/HostOwnerRule";
 import HostLabelRule from "Common/Models/DatabaseModels/HostLabelRule";
 import ServiceOwnerRule from "Common/Models/DatabaseModels/ServiceOwnerRule";
@@ -3627,6 +3632,17 @@ const BaseAPIFeatureSet: FeatureSet = {
       new BaseAPI<StatusPageMonitorRule, StatusPageMonitorRuleServiceType>(
         StatusPageMonitorRule,
         StatusPageMonitorRuleService,
+      ).getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<
+        StatusPageMonitorGroupRule,
+        StatusPageMonitorGroupRuleServiceType
+      >(
+        StatusPageMonitorGroupRule,
+        StatusPageMonitorGroupRuleService,
       ).getRouter(),
     );
 

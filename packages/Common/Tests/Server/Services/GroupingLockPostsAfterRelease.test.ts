@@ -1,4 +1,5 @@
 import Queue, { QueueJob } from "../../../Server/Infrastructure/Queue";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import Redis, { ClientType } from "../../../Server/Infrastructure/Redis";
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
 import AlertEpisodeFeedService from "../../../Server/Services/AlertEpisodeFeedService";
@@ -300,6 +301,8 @@ interface Run {
   events: Array<string>;
   lock: GroupLock;
   lockOptions: Array<JSONObject>;
+  // The episodes' membership locks taken and given back.
+  episodeLocks: { taken: number; released: number };
   creates: Array<{ miscDataProps?: JSONObject | undefined }>;
   postsAtOnce: { now: number; most: number };
   // What each entry written says.
@@ -323,6 +326,7 @@ function stub(
     events: [],
     lock: new GroupLock(options.acquireTimeoutMs || 60_000),
     lockOptions: [],
+    episodeLocks: { taken: 0, released: 0 },
     creates: [],
     postsAtOnce: { now: 0, most: 0 },
     entries: [],
@@ -382,15 +386,32 @@ function stub(
   jest.spyOn(Semaphore, "lock").mockImplementation((async (
     data: JSONObject,
   ) => {
+    /*
+     * The episode's membership lock, taken inside the group's to join it
+     * (EpisodeMembershipLock, #13294): counted on its own, not the group's.
+     */
+    if (String(data["namespace"]).endsWith(".membership")) {
+      run.episodeLocks.taken++;
+      return { key: "episode", isEpisodeLock: true };
+    }
+
     run.lockOptions.push(data);
     await run.lock.acquire();
     run.events.push("lock");
     return { key: "checkout" };
   }) as never);
-  jest.spyOn(Semaphore, "release").mockImplementation((async () => {
+  jest.spyOn(Semaphore, "release").mockImplementation((async (mutex: {
+    isEpisodeLock?: boolean;
+  }) => {
+    if (mutex?.isEpisodeLock) {
+      run.episodeLocks.released++;
+      return;
+    }
+
     run.events.push("release");
     run.lock.release();
   }) as never);
+  readEpisodesAgainAsFound(kind.engine);
 
   jest
     .spyOn(kind.memberService, "create")
@@ -536,6 +557,9 @@ describe.each(KINDS)("the $name grouping lock (#12325)", (kind: Kind) => {
     expect(run.creates).toEqual([
       { miscDataProps: EpisodeMembersBatch.getMiscDataProps() },
     ]);
+
+    // Joined holding the episode's membership lock too, given back (#13294).
+    expect(run.episodeLocks).toEqual({ taken: 1, released: 1 });
   });
 
   test(`a post that never answers holds no other ${kind.name} of the group: the next joins the episode, and posts, while it waits`, async () => {

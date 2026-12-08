@@ -87,6 +87,9 @@ import IncidentEpisodeService from "Common/Server/Services/IncidentEpisodeServic
 import IncidentGroupingRuleService from "Common/Server/Services/IncidentGroupingRuleService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import { EPISODE_RESOLVED_NO_NEW_INCIDENT } from "Common/Utils/Monitor/StatusChangeNotes";
 import { INCIDENT_EPISODE_RESOLVE_INACTIVE } from "../../../../FeatureSet/Workers/Jobs/IncidentEpisode/ResolveInactiveEpisodes";
@@ -188,6 +191,36 @@ describe("IncidentEpisode:ResolveInactiveEpisodes", () => {
       true,
       EPISODE_RESOLVED_NO_NEW_INCIDENT,
     );
+  });
+
+  test("an episode is read again and resolved holding its incident episode membership lock, the one the grouping engine holds (#13294)", async () => {
+    const run: jest.SpyInstance = jest
+      .spyOn(EpisodeMembershipLock, "run")
+      .mockImplementation((async (data: {
+        work: () => Promise<unknown>;
+      }): Promise<unknown> => {
+        return await data.work();
+      }) as never);
+
+    try {
+      const episodeId: ObjectID = new ObjectID(EPISODE_ID);
+      const result: string =
+        await INCIDENT_EPISODE_RESOLVE_INACTIVE.withEpisodeLock(
+          episodeId,
+          async (): Promise<string> => {
+            return "done";
+          },
+        );
+
+      expect(result).toBe("done");
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0]![0]).toMatchObject({
+        kind: EpisodeMembershipLockKind.Incident,
+        episodeId: episodeId,
+      });
+    } finally {
+      run.mockRestore();
+    }
   });
 
   test("a run reads the due episodes with the engine's query, reads each again, and resolves it", async () => {

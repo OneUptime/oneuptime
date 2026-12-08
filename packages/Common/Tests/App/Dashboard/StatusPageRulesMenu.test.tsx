@@ -198,7 +198,7 @@ describe("a status page's Rules section: where it is and what it holds", () => {
     ]);
   });
 
-  test("with monitor groups on, Resources is the Resources page, and Rules still holds Monitor Rules", async () => {
+  test("with monitor groups on, Resources is the Resources page, and Rules holds Monitor Rules and Monitor Group Rules", async () => {
     const project: Project = new Project();
     project.id = new ObjectID(PROJECT_ID);
     project.isFeatureFlagMonitorGroupsEnabled = true;
@@ -216,6 +216,10 @@ describe("a status page's Rules section: where it is and what it holds", () => {
       {
         title: "Monitor Rules",
         href: viewRoute(PageMap.STATUS_PAGE_VIEW_MONITOR_RULES),
+      },
+      {
+        title: "Monitor Group Rules",
+        href: viewRoute(PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES),
       },
     ]);
   });

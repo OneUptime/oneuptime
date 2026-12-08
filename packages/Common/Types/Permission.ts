@@ -1034,6 +1034,12 @@ enum Permission {
   EditStatusPageMonitorRule = "EditStatusPageMonitorRule",
   ReadStatusPageMonitorRule = "ReadStatusPageMonitorRule",
 
+  // Status Page Monitor Group Rule Permissions
+  CreateStatusPageMonitorGroupRule = "CreateStatusPageMonitorGroupRule",
+  DeleteStatusPageMonitorGroupRule = "DeleteStatusPageMonitorGroupRule",
+  EditStatusPageMonitorGroupRule = "EditStatusPageMonitorGroupRule",
+  ReadStatusPageMonitorGroupRule = "ReadStatusPageMonitorGroupRule",
+
   // Host Owner Rule Permissions
   CreateHostOwnerRule = "CreateHostOwnerRule",
   DeleteHostOwnerRule = "DeleteHostOwnerRule",
