@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "تا ۴۰۰ میلی‌ثانیه",
   "≤ 50 ms": "تا ۵۰ میلی‌ثانیه",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 اطلاعیه به‌روزرسانی شد: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 اطلاعیه: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 اطلاعیه: {{announcementTitle}}",
+  "Baseline": "مبنا",
+  "Feature flag impact ({{count}})": "تأثیر پرچم‌های ویژگی ({{count}})",
+  "Feature flag impact ({{flags}}, {{regressions}})": "تأثیر پرچم‌های ویژگی ({{flags}}، {{regressions}})",
+  "Flag": "پرچم",
+  "Suspect": "مشکوک",
+  "{{count}} flag": "{{count}} پرچم",
+  "{{count}} flags": "{{count}} پرچم",
+  "{{count}} flags_one": "{{count}} پرچم",
+  "{{count}} regression": "{{count}} پسرفت",
+  "{{count}} regressions": "{{count}} پسرفت",
+  "{{count}} regressions_one": "{{count}} پسرفت"
 }

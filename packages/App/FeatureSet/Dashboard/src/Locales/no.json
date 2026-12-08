@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Kunngjøring: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Kunngjøring: {{announcementTitle}}",
+  "Baseline": "Grunnlinje",
+  "Feature flag impact ({{count}})": "Påvirkning fra funksjonsflagg ({{count}})",
+  "Feature flag impact ({{flags}}, {{regressions}})": "Påvirkning fra funksjonsflagg ({{flags}}, {{regressions}})",
+  "Flag": "Flagg",
+  "Suspect": "Mistenkt",
+  "{{count}} flag": "{{count}} flagg",
+  "{{count}} flags": "{{count}} flagg",
+  "{{count}} flags_one": "{{count}} flagg",
+  "{{count}} regression": "{{count}} regresjon",
+  "{{count}} regressions": "{{count}} regresjoner",
+  "{{count}} regressions_one": "{{count}} regresjon"
 }

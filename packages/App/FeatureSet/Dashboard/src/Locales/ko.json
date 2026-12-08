@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 공지사항: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 공지사항: {{announcementTitle}}",
+  "Baseline": "기준",
+  "Feature flag impact ({{count}})": "기능 플래그 영향({{count}})",
+  "Feature flag impact ({{flags}}, {{regressions}})": "기능 플래그 영향({{flags}}, {{regressions}})",
+  "Flag": "플래그",
+  "Suspect": "의심 대상",
+  "{{count}} flag": "플래그 {{count}}개",
+  "{{count}} flags": "플래그 {{count}}개",
+  "{{count}} flags_one": "플래그 {{count}}개",
+  "{{count}} regression": "악화 {{count}}건",
+  "{{count}} regressions": "악화 {{count}}건",
+  "{{count}} regressions_one": "악화 {{count}}건"
 }

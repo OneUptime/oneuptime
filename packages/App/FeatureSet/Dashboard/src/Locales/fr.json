@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Annonce : {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Annonce : {{announcementTitle}}",
+  "Baseline": "Référence",
+  "Feature flag impact ({{count}})": "Impact des indicateurs de fonctionnalité ({{count}})",
+  "Feature flag impact ({{flags}}, {{regressions}})": "Impact des indicateurs de fonctionnalité ({{flags}}, {{regressions}})",
+  "Flag": "Indicateur",
+  "Suspect": "Variante suspecte",
+  "{{count}} flag": "{{count}} indicateur",
+  "{{count}} flags": "{{count}} indicateurs",
+  "{{count}} flags_one": "{{count}} indicateur",
+  "{{count}} regression": "{{count}} régression",
+  "{{count}} regressions": "{{count}} régressions",
+  "{{count}} regressions_one": "{{count}} régression"
 }

@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Объявление: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Объявление: {{announcementTitle}}",
+  "Baseline": "Базовый вариант",
+  "Feature flag impact ({{count}})": "Влияние флагов функций ({{count}})",
+  "Feature flag impact ({{flags}}, {{regressions}})": "Влияние флагов функций ({{flags}}, {{regressions}})",
+  "Flag": "Флаг",
+  "Suspect": "Подозреваемый вариант",
+  "{{count}} flag": "{{count}} флаг",
+  "{{count}} flags": "флагов: {{count}}",
+  "{{count}} flags_one": "{{count}} флаг",
+  "{{count}} regression": "{{count}} ухудшение",
+  "{{count}} regressions": "ухудшений: {{count}}",
+  "{{count}} regressions_one": "{{count}} ухудшение"
 }

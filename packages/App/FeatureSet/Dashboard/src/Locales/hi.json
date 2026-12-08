@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 घोषणा: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 घोषणा: {{announcementTitle}}",
+  "Baseline": "बेसलाइन",
+  "Feature flag impact ({{count}})": "फ़ीचर फ़्लैग का प्रभाव ({{count}})",
+  "Feature flag impact ({{flags}}, {{regressions}})": "फ़ीचर फ़्लैग का प्रभाव ({{flags}}, {{regressions}})",
+  "Flag": "फ़्लैग",
+  "Suspect": "संदिग्ध",
+  "{{count}} flag": "{{count}} फ़्लैग",
+  "{{count}} flags": "{{count}} फ़्लैग",
+  "{{count}} flags_one": "{{count}} फ़्लैग",
+  "{{count}} regression": "{{count}} गिरावट",
+  "{{count}} regressions": "{{count}} गिरावटें",
+  "{{count}} regressions_one": "{{count}} गिरावट"
 }

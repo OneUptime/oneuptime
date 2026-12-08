@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 Aankondiging: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 Aankondiging: {{announcementTitle}}",
+  "Baseline": "Basislijn",
+  "Feature flag impact ({{count}})": "Impact van featureflags ({{count}})",
+  "Feature flag impact ({{flags}}, {{regressions}})": "Impact van featureflags ({{flags}}, {{regressions}})",
+  "Flag": "Vlag",
+  "Suspect": "Verdacht",
+  "{{count}} flag": "{{count}} vlag",
+  "{{count}} flags": "{{count}} vlaggen",
+  "{{count}} flags_one": "{{count}} vlag",
+  "{{count}} regression": "{{count}} regressie",
+  "{{count}} regressions": "{{count}} regressies",
+  "{{count}} regressions_one": "{{count}} regressie"
 }

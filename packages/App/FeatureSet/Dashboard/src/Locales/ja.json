@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 お知らせが更新されました: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 お知らせ: {{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 お知らせ: {{announcementTitle}}",
+  "Baseline": "ベースライン",
+  "Feature flag impact ({{count}})": "機能フラグの影響（{{count}}）",
+  "Feature flag impact ({{flags}}, {{regressions}})": "機能フラグの影響（{{flags}}、{{regressions}}）",
+  "Flag": "フラグ",
+  "Suspect": "疑わしいバリアント",
+  "{{count}} flag": "{{count}} 個のフラグ",
+  "{{count}} flags": "{{count}} 個のフラグ",
+  "{{count}} flags_one": "{{count}} 個のフラグ",
+  "{{count}} regression": "{{count}} 件の悪化",
+  "{{count}} regressions": "{{count}} 件の悪化",
+  "{{count}} regressions_one": "{{count}} 件の悪化"
 }

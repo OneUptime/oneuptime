@@ -69724,5 +69724,16 @@
   "≤ 400 ms": "≤ 400 ms",
   "≤ 50 ms": "≤ 50 ms",
   "📢 Announcement Updated: {{announcementTitle}}": "📢 Announcement Updated: {{announcementTitle}}",
-  "📢 Announcement: {{announcementTitle}}": "📢 公告：{{announcementTitle}}"
+  "📢 Announcement: {{announcementTitle}}": "📢 公告：{{announcementTitle}}",
+  "Baseline": "基準",
+  "Feature flag impact ({{count}})": "功能旗標影響（{{count}}）",
+  "Feature flag impact ({{flags}}, {{regressions}})": "功能旗標影響（{{flags}}，{{regressions}}）",
+  "Flag": "旗標",
+  "Suspect": "可疑變體",
+  "{{count}} flag": "{{count}} 個旗標",
+  "{{count}} flags": "{{count}} 個旗標",
+  "{{count}} flags_one": "{{count}} 個旗標",
+  "{{count}} regression": "{{count}} 處退化",
+  "{{count}} regressions": "{{count}} 處退化",
+  "{{count}} regressions_one": "{{count}} 處退化"
 }
