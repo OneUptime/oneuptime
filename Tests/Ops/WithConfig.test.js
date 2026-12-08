@@ -26,6 +26,7 @@ const { spawnSync } = require("child_process");
 const {
   readSettings,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const { PULL_COMMAND } = require("../../Scripts/Install/PullImages");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const LOADER = path.join(REPO_ROOT, "Scripts", "Install", "WithConfig.sh");
@@ -381,7 +382,6 @@ describe("every root script that reads config.env reads it through the loader", 
   test("npm start, update, ps, logs, stop, exec and pull run Compose through it", () => {
     for (const name of [
       "start",
-      "update",
       "ps",
       "logs",
       "follow-logs",
@@ -399,6 +399,13 @@ describe("every root script that reads config.env reads it through the loader", 
         ),
       }).toEqual({ name, throughLoader: true });
     }
+    // npm run update's and npm run rollback's pull, which Update.js runs (PullImages.js, #13109).
+    expect(["sh"].concat(PULL_COMMAND).join(" ")).toBe(
+      `${LOADER_STEP}docker compose pull`,
+    );
+    expect(ROOT_PACKAGE.scripts.update).toContain(
+      "node ./Scripts/Install/Update.js",
+    );
     expect(readsConfig.length).toBeGreaterThanOrEqual(11);
   });
 

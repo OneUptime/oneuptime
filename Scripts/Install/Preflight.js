@@ -116,7 +116,9 @@ const { postgresDataFindings } = require("./PostgresDataVersion");
  * run. The rest is said and OneUptime starts. A check
  * that cannot tell says nothing. ONEUPTIME_SKIP_PREFLIGHT=true, in the shell
  * for one start or in config.env for every start, skips every check, and a
- * fault of this script's own never stops a start.
+ * fault of this script's own never stops a start. It also skips the checks
+ * npm run update, npm run rollback and npm run upgrade run before they pull
+ * (PullImages.js, #13109).
  *
  * It is the first command of the start script in package.json (not a
  * prestart hook: npm skips those when ignore-scripts is set), and

@@ -1565,6 +1565,8 @@ npm run update
 
 拉取之前，`npm run update` 会检查 Docker 存放镜像的磁盘是否有足够空间容纳新镜像：大约是现在运行的 OneUptime 镜像所占的空间，再加上供数据库使用的 2 GB。空间不足时，它会在做出任何改动之前停止，并说明需要释放多少空间；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 则无论如何都会更新。新版本运行起来之后，它会删除没有任何容器使用的旧版本镜像，免得它们随着一次次更新占满磁盘。它只删除已没有标签的 OneUptime 镜像和此安装运行过的镜像，绝不删除容器正在使用的镜像，也绝不删除卷。带标签的镜像只要服务器上的另一个安装（例如已停止的预发布环境副本）可能还需要它，就会保留：它会被列出，并附上在不再需要它时将其删除的 `docker image rm`。要保留它们，请运行 `npm run update -- --keep-old-images`，或在 `config.env` 中设置 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次运行时都会删除它们。
 
+与 `npm start` 一样，`npm run update` 在做出任何改动之前，还会检查拉取镜像所需的条件：如果这台服务器通过代理访问外网而 Docker 守护进程没有代理，它会发出警告；如果 `IMAGE_REGISTRY` 是 Docker Compose 拒绝的值，它会停止。`ONEUPTIME_SKIP_PREFLIGHT=true npm run update` 会跳过这些检查。拉取失败时，Docker 会说明原因，`npm run update` 会说明当前的状况：原来运行的版本仍在运行，而此文件夹中的文件和 `config.env` 已经是新版本的了。等 Docker 能够拉取后，再次运行 `npm run update`。
+
 在做出任何更改之前，`npm run update` 会询问是否运行 `npm run backup`。如果设置了 Enterprise Edition 的备份并开启了计划备份，当新版本有数据库迁移要运行时，它会改为让正在运行的应用备份 PostgreSQL，并等待该备份完成：备份失败时，更新会因其错误而停止，不做任何更改。如果 `npm run backup` 已安排为每晚运行，而终端前没有人回答（例如在 cron 任务中），它会先运行 `npm run backup`，除非新版本没有要运行的迁移。`ONEUPTIME_SKIP_BACKUP=true npm run update` 完全不做备份，`SKIP_PRE_UPGRADE_BACKUP=true npm run update` 则不做 Enterprise Edition 的备份。
 
 `npm run upgrade` 会完成所有这些工作，而且做得更多：当 `npm run doctor` 发现需要修复的问题时，它会在做出任何更改之前停止；它会在正在运行的版本仍提供服务时应用新版本的迁移，因此状态页会持续响应；之后它还会说明新出现和已消失的问题。请参阅[用一条命令升级](/docs/installation/upgrading#用一条命令升级)。

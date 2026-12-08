@@ -9,12 +9,14 @@ const { spawnSync } = require("child_process");
 const { ok, warn, stop } = require("./StartOutput");
 const Update = require("./Update");
 const { durationOf } = require("./PreUpgradeBackup");
+// The pull, and what a failed one leaves, in npm run update's words (#13109).
+const { PULL_COMMAND, runOnTerminal, pullImages } = require("./PullImages");
 
 /*
  * WHY
  *
  * Upgrading chained separate tools, each with its gaps (#12894): npm run
- * update is Update.js, then docker compose pull, then npm start, and the
+ * update was Update.js, then docker compose pull, then npm start, and the
  * first of them to fail ended it with no word of where things stood. The
  * new release's app applied its migrations as it started, and the ingress,
  * which serves status pages, waits for the app (docker-compose.yml): status
@@ -36,7 +38,8 @@ const { durationOf } = require("./PreUpgradeBackup");
  *      ONEUPTIME_SKIP_BACKUP=true leaves it out.
  *   3. The checkout and config.env move to the new release (Update.js), and
  *      its images are pulled - or, from a release bundle, were loaded by
- *      Update.js (#12978). The old release still runs.
+ *      Update.js (#12978). The old release still runs, and a pull that
+ *      fails says so, as npm run update says it (PullImages.js, #13109).
  *   4. npm start's checks, those before it starts anything, then the new
  *      release's migrations, applied by a one-off container of its app image
  *      (npm run migrate, as the Helm chart's migrate Job does) while the old
@@ -110,13 +113,6 @@ const MIGRATE_COMMAND = [
   "migrate",
 ];
 
-const PULL_COMMAND = [
-  "./Scripts/Install/WithConfig.sh",
-  "docker",
-  "compose",
-  "pull",
-];
-
 /*
  * npm start's steps, as the checkout's package.json has them, split where
  * the containers start: { before, from }. null when no step starts them.
@@ -146,15 +142,6 @@ const startStepsOf = (cwd, fileSystem) => {
   return up === -1
     ? null
     : { before: steps.slice(0, up), from: steps.slice(up) };
-};
-
-// A command, on the terminal: its output is the upgrade's.
-const runOnTerminal = (command, args, options) => {
-  return spawnSync(command, args, {
-    cwd: options.cwd,
-    env: options.env,
-    stdio: "inherit",
-  });
 };
 
 // A command whose output is read.
@@ -392,6 +379,8 @@ const run = async (options) => {
      * which would skip this command's own steps (#13098).
      */
     command: UPGRADE_COMMAND,
+    // The pull is step 3, below: Update.js checks what it needs, and leaves it to this.
+    pull: false,
     beforeChanges: async (facts) => {
       const goesOn = checkBeforeChanges({
         cwd: cwd,
@@ -435,12 +424,20 @@ const run = async (options) => {
       : `3. Pulling ${to}'s images, while ${from} still runs:`,
   );
 
-  if (!fromBundle && !succeeded(runCommand("sh", PULL_COMMAND, inFolder))) {
-    log(
-      stop(
-        `${to}'s images could not be pulled, so OneUptime ${from} still runs as it was; this checkout and config.env are ${to}'s now. Once Docker can pull them (it says why above), run npm run upgrade again.`,
-      ),
-    );
+  // A pull that fails says where things stand, in npm run update's words (#13109).
+  if (
+    !fromBundle &&
+    !pullImages({
+      cwd: cwd,
+      env: env,
+      log: log,
+      runOnTerminal: runCommand,
+      from: state.from,
+      runs: Boolean(state.from),
+      to: state.to,
+      command: UPGRADE_COMMAND,
+    })
+  ) {
     return 1;
   }
 
