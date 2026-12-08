@@ -159,6 +159,9 @@ const TABLES: Array<string> = [
   "StatusPageOIDC",
   "StatusPagePrivateUser",
   "StatusPagePrivateUserSession",
+  // The forms a page attaches: its settings read them for its Requests tab (#13478).
+  "Form",
+  "StatusPageForm",
   "Monitor",
   "MonitorStatus",
   "MonitorStatusTimeline",
@@ -1100,9 +1103,10 @@ describePostgres(
       domain: 0,
       /*
        * Its custom domain, single sign-on, the page (which file each image
-       * is, never its bytes), two link lists, and the page's rules of who
-       * may read it: read with GET, the settings of a page for everyone are
-       * sent with a public Cache-Control (#12390).
+       * is, never its bytes, and the forms it attaches, #13478), two link
+       * lists, and the page's rules of who may read it: read with GET, the
+       * settings of a page for everyone are sent with a public Cache-Control
+       * (#12390).
        */
       masterPage: 6,
       /*
