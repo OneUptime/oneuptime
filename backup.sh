@@ -24,9 +24,11 @@
 # With BACKUP_OFFSITE_DESTINATION set in config.env - s3://bucket/folder,
 # sftp://user@host/folder or a mounted folder - each good dump is copied off
 # this server too, its copy's size checked, and the copies there older than
-# BACKUP_KEEP_DAYS deleted (#12899, Scripts/Install/BackupOffsite.sh). A copy
-# that fails leaves the backup as it is, says so, and ends the run with an
-# error.
+# BACKUP_KEEP_DAYS deleted (#12899, Scripts/Install/BackupOffsite.sh). Its
+# ClickHouse export goes with it, each file's size checked, and is deleted
+# there with it (#13028); a native ClickHouse backup stays where ClickHouse
+# wrote it, which the run says. A copy that fails leaves the backup as it
+# is, says so, and ends the run with an error.
 #
 # Pass --verify to check that the dump restores, or set BACKUP_VERIFY=weekly
 # in config.env to check one a week (#12907): it is restored into a scratch
@@ -370,14 +372,35 @@ if [ "$BACKUP_EXIT" -eq 0 ] && [ "$WITH_CLICKHOUSE" = "true" ]; then
 fi
 
 # A copy off this server (#12899), when BACKUP_OFFSITE_DESTINATION says
-# where: of a good dump, whatever its ClickHouse part did. OFFSITE_OUTCOME is
-# what OneUptime is told of it: ok, failed, or skipped when there was nowhere
-# to copy to, or no dump to copy. A copy that fails ends the run with an
-# error, and is told apart from the backup, which still succeeded.
+# where: of a good dump, whatever its ClickHouse part did, with the dump's
+# ClickHouse folder when that part made one (#13028) - the export, or the
+# record of a native backup. OFFSITE_OUTCOME is what OneUptime is told of
+# it: ok, failed, skipped when there was nowhere to copy to, or no dump to
+# copy, or clickhouse-not-copied when ClickHouse wrote its native backup
+# where no copy here reaches, such as File(...) in its own volume. A copy
+# that fails - the dump's, its ClickHouse folder's or config.env's - ends the
+# run with an error, and is told apart from the backup, which still
+# succeeded.
 OFFSITE_OUTCOME="skipped"
 if [ "$BACKUP_DUMPED" = "true" ] && [ -n "${BACKUP_OFFSITE_DESTINATION:-}" ]; then
-    if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS"; then
+    OFFSITE_CLICKHOUSE=""
+    OFFSITE_NATIVE_DESTINATION=""
+
+    if [ "$CLICKHOUSE_OUTCOME" = "ok" ] && [ -d "$BACKUP_FOLDER/$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")" ]; then
+        OFFSITE_CLICKHOUSE="$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")"
+    fi
+
+    # Where the native backup went, as its record says it, else as the setting does.
+    if [ "$CLICKHOUSE_OUTCOME" = "ok" ] && [ "$USE_CLICKHOUSE_NATIVE_BACKUP" = "true" ]; then
+        OFFSITE_NATIVE_DESTINATION="$(backup_clickhouse_record_value "$BACKUP_FOLDER/$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")/native-backup.txt" destination || printf '%s\n' "$CH_BACKUP_DEST")"
+    fi
+
+    if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS" "$OFFSITE_CLICKHOUSE"; then
         OFFSITE_OUTCOME="ok"
+
+        if [ -n "$OFFSITE_NATIVE_DESTINATION" ] && backup_offsite_native_stays "$OFFSITE_NATIVE_DESTINATION"; then
+            OFFSITE_OUTCOME="clickhouse-not-copied"
+        fi
     else
         OFFSITE_OUTCOME="failed"
         BACKUP_EXIT=1

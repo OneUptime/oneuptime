@@ -26,6 +26,11 @@
  *     which npm run update adds - take the shell's;
  *   - when the proxy the containers get is on this server's loopback
  *     address, which inside a container is the container itself.
+ *
+ * npm run update, npm run rollback and npm run upgrade pull the new
+ * release's images before their npm start runs, so they warn of the
+ * daemon's proxy too, before they change anything, naming themselves as
+ * what to run again (daemonProxyFindings, in PullImages.js, #13109).
  */
 
 const DOCS_URL =
@@ -46,6 +51,9 @@ const SHELL_PROXY_VARIABLES = [
 
 const LOOPBACK_HOST =
   /^(localhost|.+\.localhost|127(\.\d{1,3}){3}|::1|0\.0\.0\.0)$/i;
+
+// What a line says to run again, unless the command that pulls names itself.
+const START_COMMAND = "npm start";
 
 // The first proxy `env` names, in the order above: { name, value }, or null.
 const proxyIn = (env, names) => {
@@ -121,6 +129,65 @@ const daemonProxyOf = (runCommand) => {
 };
 
 /*
+ * The proxies set here, each { name, value } or null: the shell's, and the
+ * one Compose hands the containers, with whether config.env names it.
+ */
+const proxiesOf = (env, settings) => {
+  // What Compose hands the containers: config.env's value over the shell's, as npm start exports it.
+  const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
+  const containerProxy = proxyIn(composeEnv, CONTAINER_PROXY_SETTINGS);
+
+  return {
+    shell: proxyIn(env, SHELL_PROXY_VARIABLES),
+    container: containerProxy,
+    fromConfig: Boolean(containerProxy && settings.has(containerProxy.name)),
+  };
+};
+
+/*
+ * What the Docker daemon's own proxy means for the pulls: pure but for
+ * runCommand. The shell's environment, config.env's settings (a Map), a
+ * runCommand (spawnSync's signature; null when Docker does not answer) and
+ * `command`, what to run again - npm start, or the npm run update that
+ * pulls before its npm start (PullImages.js, #13109) - in; findings out.
+ * Docker is asked only when a proxy is set, in the shell or in config.env.
+ */
+const daemonProxyFindings = (options) => {
+  const env = options.env || {};
+  const settings = options.settings || new Map();
+  const runCommand = options.runCommand || null;
+  const command = options.command || START_COMMAND;
+  const proxies = proxiesOf(env, settings);
+  const anyProxy = proxies.container || proxies.shell;
+
+  if (!anyProxy || !runCommand) {
+    return [];
+  }
+
+  const daemon = daemonProxyOf(runCommand);
+
+  if (daemon === null) {
+    return [
+      {
+        level: "warn",
+        message: `Could not read the Docker daemon's proxy (docker info). If pulling OneUptime's images times out, give the daemon your proxy as ${DOCS_URL} shows, restart Docker, then run ${command} again.`,
+      },
+    ];
+  }
+
+  if (!daemon.httpProxy && !daemon.httpsProxy) {
+    return [
+      {
+        level: "warn",
+        message: `This server sends through a proxy (${described(anyProxy.value)}), but the Docker daemon has none (docker info), and it is the daemon that pulls OneUptime's images: the pulls will time out. Give the daemon your proxy (sudo systemctl edit docker, as ${DOCS_URL} shows), restart Docker, then run ${command} again. If Docker reaches its registry another way, such as a registry mirror, ignore this.`,
+      },
+    ];
+  }
+
+  return [];
+};
+
+/*
  * Pure but for runCommand: the shell's environment, config.env's settings (a
  * Map) and a runCommand (spawnSync's signature; null when Docker does not
  * answer) in, Preflight's findings out.
@@ -128,17 +195,11 @@ const daemonProxyOf = (runCommand) => {
 const outboundProxyFindings = (options) => {
   const env = options.env || {};
   const settings = options.settings || new Map();
-  const runCommand = options.runCommand || null;
   const findings = [];
-
-  const shellProxy = proxyIn(env, SHELL_PROXY_VARIABLES);
-
-  // What Compose hands the containers: config.env's value over the shell's, as npm start exports it.
-  const composeEnv = Object.assign({}, env, Object.fromEntries(settings));
-  const containerProxy = proxyIn(composeEnv, CONTAINER_PROXY_SETTINGS);
-  const fromConfig = Boolean(
-    containerProxy && settings.has(containerProxy.name),
-  );
+  const proxies = proxiesOf(env, settings);
+  const shellProxy = proxies.shell;
+  const containerProxy = proxies.container;
+  const fromConfig = proxies.fromConfig;
 
   if (shellProxy && !containerProxy) {
     findings.push({
@@ -163,25 +224,14 @@ const outboundProxyFindings = (options) => {
     }
   }
 
-  const anyProxy = containerProxy || shellProxy;
-
-  if (anyProxy && runCommand) {
-    const daemon = daemonProxyOf(runCommand);
-
-    if (daemon === null) {
-      findings.push({
-        level: "warn",
-        message: `Could not read the Docker daemon's proxy (docker info). If pulling OneUptime's images times out, give the daemon your proxy as ${DOCS_URL} shows, restart Docker, then run npm start again.`,
-      });
-    } else if (!daemon.httpProxy && !daemon.httpsProxy) {
-      findings.push({
-        level: "warn",
-        message: `This server sends through a proxy (${described(anyProxy.value)}), but the Docker daemon has none (docker info), and it is the daemon that pulls OneUptime's images: the pulls will time out. Give the daemon your proxy (sudo systemctl edit docker, as ${DOCS_URL} shows), restart Docker, then run npm start again. If Docker reaches its registry another way, such as a registry mirror, ignore this.`,
-      });
-    }
-  }
-
-  return findings;
+  // The daemon's, for the pulls that follow.
+  return findings.concat(
+    daemonProxyFindings({
+      env: env,
+      settings: settings,
+      runCommand: options.runCommand,
+    }),
+  );
 };
 
 module.exports = {
@@ -190,5 +240,6 @@ module.exports = {
   SHELL_PROXY_VARIABLES,
   proxyHostOf,
   daemonProxyOf,
+  daemonProxyFindings,
   outboundProxyFindings,
 };

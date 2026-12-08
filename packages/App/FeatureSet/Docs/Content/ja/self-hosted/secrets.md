@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-すると OneUptime は起動し、起動のたびにキーが一致しないことを伝え、それ以降に書き込むものを今あるキーで暗号化します。保存されていた認証情報をそれぞれ入力し直し、API、プローブ、取り込みのキーを新しく作成してください。`ENCRYPTION_SECRET` が正しくなったら、この設定を取り除いてください。二つのキーで書かれた値が混在すると、どちらか一方だけの場合より復旧が難しくなります。
+すると OneUptime は起動し、起動のたびにキーが一致しないことを伝え、それ以降に書き込むものを今あるキーで暗号化します。保存されていた認証情報をそれぞれ入力し直し、API、プローブ、取り込みのキーを新しく作成してください。`ENCRYPTION_SECRET` が正しくなったら、この設定を取り除いてください。二つのキーで書かれた値が混在すると、どちらか一方だけの場合より復旧が難しくなります。 データの書き込みに使ったキーが完全に失われた場合は、代わりに一つの意図的な手順で締めくくります。OneUptime が持っているキーを、データベースのキーにする手順です。`adopt` の入力を求め、そのキーでデータベースのキーチェックを書き込むので、OneUptime は再び起動のたびにそのキーを確認します。また、そのキーでまだ復号できない保存済みの値を、テーブル、列、行ごとに一覧表示します。それが入力し直す認証情報です。その後この設定を取り除くと、**OneUptime のヘルス** の **暗号化シークレット** の検出結果が消えます:
+
+:::tabs
+@tab Docker Compose
+OneUptime をインストールしたフォルダーで、まず一覧の内容を確認してから、キーをデータベースのキーにします:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+その後 `config.env` から `ALLOW_ENCRYPTION_SECRET_MISMATCH` を取り除き、`npm start` を実行します。
+@tab Kubernetes
+その検出結果の **ENCRYPTION_SECRET を採用** を押します。大きなデータベースでは一覧が 20 秒で止まることがあります。app の Pod でのドライランはすべての値を一覧表示し、何も変更しません:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+その後 `extraEnv` から `ALLOW_ENCRYPTION_SECRET_MISMATCH` を取り除き、`helm upgrade` を実行します。
+:::
 
 ## ENCRYPTION_SECRET をローテーションする
 

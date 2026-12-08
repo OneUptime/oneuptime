@@ -30,6 +30,9 @@ import { AddressInfo } from "net";
  *     run, and the Enterprise Edition's fixes elsewhere are refused before
  *     anyone is asked for a password;
  *   - each run answers what it did, and Instance Logs records who ran it;
+ *   - ENCRYPTION_SECRET is made the database's key, with what does not
+ *     decrypt with it in the answer, and never while a rotation is under
+ *     way (#13026);
  *   - which finding offers which fix is read by this server, from what it
  *     reads (withInstallationHealthActions).
  */
@@ -78,6 +81,7 @@ jest.mock("../../FeatureSet/Workers/Utils/DataMigration", () => {
 
 import AdminHealthRouter from "../../API/AdminHealth";
 import {
+  ADOPTION_REFUSED_UNCONNECTED,
   INSTALLATION_HEALTH_ACTION_READERS,
   InstallationHealthActionReaders,
   isMigrationRunGoing,
@@ -103,6 +107,12 @@ import UserMiddleware, {
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
 import UserService from "Common/Server/Services/UserService";
+import EncryptionSecretAdoption, {
+  ADOPTION_REFUSED_WHILE_ROTATING,
+  AdoptionOutcome,
+  AdoptionResult,
+  AdoptionSettings,
+} from "Common/Server/Utils/EncryptionSecretRotation/EncryptionSecretAdoption";
 import {
   createExpressApp,
   ExpressApplication,
@@ -405,7 +415,7 @@ describe("who may run a fix", () => {
 
     expect(unknown.status).toBe(400);
     expect(String(unknown.body["message"])).toBe(
-      "OneUptime Health runs no fix named drop-database. Name one of: enable-clickhouse-pruning, send-test-email, retry-failed-jobs, rerun-pending-migrations, kill-clickhouse-mutation, terminate-postgres-backend.",
+      "OneUptime Health runs no fix named drop-database. Name one of: enable-clickhouse-pruning, send-test-email, retry-failed-jobs, rerun-pending-migrations, adopt-encryption-secret, kill-clickhouse-mutation, terminate-postgres-backend.",
     );
 
     for (const [kind, body] of [
@@ -704,6 +714,193 @@ describe("a master admin who confirmed it's them", () => {
   });
 });
 
+describe("adopting ENCRYPTION_SECRET, for a master admin who confirmed it's them (#13026)", () => {
+  const LISTED: AdoptionResult["undecryptable"] = [
+    {
+      table: "ProjectSMTPConfig",
+      column: "password",
+      count: 2,
+      rows: [
+        { id: "a1", name: "Mail relay", projectId: "p1" },
+        { id: "a2", name: "Backup relay", projectId: "p1" },
+      ],
+    },
+    {
+      table: "GlobalConfig",
+      column: "twilioAuthToken",
+      count: 1,
+      rows: [{ id: "g1" }],
+    },
+  ];
+
+  const adoptionAnswering: (
+    result: Partial<AdoptionResult>,
+  ) => SpyInstance<typeof EncryptionSecretAdoption.runOn> = (
+    result: Partial<AdoptionResult>,
+  ): SpyInstance<typeof EncryptionSecretAdoption.runOn> => {
+    return jest.spyOn(EncryptionSecretAdoption, "runOn").mockResolvedValue({
+      outcome: AdoptionOutcome.Done,
+      refusal: null,
+      wasTheKey: false,
+      isWritten: true,
+      undecryptable: [],
+      isComplete: true,
+      ...result,
+    });
+  };
+
+  const rotating: (isRotating: boolean) => void = (
+    isRotating: boolean,
+  ): void => {
+    jest
+      .spyOn(INSTALLATION_HEALTH_ACTION_READERS, "isEncryptionSecretRotating")
+      .mockReturnValue(isRotating);
+  };
+
+  test("writes the key check with the key this server runs with, answers what still does not decrypt, and Instance Logs records it", async () => {
+    signInAs(true);
+    rotating(false);
+    const dataSource: Record<string, unknown> = { isInitialized: true };
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(dataSource as never);
+    const runOn: SpyInstance<typeof EncryptionSecretAdoption.runOn> =
+      adoptionAnswering({ undecryptable: LISTED, isComplete: false });
+
+    const result: HttpResult = await post(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      kind: "adopt-encryption-secret",
+      isDone: true,
+      words:
+        "ENCRYPTION_SECRET is now the key this database is encrypted with. Take ALLOW_ENCRYPTION_SECRET_MISMATCH out and restart OneUptime: from then on it checks this key at every start.",
+      values: { seconds: "20" },
+      adoption: {
+        isWritten: true,
+        isComplete: false,
+        undecryptable: LISTED,
+      },
+    });
+    expect(confirm).toHaveBeenCalledTimes(1);
+
+    // The database this server runs on, written to, its reading bounded so the page is answered.
+    expect(runOn).toHaveBeenCalledTimes(1);
+    expect(runOn.mock.calls[0]![0]).toBe(dataSource);
+    expect(runOn.mock.calls[0]![1] as AdoptionSettings).toEqual({
+      apply: true,
+      readForMs: 20 * 1000,
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.eventType).toBe(
+      InstanceHealthLogEventType.EncryptionSecretAdopted,
+    );
+    expect(rows[0]!.status).toBe(InstanceHealthLogStatus.Succeeded);
+    expect(rows[0]!.message).toBe(
+      `Master admin ${ADMIN_ID} made the ENCRYPTION_SECRET this server runs with the key the database is encrypted with, from OneUptime Health. Stored values that do not decrypt with it: 3.`,
+    );
+  });
+
+  test("a key that already is the database's changes nothing, is said so, and is not recorded", async () => {
+    signInAs(true);
+    rotating(false);
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    adoptionAnswering({ wasTheKey: true, isWritten: false });
+
+    const result: HttpResult = await post(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body["isDone"]).toBe(false);
+    expect(result.body["words"]).toBe(
+      "ENCRYPTION_SECRET already is the key this database is encrypted with: nothing was changed.",
+    );
+    expect(rows).toEqual([]);
+  });
+
+  test("is refused while ENCRYPTION_SECRET_PREVIOUS is set, before anyone is asked for a password, and nothing is read", async () => {
+    signInAs(true);
+    rotating(true);
+    const runOn: SpyInstance<typeof EncryptionSecretAdoption.runOn> =
+      adoptionAnswering({});
+
+    const result: HttpResult = await post(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+
+    expect(result.status).toBe(400);
+    expect(result.body["message"]).toBe(ADOPTION_REFUSED_WHILE_ROTATING);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(runOn).not.toHaveBeenCalled();
+    expect(rows).toEqual([]);
+  });
+
+  test("says why when PostgreSQL is not connected, or the adoption itself refused, and Instance Logs records that it failed, the reason whole", async () => {
+    signInAs(true);
+    rotating(false);
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue(null as never);
+    const runOn: SpyInstance<typeof EncryptionSecretAdoption.runOn> =
+      adoptionAnswering({});
+
+    const unconnected: HttpResult = await post(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+
+    expect(unconnected.status).toBe(400);
+    expect(unconnected.body["message"]).toBe(ADOPTION_REFUSED_UNCONNECTED);
+    expect(runOn).not.toHaveBeenCalled();
+
+    jest
+      .spyOn(PostgresAppInstance, "getDataSource")
+      .mockReturnValue({} as never);
+    adoptionAnswering({
+      outcome: AdoptionOutcome.Refused,
+      refusal: ADOPTION_REFUSED_WHILE_ROTATING,
+      isWritten: false,
+    });
+
+    const refused: HttpResult = await post(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+
+    expect(refused.status).toBe(400);
+    expect(refused.body["message"]).toBe(ADOPTION_REFUSED_WHILE_ROTATING);
+
+    // Scrubbed of secrets as every failure is, and still read as written.
+    expect(
+      rows.map((row: InstanceHealthLog): Array<unknown> => {
+        return [
+          row.eventType,
+          row.status,
+          (row.messageValues as JSONObject)["reason"],
+        ];
+      }),
+    ).toEqual([
+      [
+        InstanceHealthLogEventType.EncryptionSecretAdopted,
+        InstanceHealthLogStatus.Failed,
+        ADOPTION_REFUSED_UNCONNECTED,
+      ],
+      [
+        InstanceHealthLogEventType.EncryptionSecretAdopted,
+        InstanceHealthLogStatus.Failed,
+        ADOPTION_REFUSED_WHILE_ROTATING,
+      ],
+    ]);
+    expect(rows[0]!.message).toBe(
+      `Master admin ${ADMIN_ID} ran Adopt ENCRYPTION_SECRET from OneUptime Health, and it failed: ${ADOPTION_REFUSED_UNCONNECTED}`,
+    );
+  });
+});
+
 describe("on the Enterprise Edition, a master admin who confirmed it's them", () => {
   test("kills the failed mutation they name, and only that one", async () => {
     signInAs(true);
@@ -866,6 +1063,9 @@ describe("which findings offer a fix, as this server reads it", () => {
       appliesMigrations: (): boolean => {
         return true;
       },
+      isEncryptionSecretRotating: (): boolean => {
+        return false;
+      },
       ...overrides,
     };
   };
@@ -933,6 +1133,38 @@ describe("which findings offer a fix, as this server reads it", () => {
         return finding.action;
       }),
     ).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("offers to adopt ENCRYPTION_SECRET on its finding only while no rotation is under way (#13026)", async () => {
+    const answer: InstallationHealthAnswer = answerWith([
+      { id: InstallationHealthFindingId.EncryptionSecretMismatch },
+    ]);
+
+    const served: InstallationHealthAnswer =
+      await withInstallationHealthActions(
+        answer,
+        readersOf({
+          isEncryptionSecretRotating: (): boolean => {
+            return false;
+          },
+        }),
+      );
+
+    expect(served.findings[0]!.action?.kind).toBe(
+      InstallationHealthActionKind.AdoptEncryptionSecret,
+    );
+
+    const whileRotating: InstallationHealthAnswer =
+      await withInstallationHealthActions(
+        answer,
+        readersOf({
+          isEncryptionSecretRotating: (): boolean => {
+            return true;
+          },
+        }),
+      );
+
+    expect(whileRotating.findings[0]!.action).toBeUndefined();
   });
 
   test("never offers to retry a queue OneUptime Health does not report on", async () => {

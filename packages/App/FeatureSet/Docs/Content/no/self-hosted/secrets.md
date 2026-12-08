@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime starter da, sier ved hver start at nøkkelen ikke stemmer, og krypterer det den skriver fra da av, med nøkkelen den har. Skriv inn all lagret påloggingsinformasjon på nytt, og lag nye API-, sonde- og inntaksnøkler. Ta ut innstillingen når `ENCRYPTION_SECRET` er riktig: En blanding av verdier under to nøkler er vanskeligere å gjenopprette enn hver av dem.
+OneUptime starter da, sier ved hver start at nøkkelen ikke stemmer, og krypterer det den skriver fra da av, med nøkkelen den har. Skriv inn all lagret påloggingsinformasjon på nytt, og lag nye API-, sonde- og inntaksnøkler. Ta ut innstillingen når `ENCRYPTION_SECRET` er riktig: En blanding av verdier under to nøkler er vanskeligere å gjenopprette enn hver av dem. Når nøkkelen dataene ble skrevet med, er tapt for godt, avslutter du heller med ett bevisst steg: Gjør nøkkelen OneUptime har, til databasens. Steget ber deg skrive `adopt`, skriver databasens nøkkelsjekk med den nøkkelen, slik at OneUptime igjen kontrollerer den ved hver start, og lister opp de lagrede verdiene som fortsatt ikke kan dekrypteres med den, etter tabell, kolonne og rad: Det er påloggingsinformasjonen du skal skrive inn på nytt. Ta så ut innstillingen, og funnet **Krypteringshemmelighet** på **OneUptime-tilstand** forsvinner:
+
+:::tabs
+@tab Docker Compose
+Fra mappen OneUptime ble installert i, ser du først hva den lister opp, og gjør så nøkkelen til databasens:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Ta så `ALLOW_ENCRYPTION_SECRET_MISMATCH` ut av `config.env` og kjør `npm start`.
+@tab Kubernetes
+Trykk på **Overta ENCRYPTION_SECRET** ved det funnet. På en stor database kan listen stoppe etter 20 sekunder: Prøvekjøringen i en app-pod lister opp hver verdi og endrer ingenting:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Ta så `ALLOW_ENCRYPTION_SECRET_MISMATCH` ut av `extraEnv` og kjør `helm upgrade`.
+:::
 
 ## Roter ENCRYPTION_SECRET
 

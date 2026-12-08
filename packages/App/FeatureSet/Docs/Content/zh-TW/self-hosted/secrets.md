@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime 便會啟動，每次啟動時都說明金鑰不符，並從此以現有的金鑰加密它寫入的內容。請重新輸入每一項已儲存的認證資訊，並建立新的 API、探測器和擷取金鑰。`ENCRYPTION_SECRET` 正確之後，請移除這項設定：以兩把金鑰加密的混合值，比任何一把金鑰單獨加密的值都更難復原。
+OneUptime 便會啟動，每次啟動時都說明金鑰不符，並從此以現有的金鑰加密它寫入的內容。請重新輸入每一項已儲存的認證資訊，並建立新的 API、探測器和擷取金鑰。`ENCRYPTION_SECRET` 正確之後，請移除這項設定：以兩把金鑰加密的混合值，比任何一把金鑰單獨加密的值都更難復原。 若寫入資料時所用的金鑰已永久遺失，請改以一個刻意的步驟收尾：將 OneUptime 現有的金鑰設為資料庫的金鑰。這個步驟會要求你輸入 `adopt`，以該金鑰寫入資料庫的金鑰檢查值，讓 OneUptime 在每次啟動時重新檢查它，並依資料表、欄和列列出仍無法以它解密的儲存值：這些就是需要重新輸入的認證資訊。接著移除這項設定，**OneUptime 健康狀態** 中的 **加密金鑰** 發現就會消失：
+
+:::tabs
+@tab Docker Compose
+在安裝 OneUptime 的資料夾中，先查看它列出的內容，再將該金鑰設為資料庫的金鑰：
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+接著從 `config.env` 移除 `ALLOW_ENCRYPTION_SECRET_MISMATCH`，並執行 `npm start`。
+@tab Kubernetes
+在該發現上按下 **採用 ENCRYPTION_SECRET**。在大型資料庫上，它的清單可能在 20 秒後停止：在 app Pod 中試執行會列出每個值，且不做任何變更：
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+接著從 `extraEnv` 移除 `ALLOW_ENCRYPTION_SECRET_MISMATCH`，並執行 `helm upgrade`。
+:::
 
 ## 輪替 ENCRYPTION_SECRET
 

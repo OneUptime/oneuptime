@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime then starts, says on every start that the key does not match, and encrypts what it writes from then on with the key it has. Enter each stored credential again, and make new API, probe and ingestion keys. Take the setting out once `ENCRYPTION_SECRET` is right: a mix of values under two keys is harder to recover than either.
+OneUptime then starts, says on every start that the key does not match, and encrypts what it writes from then on with the key it has. Enter each stored credential again, and make new API, probe and ingestion keys. Take the setting out once `ENCRYPTION_SECRET` is right: a mix of values under two keys is harder to recover than either. When the key the data was written with is lost for good, end with one deliberate step instead: make the key OneUptime has the database's. It asks you to type `adopt`, writes the database's key check with that key, so OneUptime checks it at every start again, and lists the stored values that still do not decrypt with it, by table, column and row: those are the credentials to enter again. Then take the setting out, and the **Encryption secret** finding of **OneUptime Health** clears:
+
+:::tabs
+@tab Docker Compose
+From the folder OneUptime was installed in, see what it lists first, then make the key the database's:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Then take `ALLOW_ENCRYPTION_SECRET_MISMATCH` out of `config.env` and run `npm start`.
+@tab Kubernetes
+Press **Adopt ENCRYPTION_SECRET** on that finding. On a large database its list may stop after 20 seconds: the dry run in an app pod lists every value, and changes nothing:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Then take `ALLOW_ENCRYPTION_SECRET_MISMATCH` out of `extraEnv` and run `helm upgrade`.
+:::
 
 ## Rotate ENCRYPTION_SECRET
 

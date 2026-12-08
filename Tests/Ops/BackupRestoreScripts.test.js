@@ -424,7 +424,10 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * run (a path under it, and the file's contents), and is what it holds
  * after the run (a path, and the file's bytes). STUB_RCLONE_FAIL names a
  * command that fails, saying the keys rclone was given, and
- * STUB_RCLONE_SHORT="true" makes copyto write two bytes of the file.
+ * STUB_RCLONE_SHORT="true" makes copyto write two bytes of the file. A
+ * ClickHouse folder (#13028) goes with copy, of a folder's files, and
+ * purge, and lsf lists folders (--dirs-only) and a folder's files (-R):
+ * STUB_RCLONE_SHORT_FOLDER="true" makes copy write two bytes of each.
  * `rcloneEnvironment` is the RCLONE_CONFIG_* environment rclone last ran
  * with. openssl, run in the postgres image, is the server's own. `runPath`
  * runs another of the copy's scripts, such as
@@ -624,14 +627,31 @@ function runScript(scriptPath, options) {
         '    mkdir -p "$(dirname "$(place "$2")")"',
         '    if [ "${STUB_RCLONE_SHORT:-}" = "true" ]; then head -c 2 "$(place "$1")" > "$(place "$2")"; else cp "$(place "$1")" "$(place "$2")"; fi',
         "    ;;",
+        // A folder's files, into a folder there (#13028); STUB_RCLONE_SHORT_FOLDER="true" writes two bytes of each.
+        "  copy)",
+        '    mkdir -p "$(place "$2")"',
+        '    for file in "$(place "$1")"/*; do',
+        '      if [ ! -f "$file" ]; then continue; fi',
+        '      if [ "${STUB_RCLONE_SHORT_FOLDER:-}" = "true" ]; then head -c 2 "$file" > "$(place "$2")/${file##*/}"; else cp "$file" "$(place "$2")/${file##*/}"; fi',
+        "    done",
+        "    ;;",
+        '  purge) rm -rf "$(place "$1")" ;;',
         '  rcat) mkdir -p "$(dirname "$(place "$1")")"; cat > "$(place "$1")" ;;',
         '  cat) cat "$(place "$1")" ;;',
         '  deletefile) rm "$(place "$1")" ;;',
         "  lsf)",
-        '    folder=""; format=""',
-        '    for argument in "$@"; do case "$argument" in --format=*) format="${argument#--format=}" ;; --*) ;; *) folder="$argument" ;; esac; done',
+        '    folder=""; format=""; dirs=""; recursive=""',
+        '    for argument in "$@"; do case "$argument" in --format=*) format="${argument#--format=}" ;; --dirs-only) dirs="true" ;; -R) recursive="true" ;; --*) ;; *) folder="$argument" ;; esac; done',
         '    found="$(place "$folder")"',
-        '    if [ -d "$found" ]; then',
+        '    if [ -d "$found" ] && [ "$dirs" = "true" ]; then',
+        '      for entry in "$found"/*; do',
+        '        if [ -d "$entry" ]; then printf \'%s/\\n\' "${entry##*/}"; fi',
+        "      done",
+        '    elif [ -d "$found" ] && [ "$recursive" = "true" ]; then',
+        "      (cd \"$found\" && find . -type f | sed 's|^\\./||' | sort) | while IFS= read -r file; do",
+        '        if [ "$format" = "ps" ]; then printf \'%s;%s\\n\' "$file" "$(wc -c < "$found/$file" | tr -d \' \')"; else printf \'%s\\n\' "$file"; fi',
+        "      done",
+        '    elif [ -d "$found" ]; then',
         '      for file in "$found"/*; do',
         '        if [ ! -f "$file" ]; then continue; fi',
         '        if [ "$format" = "ps" ]; then printf \'%s;%s\\n\' "${file##*/}" "$(wc -c < "$file" | tr -d \' \')"; else printf \'%s\\n\' "${file##*/}"; fi',
@@ -3638,6 +3658,211 @@ describe("backup.sh copies each backup off the server (#12899)", () => {
     );
     expect(failed.status).toBe(1);
     expect(copiedTo(failed, "my-bucket/oneuptime")).toEqual([old]);
+  });
+
+  // The ClickHouse folder of the dump <dump>: db-<stamp>.backup -> clickhouse-<stamp>.
+  const clickhouseOf = (dump) => {
+    return dump.replace(/^db-/, "clickhouse-").replace(/\.backup$/, "");
+  };
+
+  // The files of the ClickHouse folder <folder> of the run, by their names in it.
+  const filesOf = (run, folder) => {
+    return run.backupFiles
+      .filter((file) => {
+        return file.startsWith(`${folder}/`);
+      })
+      .map((file) => {
+        return file.slice(folder.length + 1);
+      })
+      .sort();
+  };
+
+  // #13028: the export went nowhere, and the run said the backup was copied.
+  test("the ClickHouse export goes with its dump, in a folder of the same name there, each file the size it is here, and OneUptime is told it was copied (#13028)", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      args: ["--with-clickhouse"],
+    });
+    const dump = dumpOf(run);
+    const exportName = clickhouseOf(dump);
+    const exported = filesOf(run, exportName);
+
+    expect(run.status).toBe(0);
+    expect(exported).toEqual([
+      "LogCountBaselineLocal.ddl",
+      "LogCountBaselineLocal.native",
+      "LogItemV3Local.ddl",
+      "LogItemV3Local.native",
+    ]);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual(
+      [dump]
+        .concat(
+          exported.map((file) => {
+            return `${exportName}/${file}`;
+          }),
+        )
+        .sort(),
+    );
+
+    for (const file of exported) {
+      expect(run.remote[`my-bucket/oneuptime/${exportName}/${file}`]).toEqual(
+        run.backupContents[`${exportName}/${file}`],
+      );
+    }
+
+    expect(run.stdout).toContain(
+      `Copying ${exportName}, ClickHouse's part of the backup, off this server, to s3://my-bucket/oneuptime....`,
+    );
+    expect(run.stdout).toMatch(
+      new RegExp(
+        `Copied off this server: s3://my-bucket/oneuptime/${exportName}, 4 files, \\d+ bytes, each its size here\\.`,
+      ),
+    );
+    // Still here too: the copy takes nothing away.
+    expect(run.backups).toEqual([dump, exportName].sort());
+    expect(run.nodeArguments.slice(3)).toEqual([
+      "--clickhouse=ok",
+      "--offsite=ok",
+    ]);
+  });
+
+  test("a ClickHouse folder that is not there whole is a failed copy: what of it was copied is deleted there, no older copy is deleted, and OneUptime is told the copy failed (#13028)", () => {
+    const old = dumpName(daysAgo(20), "18.2.0");
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      args: ["--with-clickhouse"],
+      env: { STUB_RCLONE_SHORT_FOLDER: "true" },
+      remote: {
+        [`my-bucket/oneuptime/${old}`]: "PGDMP",
+        [`my-bucket/oneuptime/${clickhouseOf(old)}/LogItemV3Local.native`]:
+          "OLD_ROWS",
+      },
+    });
+    const dump = dumpOf(run);
+    const exportName = clickhouseOf(dump);
+
+    expect(run.status).toBe(1);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual(
+      [dump, old, `${clickhouseOf(old)}/LogItemV3Local.native`].sort(),
+    );
+    expect(run.stdout).toMatch(
+      new RegExp(
+        `Copying ClickHouse's part of the backup off this server failed: s3://my-bucket/oneuptime/${exportName}/LogCountBaselineLocal\\.ddl is 2 bytes, and the file here \\d+\\.`,
+      ),
+    );
+    expect(run.stdout).toContain(
+      `Deleted what was copied of it there, so that it does not pass for a whole one. It is still in ${run.directory}/Backups/${exportName}.`,
+    );
+    expect(run.stdout).not.toContain("Deleted s3://");
+    expect(run.backups).toEqual([dump, exportName].sort());
+    expect(run.nodeArguments[1]).toBe("0");
+    expect(run.nodeArguments.slice(3)).toEqual([
+      "--clickhouse=ok",
+      "--offsite=failed",
+    ]);
+  });
+
+  test("a ClickHouse folder rclone cannot write is a failed copy too (#13028)", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      args: ["--with-clickhouse"],
+      env: { STUB_RCLONE_FAIL: "copy" },
+    });
+
+    expect(run.status).toBe(1);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual([dumpOf(run)]);
+    expect(run.stdout).toContain(
+      "Copying ClickHouse's part of the backup off this server failed: rclone could not write it to s3://my-bucket/oneuptime (what it said is above).",
+    );
+    expect(shown(run)).not.toContain("offsite/secret+key");
+    expect(run.nodeArguments).toContain("--offsite=failed");
+  });
+
+  test("the ClickHouse folders there are deleted with their dumps, by the times in their names; newer ones, and folders backup.sh did not name, are kept (#13028)", () => {
+    const old = dumpName(daysAgo(20), "18.2.0");
+    const recent = dumpName(daysAgo(3), "18.2.0");
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      remote: {
+        [`my-bucket/oneuptime/${old}`]: "PGDMP",
+        [`my-bucket/oneuptime/${clickhouseOf(old)}/LogItemV3Local.native`]:
+          "OLD_ROWS",
+        [`my-bucket/oneuptime/${recent}`]: "PGDMP",
+        [`my-bucket/oneuptime/${clickhouseOf(recent)}/LogItemV3Local.native`]:
+          "RECENT_ROWS",
+        // Named as backup.sh named exports before #12903: no date to go by.
+        "my-bucket/oneuptime/clickhouse-17/LogItem.native": "ROWS",
+        "my-bucket/oneuptime/photos/cat.jpg": "the operator's",
+      },
+    });
+    const dump = dumpOf(run);
+
+    expect(run.status).toBe(0);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual(
+      [
+        dump,
+        recent,
+        `${clickhouseOf(recent)}/LogItemV3Local.native`,
+        "clickhouse-17/LogItem.native",
+        "photos/cat.jpg",
+      ].sort(),
+    );
+    expect(run.stdout).toContain(
+      `Deleted s3://my-bucket/oneuptime/${clickhouseOf(old)}, a backup's ClickHouse part: from more than BACKUP_KEEP_DAYS (14) days before this backup.`,
+    );
+    expect(run.nodeArguments.slice(3)).toEqual([
+      "--clickhouse=skipped",
+      "--offsite=ok",
+    ]);
+  });
+
+  test("a native ClickHouse backup to File(...) stays in ClickHouse's volume: its record goes with the dump, the run says the backup itself was not copied, and OneUptime is told so (#13028)", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      args: ["--clickhouse-native-backup=File('clickhouse-{BACKUP}/')"],
+    });
+    const dump = dumpOf(run);
+    const record = clickhouseOf(dump);
+
+    expect(run.status).toBe(0);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual(
+      [dump, `${record}/native-backup.txt`].sort(),
+    );
+    expect(
+      run.remote[`my-bucket/oneuptime/${record}/native-backup.txt`].toString(),
+    ).toContain(`destination=File('${record}/')`);
+    expect(run.stdout).toContain(
+      `ClickHouse's native backup was not copied off this server: ClickHouse wrote it to File('${record}/'), in its own volume, on this server, and npm run backup copies only what is in the backup folder. To have it off the server too, set CLICKHOUSE_BACKUP_DESTINATION to S3(...), or back ClickHouse up with --with-clickhouse, whose export is copied with each backup.`,
+    );
+    expect(run.nodeArguments.slice(3)).toEqual([
+      "--clickhouse=ok",
+      "--offsite=clickhouse-not-copied",
+    ]);
+  });
+
+  test("a native ClickHouse backup to S3(...) is off the server already: its record, without its keys, goes with the dump, and OneUptime is told the backup was copied (#13028)", () => {
+    const run = runScript(BACKUP_PATH, {
+      extraConfig: S3,
+      args: [
+        "--clickhouse-native-backup=S3('https://ch-bucket.s3.amazonaws.com/oneuptime/clickhouse-{BACKUP}', 'AKIA_CH_KEY', 'CH_SECRET_KEY')",
+      ],
+    });
+    const dump = dumpOf(run);
+    const record = clickhouseOf(dump);
+
+    expect(run.status).toBe(0);
+    expect(copiedTo(run, "my-bucket/oneuptime")).toEqual(
+      [dump, `${record}/native-backup.txt`].sort(),
+    );
+    expect(
+      run.remote[`my-bucket/oneuptime/${record}/native-backup.txt`].toString(),
+    ).not.toContain("CH_SECRET_KEY");
+    expect(run.stdout).not.toContain("was not copied off this server");
+    expect(shown(run)).not.toContain("CH_SECRET_KEY");
+    expect(run.nodeArguments.slice(3)).toEqual([
+      "--clickhouse=ok",
+      "--offsite=ok",
+    ]);
   });
 
   test("a dump that failed is not copied: the copy is skipped, and the dump's failure is what is said", () => {

@@ -557,6 +557,8 @@ Valkey, в котором хранятся очереди OneUptime, перез�
 
 Находка в течение суток сообщает, когда Valkey перезапустился. Если Valkey ведёт файл AOF, она сообщает, что задания в очереди сохранились. Если Valkey теряет то, что в нём было, пока OneUptime работает, OneUptime также записывает, в каких очередях были задания и сколько, и их называют находка о потерянной телеметрии и карточка «Простои и потерянная телеметрия».
 
+Когда у очередей собственный Valkey (`VALKEY_QUEUE_HOST` или `valkey.queue.enabled` в Kubernetes), каждый Valkey проверяется под своей находкой: `valkey-restarted` для основного Valkey и `valkey-restarted-queue` для Valkey очередей. Основной Valkey тогда не хранит заданий в очередях, поэтому, если он вернулся пустым, его находка сообщает, что потеряно вместо них: push-уведомления, доставку которых OneUptime ещё не проверил, блокировки, которые не дают двум серверам одновременно делать одну и ту же работу, счётчики, например неверных двухфакторных кодов, и кэши. OneUptime создаёт их заново по ходу работы, поэтому исправление — выяснить, почему он перезапустился. Valkey очередей сохраняет свои задания, только если ведёт собственный файл AOF, как описано ниже.
+
 У сохранения заданий есть цена: Valkey записывает каждое изменение на диск, в файл AOF, который синхронизируется каждую секунду, а это занимает место на диске и немного увеличивает задержку на медленном диске. В Kubernetes его лимит памяти также задаётся ниже, чтобы оставалось место для перезаписи файла.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 Чтобы задания в очереди сохранялись при перезапуске, задайте `VALKEY_APPEND_ONLY=yes` в `config.env`, затем выполните `npm start`. Чтобы включить это, Valkey перезапускается один раз, и этот перезапуск не сохраняет то, что в нём было.
+
+Для собственного Valkey очередей (`VALKEY_QUEUE_HOST`) вместо этого задайте `appendonly yes` в его конфигурации: `VALKEY_APPEND_ONLY` действует только на Valkey, который запускает Docker Compose.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 Чтобы задания в очереди сохранялись при перезапуске, запустите очереди на собственном Valkey, который хранит их на диске (`valkey.queue.enabled: true`), или задайте `valkey.master.persistence.enabled: true` на быстром диске, затем выполните `helm upgrade`. Kubernetes не позволяет обновлению добавить том в StatefulSet Valkey, поэтому перед этим удалите StatefulSet, оставив его под работающим: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+Valkey очередей (`valkey.queue.enabled`) ведёт файл AOF, если только `valkey.queue.master.persistence.enabled` не равно `false`: задайте `true` и выполните `helm upgrade`, сначала удалив его StatefulSet тем же способом (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Для собственного Valkey очередей (`externalValkey.queue`) задайте `appendonly yes` в его конфигурации.
 :::
 
 ## Состояние ClickHouse

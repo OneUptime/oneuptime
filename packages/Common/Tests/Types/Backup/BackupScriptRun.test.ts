@@ -358,7 +358,7 @@ describe("how the copy off the server went", () => {
     }
 
     expect(Object.values(BackupScriptOffsiteOutcome).sort()).toEqual(
-      ["failed", "ok", "skipped"].sort(),
+      ["failed", "ok", "skipped", "clickhouse-not-copied"].sort(),
     );
 
     const run: BackupScriptRun = toBackupScriptRun({
@@ -414,6 +414,8 @@ describe("how the copy off the server went", () => {
     for (const offsite of [
       BackupScriptOffsiteOutcome.Ok,
       BackupScriptOffsiteOutcome.Skipped,
+      // #13028: copied, with ClickHouse's native backup where ClickHouse wrote it.
+      BackupScriptOffsiteOutcome.ClickhouseNotCopied,
       undefined,
     ]) {
       expect(

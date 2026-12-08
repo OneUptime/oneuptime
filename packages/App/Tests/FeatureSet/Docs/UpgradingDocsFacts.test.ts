@@ -352,7 +352,19 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
     ).scripts;
 
     expect(scripts["update"]).toContain("node ./Scripts/Install/Update.js");
-    expect(scripts["update"]).toContain("docker compose pull");
+    // Update.js pulls the new images itself, once the checkout and config.env have moved (#13109).
+    expect(update).toContain('} = require("./PullImages");');
+    expect(update).toContain("!pullImages({");
+    expect(source("Scripts/Install/PullImages.js")).toContain(
+      '"docker",\n  "compose",\n  "pull",',
+    );
+    // A pull that fails says where things stand, under Docker's own words (#13109).
+    expect(page).toContain(
+      "When the pull fails, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the new release's. Once Docker can pull, run `npm run update` again.",
+    );
+    expect(source("Scripts/Install/PullImages.js")).toContain(
+      "`${images} could not be pulled, so ${stands}${moved}. Once Docker can pull them (it says why above), ${next}.`",
+    );
     expect(String(scripts["update"]).split(" && ")).toContain("npm run start");
     expect(scripts["start"]).toContain("docker compose up --remove-orphans");
     /*
@@ -597,7 +609,10 @@ describe("Upgrading: breaking changes between releases, held to what lists them 
     expect(review).toContain(
       'given.runGit(["show", `${given.commit}:${LEDGER_PATH}`], {',
     );
-    // The images are pulled once Update.js is done.
+    // The images are pulled last, once the checkout has moved (#13109).
+    expect(update.indexOf("!pullImages({")).toBeGreaterThan(
+      update.indexOf("!moveCheckout(plan, {"),
+    );
     expect(
       (
         JSON.parse(source("package.json")) as {
@@ -1307,6 +1322,36 @@ describe("Upgrading: rolling back, held to what does it (#12887)", () => {
     expect(rollbackCheckScript.versionOfBackup(BACKUP)).toBe("17.3.0");
     expect(page).toContain("with `restore.sh --rollback`,");
     expect(source("restore.sh")).toContain('--rollback) ROLLBACK="true" ;;');
+
+    /*
+     * A pull that fails (#13109): npm run rollback again, or npm start where
+     * the older release has no npm run rollback, or once restore.sh has
+     * stopped OneUptime on the backup.
+     */
+    const pull: string = source("Scripts/Install/PullImages.js");
+
+    // The checks before the pull, which ONEUPTIME_SKIP_PREFLIGHT skips, as it skips npm start's.
+    expect(page).toContain(
+      "Like `npm run update`, it checks what the pull needs before it changes anything, and `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` skips those checks. When the older release's images cannot be pulled,",
+    );
+    expect(pull).toContain(
+      "if (isTruthy(env[SKIP_SETTING]) || isTruthy(settings.get(SKIP_SETTING))) {",
+    );
+    expect(page).toContain(
+      "When the older release's images cannot be pulled, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the older release's. Once Docker can pull, run `npm run rollback` again, or `npm start` when the older release has no `npm run rollback`.",
+    );
+    expect(pull).toContain(
+      "options.canRunAgain === false\n      ? `start ${to} with npm start`\n      : `run ${options.command} again`;",
+    );
+    expect(source("Scripts/Install/Update.js")).toContain(
+      "canRunAgain: checkoutHasScript(cwd, scriptOf(command), fileSystem),",
+    );
+    expect(page).toContain(
+      "When that release's images cannot be pulled then, OneUptime stays stopped on the backup, as `npm run rollback` says: once Docker can pull, `npm start` starts the release on it.",
+    );
+    expect(pull).toContain(
+      "and OneUptime is stopped. Once Docker can pull them (it says why above), start ${to} on it: npm start",
+    );
   });
 
   it("goes back as far as the oldest release npm run update moves to, and further by hand with the scripts every release has", () => {

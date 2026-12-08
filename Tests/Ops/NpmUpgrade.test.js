@@ -181,9 +181,13 @@ describe("npm run upgrade's script", () => {
   });
 
   test("leaves npm run update, npm start and npm run rollback as they were", () => {
-    // With a release bundle, its images are loaded instead of pulled (#12978).
+    /*
+     * Update.js pulls, as this does, and says where things stand when it
+     * cannot (#13109); with a release bundle, its images are loaded
+     * instead of pulled (#12978).
+     */
     expect(ROOT_PACKAGE.scripts.update).toBe(
-      'node ./Scripts/Install/Update.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
+      "node ./Scripts/Install/Update.js && npm run start && node ./Scripts/Install/OldImages.js --after-update",
     );
     expect(ROOT_PACKAGE.scripts.start).toContain("docker compose up");
   });
@@ -496,10 +500,39 @@ describe("the upgrade, in order", () => {
     const result = await upgrade({ fails: ["docker compose pull"] });
 
     expect(result.code).toBe(1);
-    expect(result.text).toContain(
-      "18.4.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was",
-    );
+    // In npm run update's words, for the same pull (PullImages.js, #13109).
+    expect(result.text.split("\n").slice(-1)).toEqual([
+      "  ✗ 18.4.0's images could not be pulled, so OneUptime 18.3.0 still runs as it was; this checkout and config.env are 18.4.0's now. Once Docker can pull them (it says why above), run npm run upgrade again.",
+    ]);
     expect(indexOfCommand(result.commands, "npm run migrate")).toBe(-1);
+  });
+
+  test("pulls as its own step 3: Update.js checks what the pull needs, and leaves the pull to it (#13109)", async () => {
+    const result = await upgrade({});
+
+    expect(result.code).toBe(0);
+    expect(
+      result.updates.map((options) => {
+        return options.pull;
+      }),
+    ).toEqual([false]);
+    expect(
+      result.commands.filter((command) => {
+        return command.includes("docker compose pull");
+      }),
+    ).toEqual([`sh ${PULL_COMMAND.join(" ")}`]);
+  });
+
+  test("with nothing running, a pull that fails says that nothing was started", async () => {
+    const result = await upgrade({
+      fails: ["docker compose pull"],
+      facts: { runs: false },
+    });
+
+    expect(result.code).toBe(1);
+    expect(result.text.split("\n").slice(-1)).toEqual([
+      "  ✗ 18.4.0's images could not be pulled, so nothing was started or restarted; this checkout and config.env are 18.4.0's now. Once Docker can pull them (it says why above), run npm run upgrade again.",
+    ]);
   });
 
   test("pulls nothing from a release bundle: Update.js loaded its images (#12978)", async () => {

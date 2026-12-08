@@ -69,6 +69,13 @@ export const ENCRYPTION_SECRET_MISMATCH_MESSAGE: string = `${ENCRYPTION_SECRET_M
 export const ALLOW_ENCRYPTION_SECRET_MISMATCH: string =
   "ALLOW_ENCRYPTION_SECRET_MISMATCH";
 
+/*
+ * The step that makes ENCRYPTION_SECRET the database's key, when the key the
+ * data was written with is lost for good (#13026, EncryptionSecretAdoption).
+ */
+export const ADOPT_ENCRYPTION_SECRET_STEP: string =
+  "npm run adopt-encryption-secret on Docker Compose, or Adopt ENCRYPTION_SECRET on OneUptime Health";
+
 export enum EncryptionKeyCheckVerdict {
   Matches = "matches",
   DoesNotMatch = "does-not-match",
@@ -220,7 +227,8 @@ export default class EncryptionKeyCheck {
             refusesToStart: false,
             log: {
               level: "error",
-              message: `${ENCRYPTION_SECRET_MISMATCH_MESSAGE} ${ALLOW_ENCRYPTION_SECRET_MISMATCH} is true, so OneUptime starts anyway, and what it encrypts from now on is encrypted with this key. Take ${ALLOW_ENCRYPTION_SECRET_MISMATCH} out once ENCRYPTION_SECRET is right.`,
+              // The deliberate step that ends it, when the old key is lost for good (#13026).
+              message: `${ENCRYPTION_SECRET_MISMATCH_MESSAGE} ${ALLOW_ENCRYPTION_SECRET_MISMATCH} is true, so OneUptime starts anyway, and what it encrypts from now on is encrypted with this key. Take ${ALLOW_ENCRYPTION_SECRET_MISMATCH} out once ENCRYPTION_SECRET is right - or, if the key the data was written with is lost for good, once this key is adopted as the database's (${ADOPT_ENCRYPTION_SECRET_STEP}), which lists the stored values to enter again.`,
             },
           };
         }

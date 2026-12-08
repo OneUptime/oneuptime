@@ -92,7 +92,7 @@ need_node() {
 # The scripts of package.json the operations run, among them what start and uninstall run in turn.
 is_operator_script() {
     case "$1" in
-        backup | cleanup | config | doctor | down | exec | export-helm-values | finish-setup | follow-logs | logs | ps | pull | restore | rollback | rotate-encryption-secret | run-probes | save-logs | start | status-check | stop | update | upgrade | upgrade-postgres | write-logs) return 0 ;;
+        adopt-encryption-secret | backup | cleanup | config | doctor | down | exec | export-helm-values | finish-setup | follow-logs | logs | ps | pull | restore | rollback | rotate-encryption-secret | run-probes | save-logs | start | status-check | stop | update | upgrade | upgrade-postgres | write-logs) return 0 ;;
         *) return 1 ;;
     esac
 }

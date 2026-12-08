@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime starter så, siger ved hver start, at nøglen ikke matcher, og krypterer det, den skriver fra da af, med den nøgle, den har. Indtast hver gemt loginoplysning igen, og lav nye API-, sonde- og indtagelsesnøgler. Fjern indstillingen, når `ENCRYPTION_SECRET` er rigtig: en blanding af værdier under to nøgler er sværere at gendanne end hver af dem.
+OneUptime starter så, siger ved hver start, at nøglen ikke matcher, og krypterer det, den skriver fra da af, med den nøgle, den har. Indtast hver gemt loginoplysning igen, og lav nye API-, sonde- og indtagelsesnøgler. Fjern indstillingen, når `ENCRYPTION_SECRET` er rigtig: en blanding af værdier under to nøgler er sværere at gendanne end hver af dem. Når den nøgle, dataene blev skrevet med, er tabt for altid, så afslut i stedet med ét bevidst trin: gør den nøgle, OneUptime har, til databasens. Trinnet beder dig skrive `adopt`, skriver databasens nøgletjek med den nøgle, så OneUptime igen tjekker den ved hver start, og viser de gemte værdier, der stadig ikke kan dekrypteres med den, efter tabel, kolonne og række: det er de loginoplysninger, du skal indtaste igen. Fjern så indstillingen, og fundet **Krypteringshemmelighed** på **OneUptime-tilstand** forsvinder:
+
+:::tabs
+@tab Docker Compose
+Fra den mappe, OneUptime blev installeret i, ser du først, hvad den viser, og gør så nøglen til databasens:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Fjern så `ALLOW_ENCRYPTION_SECRET_MISMATCH` fra `config.env`, og kør `npm start`.
+@tab Kubernetes
+Tryk på **Overtag ENCRYPTION_SECRET** ved det fund. På en stor database kan listen stoppe efter 20 sekunder: prøvekørslen i en app-pod viser hver værdi og ændrer intet:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Fjern så `ALLOW_ENCRYPTION_SECRET_MISMATCH` fra `extraEnv`, og kør `helm upgrade`.
+:::
 
 ## Roter ENCRYPTION_SECRET
 
