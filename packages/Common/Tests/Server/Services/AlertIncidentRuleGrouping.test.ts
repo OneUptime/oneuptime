@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { Mock } from "jest-mock";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertIncidentRule from "../../../Models/DatabaseModels/AlertIncidentRule";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -236,11 +237,10 @@ describe("AlertIncidentRuleEngineService grouping into open incidents", () => {
       .mockResolvedValue(
         URL.fromString("https://oneuptime.com/dashboard/p/incidents/inc-42"),
       );
-    const updateLastLinkedExecute: jest.Mock<
-      () => Promise<{ affected: number }>
-    > = jest.fn(async () => {
-      return { affected: 1 };
-    });
+    const updateLastLinkedExecute: Mock<() => Promise<{ affected: number }>> =
+      jest.fn(async () => {
+        return { affected: 1 };
+      });
     jest.spyOn(IncidentService, "getRepository").mockReturnValue({
       createQueryBuilder: () => {
         return {
