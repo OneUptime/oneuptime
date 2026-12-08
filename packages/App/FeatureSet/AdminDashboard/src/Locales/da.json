@@ -7534,7 +7534,7 @@
   "Token Authentication": "Token-godkendelse",
   "None (Static Auth)": "Ingen (statisk godkendelse)",
   "OAuth 2.0 Client Credentials": "OAuth 2.0-klientoplysninger",
-  "Custom Login Endpoint": "Brugerdefineret login-endepunkt",
+  "Custom Sign-In Endpoint": "Brugerdefineret login-endepunkt",
   "Token Endpoint URL": "Token-endepunktets URL",
   "OAuth 2.0 Client ID": "OAuth 2.0-klient-id",
   "OAuth 2.0 Client Secret": "OAuth 2.0-klienthemmelighed",

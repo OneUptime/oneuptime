@@ -7534,7 +7534,7 @@
   "Token Authentication": "Autenticação por token",
   "None (Static Auth)": "Nenhuma (autenticação estática)",
   "OAuth 2.0 Client Credentials": "Credenciais de cliente OAuth 2.0",
-  "Custom Login Endpoint": "Endpoint de login personalizado",
+  "Custom Sign-In Endpoint": "Endpoint de login personalizado",
   "Token Endpoint URL": "URL do endpoint de token",
   "OAuth 2.0 Client ID": "ID do cliente OAuth 2.0",
   "OAuth 2.0 Client Secret": "Segredo do cliente OAuth 2.0",

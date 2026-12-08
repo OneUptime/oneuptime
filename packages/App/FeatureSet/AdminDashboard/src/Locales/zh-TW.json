@@ -7534,7 +7534,7 @@
   "Token Authentication": "權杖驗證",
   "None (Static Auth)": "無（靜態驗證）",
   "OAuth 2.0 Client Credentials": "OAuth 2.0 用戶端認證",
-  "Custom Login Endpoint": "自訂登入端點",
+  "Custom Sign-In Endpoint": "自訂登入端點",
   "Token Endpoint URL": "權杖端點 URL",
   "OAuth 2.0 Client ID": "OAuth 2.0 用戶端 ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0 用戶端密鑰",

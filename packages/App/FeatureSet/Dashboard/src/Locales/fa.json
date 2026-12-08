@@ -69825,7 +69825,7 @@
   "Token Authentication": "احراز هویت با توکن",
   "None (Static Auth)": "هیچ‌کدام (احراز هویت ثابت)",
   "OAuth 2.0 Client Credentials": "اطلاعات کلاینت OAuth 2.0",
-  "Custom Login Endpoint": "نقطه پایانی ورود سفارشی",
+  "Custom Sign-In Endpoint": "نقطه پایانی ورود سفارشی",
   "Token Endpoint URL": "نشانی نقطه پایانی توکن",
   "OAuth 2.0 Client ID": "شناسه کلاینت OAuth 2.0",
   "OAuth 2.0 Client Secret": "راز کلاینت OAuth 2.0",

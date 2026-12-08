@@ -7534,7 +7534,7 @@
   "Token Authentication": "令牌身份验证",
   "None (Static Auth)": "无（静态身份验证）",
   "OAuth 2.0 Client Credentials": "OAuth 2.0 客户端凭据",
-  "Custom Login Endpoint": "自定义登录端点",
+  "Custom Sign-In Endpoint": "自定义登录端点",
   "Token Endpoint URL": "令牌端点 URL",
   "OAuth 2.0 Client ID": "OAuth 2.0 客户端 ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0 客户端密钥",

@@ -69825,7 +69825,7 @@
   "Token Authentication": "토큰 인증",
   "None (Static Auth)": "없음 (정적 인증)",
   "OAuth 2.0 Client Credentials": "OAuth 2.0 클라이언트 자격 증명",
-  "Custom Login Endpoint": "사용자 지정 로그인 엔드포인트",
+  "Custom Sign-In Endpoint": "사용자 지정 로그인 엔드포인트",
   "Token Endpoint URL": "토큰 엔드포인트 URL",
   "OAuth 2.0 Client ID": "OAuth 2.0 클라이언트 ID",
   "OAuth 2.0 Client Secret": "OAuth 2.0 클라이언트 시크릿",

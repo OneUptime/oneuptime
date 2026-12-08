@@ -327,7 +327,7 @@ const PROVIDER_FIELDS: Readonly<
           value: "oauth2-client-credentials",
           label: "OAuth 2.0 Client Credentials",
         },
-        { value: "custom-login", label: "Custom Login Endpoint" },
+        { value: "custom-login", label: "Custom Sign-In Endpoint" },
       ],
     },
     {

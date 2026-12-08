@@ -69825,7 +69825,7 @@
   "Token Authentication": "Authentification par jeton",
   "None (Static Auth)": "Aucune (authentification statique)",
   "OAuth 2.0 Client Credentials": "Identifiants client OAuth 2.0",
-  "Custom Login Endpoint": "Point de terminaison de connexion personnalisé",
+  "Custom Sign-In Endpoint": "Point de terminaison de connexion personnalisé",
   "Token Endpoint URL": "URL du point de terminaison de jeton",
   "OAuth 2.0 Client ID": "ID client OAuth 2.0",
   "OAuth 2.0 Client Secret": "Secret client OAuth 2.0",
