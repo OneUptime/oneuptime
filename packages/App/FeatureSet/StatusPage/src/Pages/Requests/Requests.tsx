@@ -18,7 +18,8 @@ import {
 } from "../../Utils/StatusPageForms";
 import { translateStatusName } from "../../Utils/StatusTranslation";
 import PageComponentProps from "../PageComponentProps";
-import { formatDateText, getDateLocale } from "Common/Types/DateLanguage";
+import Color from "Common/Types/Color";
+import OneUptimeDate from "Common/Types/Date";
 import {
   filterFormRequests,
   FORM_FOLLOW_UP_EMAIL_MAX_LENGTH,
@@ -68,6 +69,8 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
 import MarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import {
   buildPublicFormFields,
   getPublicFormFilesProblem,
@@ -118,6 +121,22 @@ const translateRequestStateName: (
     : translateStatusName(list, name);
 };
 
+/*
+ * When something happened to a request - it was sent, a message, a state
+ * change, its last activity - written as the status page's other pages
+ * write a moment (OneUptimeDate): in the reader's language, on their clock
+ * and in their zone, which it names. A value that is no date reads as sent.
+ */
+const writeRequestTime: (iso: string) => string = (iso: string): string => {
+  const date: Date = new Date(iso);
+
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+
+  return OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(date);
+};
+
 const StateBadge: FunctionComponent<{
   state: PublicFormRequestState | null;
 }> = (props: { state: PublicFormRequestState | null }): ReactElement => {
@@ -128,17 +147,19 @@ const StateBadge: FunctionComponent<{
     : t("requests.closed");
 
   return (
-    <span
-      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-0.5 text-xs font-medium text-gray-800 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200"
-      data-testid="status-page-request-state"
-    >
-      <span
-        className="h-2 w-2 rounded-full bg-gray-400"
-        style={props.state?.color ? { backgroundColor: props.state.color } : {}}
-        aria-hidden="true"
-      />
-      {label}
-    </span>
+    <Pill
+      text={label}
+      // The state's name, or "Closed", already in the reader's words.
+      isUserContent={true}
+      /*
+       * The state's own colour. A state without one, and a request whose
+       * record is gone ("Closed"), are Neutral.
+       */
+      color={props.state?.color ? new Color(props.state.color) : undefined}
+      tone={PillTone.Neutral}
+      className="shrink-0"
+      dataTestId="status-page-request-state"
+    />
   );
 };
 
@@ -500,9 +521,13 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
             <></>
           )}
 
+          {/*
+           * One id for every form picked, which the key starts afresh: the
+           * long form guard names this form by it (UNCOUNTABLE_FORMS).
+           */}
           <BasicForm
             key={`${props.selectedFormId}-${formInstance}`}
-            id={`status-page-form-${props.selectedFormId}`}
+            id="status-page-new-request-form"
             fields={fields}
             initialValues={initialValues}
             showAsColumns={1}
@@ -544,7 +569,7 @@ interface RequestDetailViewProps {
 const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
   props: RequestDetailViewProps,
 ): ReactElement => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
 
   const [request, setRequest] = useState<PublicFormRequest | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -599,35 +624,6 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
     props.access.submissionId,
     props.access.credential,
   ]);
-
-  const formatWhen: (iso: string) => string = (iso: string): string => {
-    const date: Date = new Date(iso);
-
-    if (Number.isNaN(date.getTime())) {
-      return iso;
-    }
-
-    let zone: string = "UTC";
-
-    try {
-      zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    } catch {
-      zone = "UTC";
-    }
-
-    try {
-      return (
-        formatDateText({
-          date: date,
-          timezones: [zone],
-          locale: getDateLocale(i18n.resolvedLanguage || i18n.language),
-          shape: {},
-        }) || date.toLocaleString()
-      );
-    } catch {
-      return date.toLocaleString();
-    }
-  };
 
   const replyForm: PublicForm = useMemo((): PublicForm => {
     return {
@@ -841,7 +837,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
           </h2>
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
             {t("requests.submittedOn", {
-              when: formatWhen(request.submittedAt),
+              when: writeRequestTime(request.submittedAt),
             })}
           </p>
         </div>
@@ -885,7 +881,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                         {t("requests.stateChanged", { state: stateLabel })}
                       </span>
                       <span>·</span>
-                      <span>{formatWhen(entry.change.changedAt)}</span>
+                      <span>{writeRequestTime(entry.change.changedAt)}</span>
                     </div>
                   );
                 }
@@ -911,7 +907,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                       <span className="font-medium text-gray-900 dark:text-gray-100">
                         {authorLabel}
                       </span>
-                      <span>{formatWhen(message.createdAt)}</span>
+                      <span>{writeRequestTime(message.createdAt)}</span>
                     </div>
                     {message.text ? (
                       <div className="mt-2 text-sm text-gray-800 dark:text-gray-200">
@@ -1165,7 +1161,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
 const RequestsPage: FunctionComponent<PageComponentProps> = (
   props: PageComponentProps,
 ): ReactElement => {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
 
   const statusPageId: ObjectID | null = StatusPageUtil.getStatusPageId();
   const statusPageIdStr: string = statusPageId?.toString() || "";
@@ -1250,35 +1246,6 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
       isCurrent = false;
     };
   }, [statusPageIdStr, refreshCounter]);
-
-  const formatWhen: (iso: string) => string = (iso: string): string => {
-    const date: Date = new Date(iso);
-
-    if (Number.isNaN(date.getTime())) {
-      return iso;
-    }
-
-    let zone: string = "UTC";
-
-    try {
-      zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    } catch {
-      zone = "UTC";
-    }
-
-    try {
-      return (
-        formatDateText({
-          date: date,
-          timezones: [zone],
-          locale: getDateLocale(i18n.resolvedLanguage || i18n.language),
-          shape: {},
-        }) || date.toLocaleString()
-      );
-    } catch {
-      return date.toLocaleString();
-    }
-  };
 
   const refreshList: () => void = (): void => {
     setRefreshCounter((count: number): number => {
@@ -1521,7 +1488,7 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
                           </span>
                           <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
                             {t("requests.lastActivity", {
-                              when: formatWhen(request.lastActivityAt),
+                              when: writeRequestTime(request.lastActivityAt),
                             })}
                           </span>
                         </span>

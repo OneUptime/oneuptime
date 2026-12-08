@@ -442,6 +442,22 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
     reason:
       "The reply box under a request's conversation, built by the public form's own builder from the questions the server checks a reply with (getFormFollowUpReplyFields, buildPublicFormFields): a message and its files, two fields under the messages they answer. A Next between writing and attaching would split one message in two.",
   },
+  /*
+   * The same two forms on a status page's Requests tab (#13478), drawn by
+   * the same builder from questions the page is handed while it runs.
+   */
+  {
+    file: "packages/App/FeatureSet/StatusPage/src/Pages/Requests/Requests.tsx",
+    form: "BasicForm: status-page-new-request-form",
+    reason:
+      "A form attached to the status page, asked as its own page asks it (public-form above): the customer's own questions in Forms, as the server sends them, drawn by the public form's builder (buildPublicFormFields), and a CAPTCHA when the form wants one. A visitor reporting a problem fills it in one go; a Next before the CAPTCHA would only slow that down.",
+  },
+  {
+    file: "packages/App/FeatureSet/StatusPage/src/Pages/Requests/Requests.tsx",
+    form: "BasicForm: status-page-request-reply-form",
+    reason:
+      "The reply box under a request's conversation on the status page, built as the form's own page builds its own (form-request-reply above): the questions the server checks a reply with (getFormFollowUpReplyFields), drawn by the public form's builder - a message and its files, two fields under the messages they answer. A Next between writing and attaching would split one message in two.",
+  },
   {
     file: `${DASHBOARD}/Components/FormBuilder/Builder/FormPreviewModal.tsx`,
     form: "BasicForm: form-preview-form",

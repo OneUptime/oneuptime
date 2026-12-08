@@ -617,9 +617,9 @@ export const FormsCopy: {
     "Nothing is sent to the people who submit the form, and nobody can follow what they sent.",
   followUpsShowAllRequestsToggle: "Let signed-in visitors see all requests",
   followUpsShowAllRequestsOn:
-    "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.",
+    "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all of its requests, not only the ones they follow.",
   followUpsShowAllRequestsOff:
-    "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.",
+    "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal to avoid duplicate requests.",
 
   followUpRecordTitle: "Follow-Ups",
   followUpRecordDescription:
