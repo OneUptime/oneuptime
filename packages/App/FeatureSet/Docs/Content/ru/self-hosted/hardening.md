@@ -43,6 +43,7 @@ app:
 - **Никаких исходящих соединений по собственной инициативе.** Со значениями со страницы [Установка в изолированной сети](/docs/installation/air-gapped#установка-из-вашего-реестра) OneUptime не устанавливает ни одного соединения за пределы вашей сети, пока кто-то не настроит интеграцию. Каждое из них перечислено в разделе [Соединения за пределы вашей сети](/docs/self-hosted/architecture#соединения-за-пределы-вашей-сети).
 - **Сетевые политики.** Чарт не создаёт ни одной `NetworkPolicy`. Напишите свои: разрешите входящий трафик только во входной шлюз, разрешите сервисам обращаться друг к другу, к базам данных и к вашему DNS и запретите весь остальной исходящий трафик. Затем разрешите исходящий трафик для каждой интеграции, которую вы настраиваете, например для вашего почтового сервера.
 - **Частные адреса.** Решите, к чему внутри вашей сети могут обращаться мониторы, вебхуки и рабочие процессы. См. [Доступ к частной сети](/docs/self-hosted/private-network-access).
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## Шифрование трафика при передаче
 

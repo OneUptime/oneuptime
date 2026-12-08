@@ -100,8 +100,8 @@ Cada atributo toma uno de unos pocos valores fijos, nunca un proyecto, una perso
 
 | Atributo | Valores |
 | --- | --- |
-| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, o `none` cuando no se entregó nada a ninguno |
+| `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `custom_channel` |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `unified_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `matrix`, `webhook`, `custom_channel`, o `none` cuando no se entregó nada a ninguno |
 | `notification.provider.config` | `global` para la cuenta y los ajustes propios de la instalación; `project` para el proveedor de SMS y llamadas, el servidor SMTP, el webhook o la conexión al espacio de trabajo propios de un proyecto, cuyos fallos le toca resolver al proyecto |
 | `notification.on_call_page` | `true` para una notificación de un aviso de guardia, si no `false` |
 | `outcome` | `success`, `failure` o `not_sent`, como se explica abajo |

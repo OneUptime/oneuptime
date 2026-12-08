@@ -558,6 +558,7 @@
     "NeuVector": "NeuVector",
     "Global SSO": "全局 SSO",
     "Import and Export Label Rules": "导入和导出标签规则",
-    "Run Rules on Existing Resources": "对现有资源运行规则"
+    "Run Rules on Existing Resources": "对现有资源运行规则",
+    "Matrix": "Matrix"
   }
 }

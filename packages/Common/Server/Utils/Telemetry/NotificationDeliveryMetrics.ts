@@ -86,6 +86,7 @@ export enum NotificationDeliveryChannel {
   Slack = "slack",
   MicrosoftTeams = "microsoft_teams",
   Mattermost = "mattermost",
+  Matrix = "matrix",
   CustomChannel = "custom_channel",
 }
 
@@ -120,11 +121,14 @@ export enum NotificationDeliveryProvider {
   PushRelay = "push_relay",
   // A browser's push service (VAPID).
   WebPush = "web_push",
+  // A self-hosted or third-party UnifiedPush distributor (RFC 8291).
+  UnifiedPush = "unified_push",
   MetaWhatsApp = "meta_whatsapp",
   TelegramBotApi = "telegram_bot_api",
   Slack = "slack",
   MicrosoftTeams = "microsoft_teams",
   Mattermost = "mattermost",
+  Matrix = "matrix",
   Webhook = "webhook",
   CustomChannel = "custom_channel",
 }
@@ -1137,6 +1141,8 @@ const LEDGER_CHANNEL_OF_DELIVERY_CHANNEL: Record<
     NotificationDeliveryLedgerChannel.MicrosoftTeams,
   [NotificationDeliveryChannel.Mattermost]:
     NotificationDeliveryLedgerChannel.Mattermost,
+  [NotificationDeliveryChannel.Matrix]:
+    NotificationDeliveryLedgerChannel.Matrix,
   [NotificationDeliveryChannel.CustomChannel]:
     NotificationDeliveryLedgerChannel.CustomChannel,
 };

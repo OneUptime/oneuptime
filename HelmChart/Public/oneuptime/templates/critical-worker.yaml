@@ -5,6 +5,8 @@
 {{- $criticalWorkerExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.criticalWorker.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
+{{- $enterpriseLicenseVolume := include "oneuptime.enterpriseLicense.offlineToken.volume" $ }}
+{{- $enterpriseLicenseVolumeMount := include "oneuptime.enterpriseLicense.offlineToken.volumeMount" $ }}
 {{- $criticalWorkerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.criticalWorker.extraEnv "Root" $) }}
 {{- $criticalWorkerHpaActive := and (not $.Values.criticalWorker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.criticalWorker.autoscaling)) "true") }}
 {{- $criticalWorkerKedaActive := and (not $.Values.criticalWorker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "criticalWorker")) }}
@@ -91,9 +93,12 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.criticalWorker.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- if or $postgresPasswordVolume $criticalWorkerExtraVolumes }}
+      {{- if or $postgresPasswordVolume $enterpriseLicenseVolume $criticalWorkerExtraVolumes }}
       volumes:
         {{- with $postgresPasswordVolume }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $enterpriseLicenseVolume }}
         {{- . | nindent 8 }}
         {{- end }}
         {{- with $criticalWorkerExtraVolumes }}
@@ -149,7 +154,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WorkerConcurrency" $.Values.worker.workerConcurrency "LogLevel" $.Values.criticalWorker.logLevel "ExtraEnv" $criticalWorkerExtraEnv) | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "critical-worker")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.criticalWorker.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "EnterpriseLicenseTokenFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.criticalWorker.databaseMaxOpenConnections))) | nindent 12 }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key" "register-probe-key")) }}
             {{- . | trim | nindent 12 }}
@@ -221,9 +226,12 @@ spec:
             {{- if $criticalWorkerExtraEnv }}
             {{- $criticalWorkerExtraEnv | nindent 12 }}
             {{- end }}
-          {{- if or $postgresPasswordVolumeMount $criticalWorkerExtraVolumeMounts }}
+          {{- if or $postgresPasswordVolumeMount $enterpriseLicenseVolumeMount $criticalWorkerExtraVolumeMounts }}
           volumeMounts:
             {{- with $postgresPasswordVolumeMount }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $enterpriseLicenseVolumeMount }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- with $criticalWorkerExtraVolumeMounts }}

@@ -25,7 +25,12 @@ import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException
 import { JSONObject, ObjectType } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import PushDeviceType from "../../Types/PushNotification/PushDeviceType";
-import { isExpoPushDeviceType } from "../../Types/PushNotification/ExpoPushDeviceType";
+import {
+  isExpoPushDeviceType,
+  isMobilePushDeviceType,
+  isUnifiedPushDeviceType,
+} from "../../Types/PushNotification/ExpoPushDeviceType";
+import UnifiedPushCrypto from "../Utils/PushNotification/UnifiedPushCrypto";
 import CriticalAlertSound, {
   CRITICAL_ALERT_SOUNDS,
   CriticalAlertSoundDefinition,
@@ -103,7 +108,7 @@ export function isTestNotificationCritical(device: {
   isCriticalAlertEnabled?: boolean | undefined;
 }): boolean {
   return (
-    isExpoPushDeviceType(device.deviceType) &&
+    isMobilePushDeviceType(device.deviceType) &&
     Boolean(device.isCriticalAlertEnabled)
   );
 }
@@ -241,6 +246,30 @@ export function readPreviousExpoPushToken(data: {
  * be reached by it again. The project named in the request is checked, not
  * trusted (ProjectMembership).
  */
+export function readPreviousUnifiedPushToken(data: {
+  previousDeviceToken: unknown;
+  deviceToken: unknown;
+  deviceType: unknown;
+}): string | null {
+  const previous: unknown = data.previousDeviceToken;
+
+  if (
+    !isUnifiedPushDeviceType(data.deviceType) ||
+    typeof previous !== "string" ||
+    !previous ||
+    previous === data.deviceToken
+  ) {
+    return null;
+  }
+
+  try {
+    UnifiedPushCrypto.parseSubscription(previous);
+    return previous;
+  } catch {
+    return null;
+  }
+}
+
 export async function assertUserIsMemberOfProject(data: {
   userId: ObjectID;
   projectId: ObjectID;
@@ -318,6 +347,10 @@ export default class UserPushAPI extends BaseAPI<
                 "Device type must be one of: " + validDeviceTypes.join(", "),
               ),
             );
+          }
+
+          if (isUnifiedPushDeviceType(req.body.deviceType)) {
+            UnifiedPushCrypto.parseSubscription(req.body.deviceToken);
           }
 
           if (!req.body.projectId) {
@@ -410,7 +443,7 @@ export default class UserPushAPI extends BaseAPI<
              */
             let criticalAlertAnswer: JSONObject = {};
 
-            if (isExpoPushDeviceType(existingDevice.deviceType)) {
+            if (isMobilePushDeviceType(existingDevice.deviceType)) {
               try {
                 criticalAlertAnswer = {
                   isCriticalAlertEnabled:
@@ -431,16 +464,14 @@ export default class UserPushAPI extends BaseAPI<
 
             /*
              * A phone that stopped receiving notifications - Expo said its
-             * token was gone (UserPushService.markExpoPushTokenAsGone) - and
-             * registers that token again. The app asked Expo for the token
-             * just before, which renews it there, so the device receives
-             * notifications again, with its rules. Before, it stayed marked
-             * however often the app registered it, and only deleting the
-             * device (and its rules) brought the phone back.
+             * token was gone (UserPushService.markExpoPushTokenAsGone) or a
+             * UnifiedPush distributor answered 404/410 - and registers that
+             * token again. The device receives notifications again, with its
+             * rules.
              */
             if (
               !existingDevice.isVerified &&
-              isExpoPushDeviceType(existingDevice.deviceType)
+              isMobilePushDeviceType(existingDevice.deviceType)
             ) {
               const deviceId: ObjectID = new ObjectID(
                 existingDevice._id!.toString(),
@@ -451,9 +482,13 @@ export default class UserPushAPI extends BaseAPI<
                * verified it already, or it is gone. Said as it is now.
                */
               const isVerified: boolean =
-                (await this.service.verifyExpoPushDeviceRegisteredAgain(
-                  deviceId,
-                )) ||
+                (isUnifiedPushDeviceType(existingDevice.deviceType)
+                  ? await this.service.verifyUnifiedPushDeviceRegisteredAgain(
+                      deviceId,
+                    )
+                  : await this.service.verifyExpoPushDeviceRegisteredAgain(
+                      deviceId,
+                    )) ||
                 Boolean(
                   (
                     await this.service.findOneById({
@@ -492,32 +527,54 @@ export default class UserPushAPI extends BaseAPI<
            * rules, instead of a new device with default rules beside an old
            * one that can no longer be reached.
            */
-          const previousDeviceToken: string | null = readPreviousExpoPushToken({
-            previousDeviceToken: req.body.previousDeviceToken,
-            deviceToken: req.body.deviceToken,
-            deviceType: req.body.deviceType,
-          });
+          const previousDeviceToken: string | null =
+            readPreviousExpoPushToken({
+              previousDeviceToken: req.body.previousDeviceToken,
+              deviceToken: req.body.deviceToken,
+              deviceType: req.body.deviceType,
+            }) ||
+            readPreviousUnifiedPushToken({
+              previousDeviceToken: req.body.previousDeviceToken,
+              deviceToken: req.body.deviceToken,
+              deviceType: req.body.deviceType,
+            });
 
           if (previousDeviceToken) {
             const statedCriticalAlertEnabled: boolean | undefined =
               readStatedCriticalAlertFlag(req.body.isCriticalAlertEnabled);
 
-            const renewedDevice: UserPush | null =
-              await this.service.renewExpoPushDevice({
-                userId: userId,
-                projectId: projectId,
-                previousDeviceToken: previousDeviceToken,
-                deviceToken: req.body.deviceToken,
-                deviceType: req.body.deviceType as PushDeviceType,
-                deviceName: req.body.deviceName || "Unknown Device",
-                isCriticalAlertEnabled: statedCriticalAlertEnabled,
-                criticalAlertSound: parseCriticalAlertSoundFromRegistration(
-                  req.body.criticalAlertSound,
-                ),
-                criticalAlertVolume: parseCriticalAlertVolumeFromRegistration(
-                  req.body.criticalAlertVolume,
-                ),
-              });
+            const renewedDevice: UserPush | null = isUnifiedPushDeviceType(
+              req.body.deviceType,
+            )
+              ? await this.service.renewUnifiedPushDevice({
+                  userId: userId,
+                  projectId: projectId,
+                  previousDeviceToken: previousDeviceToken,
+                  deviceToken: req.body.deviceToken,
+                  deviceName: req.body.deviceName || "Unknown Device",
+                  isCriticalAlertEnabled: statedCriticalAlertEnabled,
+                  criticalAlertSound: parseCriticalAlertSoundFromRegistration(
+                    req.body.criticalAlertSound,
+                  ),
+                  criticalAlertVolume: parseCriticalAlertVolumeFromRegistration(
+                    req.body.criticalAlertVolume,
+                  ),
+                })
+              : await this.service.renewExpoPushDevice({
+                  userId: userId,
+                  projectId: projectId,
+                  previousDeviceToken: previousDeviceToken,
+                  deviceToken: req.body.deviceToken,
+                  deviceType: req.body.deviceType as PushDeviceType,
+                  deviceName: req.body.deviceName || "Unknown Device",
+                  isCriticalAlertEnabled: statedCriticalAlertEnabled,
+                  criticalAlertSound: parseCriticalAlertSoundFromRegistration(
+                    req.body.criticalAlertSound,
+                  ),
+                  criticalAlertVolume: parseCriticalAlertVolumeFromRegistration(
+                    req.body.criticalAlertVolume,
+                  ),
+                });
 
             if (renewedDevice) {
               return Response.sendJsonObjectResponse(req, res, {
@@ -581,7 +638,7 @@ export default class UserPushAPI extends BaseAPI<
            * through silent mode, and a browser's device that said "on" would
            * read back as though it could.
            */
-          const isPhone: boolean = isExpoPushDeviceType(req.body.deviceType);
+          const isPhone: boolean = isMobilePushDeviceType(req.body.deviceType);
 
           userPush.isCriticalAlertEnabled =
             isPhone && parseCriticalAlertFlag(req.body.isCriticalAlertEnabled);
@@ -867,7 +924,7 @@ export default class UserPushAPI extends BaseAPI<
               req,
               res,
               new BadDataException(
-                isExpoPushDeviceType(device.deviceType)
+                isMobilePushDeviceType(device.deviceType)
                   ? PushNotificationService.EXPO_DEVICE_NOT_RECEIVING_MESSAGE
                   : "This device no longer receives push notifications. Register it again from the browser or app it belongs to.",
               ),

@@ -47,7 +47,7 @@ Abra **Configurações do usuário**, à direita da barra abaixo da barra superi
 | **Alertas e notificações** | **Métodos de notificação**, **Como me contatar**, **Configurações de notificação** e **Preferências de e-mail**, que define quantos e-mails as suas novidades somam |
 | **Acionamentos e chamadas** | **Registros de plantão**: cada vez que você foi acionado neste projeto, e o que foi enviado; **Números de telefone recebidos**: o número em que uma política de chamadas recebidas liga para você |
 | **Perfil e calendário** | **Feed de calendário**: os seus turnos no seu app de calendário, e lembretes antes de começarem; **Campos personalizados**: dados que o seu projeto pede aos membros |
-| **Espaço de trabalho** | **Slack**, **Microsoft Teams** e **Mattermost**: a sua própria conta, em cada espaço de trabalho que o projeto conectou |
+| **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matriz**: a sua própria conta, em cada espaço de trabalho que o projeto conectou |
 
 **Primeiros passos** e **Alertas e notificações** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma das páginas dela. **Espaço de trabalho** só aparece quando o projeto conectou o Slack, o Microsoft Teams ou o Mattermost.
 

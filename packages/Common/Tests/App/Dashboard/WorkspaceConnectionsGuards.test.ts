@@ -77,10 +77,10 @@ function stripComments(code: string): string {
 
 // The PageMap keys of every page that is about one chat workspace.
 const PRODUCT_WORKSPACE_PAGE: RegExp =
-  /_WORKSPACE_CONNECTION_(SLACK|MICROSOFT_TEAMS|MATTERMOST)$/;
+  /_WORKSPACE_CONNECTION_(SLACK|MICROSOFT_TEAMS|MATTERMOST|MATRIX)$/;
 const PRODUCT_CONNECT_PAGE: RegExp = /_WORKSPACE_CONNECTIONS$/;
 const SETTINGS_WORKSPACE_PAGE: RegExp =
-  /_(SLACK|MICROSOFT_TEAMS|MATTERMOST)_INTEGRATION$/;
+  /_(SLACK|MICROSOFT_TEAMS|MATTERMOST|MATRIX)_INTEGRATION$/;
 
 const WORKSPACE_PAGE_KEYS: Array<string> = Object.keys(PageMap).filter(
   (key: string): boolean => {
@@ -94,7 +94,7 @@ const WORKSPACE_PAGE_KEYS: Array<string> = Object.keys(PageMap).filter(
 
 const READS_CONNECTION_ROW: RegExp = /modelType:\s*WorkspaceProjectAuthToken\b/;
 const PRODUCT_WORKSPACE_PAGE_FILE: RegExp =
-  /Pages\/[^/]+\/WorkspaceConnection(Slack|MicrosoftTeams|Mattermost)\.tsx$/;
+  /Pages\/[^/]+\/WorkspaceConnection(Slack|MicrosoftTeams|Mattermost|Matrix)\.tsx$/;
 
 const HOOK_CALL: RegExp = /useWorkspaceSideMenuSection\(\{[\s\S]*?\}\)/g;
 
@@ -124,9 +124,11 @@ describe("1. menus list only the connected workspaces", () => {
         "SETTINGS_MICROSOFT_TEAMS_INTEGRATION",
         "INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST",
         "SETTINGS_MATTERMOST_INTEGRATION",
+        "INCIDENTS_WORKSPACE_CONNECTION_MATRIX",
+        "SETTINGS_MATRIX_INTEGRATION",
       ]),
     );
-    expect(WORKSPACE_PAGE_KEYS.length).toBeGreaterThanOrEqual(27);
+    expect(WORKSPACE_PAGE_KEYS.length).toBeGreaterThanOrEqual(36);
     expect(SIDE_MENUS.length).toBeGreaterThan(50);
   });
 
@@ -189,36 +191,42 @@ describe("1. menus list only the connected workspaces", () => {
         "ALERTS_WORKSPACE_CONNECTION_SLACK",
         "ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
         "ALERTS_WORKSPACE_CONNECTION_MATTERMOST",
+        "ALERTS_WORKSPACE_CONNECTION_MATRIX",
         "ALERTS_WORKSPACE_CONNECTIONS",
       ],
       "Pages/Incidents/SideMenu.tsx": [
         "INCIDENTS_WORKSPACE_CONNECTION_SLACK",
         "INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
         "INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST",
+        "INCIDENTS_WORKSPACE_CONNECTION_MATRIX",
         "INCIDENTS_WORKSPACE_CONNECTIONS",
       ],
       "Pages/Monitor/SideMenu.tsx": [
         "MONITORS_WORKSPACE_CONNECTION_SLACK",
         "MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
         "MONITORS_WORKSPACE_CONNECTION_MATTERMOST",
+        "MONITORS_WORKSPACE_CONNECTION_MATRIX",
         "MONITORS_WORKSPACE_CONNECTIONS",
       ],
       "Pages/OnCallDuty/SideMenu.tsx": [
         "ON_CALL_DUTY_WORKSPACE_CONNECTION_SLACK",
         "ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
         "ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST",
+        "ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX",
         "ON_CALL_DUTY_WORKSPACE_CONNECTIONS",
       ],
       "Pages/ScheduledMaintenanceEvents/SideMenu.tsx": [
         "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_SLACK",
         "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
         "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST",
+        "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX",
         "SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTIONS",
       ],
       "Pages/SecurityEvents/SideMenu.tsx": [
         "SECURITY_EVENTS_WORKSPACE_CONNECTION_SLACK",
         "SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
         "SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST",
+        "SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX",
         "SECURITY_EVENTS_WORKSPACE_CONNECTIONS",
       ],
       // The rules that post SLOs' error budget policy changes.
@@ -226,6 +234,7 @@ describe("1. menus list only the connected workspaces", () => {
         "SLOS_WORKSPACE_CONNECTION_SLACK",
         "SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS",
         "SLOS_WORKSPACE_CONNECTION_MATTERMOST",
+        "SLOS_WORKSPACE_CONNECTION_MATRIX",
         "SLOS_WORKSPACE_CONNECTIONS",
       ],
       // Linking your own account: no page to send a project with nothing connected to.
@@ -233,6 +242,7 @@ describe("1. menus list only the connected workspaces", () => {
         "USER_SETTINGS_SLACK_INTEGRATION",
         "USER_SETTINGS_MICROSOFT_TEAMS_INTEGRATION",
         "USER_SETTINGS_MATTERMOST_INTEGRATION",
+        "USER_SETTINGS_MATRIX_INTEGRATION",
       ],
     };
 
@@ -275,6 +285,8 @@ const READS_CONNECTION_ROWS: Readonly<Record<string, string>> = {
     "the Microsoft Teams connect page: reads admin consent and deletes the row to disconnect",
   "Components/Mattermost/MattermostIntegration.tsx":
     "the Mattermost connect page: shows the server, the team and the bot, and deletes the row to disconnect",
+  "Components/Matrix/MatrixIntegration.tsx":
+    "the Matrix connect page: shows the homeserver and bot user, and deletes the row to disconnect",
   "Components/UserSettings/SetupChecklist/useSetupChecklist.ts":
     "the setup checklist probes the project and the person's own account link together, with its own unknown state",
   "Components/GuidedSetup/MemberOnboarding/MemberOnboardingApi.ts":
@@ -316,8 +328,8 @@ describe("2. whether a workspace is connected is asked in one place", () => {
       return PRODUCT_WORKSPACE_PAGE_FILE.test(relative(file));
     });
 
-    // Slack, Microsoft Teams and Mattermost for each of the seven products.
-    expect(pages).toHaveLength(21);
+    // Slack, Microsoft Teams, Mattermost and Matrix for each of the seven products.
+    expect(pages).toHaveLength(28);
 
     for (const file of pages) {
       const code: string = fs.readFileSync(file, "utf8");
@@ -325,7 +337,9 @@ describe("2. whether a workspace is connected is asked in one place", () => {
         ? "Slack"
         : file.endsWith("Mattermost.tsx")
           ? "Mattermost"
-          : "MicrosoftTeams";
+          : file.endsWith("Matrix.tsx")
+            ? "Matrix"
+            : "MicrosoftTeams";
 
       expect({
         page: relative(file),
@@ -364,6 +378,7 @@ describe("3. every new sentence is in every locale, translated", () => {
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ].flatMap((workspaceType: WorkspaceType): Array<string> => {
       const copy: (typeof WORKSPACE_CONNECTION_COPY)[WorkspaceType] =
         WORKSPACE_CONNECTION_COPY[workspaceType];
@@ -436,7 +451,7 @@ describe("3. every new sentence is in every locale, translated", () => {
       const section: string = locale[WORKSPACE_SECTION_TITLE] as string;
 
       expect(title).not.toBe(WORKSPACE_MENU_ENTRY_TITLES.Connect);
-      expect(title).not.toMatch(/Slack|Teams|Mattermost/);
+      expect(title).not.toMatch(/Slack|Teams|Mattermost|Matrix/);
       expect(title.toLowerCase()).toContain(section.toLowerCase());
     },
   );

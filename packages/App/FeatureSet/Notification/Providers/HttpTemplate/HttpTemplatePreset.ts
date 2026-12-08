@@ -388,6 +388,10 @@ export function buildHttpTemplateRequest(data: {
       : "POST";
 
   const explicitAuthType: string = readString(config, "authType");
+  const tokenAuthMode: string = readString(config, "tokenAuthMode") || "none";
+  const usesTokenExchange: boolean =
+    tokenAuthMode === "oauth2-client-credentials" ||
+    tokenAuthMode === "custom-login";
 
   if (
     explicitAuthType &&
@@ -405,6 +409,13 @@ export function buildHttpTemplateRequest(data: {
 
   if (explicitAuthType) {
     effectiveAuthType = explicitAuthType as HttpTemplateAuthType;
+  } else if (usesTokenExchange) {
+    /*
+     * When token exchange is enabled and no static authType is explicitly set,
+     * username/password authenticate to the token endpoint rather than attaching
+     * a static Basic header to the SMS/Call endpoint.
+     */
+    effectiveAuthType = "None";
   } else if (preset === "smseagle") {
     if (authToken) {
       effectiveAuthType = "CustomHeader";
@@ -616,6 +627,10 @@ export function buildHttpTemplateRequest(data: {
     readString(config, "successBodyPattern") || undefined;
 
   const secretsToScrub: Array<string> = [];
+  const oauth2ClientSecret: string = readRawString(
+    secrets,
+    "oauth2ClientSecret",
+  );
 
   if (authToken) {
     secretsToScrub.push(authToken);
@@ -623,6 +638,10 @@ export function buildHttpTemplateRequest(data: {
 
   if (password) {
     secretsToScrub.push(password);
+  }
+
+  if (oauth2ClientSecret) {
+    secretsToScrub.push(oauth2ClientSecret);
   }
 
   if (username && password) {

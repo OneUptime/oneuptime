@@ -51,6 +51,11 @@ export function getSloBreadcrumbs(path: string): Array<Link> | undefined {
       PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST,
       ["Project", "SLOs", "Mattermost"],
     ),
+    ...BuildBreadcrumbLinksByTitles(PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX, [
+      "Project",
+      "SLOs",
+      "Matrix",
+    ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.SLOS_WORKSPACE_CONNECTIONS, [
       "Project",
       "SLOs",

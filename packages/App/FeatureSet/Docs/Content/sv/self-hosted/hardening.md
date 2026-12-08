@@ -43,6 +43,7 @@ Två containrar startar som root, med avsikt:
 - **Inga utgående anslutningar på eget initiativ.** Med värdena i [Air-gapped installation](/docs/installation/air-gapped#installera-från-ditt-register) gör OneUptime inga anslutningar ut från ditt nätverk förrän någon konfigurerar en integration. [Anslutningar ut från ditt nätverk](/docs/self-hosted/architecture#anslutningar-ut-från-ditt-nätverk) listar var och en.
 - **Nätverkspolicyer.** Diagrammet skapar ingen `NetworkPolicy`. Skriv dina egna: tillåt inkommande trafik bara till ingressgatewayen, låt tjänsterna nå varandra, databaserna och din DNS, och neka all annan utgående trafik. Tillåt sedan utgående trafik för varje integration som du konfigurerar, till exempel din e-postserver.
 - **Privata adresser.** Bestäm vad monitorer, webhooks och arbetsflöden får nå inne i ditt nätverk. Se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access).
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## Kryptera trafik under överföring
 

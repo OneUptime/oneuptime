@@ -47,7 +47,7 @@ Sie sind mit Absicht getrennt. Jeden Kanal in den **Benachrichtigungseinstellung
 | **Warnungen & Benachrichtigungen** | **Benachrichtigungsmethoden**, **Wie ich erreichbar bin**, **Benachrichtigungseinstellungen** und **E-Mail-Einstellungen**, wo Sie festlegen, wie viele E-Mails Ihre Neuigkeiten ergeben |
 | **Alarmierung und Anrufe** | **Bereitschaftsprotokolle**: jeder Alarm an Sie in diesem Projekt, und was gesendet wurde; **Eingehende Telefonnummern**: die Nummer, unter der eine Richtlinie für eingehende Anrufe Sie anruft |
 | **Profil und Kalender** | **Kalender-Feed**: Ihre Schichten in Ihrer Kalender-App, und Erinnerungen, bevor sie beginnen; **Benutzerdefinierte Felder**: Angaben, die Ihr Projekt von seinen Mitgliedern erfragt |
-| **Arbeitsbereich** | **Slack**, **Microsoft Teams** und **Mattermost**: Ihr eigenes Konto, in jedem Arbeitsbereich, den das Projekt verbunden hat |
+| **Arbeitsbereich** | **Slack**, **Microsoft Teams**, **Mattermost** und **Matrix**: Ihr eigenes Konto, in jedem Arbeitsbereich, den das Projekt verbunden hat |
 
 **Erste Schritte** und **Warnungen & Benachrichtigungen** sind geöffnet; die anderen Abschnitte starten eingeklappt, und ein Abschnitt öffnet sich von selbst, wenn Sie auf einer seiner Seiten sind. **Arbeitsbereich** erscheint nur, wenn das Projekt Slack, Microsoft Teams oder Mattermost verbunden hat.
 

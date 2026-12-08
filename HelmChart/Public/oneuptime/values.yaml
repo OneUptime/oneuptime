@@ -346,6 +346,22 @@ enterpriseMarketplace:
     # reporting secret, with consumer-id, entitlement-id and reporting-key).
     reportingSecret: ""
 
+# Declarative offline Enterprise license token for air-gapped and GitOps
+# installations (ArgoCD, Flux, Sealed Secrets, External Secrets Operator).
+# Mounts a signed Ed25519 offline license token from an existing Kubernetes
+# Secret into the runtime pods via ENTERPRISE_LICENSE_TOKEN_FILE, which
+# OneUptime re-reads on its 60-second refresh cycle so Secret updates rotate
+# or renew the license across all replicas with zero pod restarts.
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      # Name of an existing Secret in the release namespace holding the signed
+      # offline license token. Leave empty to manage the license from Admin
+      # Dashboard > Settings > License.
+      name: ""
+      # Key inside that Secret holding the signed token text.
+      key: "token"
+
 # `helm test <release> --logs` (templates/tests/test.yaml): checks OneUptime
 # from inside the cluster. It asks an app pod what is wrong - the same checks
 # as diagnose.sh and Admin > OneUptime Health: the databases, the migrations,
@@ -4883,11 +4899,12 @@ globalRunner:
 # ClamAV. Off by default: files are stored without a scan, as before. While it
 # is on, a file ClamAV flags is refused, saying which, and every file is
 # refused while ClamAV does not answer, so no file is stored unchecked.
-# The ClamAV that enabled runs downloads its signatures from
+# By default, the ClamAV that enabled runs downloads its signatures from
 # database.clamav.net when it starts, and keeps them up to date: a connection
-# out of your network. It has no setting for a signature mirror, so on a
-# network without internet access, scan with a clamd of your own (host) that
-# you keep up to date from a mirror inside it.
+# out of your network. On a network without internet access, point privateMirror
+# at an internal CVD signature mirror (with ssl.trustedCaBundle for internal-CA
+# HTTPS mirrors), set disableFreshclam: true with preloaded signatures in
+# existingSignaturesPvc, or scan with a clamd of your own (host).
 clamav:
   # Run ClamAV in the cluster (a Deployment and a Service) and scan with it.
   enabled: false
@@ -4895,6 +4912,23 @@ clamav:
   # while enabled is false; empty scans nothing.
   host: ""
   port: 3310
+  # Optional URL or hostname of an internal ClamAV CVD signature mirror
+  # (for example "https://clamav-mirror.internal.gov" or "http://10.0.0.50:8080").
+  # Renders a freshclam.conf ConfigMap with PrivateMirror and ScriptedUpdates no
+  # and zero references to database.clamav.net. Cannot be combined with
+  # existingFreshclamConfigMap.
+  privateMirror: ""
+  # Disable freshclam signature updates completely (CLAMAV_NO_FRESHCLAMD=true)
+  # for strictly offline deployments where .cvd/.cld signatures are preloaded
+  # into existingSignaturesPvc or mounted via extraVolumeMounts.
+  disableFreshclam: false
+  # Existing PersistentVolumeClaim mounted at /var/lib/clamav for preloaded or
+  # sidecar-synced signatures. Empty: uses an emptyDir.
+  existingSignaturesPvc: ""
+  # Optional escape hatch: name of an existing ConfigMap holding a custom
+  # freshclam.conf key mounted at /etc/clamav/freshclam.conf. Cannot be combined
+  # with privateMirror.
+  existingFreshclamConfigMap: ""
   image:
     repository: clamav/clamav
     tag: "1.4"
@@ -4909,6 +4943,8 @@ clamav:
   tolerations: []
   podSecurityContext: {}
   containerSecurityContext: {}
+  extraVolumes: []
+  extraVolumeMounts: []
 
 # Standalone offline SIP Voice Gateway (packages/SipVoiceGateway) for air-gapped
 # on-call phone calls over your local SIP PBX (Asterisk, FreePBX, Cisco CUCM,

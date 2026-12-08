@@ -47,7 +47,7 @@ Aprite le **Impostazioni utente**, a destra della barra sotto la barra superiore
 | **Avvisi e notifiche** | **Metodi di notifica**, **Come contattarmi**, **Impostazioni notifiche** e **Preferenze e-mail**, che stabilisce quante e-mail producono i vostri aggiornamenti |
 | **Reperibilità e chiamate** | **Log di reperibilità**: ogni volta che siete stati chiamati in questo progetto, e cosa è stato inviato; **Numeri di telefono in entrata**: il numero su cui vi chiama una policy di chiamate in entrata |
 | **Profilo e calendario** | **Feed calendario**: i vostri turni nella vostra app di calendario, e promemoria prima che inizino; **Campi personalizzati**: dati che il vostro progetto chiede ai suoi membri |
-| **Area di lavoro** | **Slack**, **Microsoft Teams** e **Mattermost**: il vostro account, in ogni area di lavoro che il progetto ha collegato |
+| **Area di lavoro** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrice**: il vostro account, in ogni area di lavoro che il progetto ha collegato |
 
 **Per iniziare** e **Avvisi e notifiche** sono aperte; le altre sezioni partono chiuse, e una sezione si apre da sola quando siete su una delle sue pagine. **Area di lavoro** compare solo se il progetto ha collegato Slack, Microsoft Teams o Mattermost.
 

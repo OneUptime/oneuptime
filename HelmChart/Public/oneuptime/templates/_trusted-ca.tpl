@@ -13,7 +13,9 @@ the ENCRYPTION_SECRET rotation Job, the e2e cron, the global Runner, the
 probes and the SIP Voice Gateway - at MOUNT_PATH, and NODE_EXTRA_CA_CERTS
 points at it. Standalone ClickHouse and Altinity ClickHouseInstallation pods
 also mount the bundle with a config.d/trusted-ca.xml OpenSSL client drop-in
-so S3 / Ceph RGW / MinIO backups and cold tiering trust the internal CA. Node.js
+so S3 / Ceph RGW / MinIO backups and cold tiering trust the internal CA, and
+bundled ClamAV mounts it with CURL_CA_BUNDLE and SSL_CERT_FILE so internal-CA
+HTTPS signature mirrors work out of the box. Node.js
 then trusts it besides the public certificate authorities, and each probe
 hands it to its synthetic monitors' browsers as it starts
 (Probe/Utils/Monitors/SyntheticRuntime/SyntheticBrowserTrust.ts).

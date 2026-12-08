@@ -27,14 +27,18 @@ import { useTranslation } from "react-i18next";
  * answered 400 with the reason, shown in the dialog.
  */
 
+export type OfflineLicenseEnvironment = "production" | "non-production";
+
 export interface OfflineLicenseToken {
   token: string;
   instanceId: string;
   expiresAt: string;
+  environment?: OfflineLicenseEnvironment | undefined;
 }
 
 interface OfflineTokenFormValues {
   instanceId: string;
+  environment?: string | undefined;
 }
 
 const FILENAME_UNSAFE_CHARACTERS: RegExp = /[^a-zA-Z0-9-_]+/g;
@@ -69,16 +73,24 @@ export const getOfflineLicenseTokenFilename: (data: {
 export const requestOfflineLicenseToken: (data: {
   licenseId: ObjectID;
   instanceId: string;
+  environment?: OfflineLicenseEnvironment | undefined;
 }) => Promise<OfflineLicenseToken> = async (data: {
   licenseId: ObjectID;
   instanceId: string;
+  environment?: OfflineLicenseEnvironment | undefined;
 }): Promise<OfflineLicenseToken> => {
+  const requestBody: JSONObject = {
+    instanceId: data.instanceId,
+  };
+
+  if (data.environment) {
+    requestBody["environment"] = data.environment;
+  }
+
   const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
     await API.post<JSONObject>({
       url: getOfflineLicenseTokenRoute(data.licenseId),
-      data: {
-        instanceId: data.instanceId,
-      },
+      data: requestBody,
     });
 
   if (response instanceof HTTPErrorResponse) {
@@ -95,11 +107,22 @@ export const requestOfflineLicenseToken: (data: {
     );
   }
 
-  return {
+  const result: OfflineLicenseToken = {
     token,
     instanceId: String(response.data?.["instanceId"] || data.instanceId),
     expiresAt: String(response.data?.["expiresAt"] || ""),
   };
+
+  const responseEnvironment: unknown = response.data?.["environment"];
+
+  if (
+    responseEnvironment === "production" ||
+    responseEnvironment === "non-production"
+  ) {
+    result.environment = responseEnvironment;
+  }
+
+  return result;
 };
 
 export interface ComponentProps {
@@ -124,9 +147,16 @@ const OfflineLicenseTokenCard: FunctionComponent<ComponentProps> = (
     setError("");
 
     try {
+      const selectedEnvironment: OfflineLicenseEnvironment | undefined =
+        values.environment === "production" ||
+        values.environment === "non-production"
+          ? values.environment
+          : undefined;
+
       const issued: OfflineLicenseToken = await requestOfflineLicenseToken({
         licenseId: props.licenseId,
         instanceId: (values.instanceId || "").toString().trim(),
+        ...(selectedEnvironment ? { environment: selectedEnvironment } : {}),
       });
 
       downloadFile({
@@ -216,6 +246,39 @@ const OfflineLicenseTokenCard: FunctionComponent<ComponentProps> = (
                   fieldType: FormFieldSchemaType.Text,
                   placeholder: "00000000-0000-0000-0000-000000000000",
                   disableSpellCheck: true,
+                },
+                {
+                  field: {
+                    environment: true,
+                  },
+                  title: t(
+                    "pages.enterpriseLicenseView.offlineTokenEnvironmentTitle",
+                  ),
+                  description: t(
+                    "pages.enterpriseLicenseView.offlineTokenEnvironmentDescription",
+                  ),
+                  required: false,
+                  fieldType: FormFieldSchemaType.Dropdown,
+                  dropdownOptions: [
+                    {
+                      value: "",
+                      label: t(
+                        "pages.enterpriseLicenseView.offlineTokenEnvironmentDefault",
+                      ),
+                    },
+                    {
+                      value: "production",
+                      label: t(
+                        "pages.enterpriseLicenseView.offlineTokenEnvironmentProduction",
+                      ),
+                    },
+                    {
+                      value: "non-production",
+                      label: t(
+                        "pages.enterpriseLicenseView.offlineTokenEnvironmentNonProduction",
+                      ),
+                    },
+                  ],
                 },
               ],
             }}

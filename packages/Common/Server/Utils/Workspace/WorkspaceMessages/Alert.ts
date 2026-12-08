@@ -94,6 +94,10 @@ export default class AlertWorkspaceMessages {
         workspaceType: WorkspaceType.Mattermost,
         messageBlocks: mattermostBlocks,
       },
+      {
+        workspaceType: WorkspaceType.Matrix,
+        messageBlocks: mattermostBlocks,
+      },
     ];
   }
 }

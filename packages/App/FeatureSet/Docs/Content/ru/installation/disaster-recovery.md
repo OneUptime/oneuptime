@@ -158,6 +158,14 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 - **Место назначения резервных копий.** В Enterprise Edition — бакет, его регион или эндпоинт и ключ, у которого есть право его читать. OneUptime хранит их в той базе данных, которую восстанавливают резервные копии, поэтому новой установке они нужны из другого источника, чтобы найти резервные копии.
 - **Лицензия.** Сохраните лицензионный ключ: восстановленная база данных возвращает свою лицензию, а новой, пустой базе для активации нужен ключ. Офлайн-токен лицензии работает только на той установке, для которой он выдан. См. [Лицензирование](/docs/self-hosted/enterprise#лицензирование).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Когда включать VALKEY_APPEND_ONLY
 
 Valkey хранит очереди OneUptime: задания, ожидающие запуска, и то, что они читают, например телеметрию, уже принятую от отправителя, фрагменты воспроизведения сеансов и входящие запросы, ожидающие проверки. В поставляемой конфигурации Valkey ничего не хранит на диске, поэтому при его перезапуске — из-за перезагрузки, обновления образа или сбоя — всё это теряется. Повторяющиеся задания возвращаются сами.

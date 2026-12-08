@@ -59,6 +59,8 @@ export function getDeliveryChannelOfWorkspace(
       return NotificationDeliveryChannel.MicrosoftTeams;
     case WorkspaceType.Mattermost:
       return NotificationDeliveryChannel.Mattermost;
+    case WorkspaceType.Matrix:
+      return NotificationDeliveryChannel.Matrix;
     default:
       return null;
   }
@@ -74,6 +76,8 @@ export function getDeliveryProviderOfWorkspace(
       return NotificationDeliveryProvider.MicrosoftTeams;
     case WorkspaceType.Mattermost:
       return NotificationDeliveryProvider.Mattermost;
+    case WorkspaceType.Matrix:
+      return NotificationDeliveryProvider.Matrix;
     default:
       return NotificationDeliveryProvider.None;
   }

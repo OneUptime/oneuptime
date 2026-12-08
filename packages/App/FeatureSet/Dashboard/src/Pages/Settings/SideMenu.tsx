@@ -120,6 +120,15 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
         },
         {
           link: {
+            title: "Matrix",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SETTINGS_MATRIX_INTEGRATION] as Route,
+            ),
+          },
+          icon: IconProp.Matrix,
+        },
+        {
+          link: {
             title: "Notification Rules",
             to: RouteUtil.populateRouteParams(
               RouteMap[PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES] as Route,

@@ -84,6 +84,10 @@ export type EnterpriseLicenseGraceReason = "expired" | "unlicensed";
 
 export type EnterpriseLicenseFeatures = "all" | Array<EnterpriseFeature>;
 
+export type EnterpriseLicenseEnvironment = "production" | "non-production";
+
+export type EnterpriseLicenseTokenSource = "database" | "env" | "file";
+
 export interface EnterpriseLicenseSnapshot {
   status: EnterpriseLicenseStatus;
   verification: EnterpriseLicenseVerification;
@@ -95,6 +99,10 @@ export interface EnterpriseLicenseSnapshot {
   userLimit: number | null;
   isEvaluation: boolean;
   features: EnterpriseLicenseFeatures;
+  // Informational deployment environment claim ("production" | "non-production").
+  environment?: EnterpriseLicenseEnvironment | undefined;
+  // Where the active license token came from ("database" | "env" | "file").
+  tokenSource?: EnterpriseLicenseTokenSource | undefined;
   // A human-readable explanation of the status, for logs and admin banners.
   message?: string | undefined;
   /*

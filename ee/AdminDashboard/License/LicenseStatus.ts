@@ -255,6 +255,8 @@ const hasLicenseInstalled: PayloadCheckFunction = (
 ): boolean => {
   return (
     Boolean(payload["token"]) ||
+    payload["tokenSource"] === "file" ||
+    payload["tokenSource"] === "env" ||
     payload["verification"] === "unverified" ||
     payload["verification"] === "verified"
   );

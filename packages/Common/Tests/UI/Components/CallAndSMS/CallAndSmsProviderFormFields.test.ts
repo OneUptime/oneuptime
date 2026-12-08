@@ -130,4 +130,70 @@ describe("CallAndSmsProviderFormFields", () => {
       }),
     ).toBe("+14155550100 · smsc.internal:2775");
   });
+
+  test("HttpTemplate token-exchange fields stay folded behind advanced/showIf and route oauth2ClientSecret to secrets", () => {
+    const specs: Array<CallAndSmsProviderFieldSpec> = getProviderFieldSpecs(
+      CallAndSmsProviderType.HttpTemplate,
+    );
+
+    const tokenAuthModeField: CallAndSmsProviderFieldSpec | undefined =
+      specs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "tokenAuthMode";
+      });
+    const clientSecretField: CallAndSmsProviderFieldSpec | undefined =
+      specs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "oauth2ClientSecret";
+      });
+    const bodyTemplateField: CallAndSmsProviderFieldSpec | undefined =
+      specs.find((s: CallAndSmsProviderFieldSpec): boolean => {
+        return s.key === "tokenBodyTemplate";
+      });
+
+    expect(tokenAuthModeField?.advanced).toBe(true);
+    expect(clientSecretField?.isSecret).toBe(true);
+    expect(clientSecretField?.showIf?.({ tokenAuthMode: "none" })).toBe(false);
+    expect(
+      clientSecretField?.showIf?.({
+        tokenAuthMode: "oauth2-client-credentials",
+      }),
+    ).toBe(true);
+    expect(
+      bodyTemplateField?.showIf?.({
+        tokenAuthMode: "oauth2-client-credentials",
+      }),
+    ).toBe(false);
+    expect(bodyTemplateField?.showIf?.({ tokenAuthMode: "custom-login" })).toBe(
+      true,
+    );
+
+    const split: {
+      providerConfig: Record<string, unknown>;
+      providerSecrets: Record<string, unknown>;
+    } = splitProviderFormValues(CallAndSmsProviderType.HttpTemplate, {
+      url: "https://sms.internal/send",
+      tokenAuthMode: "oauth2-client-credentials",
+      tokenUrl: "https://idp.internal/token",
+      oauth2ClientId: "oneuptime-sms",
+      oauth2ClientSecret: "super-secret-client",
+      oauth2Scope: "sms:send",
+    });
+
+    expect(split.providerConfig["tokenUrl"]).toBe("https://idp.internal/token");
+    expect(split.providerConfig["oauth2ClientId"]).toBe("oneuptime-sms");
+    expect(split.providerConfig["oauth2ClientSecret"]).toBeUndefined();
+    expect(split.providerSecrets["oauth2ClientSecret"]).toBe(
+      "super-secret-client",
+    );
+
+    const initial: Record<string, string | number | boolean> =
+      extractInitialProviderFormValues(CallAndSmsProviderType.HttpTemplate, {
+        url: "https://sms.internal/send",
+        tokenAuthMode: "oauth2-client-credentials",
+        tokenUrl: "https://idp.internal/token",
+        oauth2ClientSecret: "should-never-leak",
+      });
+
+    expect(initial["tokenAuthMode"]).toBe("oauth2-client-credentials");
+    expect(initial["oauth2ClientSecret"]).toBeUndefined();
+  });
 });

@@ -162,6 +162,7 @@ export const WORKSPACE_HOME_TEXT: {
     [WorkspaceType.Slack]: "Connect Slack account",
     [WorkspaceType.MicrosoftTeams]: "Connect Microsoft Teams account",
     [WorkspaceType.Mattermost]: "Connect Mattermost account",
+    [WorkspaceType.Matrix]: "Connect Matrix account",
   },
   switchProject: "Switch project",
   switchButton: "Switch",
@@ -173,6 +174,7 @@ const WORKSPACE_NAMES: Record<WorkspaceType, string> = {
   [WorkspaceType.Slack]: "Slack",
   [WorkspaceType.MicrosoftTeams]: "Microsoft Teams",
   [WorkspaceType.Mattermost]: "Mattermost",
+  [WorkspaceType.Matrix]: "Matrix",
 };
 
 /*

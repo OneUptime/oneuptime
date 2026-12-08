@@ -233,10 +233,34 @@ export interface MattermostMiscData extends MiscData {
   removedTeams?: Array<MattermostConnectionTeam> | undefined;
 }
 
+export type MatrixRoomVisibility = "private" | "public";
+
+/*
+ * A project's Matrix connection: the homeserver it talks to, the bot user it
+ * posts as, default visibility for auto-created war rooms, an optional web
+ * client base URL (for example Element, Tchap, or BwMessenger), and whether
+ * an Appservice HS token is configured for inbound commands. The bot's access
+ * token and Appservice HS token are NOT part of this - they live only in the
+ * server-only encrypted `authToken` column. miscData is readable by every
+ * project Viewer, so it never holds credentials.
+ */
+export interface MatrixMiscData extends MiscData {
+  // The homeserver's base URL, with no trailing slash: https://matrix.internal.gov
+  homeserverUrl: string;
+  // The bot's full Matrix user ID: @oneuptime:internal.gov
+  botUserId: string;
+  botDisplayName?: string | undefined;
+  defaultRoomVisibility?: MatrixRoomVisibility | undefined;
+  // Optional web client base URL (e.g., https://element.internal.gov) for room deep links.
+  webClientUrl?: string | undefined;
+  appserviceConfigured?: boolean | undefined;
+}
+
 export type WorkspaceMiscData =
   | SlackMiscData
   | MicrosoftTeamsMiscData
-  | MattermostMiscData;
+  | MattermostMiscData
+  | MatrixMiscData;
 
 /*
  * Keys that older releases wrote into miscData and that must never be served

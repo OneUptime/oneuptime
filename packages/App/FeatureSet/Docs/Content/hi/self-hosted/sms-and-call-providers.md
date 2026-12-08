@@ -107,6 +107,10 @@ callProvider:
 > [!NOTE]
 > Helm चार्ट में, इनलाइन `smsProvider.secretsJson` और `callProvider.secretsJson` मान `<release>-integrations` Secret में संग्रहीत होते हैं और साधारण पॉड एनवायरनमेंट वेरिएबल के बजाय `secretKeyRef` के माध्यम से इंजेक्ट किए जाते हैं। प्रोडक्शन क्लस्टर्स के लिए, `existingSecret.name` के साथ बाहरी रूप से प्रबंधित Secret पास करें।
 
+### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+
+For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+
 ## डिलीवरी कॉलबैक
 
 क्लाउड और स्थानीय प्रदाता हस्ताक्षरित वेबहुक एंडपॉइंट्स का उपयोग करके एसिंक्रोनस डिलीवरी स्थिति और इंटरैक्टिव कीपैड प्रेस वापस OneUptime को रिपोर्ट करते हैं:

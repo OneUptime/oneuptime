@@ -47,7 +47,7 @@ Abre **Ajustes de usuario**, a la derecha de la barra que está debajo de la bar
 | **Alertas y notificaciones** | **Métodos de notificación**, **Cómo contactarme**, **Ajustes de notificaciones** y **Preferencias de correo**, que fija cuántos correos suman tus novedades |
 | **Avisos de guardia y llamadas** | **Registros de guardia**: cada vez que te avisaron en este proyecto, y lo que se envió; **Números de teléfono entrantes**: el número al que te llama una política de llamadas entrantes |
 | **Perfil y calendario** | **Feed de calendario**: tus turnos en tu aplicación de calendario, y recordatorios antes de que empiecen; **Campos personalizados**: datos que tu proyecto pide a sus miembros |
-| **Espacio de trabajo** | **Slack**, **Microsoft Teams** y **Mattermost**: tu propia cuenta, en cada espacio de trabajo que el proyecto ha conectado |
+| **Espacio de trabajo** | **Slack**, **Microsoft Teams**, **Mattermost** y **Matriz**: tu propia cuenta, en cada espacio de trabajo que el proyecto ha conectado |
 
 **Primeros pasos** y **Alertas y notificaciones** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** solo aparece si el proyecto ha conectado Slack, Microsoft Teams o Mattermost.
 

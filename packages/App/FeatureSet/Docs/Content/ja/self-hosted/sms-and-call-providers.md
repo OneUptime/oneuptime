@@ -107,6 +107,10 @@ callProvider:
 > [!NOTE]
 > Helm チャートでは、インラインで指定した `smsProvider.secretsJson` と `callProvider.secretsJson` の値は平文の Pod 環境変数ではなく、`<release>-integrations` Secret に保存されて `secretKeyRef` 経由で注入されます。本番クラスターでは、`existingSecret.name` を使って外部管理の Secret を渡してください。
 
+### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+
+For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+
 ## 配信コールバック
 
 クラウドプロバイダーやローカルプロバイダーは、署名付きの Webhook エンドポイントを使って、非同期の配信ステータスや対話型のキーパッド入力を OneUptime に報告します。

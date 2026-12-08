@@ -203,10 +203,13 @@ describe("CallAndSmsProviderConfig validation", () => {
       extractProviderOutboundUrls(CallAndSmsProviderType.HttpTemplate, {
         url: "http://smseagle.lan/api/v2/messages/sms",
         callUrl: "http://smseagle.lan/api/v2/calls/tts",
+        tokenUrl:
+          "https://keycloak.lan/realms/ops/protocol/openid-connect/token",
       }),
     ).toEqual([
       "http://smseagle.lan/api/v2/messages/sms",
       "http://smseagle.lan/api/v2/calls/tts",
+      "https://keycloak.lan/realms/ops/protocol/openid-connect/token",
     ]);
 
     expect(
@@ -214,5 +217,84 @@ describe("CallAndSmsProviderConfig validation", () => {
         gatewayUrl: "http://sip-gateway.internal:3200",
       }),
     ).toEqual(["http://sip-gateway.internal:3200"]);
+  });
+
+  test("validates HttpTemplate OAuth2 client_credentials and custom-login token-exchange settings", () => {
+    expect(
+      validateProviderConfiguration({
+        providerType: CallAndSmsProviderType.HttpTemplate,
+        config: {
+          url: "https://sms.internal/send",
+          tokenAuthMode: "oauth2-client-credentials",
+          tokenUrl: "https://idp.internal/oauth/token",
+          oauth2ClientId: "oneuptime-sms",
+          oauth2Scope: "sms:send",
+          tokenContentType: "application/x-www-form-urlencoded",
+          tokenHeaderName: "Authorization",
+          tokenHeaderPrefix: "Bearer ",
+        },
+        secrets: {
+          oauth2ClientSecret: "client-secret-value",
+        },
+        scope: "global",
+        kind: TwilioMessageKind.SMS,
+      }),
+    ).toBeNull();
+
+    expect(
+      validateProviderConfiguration({
+        providerType: CallAndSmsProviderType.HttpTemplate,
+        config: {
+          url: "https://sms.internal/send",
+          tokenAuthMode: "oauth2-client-credentials",
+          tokenUrl: "https://idp.internal/oauth/token",
+        },
+        secrets: {},
+        scope: "global",
+        kind: TwilioMessageKind.SMS,
+      }),
+    ).toMatch(/Client ID and Client Secret are required/i);
+
+    expect(
+      validateProviderConfiguration({
+        providerType: CallAndSmsProviderType.HttpTemplate,
+        config: {
+          url: "https://sms.internal/send",
+          tokenAuthMode: "custom-login",
+          tokenUrl: "ftp://bad.internal/login",
+        },
+        secrets: {},
+        scope: "global",
+        kind: TwilioMessageKind.SMS,
+      }),
+    ).toMatch(/Token Endpoint URL must be a valid http:\/\/ or https:\/\//i);
+
+    expect(
+      validateProviderConfiguration({
+        providerType: CallAndSmsProviderType.HttpTemplate,
+        config: {
+          url: "https://sms.internal/send",
+          tokenAuthMode: "custom-login",
+          tokenUrl: "https://wazo.internal/api/auth/0.1/token",
+          tokenHeaderName: "Invalid Header\r\nName",
+        },
+        secrets: {},
+        scope: "global",
+        kind: TwilioMessageKind.SMS,
+      }),
+    ).toMatch(/not a valid HTTP header name/i);
+
+    expect(
+      validateProviderConfiguration({
+        providerType: CallAndSmsProviderType.HttpTemplate,
+        config: {
+          url: "https://sms.internal/send",
+          tokenAuthMode: "bogus-mode",
+        },
+        secrets: {},
+        scope: "global",
+        kind: TwilioMessageKind.SMS,
+      }),
+    ).toMatch(/Token Auth Mode must be/i);
   });
 });

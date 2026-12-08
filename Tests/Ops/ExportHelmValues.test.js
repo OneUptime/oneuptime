@@ -914,9 +914,19 @@ describe("what the export carries", () => {
 
   test("ClamAV: Docker Compose's own becomes the chart's own, a clamd of yours stays yours", () => {
     expect(
-      exportHelmValues(installedConfig({ CLAMAV_HOST: "clamav" }), TEMPLATE)
-        .values.clamav,
-    ).toEqual({ enabled: true });
+      exportHelmValues(
+        installedConfig({
+          CLAMAV_HOST: "clamav",
+          CLAMAV_PRIVATE_MIRROR: "https://clamav-mirror.internal.gov",
+          CLAMAV_DISABLE_FRESHCLAM: "true",
+        }),
+        TEMPLATE,
+      ).values.clamav,
+    ).toEqual({
+      enabled: true,
+      privateMirror: "https://clamav-mirror.internal.gov",
+      disableFreshclam: true,
+    });
     expect(
       exportHelmValues(
         installedConfig({ CLAMAV_HOST: "clamd.internal", CLAMAV_PORT: "3311" }),
@@ -1460,6 +1470,10 @@ const WHERE = {
   // The chart writes it only for a Valkey reached through Sentinel, which
   // config.env has no settings for: it is checked in the values.
   VALKEY_TLS_SENTINEL_MODE: { values: "externalValkey.tls.sentinelMode" },
+  // The sample sets CLAMAV_HOST to an external clamd (clamav.enabled: false),
+  // so bundled-ClamAV mirror/offline settings are checked in the exported values.
+  CLAMAV_PRIVATE_MIRROR: { values: "clamav.privateMirror" },
+  CLAMAV_DISABLE_FRESHCLAM: { values: "clamav.disableFreshclam" },
 };
 
 // The services whose values the sample sets, on, so that they render.

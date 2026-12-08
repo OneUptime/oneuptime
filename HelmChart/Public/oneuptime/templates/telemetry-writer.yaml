@@ -5,6 +5,8 @@
 {{- $twExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.telemetryWriter.extraVolumeMounts "Root" $) }}
 {{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
+{{- $enterpriseLicenseVolume := include "oneuptime.enterpriseLicense.offlineToken.volume" $ }}
+{{- $enterpriseLicenseVolumeMount := include "oneuptime.enterpriseLicense.offlineToken.volumeMount" $ }}
 {{- $twExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.telemetryWriter.extraEnv "Root" $) }}
 # OneUptime telemetry-writer Deployment
 #
@@ -93,9 +95,12 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.telemetryWriter.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- if or $postgresPasswordVolume $twExtraVolumes }}
+      {{- if or $postgresPasswordVolume $enterpriseLicenseVolume $twExtraVolumes }}
       volumes:
         {{- with $postgresPasswordVolume }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $enterpriseLicenseVolume }}
         {{- . | nindent 8 }}
         {{- end }}
         {{- with $twExtraVolumes }}
@@ -146,7 +151,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "LogLevel" $.Values.telemetryWriter.logLevel "ExtraEnv" $twExtraEnv) | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "telemetry-writer")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.telemetryWriter.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "EnterpriseLicenseTokenFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.telemetryWriter.databaseMaxOpenConnections))) | nindent 12 }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
             {{- . | trim | nindent 12 }}
@@ -220,9 +225,12 @@ spec:
             {{- if $twExtraEnv }}
             {{- $twExtraEnv | nindent 12 }}
             {{- end }}
-          {{- if or $postgresPasswordVolumeMount $twExtraVolumeMounts }}
+          {{- if or $postgresPasswordVolumeMount $enterpriseLicenseVolumeMount $twExtraVolumeMounts }}
           volumeMounts:
             {{- with $postgresPasswordVolumeMount }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $enterpriseLicenseVolumeMount }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- with $twExtraVolumeMounts }}

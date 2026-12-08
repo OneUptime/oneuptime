@@ -191,6 +191,42 @@ sipVoiceGateway:
 
 Для Docker Compose задайте `SIP_SRTP_MODE=required` (или `optional`) в `config.env`. Встроенные мастер-ключи `a=crypto` автоматически скрываются в журналах и сообщениях об ошибках.
 
+## OAuth2 and Token-Exchange Authentication (HTTP Template)
+
+When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+
+- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
+- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+
+Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+
+```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+{
+  "url": "https://sms-api.internal.example.com/v1/messages",
+  "tokenAuthMode": "oauth2-client-credentials",
+  "tokenUrl": "https://keycloak.internal.example.com/realms/ops/protocol/openid-connect/token",
+  "oauth2ClientId": "oneuptime-sms",
+  "oauth2Scope": "sms:send",
+  "tokenHeaderName": "Authorization",
+  "tokenHeaderPrefix": "Bearer "
+}
+```
+
+```json title="Wazo wazo-auth custom-login example (providerConfig)"
+{
+  "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
+  "authUsername": "oneuptime-bot",
+  "tokenAuthMode": "custom-login",
+  "tokenUrl": "https://wazo.internal.example.com/api/auth/0.1/token",
+  "tokenContentType": "application/json",
+  "tokenBodyTemplate": "{\"backend\":\"wazo_user\",\"expiration\":3600}",
+  "tokenResponseJsonPath": "data.token",
+  "tokenExpiresInJsonPath": "data.expires_in",
+  "tokenHeaderName": "X-Auth-Token",
+  "tokenHeaderPrefix": ""
+}
+```
+
 ## Следующие шаги
 
 :::cards

@@ -1636,6 +1636,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/SlackAPI.ts": 7,
         "packages/Common/Server/API/MicrosoftTeamsAPI.ts": 5,
         "packages/Common/Server/API/MattermostAPI.ts": 7,
+        "packages/Common/Server/API/MatrixAPI.ts": 5,
         "packages/Common/Server/API/WorkspaceAskToConnectAPI.ts": 1,
         "packages/Common/Server/API/WorkspaceNotificationRuleAPI.ts": 1,
         "packages/Common/Server/API/WorkspaceNotificationSummaryAPI.ts": 1,

@@ -158,6 +158,14 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 - **备份目标。** 在企业版上，是存储桶、它的区域或端点，以及一个可以读取它的密钥。OneUptime 把它们存储在备份所恢复的那个数据库中，因此新安装需要从别处获得它们，才能找到这些备份。
 - **许可证。** 保管好你的许可证密钥：恢复后的数据库会带回它的许可证，而新的空数据库需要该密钥才能激活。离线许可证令牌只能在为其签发的那个安装上使用。请参阅[许可](/docs/self-hosted/enterprise#许可)。
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## 何时开启 VALKEY_APPEND_ONLY
 
 Valkey 保存着 OneUptime 的队列：等待运行的任务，以及它们读取的内容，例如已从发送方接受的遥测数据、会话回放分块，以及等待评估的入站请求。按出厂配置，Valkey 不在磁盘上保存任何内容，因此它的重启（无论是由于重启机器、更新镜像还是崩溃）都会丢失这些内容。重复任务会自行恢复。

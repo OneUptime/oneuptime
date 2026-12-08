@@ -5,6 +5,7 @@ import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService
 import SlackUtil from "../Utils/Workspace/Slack/Slack";
 import MicrosoftTeamsUtil from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
 import MattermostUtil from "../Utils/Workspace/Mattermost/Mattermost";
+import MatrixUtil from "../Utils/Workspace/Matrix/Matrix";
 import WorkspaceNotificationText from "../Utils/Workspace/WorkspaceNotificationText";
 import { WorkspaceDirectMessageLocation } from "../Utils/Workspace/WorkspaceBase";
 import logger from "../Utils/Logger";
@@ -214,6 +215,12 @@ export class WorkspaceUserNotificationService extends BaseService {
         });
       } else if (options.workspaceType === WorkspaceType.Mattermost) {
         location = await MattermostUtil.sendDirectMessageToUser({
+          authToken: projectAuth.authToken,
+          workspaceUserId: options.workspaceUserId,
+          messageBlocks: options.messageBlocks,
+        });
+      } else if (options.workspaceType === WorkspaceType.Matrix) {
+        location = await MatrixUtil.sendDirectMessageToUser({
           authToken: projectAuth.authToken,
           workspaceUserId: options.workspaceUserId,
           messageBlocks: options.messageBlocks,

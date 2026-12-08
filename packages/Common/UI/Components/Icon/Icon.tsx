@@ -1242,6 +1242,8 @@ const Icon: FunctionComponent<ComponentProps> = ({
     return drawBrandMark(ProviderLogo.Discord);
   } else if (icon === IconProp.Mattermost) {
     return drawBrandMark(ProviderLogo.Mattermost);
+  } else if (icon === IconProp.Matrix) {
+    return drawBrandMark(ProviderLogo.Matrix);
   } else if (icon === IconProp.Terraform) {
     return drawBrandMark(ProviderLogo.Terraform);
   } else if (icon === IconProp.Crossplane) {

@@ -90,6 +90,10 @@ export default class IncidentEpisodeWorkspaceMessages {
         workspaceType: WorkspaceType.Mattermost,
         messageBlocks: mattermostBlocks,
       },
+      {
+        workspaceType: WorkspaceType.Matrix,
+        messageBlocks: mattermostBlocks,
+      },
     ];
   }
 }

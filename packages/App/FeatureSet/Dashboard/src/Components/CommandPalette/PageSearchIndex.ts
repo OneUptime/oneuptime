@@ -237,10 +237,12 @@ const workspaceSection: (pages: {
   slack: PageMap;
   microsoftTeams: PageMap;
   mattermost: PageMap;
+  matrix: PageMap;
 }) => PageSearchSection = (pages: {
   slack: PageMap;
   microsoftTeams: PageMap;
   mattermost: PageMap;
+  matrix: PageMap;
 }): PageSearchSection => {
   return {
     title: "Workspace",
@@ -262,6 +264,18 @@ const workspaceSection: (pages: {
         title: "Mattermost",
         icon: IconProp.Mattermost,
         keywords: ["mattermost channel", "mattermost notifications"],
+      },
+      {
+        page: pages.matrix,
+        title: "Matrix",
+        icon: IconProp.Matrix,
+        keywords: [
+          "matrix room",
+          "matrix notifications",
+          "element",
+          "tchap",
+          "bwmessenger",
+        ],
       },
     ],
   };
@@ -568,6 +582,19 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             title: "Mattermost",
             icon: IconProp.Mattermost,
             keywords: ["connect mattermost", "mattermost integration", "chat"],
+          },
+          {
+            page: PageMap.SETTINGS_MATRIX_INTEGRATION,
+            title: "Matrix",
+            icon: IconProp.Matrix,
+            keywords: [
+              "connect matrix",
+              "matrix integration",
+              "element",
+              "tchap",
+              "bwmessenger",
+              "chat",
+            ],
           },
           {
             page: PageMap.SETTINGS_WORKSPACE_NOTIFICATION_RULES,
@@ -1264,6 +1291,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.MONITORS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.MONITORS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.MONITORS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.MONITORS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -1398,6 +1426,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.INCIDENTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -1665,6 +1694,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.ALERTS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.ALERTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.ALERTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.ALERTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -1975,6 +2005,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         microsoftTeams:
           PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.ON_CALL_DUTY_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Settings",
@@ -2105,6 +2136,8 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
           PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost:
           PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix:
+          PageMap.SCHEDULED_MAINTENANCE_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Rules",
@@ -2212,6 +2245,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         slack: PageMap.SLOS_WORKSPACE_CONNECTION_SLACK,
         microsoftTeams: PageMap.SLOS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.SLOS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.SLOS_WORKSPACE_CONNECTION_MATRIX,
       }),
       ...resourceSettingsSections({
         ownerRules: PageMap.SLOS_SETTINGS_OWNER_RULES,
@@ -3017,6 +3051,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
         microsoftTeams:
           PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MICROSOFT_TEAMS,
         mattermost: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATTERMOST,
+        matrix: PageMap.SECURITY_EVENTS_WORKSPACE_CONNECTION_MATRIX,
       }),
       {
         title: "Connections",
@@ -5177,6 +5212,12 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             title: "Mattermost",
             icon: IconProp.Mattermost,
             keywords: ["link my mattermost account"],
+          },
+          {
+            page: PageMap.USER_SETTINGS_MATRIX_INTEGRATION,
+            title: "Matrix",
+            icon: IconProp.Matrix,
+            keywords: ["link my matrix account", "tchap", "element"],
           },
         ],
       },

@@ -558,6 +558,7 @@
     "NeuVector": "NeuVector",
     "Global SSO": "SSO globale",
     "Import and Export Label Rules": "Importare ed esportare regole per etichette",
-    "Run Rules on Existing Resources": "Eseguire le regole sulle risorse esistenti"
+    "Run Rules on Existing Resources": "Eseguire le regole sulle risorse esistenti",
+    "Matrix": "Matrix"
   }
 }

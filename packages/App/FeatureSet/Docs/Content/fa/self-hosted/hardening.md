@@ -43,6 +43,7 @@ app:
 - **بدون اتصال خودبه‌خود به بیرون.** با مقادیر [نصب ایزوله (air-gapped)](/docs/installation/air-gapped#از-رجیستری-خود-نصب-کنید)، OneUptime تا وقتی کسی یکپارچه‌سازی‌ای راه‌اندازی نکند، هیچ اتصالی به بیرون از شبکهٔ شما برقرار نمی‌کند. [اتصال‌های رو به بیرون از شبکهٔ شما](/docs/self-hosted/architecture#اتصالهای-رو-به-بیرون-از-شبکهٔ-شما) هر یک از آن‌ها را فهرست می‌کند.
 - **سیاست‌های شبکه.** چارت هیچ `NetworkPolicy` نمی‌سازد. سیاست‌های خودتان را بنویسید: ترافیک ورودی را فقط به دروازهٔ ورودی اجازه دهید، به سرویس‌ها اجازه دهید به یکدیگر، به پایگاه‌های داده و به DNS شما برسند، و هر ترافیک خروجی دیگری را رد کنید. سپس برای هر یکپارچه‌سازی‌ای که راه‌اندازی می‌کنید، مانند سرور ایمیل خود، ترافیک خروجی را مجاز کنید.
 - **نشانی‌های خصوصی.** تصمیم بگیرید مانیتورها، وب‌هوک‌ها و گردش‌های کاری به چه چیزهایی درون شبکهٔ شما می‌توانند برسند. [دسترسی به شبکه خصوصی](/docs/self-hosted/private-network-access) را ببینید.
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## ترافیک در حال انتقال را رمزنگاری کنید
 

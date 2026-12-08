@@ -37,6 +37,9 @@ import {
   renderTemplate,
   stripToDigits,
 } from "../../FeatureSet/Notification/Providers/HttpTemplate/HttpTemplateRenderer";
+import HttpTemplateTokenManager, {
+  formatTokenHeaderValue,
+} from "../../FeatureSet/Notification/Providers/HttpTemplate/HttpTemplateTokenManager";
 import { ensureDefaultCallAndSmsProvidersRegistered } from "../../FeatureSet/Notification/Providers/RegisterDefaultProviders";
 import SmsProviderRegistry from "../../FeatureSet/Notification/Providers/SmsProviderRegistry";
 import OutboundCallProviderRegistry from "../../FeatureSet/Notification/Providers/OutboundCallProviderRegistry";
@@ -765,6 +768,587 @@ describe("HttpTemplateSmsProvider & HttpTemplateCallProvider live HTTP/HTTPS int
     expect(capturedRequests).toHaveLength(1);
     expect(capturedRequests[0]!.headers["access-token"]).toBe(
       "tls-eagle-token",
+    );
+  });
+});
+
+describe("HttpTemplate OAuth2 client_credentials & custom-login token exchange (#13420)", () => {
+  let tokenServer: http.Server;
+  let tokenBaseUrl: string;
+  let apiServer: http.Server;
+  let apiBaseUrl: string;
+  let httpsTokenAndApiServer: https.Server;
+  let httpsCombinedBaseUrl: string;
+  let selfSignedCertPem: string;
+
+  const tokenRequests: Array<CapturedRequest> = [];
+  const apiRequests: Array<CapturedRequest> = [];
+  let tokenCounter: number = 0;
+  let tokenHandler: (req: CapturedRequest, res: http.ServerResponse) => void = (
+    _req: CapturedRequest,
+    res: http.ServerResponse,
+  ): void => {
+    tokenCounter++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        access_token: `minted-token-${tokenCounter}`,
+        expires_in: 3600,
+      }),
+    );
+  };
+  let apiHandler: (req: CapturedRequest, res: http.ServerResponse) => void = (
+    _req: CapturedRequest,
+    res: http.ServerResponse,
+  ): void => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ id: "sms-oauth-1" }));
+  };
+
+  let prevAllowlist: string | undefined;
+
+  const collectAndDispatch: (
+    bucket: Array<CapturedRequest>,
+    handlerGetter: () => (
+      req: CapturedRequest,
+      res: http.ServerResponse,
+    ) => void,
+  ) => http.RequestListener = (
+    bucket: Array<CapturedRequest>,
+    handlerGetter: () => (
+      req: CapturedRequest,
+      res: http.ServerResponse,
+    ) => void,
+  ): http.RequestListener => {
+    return (req: http.IncomingMessage, res: http.ServerResponse): void => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        const captured: CapturedRequest = {
+          method: req.method || "GET",
+          url: req.url || "/",
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        };
+        bucket.push(captured);
+        handlerGetter()(captured, res);
+      });
+    };
+  };
+
+  beforeAll(async () => {
+    prevAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = "127.0.0.1";
+
+    tokenServer = http.createServer(
+      collectAndDispatch(tokenRequests, () => {
+        return tokenHandler;
+      }),
+    );
+    await new Promise<void>((resolve: () => void): void => {
+      tokenServer.listen(0, "127.0.0.1", resolve);
+    });
+    const tokenPort: number = (tokenServer.address() as { port: number }).port;
+    tokenBaseUrl = `http://127.0.0.1:${tokenPort}`;
+
+    apiServer = http.createServer(
+      collectAndDispatch(apiRequests, () => {
+        return apiHandler;
+      }),
+    );
+    await new Promise<void>((resolve: () => void): void => {
+      apiServer.listen(0, "127.0.0.1", resolve);
+    });
+    const apiPort: number = (apiServer.address() as { port: number }).port;
+    apiBaseUrl = `http://127.0.0.1:${apiPort}`;
+
+    const cert: { certPem: string; keyPem: string } =
+      generateSelfSignedCertForLoopback();
+    selfSignedCertPem = cert.certPem;
+
+    httpsTokenAndApiServer = https.createServer(
+      { cert: cert.certPem, key: cert.keyPem },
+      (req: http.IncomingMessage, res: http.ServerResponse): void => {
+        const chunks: Array<Buffer> = [];
+        req.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        req.on("end", () => {
+          const captured: CapturedRequest = {
+            method: req.method || "GET",
+            url: req.url || "/",
+            headers: req.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          };
+          if (captured.url.startsWith("/oauth/token")) {
+            tokenRequests.push(captured);
+            tokenHandler(captured, res);
+          } else {
+            apiRequests.push(captured);
+            apiHandler(captured, res);
+          }
+        });
+      },
+    );
+    await new Promise<void>((resolve: () => void): void => {
+      httpsTokenAndApiServer.listen(0, "127.0.0.1", resolve);
+    });
+    const httpsPort: number = (
+      httpsTokenAndApiServer.address() as { port: number }
+    ).port;
+    httpsCombinedBaseUrl = `https://127.0.0.1:${httpsPort}`;
+  });
+
+  afterAll(async () => {
+    SafeWebhookRequest.destroyPooledAgents();
+    if (prevAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = prevAllowlist;
+    }
+
+    await Promise.all([
+      new Promise<void>((resolve: () => void): void => {
+        tokenServer.close(() => {
+          resolve();
+        });
+      }),
+      new Promise<void>((resolve: () => void): void => {
+        apiServer.close(() => {
+          resolve();
+        });
+      }),
+      new Promise<void>((resolve: () => void): void => {
+        httpsTokenAndApiServer.close(() => {
+          resolve();
+        });
+      }),
+    ]);
+  });
+
+  beforeEach(() => {
+    tokenRequests.length = 0;
+    apiRequests.length = 0;
+    tokenCounter = 0;
+    HttpTemplateTokenManager.clearCache();
+    HttpTemplateTokenManager.now = (): number => {
+      return Date.now();
+    };
+    tokenHandler = (_req: CapturedRequest, res: http.ServerResponse): void => {
+      tokenCounter++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: `minted-token-${tokenCounter}`,
+          expires_in: 3600,
+        }),
+      );
+    };
+    apiHandler = (_req: CapturedRequest, res: http.ServerResponse): void => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "sms-oauth-ok" }));
+    };
+  });
+
+  afterEach(() => {
+    HttpTemplateTokenManager.now = (): number => {
+      return Date.now();
+    };
+    HttpTemplateTokenManager.clearCache();
+  });
+
+  test("formatTokenHeaderValue handles Bearer, custom prefixes, delimiters, and empty prefix", () => {
+    expect(formatTokenHeaderValue("Bearer ", "tok123")).toBe("Bearer tok123");
+    expect(formatTokenHeaderValue("Bearer", "tok123")).toBe("Bearer tok123");
+    expect(formatTokenHeaderValue("Token=", "tok123")).toBe("Token=tok123");
+    expect(formatTokenHeaderValue("", "tok123")).toBe("tok123");
+  });
+
+  test("OAuth2 client_credentials fetches form-encoded token, caches on 2nd send, and proactively refreshes within 30s of expiry", async () => {
+    let fakeClockMs: number = 1_700_000_000_000;
+    HttpTemplateTokenManager.now = (): number => {
+      return fakeClockMs;
+    };
+
+    tokenHandler = (_req: CapturedRequest, res: http.ServerResponse): void => {
+      tokenCounter++;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: `kc-access-token-${tokenCounter}`,
+          expires_in: 120,
+        }),
+      );
+    };
+
+    const providerConfig: {
+      providerType: CallAndSmsProviderType;
+      configId: string;
+      providerConfig: Record<string, string>;
+      providerSecrets: Record<string, string>;
+    } = {
+      providerType: CallAndSmsProviderType.HttpTemplate,
+      configId: "slot-oauth2-keycloak",
+      providerConfig: {
+        url: `${apiBaseUrl}/v1/sms`,
+        tokenAuthMode: "oauth2-client-credentials",
+        tokenUrl: `${tokenBaseUrl}/realms/ops/protocol/openid-connect/token`,
+        oauth2ClientId: "oneuptime-client",
+        oauth2Scope: "sms:send voice:call",
+      },
+      providerSecrets: {
+        oauth2ClientSecret: "keycloak-client-secret-abc",
+      },
+    };
+
+    // 1st send -> fetches token #1
+    const first: SmsProviderSendResult = await HttpTemplateSmsProvider.sendSms({
+      to: new Phone("+33612345678"),
+      message: "Alert 1",
+      config: providerConfig,
+      isSensitive: false,
+    });
+    expect(first.status).toBe(SmsStatus.Sent);
+    expect(tokenRequests).toHaveLength(1);
+    expect(tokenRequests[0]!.headers["content-type"]).toContain(
+      "application/x-www-form-urlencoded",
+    );
+    const formParams: URLSearchParams = new URLSearchParams(
+      tokenRequests[0]!.body,
+    );
+    expect(formParams.get("grant_type")).toBe("client_credentials");
+    expect(formParams.get("client_id")).toBe("oneuptime-client");
+    expect(formParams.get("client_secret")).toBe("keycloak-client-secret-abc");
+    expect(formParams.get("scope")).toBe("sms:send voice:call");
+    expect(apiRequests[0]!.headers["authorization"]).toBe(
+      "Bearer kc-access-token-1",
+    );
+
+    // 2nd send 60s later (still >30s before 120s expiry) -> cache hit!
+    fakeClockMs += 60_000;
+    await HttpTemplateSmsProvider.sendSms({
+      to: new Phone("+33612345678"),
+      message: "Alert 2",
+      config: providerConfig,
+      isSensitive: false,
+    });
+    expect(tokenRequests).toHaveLength(1);
+    expect(apiRequests[1]!.headers["authorization"]).toBe(
+      "Bearer kc-access-token-1",
+    );
+
+    // 3rd send 35s later (95s elapsed, inside 30s safety buffer) -> proactive refresh!
+    fakeClockMs += 35_000;
+    await HttpTemplateSmsProvider.sendSms({
+      to: new Phone("+33612345678"),
+      message: "Alert 3",
+      config: providerConfig,
+      isSensitive: false,
+    });
+    expect(tokenRequests).toHaveLength(2);
+    expect(apiRequests[2]!.headers["authorization"]).toBe(
+      "Bearer kc-access-token-2",
+    );
+  });
+
+  test("custom-login supports Wazo-style nested JSON token path, Basic auth to login endpoint, and custom header without prefix", async () => {
+    tokenHandler = (req: CapturedRequest, res: http.ServerResponse): void => {
+      const authHeader: string = String(req.headers["authorization"] || "");
+      const expectedBasic: string = `Basic ${Buffer.from("wazo-bot:wazo-pass-99").toString("base64")}`;
+      if (authHeader !== expectedBasic) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end('{"error":"bad basic auth"}');
+        return;
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: {
+            token: "wazo-session-uuid-7777",
+            expires_in: 1800,
+          },
+        }),
+      );
+    };
+
+    const result: SmsProviderSendResult = await HttpTemplateSmsProvider.sendSms(
+      {
+        to: new Phone("+33123456789"),
+        message: "Wazo on-call alert",
+        config: {
+          providerType: CallAndSmsProviderType.HttpTemplate,
+          configId: "slot-wazo-custom-login",
+          providerConfig: {
+            url: `${apiBaseUrl}/api/chatd/1.0/sms`,
+            authUsername: "wazo-bot",
+            tokenAuthMode: "custom-login",
+            tokenUrl: `${tokenBaseUrl}/api/auth/0.1/token`,
+            tokenContentType: "application/json",
+            tokenBodyTemplate: '{"backend":"wazo_user","expiration":1800}',
+            tokenResponseJsonPath: "data.token",
+            tokenExpiresInJsonPath: "data.expires_in",
+            tokenHeaderName: "X-Auth-Token",
+            tokenHeaderPrefix: "",
+          },
+          providerSecrets: {
+            authPassword: "wazo-pass-99",
+          },
+        },
+        isSensitive: false,
+      },
+    );
+
+    expect(result.status).toBe(SmsStatus.Sent);
+    expect(tokenRequests).toHaveLength(1);
+    expect(JSON.parse(tokenRequests[0]!.body)).toEqual({
+      backend: "wazo_user",
+      expiration: 1800,
+    });
+    expect(apiRequests).toHaveLength(1);
+    expect(apiRequests[0]!.headers["x-auth-token"]).toBe(
+      "wazo-session-uuid-7777",
+    );
+    // Static Basic auth must NOT be leaked onto the SMS endpoint when token exchange is active.
+    expect(apiRequests[0]!.headers["authorization"]).toBeUndefined();
+  });
+
+  test("concurrent burst sends deduplicate token acquisition into a single auth request", async () => {
+    tokenHandler = (_req: CapturedRequest, res: http.ServerResponse): void => {
+      tokenCounter++;
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            access_token: `burst-token-${tokenCounter}`,
+            expires_in: 600,
+          }),
+        );
+      }, 40);
+    };
+
+    const config: {
+      providerType: CallAndSmsProviderType;
+      configId: string;
+      providerConfig: Record<string, string>;
+      providerSecrets: Record<string, string>;
+    } = {
+      providerType: CallAndSmsProviderType.HttpTemplate,
+      configId: "slot-burst-dedup",
+      providerConfig: {
+        url: `${apiBaseUrl}/v1/sms`,
+        tokenAuthMode: "oauth2-client-credentials",
+        tokenUrl: `${tokenBaseUrl}/token`,
+        oauth2ClientId: "burst-client",
+      },
+      providerSecrets: {
+        oauth2ClientSecret: "burst-secret",
+      },
+    };
+
+    const results: Array<SmsProviderSendResult> = await Promise.all([
+      HttpTemplateSmsProvider.sendSms({
+        to: new Phone("+15550001111"),
+        message: "Burst 1",
+        config,
+        isSensitive: false,
+      }),
+      HttpTemplateSmsProvider.sendSms({
+        to: new Phone("+15550002222"),
+        message: "Burst 2",
+        config,
+        isSensitive: false,
+      }),
+      HttpTemplateSmsProvider.sendSms({
+        to: new Phone("+15550003333"),
+        message: "Burst 3",
+        config,
+        isSensitive: false,
+      }),
+      HttpTemplateSmsProvider.sendSms({
+        to: new Phone("+15550004444"),
+        message: "Burst 4",
+        config,
+        isSensitive: false,
+      }),
+    ]);
+
+    expect(results).toHaveLength(4);
+    expect(tokenRequests).toHaveLength(1);
+    expect(apiRequests).toHaveLength(4);
+    for (const req of apiRequests) {
+      expect(req.headers["authorization"]).toBe("Bearer burst-token-1");
+    }
+  });
+
+  test("HTTP 401 invalidates cached token and retries once (succeeds on fresh token, stops after 1 retry on persistent 401)", async () => {
+    // 1. First API attempt returns 401 for token #1, succeeds on retry with token #2
+    apiHandler = (req: CapturedRequest, res: http.ServerResponse): void => {
+      if (req.headers["authorization"] === "Bearer minted-token-1") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end('{"error":"token revoked"}');
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"id":"retry-ok-99"}');
+    };
+
+    const config: {
+      providerType: CallAndSmsProviderType;
+      configId: string;
+      providerConfig: Record<string, string>;
+      providerSecrets: Record<string, string>;
+    } = {
+      providerType: CallAndSmsProviderType.HttpTemplate,
+      configId: "slot-401-retry",
+      providerConfig: {
+        url: `${apiBaseUrl}/v1/sms`,
+        tokenAuthMode: "oauth2-client-credentials",
+        tokenUrl: `${tokenBaseUrl}/token`,
+        oauth2ClientId: "retry-client",
+      },
+      providerSecrets: {
+        oauth2ClientSecret: "retry-secret",
+      },
+    };
+
+    const ok: SmsProviderSendResult = await HttpTemplateSmsProvider.sendSms({
+      to: new Phone("+15559990000"),
+      message: "Retry test",
+      config,
+      isSensitive: false,
+    });
+
+    expect(ok.status).toBe(SmsStatus.Sent);
+    expect(ok.providerMessageId).toBe("retry-ok-99");
+    expect(tokenRequests).toHaveLength(2);
+    expect(apiRequests).toHaveLength(2);
+    expect(apiRequests[0]!.headers["authorization"]).toBe(
+      "Bearer minted-token-1",
+    );
+    expect(apiRequests[1]!.headers["authorization"]).toBe(
+      "Bearer minted-token-2",
+    );
+
+    // 2. Persistent 401 must fail cleanly after exactly 1 retry (no infinite loop)
+    tokenRequests.length = 0;
+    apiRequests.length = 0;
+    HttpTemplateTokenManager.clearCache();
+
+    apiHandler = (req: CapturedRequest, res: http.ServerResponse): void => {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(
+        `Rejected header ${String(req.headers["authorization"] || "")} permanently`,
+      );
+    };
+
+    let thrown: unknown = null;
+    try {
+      await HttpTemplateSmsProvider.sendSms({
+        to: new Phone("+15559990000"),
+        message: "Persistent 401",
+        config,
+        isSensitive: false,
+      });
+    } catch (err: unknown) {
+      thrown = err;
+    }
+
+    expect(thrown).toBeInstanceOf(BadDataException);
+    expect((thrown as { statusCode?: number }).statusCode).toBe(401);
+    expect(tokenRequests).toHaveLength(2);
+    expect(apiRequests).toHaveLength(2);
+    // Minted access token echoed back by the server MUST be scrubbed from error message!
+    expect((thrown as Error).message).not.toContain("minted-token-");
+    expect((thrown as Error).message).toContain("[redacted]");
+  });
+
+  test("scrubs oauth2ClientSecret from token endpoint errors and honors customCaPem over internal HTTPS", async () => {
+    const secretVal: string = "ultra-secret-oauth-client-key-9999";
+
+    // 1. Token endpoint error echoing client secret must scrub it completely
+    tokenHandler = (_req: CapturedRequest, res: http.ServerResponse): void => {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(`invalid_client for secret=${secretVal}`);
+    };
+
+    let errThrown: unknown = null;
+    try {
+      await HttpTemplateSmsProvider.sendSms({
+        to: new Phone("+15558887777"),
+        message: "Error scrub test",
+        config: {
+          providerType: CallAndSmsProviderType.HttpTemplate,
+          configId: "slot-scrub-secret",
+          providerConfig: {
+            url: `${apiBaseUrl}/v1/sms`,
+            tokenAuthMode: "oauth2-client-credentials",
+            tokenUrl: `${tokenBaseUrl}/token`,
+            oauth2ClientId: "scrub-client",
+          },
+          providerSecrets: {
+            oauth2ClientSecret: secretVal,
+          },
+        },
+        isSensitive: false,
+      });
+    } catch (err: unknown) {
+      errThrown = err;
+    }
+
+    expect(errThrown).toBeInstanceOf(BadDataException);
+    expect((errThrown as Error).message).not.toContain(secretVal);
+    expect((errThrown as Error).message).toContain("[redacted]");
+
+    // 2. Both token endpoint AND call endpoint over internal-CA HTTPS succeed with customCaPem
+    tokenRequests.length = 0;
+    apiRequests.length = 0;
+    tokenHandler = (_req: CapturedRequest, res: http.ServerResponse): void => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: "https-internal-ca-token-555",
+          expires_in: 600,
+        }),
+      );
+    };
+    apiHandler = (_req: CapturedRequest, res: http.ServerResponse): void => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "call-https-42" }));
+    };
+
+    const callResult: CallProviderSendResult =
+      await HttpTemplateCallProvider.makeCall({
+        callRequest: {
+          to: new Phone("+33199887766"),
+          data: [],
+        } as unknown as CallRequest,
+        spokenMessage: "Critical alert on internal cluster",
+        config: {
+          providerType: CallAndSmsProviderType.HttpTemplate,
+          configId: "slot-https-ca-call",
+          providerConfig: {
+            url: `${httpsCombinedBaseUrl}/v1/call`,
+            customCaPem: selfSignedCertPem,
+            tokenAuthMode: "oauth2-client-credentials",
+            tokenUrl: `${httpsCombinedBaseUrl}/oauth/token`,
+            oauth2ClientId: "voice-client",
+          },
+          providerSecrets: {
+            oauth2ClientSecret: "voice-secret-42",
+          },
+        },
+        isSensitive: false,
+      });
+
+    expect(callResult.status).toBe(CallStatus.Success);
+    expect(callResult.providerCallId).toBe("call-https-42");
+    expect(tokenRequests).toHaveLength(1);
+    expect(apiRequests).toHaveLength(1);
+    expect(apiRequests[0]!.headers["authorization"]).toBe(
+      "Bearer https-internal-ca-token-555",
     );
   });
 });

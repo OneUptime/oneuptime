@@ -107,6 +107,10 @@ callProvider:
 > [!NOTE]
 > В Helm-чарте встроенные значения `smsProvider.secretsJson` и `callProvider.secretsJson` сохраняются в Secret `<release>-integrations` и передаются через `secretKeyRef`, а не в виде открытых переменных окружения пода. Для промышленных кластеров передавайте внешне управляемый Secret через `existingSecret.name`.
 
+### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+
+For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+
 ## Обратные вызовы доставки
 
 Облачные и локальные провайдеры асинхронно передают в OneUptime статусы доставки и интерактивные нажатия клавиш с помощью подписанных конечных точек вебхуков:
