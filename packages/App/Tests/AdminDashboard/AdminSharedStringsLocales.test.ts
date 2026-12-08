@@ -105,14 +105,13 @@ const CUSTOM_CHANNELS_FILES: ReadonlyArray<string> = [
 /*
  * The page's words a translation keeps as written: its placeholders' example
  * values - an app's name, an MQTT client identifier's prefix (#13445) - and
- * the PEM headers a certificate or a key starts with, which no language
- * translates.
+ * the PEM header a certificate starts with, which no language translates.
+ * (The private key box shows none: ee/ carries no private key marker.)
  */
 const CUSTOM_CHANNELS_AS_WRITTEN: ReadonlyArray<string> = [
   "CorpoApp",
   "oneuptime-notifier",
   "-----BEGIN CERTIFICATE-----",
-  "-----BEGIN PRIVATE KEY-----",
 ];
 
 type Locale = Record<string, unknown>;
