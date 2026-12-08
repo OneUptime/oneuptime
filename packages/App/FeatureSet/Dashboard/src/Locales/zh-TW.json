@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "此專案已不再連線至傳送此連結的 Matrix 主伺服器。請寄送新連結給自己後重試。",
   "Matrix Notification Rules": "Matrix 通知規則",
   "Send link again": "重新傳送連結",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "請輸入您的 Matrix 主伺服器 URL 與專用 OneUptime 機器人存取權杖。選用的 Appservice 與網頁用戶端設定摺疊於「更多欄位」中。"
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "請輸入您的 Matrix 主伺服器 URL 與專用 OneUptime 機器人存取權杖。選用的 Appservice 與網頁用戶端設定摺疊於「更多欄位」中。",
+  "ATT&CK matrix": "ATT&CK 矩陣"
 }

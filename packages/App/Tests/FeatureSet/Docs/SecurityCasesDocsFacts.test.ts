@@ -3222,11 +3222,11 @@ describe("Security Cases and Playbooks docs", () => {
 
   it("says ATT&CK Coverage opens on the tactics, the Rule Library's count beside each, and the matrix a switch away", () => {
     expect(section(page, "Find threats")).toContain(
-      "- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **Matrix** for the whole matrix.",
+      "- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **ATT&CK matrix** for the whole matrix.",
     );
     expect(readAttackCoverageView(null)).toBe(AttackCoverageView.Tactics);
     expect(ATTACK_COVERAGE_VIEW_LABELS[AttackCoverageView.Matrix]).toBe(
-      "Matrix",
+      "ATT&CK matrix",
     );
     expect(TACTIC_LIBRARY_COUNT).toBe("+{{count}} in the Rule Library");
   });

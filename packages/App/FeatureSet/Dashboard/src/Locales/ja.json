@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "このプロジェクトはリンクの送信元である Matrix ホームサーバーにもう接続されていません。新しいリンクを送信してもう一度お試しください。",
   "Matrix Notification Rules": "Matrix 通知ルール",
   "Send link again": "リンクを再送信",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Matrix ホームサーバー URL と専用の OneUptime ボットアクセストークンを入力してください。Appservice や Web クライアントの任意設定は「その他の項目」に折りたたまれています。"
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Matrix ホームサーバー URL と専用の OneUptime ボットアクセストークンを入力してください。Appservice や Web クライアントの任意設定は「その他の項目」に折りたたまれています。",
+  "ATT&CK matrix": "ATT&CK マトリクス"
 }

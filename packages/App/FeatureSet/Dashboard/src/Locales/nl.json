@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Dit project is niet meer verbonden met de Matrix-homeserver waarvan de link is verstuurd. Stuur jezelf een nieuwe link en probeer het opnieuw.",
   "Matrix Notification Rules": "Matrix-meldingsregels",
   "Send link again": "Link opnieuw versturen",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Voer de URL van je Matrix-homeserver en het toegangstoken van je toegewijde OneUptime-bot in. Optionele Appservice- en webclientinstellingen staan onder Meer velden."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Voer de URL van je Matrix-homeserver en het toegangstoken van je toegewijde OneUptime-bot in. Optionele Appservice- en webclientinstellingen staan onder Meer velden.",
+  "ATT&CK matrix": "ATT&CK-matrix"
 }
