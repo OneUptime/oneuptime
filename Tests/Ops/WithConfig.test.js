@@ -458,6 +458,7 @@ describe("config.example.env, as the CI steps that still use xargs read it", () 
       const result = spawnSync(
         "bash",
         [
+          "--norc",
           "-c",
           "export $(grep -v '^#' config.env | xargs) && printenv DATABASE_USERNAME DATABASE_PASSWORD DATABASE_NAME",
         ],
