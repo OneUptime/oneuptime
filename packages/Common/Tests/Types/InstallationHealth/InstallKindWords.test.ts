@@ -21,6 +21,10 @@ import InstallationHealthUtil, {
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "../../../Types/InstallationHealth/ValkeyFindings";
 import { DATASTORE_VERSION_WORDS } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
+import {
+  ENCRYPTION_SECRET_ADOPTION_WORDS,
+  getEncryptionSecretAdoptionWords,
+} from "../../../Types/InstallationHealth/EncryptionSecretAdoption";
 import { INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX } from "../../../Types/InstallationHealth/QueueWorkersHealth";
 import {
   PROCESS_MIXED_VERSIONS_FIXES,
@@ -2129,4 +2133,34 @@ describe("the Capacity page's and its emails' settings", () => {
       }
     }
   });
+});
+
+/*
+ * WHAT ADOPT ENCRYPTION_SECRET SAYS NEXT (#13405): on the standalone
+ * quickstart, the .env beside compose.quickstart.yml and its own docker
+ * compose commands; every other install reads the words for both.
+ */
+describe("Adopt ENCRYPTION_SECRET's words, by install", () => {
+  test.each(["adopted", "incomplete"] as const)(
+    "%s: the quickstart reads its own words, every other install the words for both",
+    (words: "adopted" | "incomplete") => {
+      expectQuickstartWords({
+        name: words,
+        quickstart: getEncryptionSecretAdoptionWords({
+          words: words,
+          installKind: QUICKSTART,
+        }),
+        both: ENCRYPTION_SECRET_ADOPTION_WORDS[words],
+      });
+
+      for (const installKind of NOT_QUICKSTART) {
+        expect(
+          getEncryptionSecretAdoptionWords({
+            words: words,
+            installKind: installKind,
+          }),
+        ).toBe(ENCRYPTION_SECRET_ADOPTION_WORDS[words]);
+      }
+    },
+  );
 });
