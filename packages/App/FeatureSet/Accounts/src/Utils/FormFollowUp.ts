@@ -549,7 +549,23 @@ export const readPublicFormRequest: ReadPublicFormRequestFunction = (
     throw new Error("The request could not be read.");
   }
 
-  const you: PublicFormRequestPerson | null = readPerson(data["you"]);
+  const isFollowing: boolean = data["isFollowing"] !== false;
+
+  let you: PublicFormRequestPerson | null = readPerson(data["you"]);
+
+  if (
+    !you &&
+    !isFollowing &&
+    isPlainObject(data["you"]) &&
+    readText(data["you"]["email"])
+  ) {
+    you = {
+      id: "",
+      email: readText(data["you"]["email"]),
+      isSubmitter: false,
+      isYou: true,
+    };
+  }
 
   if (!you) {
     throw new Error("The request could not be read.");
@@ -608,6 +624,7 @@ export const readPublicFormRequest: ReadPublicFormRequestFunction = (
           )
       : [],
     you: you,
+    isFollowing: isFollowing,
     canAddPeople: data["canAddPeople"] === true,
   };
 
@@ -660,6 +677,7 @@ export const readPublicFormMyRequests: ReadPublicFormMyRequestsFunction = (
       lastActivityAt:
         readDate(entry["lastActivityAt"]) || readDate(entry["submittedAt"]),
       state: readState(entry["state"]),
+      isFollowing: entry["isFollowing"] !== false,
     };
 
     const reference: string = readText(entry["reference"]).trim();
@@ -675,6 +693,7 @@ export const readPublicFormMyRequests: ReadPublicFormMyRequestsFunction = (
     formName: readText(data["formName"]),
     ...readBranding(data),
     signedInAs: readText(data["signedInAs"]),
+    showsAllRequests: data["showsAllRequests"] === true,
     requests: requests,
   };
 };

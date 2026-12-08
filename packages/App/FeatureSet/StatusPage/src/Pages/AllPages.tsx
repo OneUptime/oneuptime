@@ -14,6 +14,7 @@ export { default as PageNotFound } from "./NotFound/PageNotFound";
 export { default as Overview } from "./Overview/Overview";
 export { default as ScheduledEventDetail } from "./ScheduledEvent/Detail";
 export { default as ScheduledEventList } from "./ScheduledEvent/List";
+export { default as Requests } from "./Requests/Requests";
 export { default as EmailSubscribe } from "./Subscribe/EmailSubscribe";
 export { default as SMSSubscribe } from "./Subscribe/SmsSubscribe";
 export { default as UpdateSubscription } from "./Subscribe/UpdateSubscription";
