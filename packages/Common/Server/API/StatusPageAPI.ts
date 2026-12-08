@@ -9615,6 +9615,12 @@ export default class StatusPageAPI extends BaseAPI<
 
     delete item.name;
 
+    /*
+     * The page's project, to hold its forms to (below):
+     * keepOwnStatusPageImages takes it off the page.
+     */
+    const projectId: ObjectID | undefined = item.projectId;
+
     // Only images of the page's own project, and no project id.
     keepOwnStatusPageImages(item);
 
@@ -9680,7 +9686,7 @@ export default class StatusPageAPI extends BaseAPI<
     });
 
     const hasForms: boolean = await StatusPageForms.hasReachableForms({
-      projectId: item.projectId,
+      projectId: projectId,
       isPublicStatusPage: Boolean(item.isPublicStatusPage),
       enableMasterPassword: item.enableMasterPassword,
       hasMasterPassword: Boolean(item.masterPassword),
