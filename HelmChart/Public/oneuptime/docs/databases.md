@@ -542,6 +542,14 @@ plaintext ConfigMaps or ClickHouseInstallation specs. A secret set in the values
 read it from, so no pod spec holds it either, and the pods restart when it
 changes; `existingSecret.name` keeps it out of your values as well.
 
+If your S3-compatible endpoint (such as internal Ceph RGW or MinIO) uses an
+HTTPS certificate signed by a private PKI certificate authority, set
+`ssl.trustedCaBundle` (`pem`, `existingConfigMap`, or `existingSecret`). Both
+standalone ClickHouse and the Altinity `ClickHouseInstallation` mount that
+bundle and render an OpenSSL client drop-in (`config.d/trusted-ca.xml`) so
+cold tiering and `BACKUP ... TO S3(...)` verify the certificate automatically
+without disabling TLS verification.
+
 ### Operator-managed (high availability)
 
 The built-in instance is standalone — no replication or declarative lifecycle

@@ -945,6 +945,9 @@
   "/dashboard/:projectId/ai/insights": [
     "ai-insights"
   ],
+  "/dashboard/:projectId/ai/insights/autonomy": [
+    "ai-insights"
+  ],
   "/dashboard/:projectId/ai/insights/settings": [
     "ai-insights"
   ],

@@ -106,7 +106,7 @@ De link werkt één keer, gedurende 15 minuten, en een nieuwere link vervangt he
 > [!NOTE]
 > Hoofdbeheerders van een zelf-gehoste installatie kunnen inloglinks uitschakelen met **Inloggen met een gemailde link toestaan**, onder **Admin Dashboard > Instellingen > Authenticatie**. Links die al zijn verstuurd, werken dan niet meer. Zolang de server SSO vereist, biedt de inlogpagina alleen SSO aan.
 
-### Tweefactorauthenticatie inschakelen
+### Tweefactorauthenticatie aanzetten
 
 Tweefactorauthenticatie geldt wanneer u zich aanmeldt met uw wachtwoord of met een gemailde link. Ze wordt pas ingeschakeld als uw tweede stap werkt, dus ze vraagt nooit om een stap die u niet hebt.
 

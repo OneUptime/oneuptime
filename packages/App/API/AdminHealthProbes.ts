@@ -13,7 +13,10 @@ import QueueJobFailures from "Common/Server/Utils/InstanceHealth/QueueJobFailure
 import { InstallationHealthQueueFailures } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { ClickhouseDatabase as ClickhouseDatabaseName } from "Common/Server/EnvironmentConfig";
 import logger from "Common/Server/Utils/Logger";
-import { getSecretTextPattern } from "Common/Server/Utils/SecretPatterns";
+import {
+  getSecretTextPattern,
+  getStatementSecretPatterns,
+} from "Common/Server/Utils/SecretPatterns";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { getClickhouseClusterName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {
@@ -166,20 +169,41 @@ export function toIsoOrNull(value: unknown): string | null {
 const DDL_SECRET_PATTERN: RegExp = getSecretTextPattern("credentialSetting");
 // AWS-style access keys (AKIA and 16 more): masked after the settings.
 const AWS_ACCESS_KEY_PATTERN: RegExp = getSecretTextPattern("awsAccessKey");
+/*
+ * The key of an Azure connection string (AccountKey=, SharedAccessSignature=,
+ * SharedAccessKey=), masked after the AWS keys, up to the ";" or the quote
+ * that ends it, so the string's other parts and its quotes stay (#13408).
+ */
+const AZURE_CONNECTION_STRING_KEY_PATTERN: RegExp = getSecretTextPattern(
+  "azureConnectionStringKey",
+);
 
 /*
- * Where a statement writes a secret (#13399), hidden before any keyword's
- * value: a ClickHouse user's password - IDENTIFIED [WITH <type>] BY 'x',
- * <type> BY 'x', and each further one of its list, ", BY 'x'" - and the
- * secret access key an S3 table function or engine is called with (s3,
- * s3Cluster, S3, gcs, cosn, oss and the like): the argument after the
- * access key id. A message that quotes a statement hides them too.
+ * Where a statement writes a secret (#13399, #13408), hidden before any
+ * keyword's value:
+ *
+ *   - a ClickHouse user's password: IDENTIFIED [WITH <type>] BY 'x',
+ *     <type> BY 'x', and each further one of its list, ", BY 'x'";
+ *   - the secret access key an S3 table function or engine is called with
+ *     (s3, s3Cluster, S3, gcs, cosn, oss and the like), the argument after
+ *     the access key id, and the session token after it - unless that is
+ *     letters and digits alone, as a format or a compression is ('CSV',
+ *     'gzip');
+ *   - an Azure storage account's key, after the account's name
+ *     (azureBlobStorage, azureBlobStorageCluster, AzureQueue, icebergAzure,
+ *     deltaLakeAzure), unless letters and digits alone, as the compression
+ *     a connection string's call has there is;
+ *   - the password of mysql(), postgresql(), mongodb() and redis() and of
+ *     the MySQL, PostgreSQL, MaterializedPostgreSQL, MongoDB, Redis and
+ *     ExternalDistributed table engines, after the user; of a MySQL or
+ *     PostgreSQL database engine, after CREATE DATABASE or as the last of
+ *     its four arguments; of remote() and remoteSecure(), after the user
+ *     that follows a db.table, a table function, or a database and a table.
+ *
+ * A host and its port, a database, a table, a user, a schema and a format
+ * stay. A message that quotes a statement hides them too.
  */
-const STATEMENT_SECRET_PATTERNS: Array<RegExp> = [
-  getSecretTextPattern("userPassword"),
-  getSecretTextPattern("userPasswordInList"),
-  getSecretTextPattern("s3SecretKey"),
-];
+const STATEMENT_SECRET_PATTERNS: Array<RegExp> = getStatementSecretPatterns();
 
 /*
  * credentialSetting reads a keyword that is a word of its own, so the
@@ -221,10 +245,9 @@ export function redactDdlSecrets(ddl: string): string {
     return ddl;
   }
 
-  return hideWith(ddl, DDL_SECRET_PATTERNS).replace(
-    AWS_ACCESS_KEY_PATTERN,
-    "***REDACTED***",
-  );
+  return hideWith(ddl, DDL_SECRET_PATTERNS)
+    .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***")
+    .replace(AZURE_CONNECTION_STRING_KEY_PATTERN, "$1***REDACTED***");
 }
 
 export async function getPostgresStats(): Promise<JSONObject> {
@@ -725,7 +748,7 @@ const JWT_PATTERN: RegExp = getSecretTextPattern("jwt");
 
 // credentialSetting's keywords: AdminHealthMessageScrub.test.ts holds them to SecretPatterns.json's.
 const CREDENTIAL_KEYWORDS: string =
-  "password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential";
+  "password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|account_key|auth_token|api_key|apikey|secret|token|credential";
 
 // A value in quotes, as credentialSetting reads one: 'it''s', "two words", `x`.
 const QUOTED_VALUE: string = "'(?:[^']|'')*'|\"[^\"]*\"|`[^`]*`";
@@ -778,10 +801,10 @@ const MESSAGE_BEARER_TOKEN_PATTERN: RegExp = new RegExp(
 );
 
 /*
- * What both scrubs hide besides a credential setting and an AWS access
- * key: a connection string's password, an auth header's value, a bearer
- * token - as the pattern given reads one: a message's (#13400) or text's -
- * and a JWT.
+ * What both scrubs hide besides a credential setting, an AWS access key
+ * and an Azure connection string's key: a connection string's password, an
+ * auth header's value, a bearer token - as the pattern given reads one: a
+ * message's (#13400) or text's - and a JWT.
  */
 function scrubSecretsBesidesSettings(
   text: string,
@@ -863,7 +886,8 @@ export function scrubSecretsFromMessage(text: string): string {
           return `${keyword ?? spacedKeyword}${joiner}'***REDACTED***'`;
         },
       )
-      .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***"),
+      .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***")
+      .replace(AZURE_CONNECTION_STRING_KEY_PATTERN, "$1***REDACTED***"),
     MESSAGE_BEARER_TOKEN_PATTERN,
   );
 }

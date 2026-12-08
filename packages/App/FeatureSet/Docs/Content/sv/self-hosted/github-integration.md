@@ -79,6 +79,8 @@ Ange de här **Repository permissions** under **Permissions & events**:
 | Pull requests | Read and write | Öppna och uppdatera pull requests och publicera granskningar |
 | Issues | Read and write | Publicera appens kommentarer — **även på pull requests**, vars konversation GitHub skickar via issues-API:t |
 | Checks | Read and write | Valfritt. Läsa CI-resultatet för korrigeringarnas pull requests, och lägga till en check med varje produktionsgranskning. Med Read-only läses CI-resultatet men ingen check läggs till; utan den förblir CI-statusen för korrigeringarnas pull requests overifierad |
+| Actions | Read-only | Valfritt. Läsa loggarna från de misslyckade GitHub Actions-jobben i en korrigerings pull request, för att reparera dess CI. Utan den läser en reparation bara det som de misslyckade checkarna rapporterar |
+| Deployments | Read-only | Valfritt. Ta emot slutstatusen för varje GitHub-driftsättning, för att registrera den som en driftsättning |
 | Metadata | Read-only | Grundläggande metadata för repositoryt (krävs av GitHub) |
 
 **Det är Issues: Read and write som gör appen interaktiv.** Utan den tas omnämnanden emot men misslyckas sedan tyst när appen försöker svara — GitHub levererar kommentarer i pull request-konversationer från issues-API:t, så den här enda behörigheten avgör varje svar som appen skriver. Se [Arbeta med OneUptime från GitHub](/docs/ai/github-app).
@@ -91,20 +93,24 @@ OneUptime använder två uppsättningar händelser, och de gör olika jobb.
 
 **Synkronisering av repositories** — `installation` och `installation_repositories`. GitHub Apps tar emot dessa automatiskt; de håller uppsättningen anslutna repositories i takt med var appen är installerad.
 
-**Den interaktiva appen** — dessa måste du prenumerera på uttryckligen, och var och en möjliggör ett visst sätt att ge appen uppgifter:
+**Den interaktiva appen** — dessa måste du prenumerera på uttryckligen, och var och en möjliggör något bestämt:
 
 | Händelse | Vad den möjliggör |
 | --- | --- |
+| **Check run** | att reparera en korrigerings pull request vars CI misslyckas: OneUptime läser vad den misslyckade checken rapporterar och pushar en korrigering till pull requestens gren, högst två gånger. GitHub erbjuder bara den här händelsen till en app med behörigheten **Checks** |
 | **Check suite** | att läsa CI-resultatet för en korrigerings pull request så snart dess CI är klar. GitHub erbjuder bara den här händelsen till en app med behörigheten **Checks** |
+| **Deployment status** | att registrera varje GitHub-driftsättning som avslutas (`success`, `failure`, `error` eller `inactive`) under [Driftsättningar och ändringar](/docs/telemetry/change-events). GitHub erbjuder bara den här händelsen till en app med behörigheten **Deployments** |
 | **Issue comment** | `@mention`-kommandon i issues **och** i pull requests |
 | **Issues** | att tilldela appen en issue, och repositoryts utlösaretikett |
 | **Pull request** | att be appen om en granskning, och produktionsgranskningar av pull requests när de öppnas och ändras |
 | **Pull request review** | ett omnämnande i texten till en inskickad granskning |
 | **Pull request review comment** | ett omnämnande i en inbäddad kommentar i diffen |
+| **Release** | att registrera varje publicerad release under [Driftsättningar och ändringar](/docs/telemetry/change-events), med dess tagg, dess commit och de pull requests den nämner |
+| **Workflow run** | att reparera en korrigerings pull request vars GitHub Actions-arbetsflöde misslyckas, utifrån loggarna från dess misslyckade jobb. GitHub erbjuder bara den här händelsen till en app med behörigheten **Actions** |
 
 Om du inte prenumererar på någon av dessa ansluter GitHub-appen fortfarande repositories och öppnar fortfarande korrigeringarnas pull requests från OneUptime — den svarar bara aldrig på något som skrivs i GitHub. Det är den vanligaste orsaken till ”boten ignorerar mig”. Se [Arbeta med OneUptime från GitHub](/docs/ai/github-app) för vilka kommandona är och vem som får ge dem.
 
-Andra händelser (**Push**, **Workflow run**) kvitteras och ignoreras; att prenumerera på dem slår inte på aviseringar eller CI/CD-automatisering.
+Andra händelser, som **Push**, kvitteras och ignoreras; att prenumerera på dem slår inte på något.
 
 ### Välj var appen kan installeras
 

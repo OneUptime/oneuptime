@@ -1,3 +1,5 @@
+import { translationKey } from "Common/Types/Translator";
+
 /*
  * WHICH TAB OF NOTIFICATION LOGS A LINK OPENS.
  *
@@ -32,19 +34,21 @@ export enum NotificationLogsTab {
  * English key, in the order it draws them. The Call and Push tabs are
  * named by keys that name their meaning, a phone call and a push
  * notification (Common/Types/MeaningKeys, #11418): English reads them as
- * "Call" and "Push".
+ * "Call" and "Push". Each is marked a key (translationKey), so npm run
+ * i18n:extract finds the tabs' keys here, as it found them where the tabs
+ * were written out before: the extractor reads no plain value of a map.
  */
 export const NOTIFICATION_LOGS_TAB_NAMES: Readonly<
   Record<NotificationLogsTab, string>
 > = {
-  [NotificationLogsTab.Email]: "Email",
-  [NotificationLogsTab.SMS]: "SMS",
-  [NotificationLogsTab.WhatsApp]: "WhatsApp",
-  [NotificationLogsTab.Telegram]: "Telegram",
-  [NotificationLogsTab.Webhook]: "Webhook",
-  [NotificationLogsTab.Call]: "Call (phone call)",
-  [NotificationLogsTab.Push]: "Push (push notification)",
-  [NotificationLogsTab.Workspace]: "Workspace",
+  [NotificationLogsTab.Email]: translationKey("Email"),
+  [NotificationLogsTab.SMS]: translationKey("SMS"),
+  [NotificationLogsTab.WhatsApp]: translationKey("WhatsApp"),
+  [NotificationLogsTab.Telegram]: translationKey("Telegram"),
+  [NotificationLogsTab.Webhook]: translationKey("Webhook"),
+  [NotificationLogsTab.Call]: translationKey("Call (phone call)"),
+  [NotificationLogsTab.Push]: translationKey("Push (push notification)"),
+  [NotificationLogsTab.Workspace]: translationKey("Workspace"),
 };
 
 export const DEFAULT_NOTIFICATION_LOGS_TAB: NotificationLogsTab =

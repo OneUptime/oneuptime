@@ -19,7 +19,7 @@ import {
   emptyResolvedCodeOwners,
   getCodeOwnersSearchPaths,
   resolveCodeOwnersFromText,
-} from "Common/Server/Utils/CodeRepository/CodeOwnersResolver";
+} from "Common/Server/Utils/CodeRepository/CodeOwnersMatching";
 import {
   CODE_HOST_API_PATHS,
   CodeHost,

@@ -157,7 +157,7 @@ function allLinks(group: NavGroup): Array<NavLink> {
 }
 
 describe("the page in the docs", () => {
-  it("is in the Self Hosted group, right after Twilio Integration", () => {
+  it("is in the Self Hosted group, after Twilio Integration and the pages of the other providers", () => {
     const group: NavGroup | undefined = DocsNav.find(
       (candidate: NavGroup): boolean => {
         return candidate.title === "Self Hosted";
@@ -173,8 +173,13 @@ describe("the page in the docs", () => {
     );
     const at: number = urls.indexOf(PAGE_URL);
 
-    expect(at).toBeGreaterThan(0);
-    expect(urls[at - 1]).toBe("/docs/self-hosted/twilio-integration");
+    expect(at).toBeGreaterThan(2);
+    // The multi-provider pages sit between Twilio's and the gateway's (#13379).
+    expect(urls.slice(at - 3, at)).toEqual([
+      "/docs/self-hosted/twilio-integration",
+      "/docs/self-hosted/sms-and-call-providers",
+      "/docs/self-hosted/air-gapped-sms-and-calls",
+    ]);
     expect(group!.links[at]!.title).toBe(NAV_TITLE);
   });
 
@@ -924,13 +929,29 @@ describe("Delivery and Retries", () => {
 
 describe("How It Works", () => {
   it("says projects with a Twilio config of their own still send through it, as the senders do", () => {
+    /*
+     * A config the project hands over - its Twilio config among them - keeps
+     * the installation's gateway out, and its Twilio config is the one used
+     * (#13311).
+     */
     for (const file of [
       "App/FeatureSet/Notification/Services/SmsService.ts",
       "App/FeatureSet/Notification/Services/CallService.ts",
     ]) {
-      expect(readPackageFile(file)).toContain(
-        "const gateway: CallAndSmsGateway | null = customTwilioConfig\n        ? null\n        : await getCallAndSmsGateway();",
-      );
+      const source: string = readPackageFile(file).replace(/\s+/g, " ");
+
+      expect({ file, source }).toEqual({
+        file,
+        source: expect.stringContaining(
+          "const gateway: CallAndSmsGateway | null = activeNonTwilioProvider ? null : customNonTwilioProvider?.providerType === CallAndSmsProviderType.Gateway && customNonTwilioProvider.gateway ? customNonTwilioProvider.gateway : hasProjectConfig ? null :",
+        ),
+      });
+      expect({ file, source }).toEqual({
+        file,
+        source: expect.stringContaining(
+          "const twilioConfig: TwilioConfig | null = activeNonTwilioProvider || gateway ? null : customTwilioConfig ||",
+        ),
+      });
     }
 
     expect(section("How It Works")).toContain(

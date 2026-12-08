@@ -25,6 +25,7 @@ Docker Compose 把每個資料存放區保存在以專案命名的 Docker 磁碟
 | `oneuptime_clickhouse` | 日誌、指標、追蹤、例外和監測器日誌，以及 ClickHouse Keeper 對資料表的紀錄，ClickHouse 需要這些紀錄才能寫入資料表。 | 遙測資料的歷史。OneUptime 啟動時會建立空的資料表，並從此保留新的遙測資料。 | 還原 ClickHouse 備份（請參閱 [在新伺服器上還原 ClickHouse](/docs/installation/move#在新伺服器上還原-clickhouse)），或從空的資料表開始。 | 不會。ClickHouse 沒有回應期間：**ClickHouse**（`clickhouse`）。它的磁碟快滿時：**ClickHouse 磁碟**（`clickhouse-disk`）。 |
 | `oneuptime_valkey` | 沒有任何內容，除非設定了 `VALKEY_APPEND_ONLY=yes`：這時保存等待執行的工作，以及它們讀取的內容，例如已接受但尚未儲存的遙測資料。 | 這些工作和遙測資料，就像未設定 `VALKEY_APPEND_ONLY=yes` 時 Valkey 的任何一次重新啟動一樣。 | 沒有需要還原的東西。OneUptime 會重新填滿快取，它的重複性工作也會自行恢復。 | 不會。Valkey 沒有回應期間：**Valkey**（`valkey`）。它無法寫入磁碟區時：**Valkey 持久化**（`valkey-persistence-failed`）。 |
 | `oneuptime_clamav` | ClamAV 的惡意軟體特徵碼，在 `COMPOSE_PROFILES=clamav` 執行它時。 | 重新下載特徵碼。在 ClamAV 回應之前，上傳會被拒絕。 | 沒有需要還原的東西：ClamAV 啟動時會下載它們。 | 不會。 |
+| `oneuptime_sip-voice-gateway-voices` | 為 SIP 語音閘道放入其中的 Piper 語音，在 `COMPOSE_PROFILES=sip-voice-gateway` 執行它時。 | 這些語音。在重新放入之前，閘道會用其映像檔內建的 eSpeak-NG 播報通話。 | 重新放入 Piper 的 `.onnx` 檔案及對應的 `.onnx.json` 檔案（參見 [離線隔離網路簡訊與語音通話](/docs/self-hosted/air-gapped-sms-and-calls)）。 | 不會。 |
 
 `oneuptime` 資料夾中有兩樣東西同樣重要：
 

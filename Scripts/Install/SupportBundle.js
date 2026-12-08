@@ -139,11 +139,20 @@ const TEXT_REPLACEMENTS = {
   userPassword: credentialValueReplacement,
   userPasswordInList: credentialValueReplacement,
   s3SecretKey: credentialValueReplacement,
+  s3SessionToken: credentialValueReplacement,
+  azureAccountKey: credentialValueReplacement,
+  tableFunctionPassword: credentialValueReplacement,
+  databaseEnginePassword: credentialValueReplacement,
+  remotePassword: credentialValueReplacement,
   credentialSetting: credentialValueReplacement,
   credentialNameSetting: credentialValueReplacement,
   credentialNameValue: credentialValueReplacement,
   awsAccessKey: () => {
     return "***REDACTED***";
+  },
+  // A key inside a connection string, which its quotes still hold.
+  azureConnectionStringKey: (_match, kept) => {
+    return `${kept}***REDACTED***`;
   },
   connectionString: (_match, prefix) => {
     return `${prefix}:***REDACTED***@`;

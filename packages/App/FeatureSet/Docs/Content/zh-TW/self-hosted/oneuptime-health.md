@@ -1,6 +1,6 @@
 # OneUptime 健康狀態
 
-OneUptime 每 5 分鐘檢查一次自己：它的資料庫、它的背景工作、它的探測器、它的位址和它的設定。需要注意的項目會列在 Admin Dashboard 的 **OneUptime 健康狀態** 頂端，最嚴重的排在最前面。在伺服器上，Docker Compose 的 `npm run doctor`，以及 Kubernetes 的 `helm test` 和 `diagnose.sh`，會印出相同的發現。每個發現都會連結到本頁中它的章節，或完整說明它的指南。
+OneUptime 每 5 分鐘檢查一次自己：它的資料庫、它的背景工作、它的探測器、它的位址和它的設定。需要注意的項目會列在 Admin Dashboard 的 **OneUptime 健康狀態** 頂端，最嚴重的排在最前面。在伺服器上，Docker Compose 的 `npm run doctor`、獨立快速開始的 `docker compose -f compose.quickstart.yml run --rm doctor`，以及 Kubernetes 的 `helm test` 和 `diagnose.sh`，會印出相同的發現。每個發現都會連結到本頁中它的章節，或完整說明它的指南。
 
 :::cards
 - [開始之前](#開始之前): 發現列在哪裡，以及本頁使用的指令。
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab 獨立快速開始
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+請在 `compose.quickstart.yml` 所在的資料夾中執行這些命令。doctor 在 OneUptime 自己的映像檔上執行，因此既不需要儲存庫，也不需要 Node.js：請參閱[獨立快速開始](/docs/installation/docker-compose#獨立快速開始無需複製無需-nodejs)。
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix

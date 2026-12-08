@@ -391,22 +391,31 @@ const TelemetryAiActivityPanel: FunctionComponent<
   TelemetryAiActivityPanelProps
 > = (props: TelemetryAiActivityPanelProps): ReactElement => {
   const translator: Translator = useTranslator();
-  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [originMs, setOriginMs] = useState<number>((): number => {
+    return props.startedAtMs ?? Date.now();
+  });
+  const [nowMs, setNowMs] = useState<number>((): number => {
+    return Date.now();
+  });
 
   useEffect(() => {
-    const origin: number = props.startedAtMs ?? Date.now();
+    setOriginMs(props.startedAtMs ?? Date.now());
+    setNowMs(Date.now());
 
-    const update: () => void = (): void => {
-      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - origin) / 1000)));
-    };
-
-    update();
-    const timer: ReturnType<typeof setInterval> = setInterval(update, 1000);
+    // A clock: every second it moves the time the panel counts to, and reads nothing.
+    const timer: ReturnType<typeof setInterval> = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
 
     return () => {
       clearInterval(timer);
     };
   }, [props.startedAtMs]);
+
+  const elapsedSeconds: number = Math.max(
+    0,
+    Math.floor((nowMs - originMs) / 1000),
+  );
 
   const activeStep: TelemetryAiProgressStep | undefined =
     props.steps.find((step: TelemetryAiProgressStep): boolean => {

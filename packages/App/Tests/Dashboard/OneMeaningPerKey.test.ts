@@ -76,6 +76,8 @@ const LANGUAGES: ReadonlyArray<string> = CONTEXT.locales.slice();
  * takes a key of its own instead.
  */
 const OPEN_IS_THE_VERB: Record<string, string> = {
+  "Components/AI/ClosedLoop/ClosedLoopOverviewCopy.ts":
+    "the link that opens the page of an approval the closed loop waits on",
   "Components/AIChat/Widgets/ResourceCardWidget.tsx":
     "the button that opens the resource a chat answer cites",
   "Components/AIChat/Widgets/WidgetRenderer.tsx":
@@ -914,10 +916,13 @@ describe("one meaning per key", () => {
    * Russian (Вызов), a payment in Arabic (الدفع) - and so did Team
    * Compliance's Call channel. They look up the phone call's and the push
    * notification's own keys, as Notification Settings' columns do, and no
-   * place that draws the words looks the bare ones up any more.
+   * place that draws the words looks the bare ones up any more. The tabs
+   * take their names from NOTIFICATION_LOGS_TAB_NAMES, which links into the
+   * page share (#13163).
    */
   test("the Notification Logs' Call and Push tabs, and Team Compliance's Call channel, look up a phone call and a push notification, never the bare words", () => {
-    const TABS: string = "Components/NotificationLogs/NotificationLogsTabs.tsx";
+    const TABS: string =
+      "Components/NotificationLogs/NotificationLogsTabQuery.ts";
     const COMPLIANCE: string = "packages/Common/Types/Team/ComplianceRule.ts";
 
     expect(filesLookingUp("Call (phone call)")).toEqual(

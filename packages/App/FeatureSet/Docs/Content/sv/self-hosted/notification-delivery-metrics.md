@@ -101,8 +101,8 @@ Varje attribut har ett av några få fasta värden, aldrig ett projekt, en perso
 | Attribut | Värden |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, eller `none` när ingenting lämnades till någon |
-| `notification.provider.config` | `global` för installationens eget konto och egna inställningar; `project` för ett projekts eget Twilio-konto, SMTP-server, webhook eller arbetsytesanslutning, vars fel det är projektets sak att åtgärda |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, eller `none` när ingenting lämnades till någon |
+| `notification.provider.config` | `global` för installationens eget konto och egna inställningar; `project` för ett projekts egen SMS- och samtalsleverantör, SMTP-server, webhook eller arbetsytesanslutning, vars fel det är projektets sak att åtgärda |
 | `notification.on_call_page` | `true` för en avisering från ett jourlarm, annars `false` |
 | `outcome` | `success`, `failure` eller `not_sent`, som nedan |
 | `notification.destination` | Slack, Microsoft Teams och Mattermost: `direct_message` till en person, `channel` för ett inlägg i en kanal eller en gruppchatt i Teams, `incoming_webhook` för en inkommande webhook, till exempel en statussidesprenumerants. Webhooks: `status_page_subscriber` för en statussidesprenumerants egen webhook. Utelämnas för en persons webhook och för alla andra kanaler |
@@ -121,7 +121,22 @@ Ett meddelande till en statussidesprenumerants egen webhook räknas en gång, oa
 | Kanal | Leverantör | `outcome` | Varaktighet |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Tills Twilio rapporterar statusen |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Tills gatewayen rapporterar statusen |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Tills SMPP-servern rapporterar statusen |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Tills AWS rapporterar statusen |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Tills Telnyx rapporterar statusen |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Tills Vonage rapporterar statusen |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Tills Plivo rapporterar statusen |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Tills Azure rapporterar statusen |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Tills Sinch rapporterar statusen |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Tills samtalet besvarades, eller annars tog slut |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Tills gatewayen rapporterar statusen |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Tills Telnyx rapporterar statusen |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Tills Vonage rapporterar statusen |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Tills Plivo rapporterar statusen |
+| `call` | `azure_communication_services` | `not_answered`, `failed` | Tills Azure rapporterar statusen |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Tills Sinch rapporterar statusen |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Tills SIP Voice Gateway rapporterar statusen |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Inte tidsmätt: ett kvitto säger om Apple eller Google tog emot pushen, inte när |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Tills Meta rapporterar statusen |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Tills e-posttjänsten rapporterar det |
@@ -130,7 +145,7 @@ Ett samtal som ringde ut, var upptaget eller avvisades är `not_answered`. En pu
 
 Statusar kommer bara där leverantören kan rapportera dem:
 
-- SMS och samtal: via Twilio, när Twilio kan nå din server på dess `HOST` (se [Twilio-integration](/docs/self-hosted/twilio-integration#3-konfigurera-nätverksåtkomst)). SMS- och samtalsgatewayen rapporterar inga.
+- SMS och samtal: från leverantören, när den kan nå din server på dess `HOST` (för Twilio, se [Twilio-integration](/docs/self-hosted/twilio-integration#3-konfigurera-nätverksåtkomst)), och från SMPP-servern över dess egen anslutning. Leverantörerna HTTP-mall, SNPP och Amazon SNS rapporterar inga, och SMS- och samtalsgatewayen rapporterar dem bara när dess konfiguration sätter `enableStatusCallback` till `true`.
 - WhatsApp: när Metas webhook är inställd för din installation.
 - Push: från Expos kvitton, som OneUptime läser ungefär 15 minuter efter pushen, även via push-reläet. Installationen som skickade pushen räknar den.
 - E-post: för ett e-postmeddelande som skickats via serverns egna inställningar, när servern läser sin e-posttjänsts händelser (se [Läs studsar och spamklagomål](/docs/emails/email-providers#läs-studsar-och-spamklagomål)).

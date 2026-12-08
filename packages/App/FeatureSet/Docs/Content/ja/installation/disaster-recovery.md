@@ -25,6 +25,7 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 | `oneuptime_clickhouse` | ログ、メトリクス、トレース、例外、モニターのログ、そして ClickHouse がテーブルに書き込むために必要な、ClickHouse Keeper のテーブルの記録。 | テレメトリの履歴。OneUptime は起動時に空のテーブルを作り、それ以降の新しいテレメトリを保持します。 | ClickHouse のバックアップを復元するか ( [新しいサーバーで ClickHouse を復元する](/docs/installation/move#新しいサーバーで-clickhouse-を復元する) を参照)、空のテーブルで始めます。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
 | `oneuptime_valkey` | `VALKEY_APPEND_ONLY=yes` でない限り何もありません。その場合は、実行を待っているジョブと、それが読むもの (受け付けたがまだ保存していないテレメトリなど)。 | それらのジョブとテレメトリ。`VALKEY_APPEND_ONLY=yes` なしでの Valkey の再起動と同じです。 | 復元するものはありません。OneUptime はキャッシュを埋め直し、繰り返しのジョブは自然に戻ります。 | いいえ。Valkey が応答しない間は **Valkey** (`valkey`)。ボリュームに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
 | `oneuptime_clamav` | `COMPOSE_PROFILES=clamav` で ClamAV を動かしているときの、ClamAV のマルウェアのシグネチャ。 | シグネチャの再ダウンロード。ClamAV が応答するまで、アップロードは拒否されます。 | 復元するものはありません。ClamAV は起動時にシグネチャをダウンロードします。 | いいえ。 |
+| `oneuptime_sip-voice-gateway-voices` | `COMPOSE_PROFILES=sip-voice-gateway` で SIP Voice Gateway を動かしているときに、そのために置いた Piper の音声。 | それらの音声。置き直すまで、ゲートウェイはイメージに含まれる eSpeak-NG で通話を読み上げます。 | Piper の `.onnx` ファイルと対応する `.onnx.json` ファイルを置き直します（[エアギャップ環境のSMSと通話](/docs/self-hosted/air-gapped-sms-and-calls) を参照）。 | いいえ。 |
 
 `oneuptime` フォルダーの中の二つのものも、同じくらい重要です:
 

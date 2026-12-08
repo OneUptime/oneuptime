@@ -79,6 +79,8 @@ GitHub 문서에 따르면 **Request user authorization (OAuth) during installat
 | Pull requests | Read and write | pull request를 열고 업데이트하며 리뷰를 게시 |
 | Issues | Read and write | 앱의 댓글 게시. **pull request에서도 마찬가지**며, GitHub는 pull request 대화를 issues API로 처리합니다 |
 | Checks | Read and write | 선택 사항. 수정 pull request의 CI 결과를 읽고, 프로덕션 리뷰마다 체크를 추가합니다. Read-only이면 CI 결과는 읽지만 체크는 추가하지 않습니다. 이 권한이 없으면 수정 pull request의 CI 상태는 검증되지 않은 채로 남습니다 |
+| Actions | Read-only | 선택 사항. 수정 pull request에서 실패한 GitHub Actions 작업의 로그를 읽어 그 CI를 복구합니다. 이 권한이 없으면 복구는 실패한 체크가 보고하는 내용만 읽습니다 |
+| Deployments | Read-only | 선택 사항. 각 GitHub 배포의 최종 상태를 받아 배포로 기록합니다 |
 | Metadata | Read-only | 저장소의 기본 메타데이터(GitHub 필수) |
 
 **앱을 대화형으로 만드는 것은 Issues: Read and write입니다.** 이 권한이 없으면 멘션은 수신되지만 앱이 답하려는 순간 조용히 실패합니다. GitHub는 pull request 대화의 댓글을 issues API로 제공하므로, 앱이 쓰는 모든 답장이 이 권한 하나에 달려 있습니다. [GitHub에서 OneUptime 사용하기](/docs/ai/github-app)를 참고하세요.
@@ -91,20 +93,24 @@ OneUptime은 두 묶음의 이벤트를 사용하며, 각각 하는 일이 다�
 
 **저장소 동기화**: `installation`과 `installation_repositories`. GitHub App은 이 이벤트를 자동으로 받으며, 연결된 저장소 집합을 앱이 설치된 곳과 일치시킵니다.
 
-**대화형 앱**: 이 이벤트들은 명시적으로 구독해야 하며, 각각이 앱에 작업을 넘기는 특정 방법을 켭니다.
+**대화형 앱**: 이 이벤트들은 명시적으로 구독해야 하며, 각각이 특정한 기능을 켭니다.
 
 | 이벤트 | 가능해지는 것 |
 | --- | --- |
+| **Check run** | CI가 실패한 수정 pull request 복구. OneUptime이 실패한 체크가 보고하는 내용을 읽고 pull request의 브랜치에 수정을 push하며, 최대 두 번까지 합니다. GitHub는 **Checks** 권한이 있는 앱에만 이 이벤트를 제공합니다 |
 | **Check suite** | 수정 pull request의 CI가 끝나는 즉시 그 CI 결과 읽기. GitHub는 **Checks** 권한이 있는 앱에만 이 이벤트를 제공합니다 |
+| **Deployment status** | 끝난 각 GitHub 배포(`success`, `failure`, `error` 또는 `inactive`)를 [배포 및 변경 사항](/docs/telemetry/change-events)에 기록. GitHub는 **Deployments** 권한이 있는 앱에만 이 이벤트를 제공합니다 |
 | **Issue comment** | issue **및** pull request에서의 `@mention` 명령 |
 | **Issues** | issue를 앱에 할당하기, 그리고 저장소의 트리거 레이블 |
 | **Pull request** | 앱에 리뷰 요청하기, 그리고 풀 리퀘스트가 열리고 바뀔 때의 프로덕션 리뷰 |
 | **Pull request review** | 제출된 리뷰 본문에 쓴 멘션 |
 | **Pull request review comment** | diff의 인라인 댓글에 쓴 멘션 |
+| **Release** | 게시된 각 릴리스를 그 태그, 커밋, 릴리스가 언급하는 pull request와 함께 [배포 및 변경 사항](/docs/telemetry/change-events)에 기록 |
+| **Workflow run** | GitHub Actions 워크플로가 실패한 수정 pull request를 실패한 작업의 로그로 복구. GitHub는 **Actions** 권한이 있는 앱에만 이 이벤트를 제공합니다 |
 
 이 중 아무것도 구독하지 않아도 GitHub App은 저장소를 연결하고 OneUptime에서 수정 pull request를 엽니다. 다만 GitHub에 쓴 어떤 것에도 응답하지 않습니다. "봇이 나를 무시한다"는 문제의 가장 흔한 원인입니다. 어떤 명령이 있고 누가 쓸 수 있는지는 [GitHub에서 OneUptime 사용하기](/docs/ai/github-app)를 참고하세요.
 
-다른 이벤트(**Push**, **Workflow run**)는 수신 확인 후 무시됩니다. 이를 구독해도 알림이나 CI/CD 자동화가 켜지지 않습니다.
+다른 이벤트(예: **Push**)는 수신 확인 후 무시됩니다. 이를 구독해도 아무것도 켜지지 않습니다.
 
 ### 앱을 설치할 수 있는 곳 선택
 

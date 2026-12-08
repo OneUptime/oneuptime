@@ -12,7 +12,7 @@ OneUptime unterstützt 13 native SMS- und Sprachanrufanbieter für Public-Cloud-
 
 ## Kombiniertes Routing
 
-Die SMS-Zustellung und die Sprachanruf-Zustellung werden bei jedem Alarm, jedem Bereitschaftsruf, jeder Telefonverifizierung und jeder Statusseiten-Benachrichtigung unabhängig voneinander aufgelöst. So kann eine Bereitstellung beispielsweise SMS über ein internes SMPP-SMSC oder Amazon SNS versenden und gleichzeitig interaktive Sprachanrufe über Telnyx, AWS End User Messaging oder das Offline-SIP Voice Gateway tätigen.
+Die SMS-Zustellung und die Sprachanruf-Zustellung werden bei jeder Warnung, jedem Bereitschaftsruf, jeder Telefonverifizierung und jeder Statusseiten-Benachrichtigung unabhängig voneinander aufgelöst. So kann eine Bereitstellung beispielsweise SMS über ein internes SMPP-SMSC oder Amazon SNS versenden und gleichzeitig interaktive Sprachanrufe über Telnyx, AWS End User Messaging oder das Offline-SIP Voice Gateway tätigen.
 
 ```mermaid title="Unabhängiges Routing für SMS- und Sprachanbieter"
 flowchart TB
@@ -48,7 +48,7 @@ Auflösungsreihenfolge für jeden Kanal:
 | HTTP-Vorlage (SMSEagle / Teltonika / Benutzerdefiniert) | Ja | Ja | Benutzerdefiniert | Nein | Ja |
 | Natives SMPP v3.4 | Ja | Nein | Nein | Nein | Ja |
 | Natives SNPP (RFC 1861) | Ja | Nein | Nein | Nein | Ja |
-| SIP Voice Gateway | Nein | Ja | Ja | Nein | Ja |
+| SIP Voice Gateway | Nein | Ja | Ja | Ja | Ja |
 | Benutzerdefiniertes SMS- und Anruf-Gateway | Ja | Ja | Über Aktions-URLs | Nein | Ja |
 
 ## Im Dashboard konfigurieren

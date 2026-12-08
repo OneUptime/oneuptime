@@ -79,6 +79,8 @@ Sous **Permissions & events**, définissez ces **Repository permissions** :
 | Pull requests | Read and write | Ouvrir et mettre à jour des pull requests, et publier des revues |
 | Issues | Read and write | Publier les commentaires de l'application — **y compris sur les pull requests**, dont GitHub fait passer la conversation par l'API des issues |
 | Checks | Read and write | Facultatif. Lire le résultat de CI des pull requests de correction, et ajouter un check à chaque revue de production. En Read-only, le résultat de CI est lu mais aucun check n'est ajouté ; sans elle, le statut de CI des pull requests de correction reste non vérifié |
+| Actions | Read-only | Facultatif. Lire les logs des jobs GitHub Actions en échec d'une pull request de correction, pour réparer sa CI. Sans elle, une réparation ne lit que ce que rapportent les checks en échec |
+| Deployments | Read-only | Facultatif. Recevoir le statut final de chaque déploiement GitHub, pour l'enregistrer comme déploiement |
 | Metadata | Read-only | Métadonnées de base du dépôt (exigées par GitHub) |
 
 **C'est Issues: Read and write qui rend l'application interactive.** Sans elle, les mentions sont reçues puis échouent silencieusement quand l'application tente de répondre — GitHub sert les commentaires des conversations de pull request via l'API des issues, donc cette seule permission conditionne chaque réponse de l'application. Voir [Travailler avec OneUptime depuis GitHub](/docs/ai/github-app).
@@ -91,20 +93,24 @@ OneUptime utilise deux ensembles d'événements, qui remplissent des rôles diff
 
 **Synchronisation des dépôts** — `installation` et `installation_repositories`. Les GitHub Apps les reçoivent automatiquement ; ils alignent l'ensemble des dépôts connectés sur ceux où l'application est installée.
 
-**L'application interactive** — ces événements doivent être souscrits explicitement, et chacun permet une façon précise de confier du travail à l'application :
+**L'application interactive** — ces événements doivent être souscrits explicitement, et chacun permet quelque chose de précis :
 
 | Événement | Ce qu'il permet |
 | --- | --- |
+| **Check run** | réparer une pull request de correction dont la CI échoue : OneUptime lit ce que rapporte le check en échec et pousse un correctif sur la branche de la pull request, deux fois au plus. GitHub ne propose cet événement qu'à une application dotée de la permission **Checks** |
 | **Check suite** | lire le résultat de CI d'une pull request de correction dès que sa CI se termine. GitHub ne propose cet événement qu'à une application dotée de la permission **Checks** |
+| **Deployment status** | enregistrer dans [Déploiements et changements](/docs/telemetry/change-events) chaque déploiement GitHub qui se termine (`success`, `failure`, `error` ou `inactive`). GitHub ne propose cet événement qu'à une application dotée de la permission **Deployments** |
 | **Issue comment** | les commandes `@mention` dans les issues **et** dans les pull requests |
 | **Issues** | assigner une issue à l'application, et le label déclencheur du dépôt |
 | **Pull request** | demander une revue à l'application, et les revues de production des pull requests quand elles s'ouvrent et changent |
 | **Pull request review** | une mention écrite dans le corps d'une revue soumise |
 | **Pull request review comment** | une mention dans un commentaire en ligne du diff |
+| **Release** | enregistrer dans [Déploiements et changements](/docs/telemetry/change-events) chaque release publiée, avec son tag, son commit et les pull requests qu'elle cite |
+| **Workflow run** | réparer une pull request de correction dont le flux de travail GitHub Actions échoue, à partir des logs de ses jobs en échec. GitHub ne propose cet événement qu'à une application dotée de la permission **Actions** |
 
 Si aucun de ces événements n'est souscrit, la GitHub App connecte quand même les dépôts et ouvre quand même des pull requests de correction depuis OneUptime — elle ne répond simplement jamais à ce qui est écrit dans GitHub. C'est la cause la plus fréquente de « le bot m'ignore ». Voir [Travailler avec OneUptime depuis GitHub](/docs/ai/github-app) pour les commandes et pour qui a le droit de les donner.
 
-Les autres événements (**Push**, **Workflow run**) sont acquittés puis ignorés ; s'y abonner n'active ni notifications ni automatisation CI/CD.
+Les autres événements, comme **Push**, sont acquittés puis ignorés ; s'y abonner n'active rien.
 
 ### Choisir où l'application peut être installée
 

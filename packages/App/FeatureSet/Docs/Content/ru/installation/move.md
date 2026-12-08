@@ -390,7 +390,7 @@ DATABASE_RESTORE_USERNAME=oneuptime
 DATABASE_RESTORE_NAME=oneuptimedb
 ```
 
-Если ваш провайдер требует TLS, задайте `DATABASE_SSL_ENABLED=true` и `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, чтобы OneUptime проверял сертификат базы данных. Укажите центр сертификации, подписавший его, в `DATABASE_SSL_CA`, если его не подписал публичный центр сертификации, как у Azure Database for PostgreSQL: у Amazon RDS и Google Cloud SQL он свой ([какой центр сертификации нужен каждому провайдеру](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Задавайте `DATABASE_SSL_CERT` и `DATABASE_SSL_KEY`, только когда провайдер требует клиентский сертификат.
+Если ваш провайдер требует TLS, задайте `DATABASE_SSL_ENABLED=true` и `DATABASE_SSL_REJECT_UNAUTHORIZED=true`, чтобы OneUptime проверял сертификат базы данных. Укажите центр сертификации, подписавший его, в `DATABASE_SSL_CA`, если его не подписал публичный центр сертификации, как у Azure Database for PostgreSQL: у Amazon RDS и Google Cloud SQL он свой ([какой центр сертификации нужен каждому провайдеру](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Задавайте `DATABASE_SSL_CERT` и `DATABASE_SSL_KEY`, только когда провайдер требует клиентский сертификат.
 @tab Kubernetes
 Выключите PostgreSQL чарта и укажите свой в `values.yaml`, с которым работает релиз:
 
@@ -405,7 +405,7 @@ externalPostgres:
   database: oneuptimedb
 ```
 
-Если ваш провайдер требует TLS, задайте `externalPostgres.ssl.enabled: true` и `externalPostgres.ssl.verify: true`, чтобы OneUptime проверял сертификат базы данных, а центр сертификации, подписавший его, — в `externalPostgres.ssl.ca`, если его не подписал публичный центр сертификации ([какой центр сертификации нужен каждому провайдеру](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Задавайте `externalPostgres.ssl.cert` и `externalPostgres.ssl.key`, только когда провайдер требует клиентский сертификат.
+Если ваш провайдер требует TLS, задайте `externalPostgres.ssl.enabled: true` и `externalPostgres.ssl.verify: true`, чтобы OneUptime проверял сертификат базы данных, а центр сертификации, подписавший его, — в `externalPostgres.ssl.ca`, если его не подписал публичный центр сертификации ([какой центр сертификации нужен каждому провайдеру](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#tls-to-a-database-of-yours)). Задавайте `externalPostgres.ssl.cert` и `externalPostgres.ssl.key`, только когда провайдер требует клиентский сертификат.
 :::
 
 ### Восстановите данные в управляемый PostgreSQL

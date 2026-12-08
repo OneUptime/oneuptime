@@ -27,8 +27,16 @@ export interface TtsEngineConfig {
 
 export interface TtsVoicesInfo {
   activeEngine: TtsBackendKind;
+  piperBinaryAvailable: boolean;
   piperVoices: Array<string>;
+  orphanedPiperVoices: Array<string>;
   espeakAvailable: boolean;
+  warning?: string | undefined;
+}
+
+interface PiperVoicesScanResult {
+  validModels: Array<string>;
+  orphanedModels: Array<string>;
 }
 
 const SAFE_LANG_PATTERN: RegExp = /^[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]{2,4})?$/;
@@ -42,20 +50,33 @@ function isBinaryAvailable(bin: string): boolean {
   }
 }
 
-function listPiperOnnxModels(voicesDir: string): Array<string> {
+function scanPiperOnnxModels(voicesDir: string): PiperVoicesScanResult {
   if (!voicesDir || !fs.existsSync(voicesDir)) {
-    return [];
+    return { validModels: [], orphanedModels: [] };
   }
 
   try {
-    return fs
-      .readdirSync(voicesDir)
-      .filter((name: string): boolean => {
-        return name.endsWith(".onnx");
-      })
-      .sort();
+    const entries: Array<string> = fs.readdirSync(voicesDir);
+    const entrySet: Set<string> = new Set(entries);
+    const validModels: Array<string> = [];
+    const orphanedModels: Array<string> = [];
+
+    for (const name of entries.sort()) {
+      if (!name.endsWith(".onnx")) {
+        continue;
+      }
+
+      const sidecar: string = `${name}.json`;
+      if (entrySet.has(sidecar)) {
+        validModels.push(name);
+      } else {
+        orphanedModels.push(name);
+      }
+    }
+
+    return { validModels, orphanedModels };
   } catch {
-    return [];
+    return { validModels: [], orphanedModels: [] };
   }
 }
 
@@ -73,17 +94,22 @@ export default class TtsEngine {
   }
 
   public inspect(): TtsVoicesInfo {
-    const piperModels: Array<string> = listPiperOnnxModels(this.piperVoicesDir);
-    const hasPiper: boolean =
-      piperModels.length > 0 && isBinaryAvailable(this.piperBinary);
+    const { validModels, orphanedModels }: PiperVoicesScanResult =
+      scanPiperOnnxModels(this.piperVoicesDir);
+    const piperBinaryAvailable: boolean = isBinaryAvailable(this.piperBinary);
+    const hasPiper: boolean = validModels.length > 0 && piperBinaryAvailable;
     const hasEspeak: boolean = isBinaryAvailable(this.espeakBinary);
 
     let activeEngine: TtsBackendKind = "synthetic";
 
     if (this.enginePreference === "synthetic") {
       activeEngine = "synthetic";
-    } else if (this.enginePreference === "piper" && hasPiper) {
-      activeEngine = "piper";
+    } else if (this.enginePreference === "piper") {
+      if (hasPiper) {
+        activeEngine = "piper";
+      } else if (hasEspeak) {
+        activeEngine = "espeak-ng";
+      }
     } else if (this.enginePreference === "espeak-ng" && hasEspeak) {
       activeEngine = "espeak-ng";
     } else if (this.enginePreference === "auto") {
@@ -94,11 +120,52 @@ export default class TtsEngine {
       }
     }
 
+    const warnings: Array<string> = [];
+
+    if (this.enginePreference === "piper" && !hasPiper) {
+      if (!piperBinaryAvailable) {
+        warnings.push(
+          `TTS_ENGINE=piper requested, but the "${this.piperBinary}" binary is unavailable; falling back to ${activeEngine}.`,
+        );
+      } else if (validModels.length === 0) {
+        warnings.push(
+          `TTS_ENGINE=piper requested, but no valid .onnx + .onnx.json voice pair was found in ${this.piperVoicesDir}; falling back to ${activeEngine}.`,
+        );
+      }
+    } else if (
+      this.enginePreference !== "synthetic" &&
+      validModels.length > 0 &&
+      !piperBinaryAvailable
+    ) {
+      warnings.push(
+        `Found ${validModels.length} Piper model(s) in ${this.piperVoicesDir}, but the "${this.piperBinary}" binary is not available on PATH; falling back to ${activeEngine}.`,
+      );
+    }
+
+    if (orphanedModels.length > 0) {
+      warnings.push(
+        `Ignored Piper model(s) missing paired .onnx.json metadata in ${this.piperVoicesDir}: ${orphanedModels.join(", ")}.`,
+      );
+    }
+
     return {
       activeEngine,
-      piperVoices: piperModels,
+      piperBinaryAvailable,
+      piperVoices: validModels,
+      orphanedPiperVoices: orphanedModels,
       espeakAvailable: hasEspeak,
+      ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
     };
+  }
+
+  public resolvePiperModel(language?: string | undefined): string | null {
+    const { validModels }: PiperVoicesScanResult = scanPiperOnnxModels(
+      this.piperVoicesDir,
+    );
+    if (validModels.length === 0) {
+      return null;
+    }
+    return this.pickPiperModel(language, validModels);
   }
 
   public async synthesizeToPcm16Mono8k(

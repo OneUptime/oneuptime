@@ -123,7 +123,73 @@ callProvider:
 
 ### Installer des voix neuronales Piper hors ligne
 
-L'image de conteneur est livrée avec **eSpeak-NG** préinstallé afin que les appels vocaux fonctionnent immédiatement sans fichier supplémentaire. Pour obtenir une voix neuronale naturelle hors ligne, placez n'importe quel fichier de modèle Piper `.onnx` ainsi que son fichier de métadonnées `.onnx.json` correspondant dans le volume `/voices` (par exemple `en_US-lessac-medium.onnx`). Vérifiez les modèles détectés en appelant `GET /voices` sur le conteneur de la passerelle.
+L'image de conteneur embarque à la fois le binaire de synthèse vocale neuronale **Piper ONNX** (`piper`) et **eSpeak-NG** sans aucun téléchargement à l'exécution, de sorte que les appels vocaux fonctionnent immédiatement hors ligne. Pour passer d'eSpeak-NG à des voix neuronales multilingues naturelles (par exemple français `fr_FR`, allemand `de_DE` ou anglais `en_US`), déposez des paires de fichiers `.onnx` et `.onnx.json` dans `/voices` :
+
+1. Téléchargez les paires de packs vocaux sur un poste de préparation connecté à Internet (chaque modèle `.onnx` nécessite son fichier compagnon `.onnx.json`) :
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. Transférez `./piper-voices` dans le réseau isolé et alimentez un PersistentVolumeClaim Kubernetes référencé par `sipVoiceGateway.tts.voicesPvcName` (ou copiez les fichiers dans le volume Docker Compose `sip-voice-gateway-voices` ; les petits packs vocaux peuvent aussi être montés via un ConfigMap) :
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. Vérifiez que `GET /voices` sur le conteneur de la passerelle renvoie `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, vos modèles dans `piperVoices` et une liste `orphanedPiperVoices` vide sans `warning`. OneUptime associe automatiquement la langue de chaque appel (comme `fr-FR`, `de-DE` ou `en-US`) au fichier vocal correspondant.
+
+### Enregistrement de trunk SIP REGISTER
+
+Par défaut (`SIP_REGISTER_ENABLED=false`), la passerelle vocale SIP fonctionne en mode trunk IP statique. Pour les autocommutateurs tels que **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** ou **FreeSWITCH** qui exigent un enregistrement RFC 3261 `REGISTER` actif (ou routent les SDA entrants vers un compte SIP enregistré derrière un NAT), activez l'enregistrement du trunk :
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+Avec Docker Compose, définissez `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` ainsi qu'en option `SIP_AUTH_USERNAME` et `SIP_PUBLIC_HOST` dans `config.env`. L'état d'enregistrement en direct (`disabled`, `registering`, `registered`, `failed`), l'expiration et l'état dégradé sont exposés sur `GET /healthz` et `POST /test`, et la passerelle envoie un désenregistrement propre `Expires: 0` à l'arrêt.
+
+### Médias vocaux chiffrés (SDES-SRTP)
+
+En complément de SIP sur TLS (`transport: tls`), la passerelle vocale SIP prend en charge **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` et `AES_CM_128_HMAC_SHA1_32`) pour chiffrer de bout en bout l'audio G.711 et les tonalités DTMF RFC 4733 sur les appels sortants comme sur les ponts B2BUA entrants :
+
+- `off` (par défaut) : `RTP/AVP` en clair pour une rétrocompatibilité maximale.
+- `optional` : propose SDES-SRTP de façon opportuniste et bascule sur `RTP/AVP` si le pair ne le prend pas en charge.
+- `required` : propose uniquement `RTP/SAVP` et rejette les pairs non chiffrés avec `488 Not Acceptable Here`.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+Avec Docker Compose, définissez `SIP_SRTP_MODE=required` (ou `optional`) dans `config.env`. Les clés maîtresses en ligne `a=crypto` sont automatiquement masquées des journaux et messages d'erreur.
 
 ## Étapes suivantes
 

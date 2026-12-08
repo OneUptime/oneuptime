@@ -79,6 +79,8 @@ sequenceDiagram
 | Pull requests | Read and write | 创建和更新 pull request，并发布评审 |
 | Issues | Read and write | 发布应用的评论——**包括在 pull request 上**，GitHub 通过 issues API 处理 pull request 的对话 |
 | Checks | Read and write | 可选。读取修复 pull request 的 CI 结果，并为每次生产审查添加一个检查。设为 Read-only 时会读取 CI 结果，但不添加检查；没有它，修复 pull request 的 CI 状态将保持未验证 |
+| Actions | Read-only | 可选。读取修复 pull request 中失败的 GitHub Actions 作业的日志，以修复其 CI。没有它，修复只会读取失败的检查所报告的内容 |
+| Deployments | Read-only | 可选。接收每个 GitHub 部署的最终状态，将其记录为一次部署 |
 | Metadata | Read-only | 仓库的基本元数据（GitHub 要求） |
 
 **让应用具备交互能力的是 Issues: Read and write。** 没有它，提及能被接收，但应用尝试回复时会静默失败——GitHub 通过 issues API 提供 pull request 对话中的评论，因此应用写出的每一条回复都取决于这一项权限。请参阅 [在 GitHub 中使用 OneUptime](/docs/ai/github-app)。
@@ -91,20 +93,24 @@ OneUptime 使用两组事件，它们承担不同的工作。
 
 **仓库同步**：`installation` 和 `installation_repositories`。GitHub App 会自动收到这些事件；它们让已连接的仓库集合与应用的安装范围保持一致。
 
-**交互式应用**：这些事件必须显式订阅，每一个都启用一种把工作交给应用的特定方式：
+**交互式应用**：这些事件必须显式订阅，每一个都启用一项特定功能：
 
 | 事件 | 启用的功能 |
 | --- | --- |
+| **Check run** | 修复 CI 失败的修复 pull request：OneUptime 读取失败的检查所报告的内容，并向该 pull request 的分支推送修复，最多两次。GitHub 只向拥有 **Checks** 权限的应用提供此事件 |
 | **Check suite** | 修复 pull request 的 CI 一结束就读取其 CI 结果。GitHub 只向拥有 **Checks** 权限的应用提供此事件 |
+| **Deployment status** | 把每个结束的 GitHub 部署（`success`、`failure`、`error` 或 `inactive`）记录到 [部署与变更](/docs/telemetry/change-events) 中。GitHub 只向拥有 **Deployments** 权限的应用提供此事件 |
 | **Issue comment** | 在 issue **和** pull request 上的 `@mention` 命令 |
 | **Issues** | 把 issue 分配给应用，以及仓库的触发标签 |
 | **Pull request** | 请求应用进行评审，以及拉取请求打开和变更时的生产审查 |
 | **Pull request review** | 已提交评审正文中的提及 |
 | **Pull request review comment** | diff 中行内评论里的提及 |
+| **Release** | 把每个已发布的发行版连同其标签、提交以及它提到的 pull request 记录到 [部署与变更](/docs/telemetry/change-events) 中 |
+| **Workflow run** | 根据失败作业的日志，修复 GitHub Actions 工作流失败的修复 pull request。GitHub 只向拥有 **Actions** 权限的应用提供此事件 |
 
 如果一个都没有订阅，GitHub App 仍然会连接仓库，也仍然会从 OneUptime 创建修复 pull request——只是对在 GitHub 中写下的任何内容都不会回应。这是“机器人不理我”最常见的原因。命令有哪些、谁可以使用，请参阅 [在 GitHub 中使用 OneUptime](/docs/ai/github-app)。
 
-其他事件（**Push**、**Workflow run**）会被确认后忽略；订阅它们不会启用通知或 CI/CD 自动化。
+其他事件（例如 **Push**）会被确认后忽略；订阅它们不会启用任何功能。
 
 ### 选择应用可以安装的位置
 

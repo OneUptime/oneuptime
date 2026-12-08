@@ -43,6 +43,10 @@ import {
   pageRoutesIn,
   routesAt,
 } from "../../Helpers/PageRoutes";
+import {
+  NOTIFICATION_LOGS_TAB_NAMES,
+  NotificationLogsTab,
+} from "../../../FeatureSet/Dashboard/src/Components/NotificationLogs/NotificationLogsTabQuery";
 
 /*
  * Docs overhaul task 14: what the Label and Owner Rules, Import and Export
@@ -1206,7 +1210,13 @@ describe("SMTP, against the settings, the Admin Dashboard and the mail service",
     const tabs: string = readSource("notificationLogsTabs");
     const table: string = readSource("customSmtpTable");
 
-    expect(tabs).toMatch(/name: "Email",\s*children: <EmailLogsTable/);
+    // Named from the list links into the page share (#13163).
+    expect(tabs).toMatch(
+      /name: NOTIFICATION_LOGS_TAB_NAMES\[NotificationLogsTab\.Email\],\s*children: <EmailLogsTable/,
+    );
+    expect(NOTIFICATION_LOGS_TAB_NAMES[NotificationLogsTab.Email]).toBe(
+      "Email",
+    );
     expect(readSource("emailLogsTable")).toContain(
       'title: "View Status Message",',
     );

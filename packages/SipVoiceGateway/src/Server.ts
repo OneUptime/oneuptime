@@ -5,6 +5,8 @@ import SipClient, {
   SipEndpointConfig,
   SipTransportKind,
 } from "./SipClient";
+import SipRegistrar, { SipRegistrationStatus } from "./SipRegistrar";
+import { scrubSdpCryptoKeys, SipSrtpMode } from "./SrtpContext";
 import TtsEngine, { TtsBackendKind, TtsVoicesInfo } from "./TtsEngine";
 
 /*
@@ -27,6 +29,7 @@ export interface SipVoiceGatewayServerConfig {
   piperVoicesDir?: string | undefined;
   inboundSipEnabled?: boolean | undefined;
   inboundSipListenPort?: number | undefined;
+  registrar?: SipRegistrar | undefined;
 }
 
 export interface CallDispatchBody {
@@ -132,7 +135,9 @@ export default class SipVoiceGatewayServer {
     this.server = http.createServer(
       (req: http.IncomingMessage, res: http.ServerResponse) => {
         void this.handleRequest(req, res).catch((err: unknown) => {
-          const msg: string = err instanceof Error ? err.message : String(err);
+          const msg: string = scrubSdpCryptoKeys(
+            err instanceof Error ? err.message : String(err),
+          );
           if (!res.headersSent) {
             sendJson(res, 500, { ok: false, error: msg });
           }
@@ -185,6 +190,18 @@ export default class SipVoiceGatewayServer {
       throw new Error("SIP PBX host is not configured.");
     }
 
+    const rawSrtpMode: string = (
+      override?.srtpMode ||
+      base.srtpMode ||
+      "off"
+    ).toLowerCase();
+    const srtpMode: SipSrtpMode =
+      rawSrtpMode === "required"
+        ? "required"
+        : rawSrtpMode === "optional"
+          ? "optional"
+          : "off";
+
     return {
       pbxHost,
       pbxPort,
@@ -199,6 +216,7 @@ export default class SipVoiceGatewayServer {
         override?.rejectUnauthorized ?? base.rejectUnauthorized,
       rtpPortMin: override?.rtpPortMin ?? base.rtpPortMin,
       rtpPortMax: override?.rtpPortMax ?? base.rtpPortMax,
+      srtpMode,
     };
   }
 
@@ -211,14 +229,27 @@ export default class SipVoiceGatewayServer {
 
     if (method === "GET" && pathname === "/healthz") {
       const info: TtsVoicesInfo = this.tts.inspect();
-      sendJson(res, 200, {
-        ok: true,
+      const registration: SipRegistrationStatus = this.config.registrar
+        ? this.config.registrar.getStatus()
+        : {
+            state: "disabled",
+            consecutiveFailures: 0,
+            degraded: false,
+          };
+      const isDegraded: boolean = registration.degraded;
+      sendJson(res, isDegraded ? 503 : 200, {
+        ok: !isDegraded,
+        ...(isDegraded ? { degraded: true } : {}),
         service: "oneuptime-sip-voice-gateway",
         ttsEngine: info.activeEngine,
+        piperBinaryAvailable: info.piperBinaryAvailable,
+        ...(info.warning ? { ttsWarning: info.warning } : {}),
         inboundSipEnabled: Boolean(this.config.inboundSipEnabled),
         ...(this.config.inboundSipEnabled && this.config.inboundSipListenPort
           ? { inboundSipPort: this.config.inboundSipListenPort }
           : {}),
+        srtpMode: this.config.defaultSip?.srtpMode || "off",
+        sipRegistration: registration,
       });
       return;
     }
@@ -228,8 +259,11 @@ export default class SipVoiceGatewayServer {
       sendJson(res, 200, {
         ok: true,
         activeEngine: info.activeEngine,
+        piperBinaryAvailable: info.piperBinaryAvailable,
         piperVoices: info.piperVoices,
+        orphanedPiperVoices: info.orphanedPiperVoices,
         espeakAvailable: info.espeakAvailable,
+        ...(info.warning ? { warning: info.warning } : {}),
       });
       return;
     }
@@ -268,10 +302,18 @@ export default class SipVoiceGatewayServer {
       const client: SipClient = new SipClient(sipCfg, this.tts);
       const ping: { ok: boolean; statusCode: number; reason: string } =
         await client.pingOptions();
+      const registration: SipRegistrationStatus = this.config.registrar
+        ? this.config.registrar.getStatus()
+        : {
+            state: "disabled",
+            consecutiveFailures: 0,
+            degraded: false,
+          };
       sendJson(res, ping.ok ? 200 : 502, {
         ok: ping.ok,
         statusCode: ping.statusCode,
         message: `SIP OPTIONS ${ping.statusCode} ${ping.reason}`.trim(),
+        sipRegistration: registration,
       });
       return;
     }

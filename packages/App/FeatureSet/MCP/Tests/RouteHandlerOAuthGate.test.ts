@@ -42,6 +42,15 @@ jest.mock("Common/Server/Utils/Logger", () => {
       warn: jest.fn(),
       debug: jest.fn(),
       trace: jest.fn(),
+      /*
+       * The level the MCP logger reads before it logs anything (#12835):
+       * the server's own, as LOG_LEVEL sets it.
+       */
+      getLogLevel: (): unknown => {
+        return (
+          actual["default"] as { getLogLevel: () => unknown }
+        ).getLogLevel();
+      },
     },
   };
 });

@@ -36,6 +36,7 @@ Disse kræver ikke, at du sender noget. OneUptime registrerer dem ud fra den tel
 | En cloudændring | En forbundet cloudkontos aktivitetslog registrerer en ændring: AWS CloudTrail, Azures aktivitetslog eller Google Clouds auditlog Admin Activity | `cloud` |
 | En begivenhed fra udbyderen | Cloududbyderen offentliggør en sundhedshændelse om kontoen: AWS Health, Azure Service Health eller Resource Health eller Google Cloud Service Health | `cloud-health` |
 | En OpenStack-ændring | En OpenStack-clouds egne notifikationer siger, hvad der skete med en af dens dele, eller en sondes læsning af Nova gør: se [Livscyklushændelser](/docs/telemetry/openstack#livscyklushændelser) | `openstack` |
+| En GitHub-udrulning eller -udgivelse | Et repository, der er forbundet gennem GitHub-appen, melder, at en udrulning lykkedes, mislykkedes eller blev deaktiveret, eller at en udgivelse blev publiceret | `github` |
 
 - **Den første version, en tjeneste rapporterer, er dens udgangspunkt, ikke en udrulning.** En tjeneste, der har kørt i måneder, bliver ikke udrullet i det øjeblik, OneUptime begynder at modtage dens telemetri.
 - **En rollback til en version, der er set inden for de seneste 30 dage, registreres ikke,** fordi den version ikke er ny. En rollback, som OneUptime AI kører, registreres som en rettelse.

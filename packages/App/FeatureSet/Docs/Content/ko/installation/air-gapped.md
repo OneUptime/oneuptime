@@ -195,7 +195,7 @@ IMAGE_REGISTRY=registry.example.com
 | DNS 모니터의 DNSSEC 검사 | 자체 DNS 서버가 없는 DNS 모니터는 `8.8.8.8`을 대상으로 DNSSEC을 검사합니다. | 각 DNS 모니터에 자체 DNS 서버를 지정하세요. |
 | 도메인 모니터 | IANA를 통해 찾은 레지스트리의 RDAP 서버에서 등록 데이터를 읽습니다. | 도메인 모니터는 사용하지 마세요. |
 | MCP 로그인 | 주소로 메타데이터를 지정하는 MCP 클라이언트의 경우, 그 주소에서 메타데이터를 읽습니다. | `mcpOAuth.disableClientIdMetadataDocuments: true`를 설정하세요. |
-| 인증서 | `ssl.provision`을 켜면 설치는 자체 주소용 인증서를 Let's Encrypt에 요청하고, 업로드된 인증서가 없는 상태 페이지 자체 도메인용 인증서도 요청합니다. | 자체 주소는 `ssl.certificate.existingSecret`의 자체 인증서로 제공하고([자체 인증서 사용하기](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) 참조), 각 상태 페이지의 도메인용 인증서를 업로드하세요. |
+| 인증서 | `ssl.provision`을 켜면 설치는 자체 주소용 인증서를 Let's Encrypt에 요청하고, 업로드된 인증서가 없는 상태 페이지 자체 도메인용 인증서도 요청합니다. | 자체 주소는 `ssl.certificate.existingSecret`의 자체 인증서로 제공하고([자체 인증서 사용하기](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) 참조), 각 상태 페이지의 도메인용 인증서를 업로드하세요. TLS 검증을 비활성화하지 않고 OneUptime, ClickHouse S3/Ceph/MinIO 백업 및 콜드 티어링, 그리고 SIP Voice Gateway 전반에서 내부 PKI CA를 신뢰하려면 Helm에서 `ssl.trustedCaBundle` 또는 Docker Compose에서 `TRUSTED_CA_CERTIFICATES_FILE`을 설정하세요. |
 | 악성 코드 검사 | `clamav.enabled`이면 차트의 ClamAV가 시작할 때 `database.clamav.net`에서 시그니처를 내려받고 최신 상태로 유지합니다. | 차트의 ClamAV에는 아직 시그니처 미러를 지정하는 설정이 없습니다. 에어갭 안의 미러에서 최신 상태로 유지하는 자체 ClamAV 데몬을 실행하고, `clamav.host`를 그 주소로 설정하세요. |
 | 연동 | 이메일, SMS와 전화, Slack과 Microsoft Teams, 호스팅된 AI 모델: 각각 설정했을 때만입니다. | 자체 메일 서버, [SMS 및 통화 게이트웨이](/docs/self-hosted/sms-and-call-gateway), [직접 실행하는 모델](/docs/ai/llm-provider)을 사용하세요. |
 

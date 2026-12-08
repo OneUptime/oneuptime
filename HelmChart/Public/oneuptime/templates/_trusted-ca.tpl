@@ -9,8 +9,11 @@ for synthetic monitors' browsers; ssl.skipVerification, which turns every
 check off, was one line. Now the bundle, in one of three places, is mounted in
 every pod that runs OneUptime's code - the app, worker, telemetry writer,
 ingest, nginx (its Node.js sidecar), home, the test server, the migrate Job,
-the ENCRYPTION_SECRET rotation Job, the e2e cron, the global Runner and the
-probes - at MOUNT_PATH, and NODE_EXTRA_CA_CERTS points at it. Node.js
+the ENCRYPTION_SECRET rotation Job, the e2e cron, the global Runner, the
+probes and the SIP Voice Gateway - at MOUNT_PATH, and NODE_EXTRA_CA_CERTS
+points at it. Standalone ClickHouse and Altinity ClickHouseInstallation pods
+also mount the bundle with a config.d/trusted-ca.xml OpenSSL client drop-in
+so S3 / Ceph RGW / MinIO backups and cold tiering trust the internal CA. Node.js
 then trusts it besides the public certificate authorities, and each probe
 hands it to its synthetic monitors' browsers as it starts
 (Probe/Utils/Monitors/SyntheticRuntime/SyntheticBrowserTrust.ts).
@@ -113,4 +116,17 @@ key: {{ $key | quote }}
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.trustedCa.clickhouseXml" -}}
+{{- $mountPath := include "oneuptime.trustedCa.mountPath" . -}}
+{{- $fileName := include "oneuptime.trustedCa.fileName" . -}}
+<clickhouse>
+    <openSSL>
+        <client>
+            <caConfig>{{ printf "%s/%s" $mountPath $fileName }}</caConfig>
+            <loadDefaultCAFile>true</loadDefaultCAFile>
+        </client>
+    </openSSL>
+</clickhouse>
 {{- end -}}

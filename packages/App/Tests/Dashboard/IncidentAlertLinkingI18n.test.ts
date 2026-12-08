@@ -176,7 +176,7 @@ const SOURCE_STRINGS: Array<SourceString> = [
     sources: [SETTINGS_PAGE],
   },
   {
-    text: "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.",
+    text: "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.",
     sources: [SETTINGS_PAGE],
   },
 ];
@@ -194,15 +194,18 @@ const ALREADY_LINKED_MESSAGE: string =
  * create form ("Link New Alert" / "Link New Incident" as its title) gave way
  * to the link dialog, the acknowledge switch's description was reworded
  * because alert reminders stop on acknowledge only when the reminder rule
- * says so, and the settings card stopped saying the switches are off by
- * default when they became on for new projects. Left behind, they would be
- * orphans no page looks up.
+ * says so, the settings card stopped saying the switches are off by
+ * default when they became on for new projects, and the auto-resolve
+ * switch's description was cut to what the switch does and why it is off
+ * (ShortDescriptionsGuard: a switch's description is at most 150
+ * characters). Left behind, they would be orphans no page looks up.
  */
 const RETIRED_KEYS: Array<string> = [
   "Link New Alert",
   "Link New Incident",
   "When the incident is acknowledged, acknowledge every alert linked to it. This stops those alerts' on-call escalations and reminders. Alerts linked to an incident that is already acknowledged are acknowledged as they are linked.",
   "Choose whether the alerts linked to an incident follow it when the incident is acknowledged or resolved. Both are off by default. Alerts are never moved back to an earlier state, and reopening an incident does not reopen its alerts.",
+  "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.",
 ];
 
 interface FeedLabel {
