@@ -250,6 +250,11 @@ describe("AI_COMMAND_STEP_TYPES", () => {
         RunbookStepType.AI,
         RunbookStepType.Kubernetes,
         RunbookStepType.SSH,
+        /*
+         * An external MCP server's call, proxied through a project's own
+         * Runner: never authored in a runbook, never composed by AI.
+         */
+        RunbookStepType.McpProxy,
       ]
         .slice()
         .sort(),
