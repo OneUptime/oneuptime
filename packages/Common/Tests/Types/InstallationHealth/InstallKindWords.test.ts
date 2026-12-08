@@ -2068,4 +2068,65 @@ describe("the Capacity page's and its emails' settings", () => {
       }
     }
   });
+
+  /*
+   * The standalone quickstart (#13405): the .env beside
+   * compose.quickstart.yml and docker compose -f compose.quickstart.yml up
+   * -d, never config.env, npm or a Helm value. Every other install reads
+   * the sentence it read before.
+   */
+  test("on the quickstart, each setting a check says is the quickstart's own; every other install reads its own as before", () => {
+    const quickstart: Array<InstanceCapacityResult> =
+      InstanceCapacityUtil.evaluate({ facts: capacityFacts(QUICKSTART) });
+
+    expect(quickstart).toHaveLength(6);
+
+    for (const result of quickstart) {
+      expect(result.installKind).toBe(QUICKSTART);
+      expect({
+        setting: result.setting,
+        forbidden: NOT_ON_THE_QUICKSTART.exec(said(result))?.[0],
+      }).toEqual({ setting: result.setting, forbidden: undefined });
+    }
+
+    expect(
+      said(
+        quickstart.find((result: InstanceCapacityResult): boolean => {
+          return result.setting === InstanceCapacitySetting.ValkeyMemory;
+        })!,
+      ),
+    ).toBe(
+      "Give Valkey more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. On an external Valkey, raise its maxmemory.",
+    );
+
+    for (const setting of SETTINGS) {
+      const on: (typeof INSTANCE_CAPACITY_SETTINGS)[InstanceCapacitySetting]["on"] =
+        INSTANCE_CAPACITY_SETTINGS[setting].on;
+
+      expect(InstanceCapacityUtil.getSettingSentence(setting, QUICKSTART)).toBe(
+        on[ServerInstallKind.DockerComposeQuickstart],
+      );
+      expect(
+        InstanceCapacityUtil.getSettingSentence(
+          setting,
+          ServerInstallKind.DockerCompose,
+        ),
+      ).toBe(on[ServerInstallKind.DockerCompose]);
+      expect(
+        InstanceCapacityUtil.getSettingSentence(
+          setting,
+          ServerInstallKind.Kubernetes,
+        ),
+      ).toBe(on[ServerInstallKind.Kubernetes]);
+
+      for (const installKind of [ServerInstallKind.Unknown, undefined]) {
+        expect(
+          InstanceCapacityUtil.getSettingSentence(setting, installKind),
+        ).toEqual({
+          template: INSTANCE_CAPACITY_SETTINGS[setting].template,
+          slots: INSTANCE_CAPACITY_SETTINGS[setting].slots,
+        });
+      }
+    }
+  });
 });
