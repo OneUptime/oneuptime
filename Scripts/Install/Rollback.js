@@ -1,7 +1,7 @@
 // The first step of `npm run rollback`: takes OneUptime back to the release
-// that ran here before this one - its files, its config.env template and,
-// once npm run rollback pulls them and runs npm start, its images - on the
-// database as this release left it, or on a backup that release made.
+// that ran here before this one - its files, its config.env template and its
+// images, which npm run rollback's npm start then starts - on the database
+// as this release left it, or on a backup that release made.
 
 const fs = require("fs");
 const path = require("path");
@@ -156,12 +156,14 @@ const restoreBackup = (options) => {
 
 /*
  * Works out the release to go back to, then hands over to Update.js, which
- * checks it, offers a backup, restores the one named, moves the checkout and
- * merges config.env. Resolves to 1 when anything stops it, so npm run
- * rollback stops before pulling images or restarting anything. What a stop
- * there says to run again is npm run rollback (#13098): npm run update, run
- * on its own, has no ONEUPTIME_UPDATE_TO, so it would go to no older
- * release, run no rollback check and restore no backup.
+ * checks it, offers a backup, restores the one named, moves the checkout,
+ * merges config.env and pulls the release's images. Resolves to 1 when
+ * anything stops it, or the pull fails, so npm run rollback stops before
+ * restarting anything. What a stop there says to run again is npm run
+ * rollback (#13098): npm run update, run on its own, has no
+ * ONEUPTIME_UPDATE_TO, so it would go to no older release, run no rollback
+ * check and restore no backup. A pull that fails after restore.sh has
+ * stopped OneUptime on the backup says to start it with npm start (#13109).
  */
 const run = async (options) => {
   const given = options || {};
@@ -323,6 +325,9 @@ const run = async (options) => {
     isInteractive: given.isInteractive,
     prompt: given.prompt,
     runBackup: given.runBackup,
+    // The pull, and docker info for what it needs (PullImages.js, #13109).
+    runOnTerminal: given.runOnTerminal,
+    runCommand: given.runCommand,
     rollback: backup
       ? {
           backup: backup.name,

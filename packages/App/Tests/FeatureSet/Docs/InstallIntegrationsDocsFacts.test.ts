@@ -139,6 +139,7 @@ const SOURCES: Record<string, string> = {
   endpointStatus: "Tests/Scripts/endpoint-status.sh",
   preflight: "Scripts/Install/Preflight.js",
   update: "Scripts/Install/Update.js",
+  pullImages: "Scripts/Install/PullImages.js",
   homeInstaller: "packages/Home/Scripts/Install.sh",
   homeRoutes: "packages/Home/Routes.ts",
   homeConfig: "packages/Home/Utils/Config.ts",
@@ -3045,13 +3046,17 @@ describe("Docker Compose, against the compose files and scripts", () => {
       true,
     );
     expect(readSource("update")).toContain("mergeEnvTemplate(");
-    expect(update).toContain("docker compose pull");
+    // Update.js pulls the images itself, last, and says where things stand when the pull fails (#13109).
+    expect(update).not.toContain("docker compose pull");
+    expect(readSource("update").indexOf("!pullImages({")).toBeGreaterThan(
+      readSource("update").indexOf("!moveCheckout(plan, {"),
+    );
+    expect(readSource("pullImages")).toContain(
+      '"docker",\n  "compose",\n  "pull",',
+    );
     // npm start, then the images of the release it left go (#12845).
     expect(update).toMatch(
       /&& npm run start && node \.\/Scripts\/Install\/OldImages\.js --after-update$/,
-    );
-    expect(update.indexOf("Update.js")).toBeLessThan(
-      update.indexOf("docker compose pull"),
     );
     // configure.sh, which asks for sudo and installs developer tools, is npm run dev's alone.
     expect(update).not.toContain("prerun");
@@ -3065,6 +3070,32 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "`npm run update` adds any new settings from `config.example.env` to your `config.env` (your own values stay), pulls the new images and restarts OneUptime.",
     );
     expect(sectionOf(page, "## Update OneUptime")).not.toContain("sudo");
+
+    /*
+     * What the pull needs, checked with npm start's own code before the
+     * backup or anything else, and what a pull that fails leaves (#13109).
+     */
+    expect(sectionOf(page, "## Update OneUptime")).toContain(
+      "`npm run update` also checks what the pull needs before it changes anything, as `npm start` does: it warns when this server sends through a proxy and the Docker daemon has none, and stops at an `IMAGE_REGISTRY` that Docker Compose refuses. `ONEUPTIME_SKIP_PREFLIGHT=true npm run update` skips these checks. When the pull fails, Docker says why, and `npm run update` says where that leaves you: the release that ran still runs, and this folder's files and `config.env` are the new release's. Once Docker can pull, run `npm run update` again.",
+    );
+    expect(readSource("update").indexOf("!checkBeforePull({")).toBeGreaterThan(
+      -1,
+    );
+    expect(readSource("update").indexOf("!checkBeforePull({")).toBeLessThan(
+      readSource("update").indexOf("await backUpBeforeUpdate("),
+    );
+    expect(readSource("pullImages")).toContain(
+      '} = require("./OutboundProxyPreflight");',
+    );
+    expect(readSource("pullImages")).toContain(
+      "}).concat(imageRegistryFindings(settings));",
+    );
+    expect(readSource("pullImages")).toContain(
+      "if (isTruthy(env[SKIP_SETTING]) || isTruthy(settings.get(SKIP_SETTING))) {",
+    );
+    expect(readSource("pullImages")).toContain(
+      'still runs as it was`\n      : "nothing was started or restarted";',
+    );
 
     // npm run update fetches and moves the checkout itself, after its guard (#12882).
     expect(sectionOf(page, "## Update OneUptime")).toContain(

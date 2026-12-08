@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，每个新设置都放在 `config.example.env` 中解释它的那条注释下方，并打印它们的名称。它会拉取新镜像并重启 OneUptime。在检查了正在运行的版本之后，它还会更新此文件夹中的文件：如果这次更新会跳过某个主要版本，它会在做出任何更改之前停止，并依次打印每个主要版本的命令。
+`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，每个新设置都放在 `config.example.env` 中解释它的那条注释下方，并打印它们的名称。它会拉取新镜像并重启 OneUptime。在检查了正在运行的版本之后，它还会更新此文件夹中的文件：如果这次更新会跳过某个主要版本，它会在做出任何更改之前停止，并依次打印每个主要版本的命令。拉取失败时，它会在 Docker 的错误下方说明这一点：原来运行的版本仍在运行，而此文件夹中的文件和 `config.env` 已经是新版本的了。等 Docker 能够拉取镜像后，再次运行 `npm run update`。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -281,7 +281,7 @@ OneUptime 发布频繁，次要版本也可能带有破坏性变更。请选择�
 npm run rollback
 ```
 
-`npm run rollback` 会回滚到当前版本之前运行的版本，该版本由 `npm start` 和 `npm run update` 记录。要回滚到其他版本，请指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它会检出该版本的标签，并把 `config.env` 中的 `APP_TAG` 设为该版本（在 Enterprise Edition 上带有 `enterprise-` 前缀），然后拉取该版本的镜像，并用该版本自己的 compose 文件启动它们。在做出任何更改之前，它会读取自该版本以来的架构迁移：如果其中某个迁移删除或更改了该版本使用的内容，它不会做出任何更改，并会指出该版本做的最新备份。
+`npm run rollback` 会回滚到当前版本之前运行的版本，该版本由 `npm start` 和 `npm run update` 记录。要回滚到其他版本，请指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它会检出该版本的标签，并把 `config.env` 中的 `APP_TAG` 设为该版本（在 Enterprise Edition 上带有 `enterprise-` 前缀），然后拉取该版本的镜像，并用该版本自己的 compose 文件启动它们。在做出任何更改之前，它会读取自该版本以来的架构迁移：如果其中某个迁移删除或更改了该版本使用的内容，它不会做出任何更改，并会指出该版本做的最新备份。与 `npm run update` 一样，它在做出任何更改之前会检查拉取镜像所需的条件，`ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` 会跳过这些检查。无法拉取较旧版本的镜像时，它会在 Docker 的错误下方说明这一点：原来运行的版本仍在运行，而此文件夹中的文件和 `config.env` 已经是较旧版本的了。等 Docker 能够拉取镜像后，再次运行 `npm run rollback`；如果较旧版本没有 `npm run rollback`，则运行 `npm start`。
 
 要在较旧版本做的某个备份上回滚，请指定该备份：
 
@@ -289,7 +289,7 @@ npm run rollback
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-备份的名称以创建它的版本结尾，`npm run restore` 会在恢复之前显示该版本。`npm run rollback` 会用 `restore.sh --rollback` 以该备份替换数据库：它会先保存被替换的数据库，并保持备份中的架构不变，然后在其上启动创建该备份的版本。自该备份以来写入的内容会丢失。
+备份的名称以创建它的版本结尾，`npm run restore` 会在恢复之前显示该版本。`npm run rollback` 会用 `restore.sh --rollback` 以该备份替换数据库：它会先保存被替换的数据库，并保持备份中的架构不变，然后在其上启动创建该备份的版本。自该备份以来写入的内容会丢失。如果那时无法拉取该版本的镜像，OneUptime 会如 `npm run rollback` 所说，停在该备份上：等 Docker 能够拉取镜像后，`npm start` 会在其上启动该版本。
 
 `npm run rollback` 最多只能回滚到 14.0.94。要回滚到更旧的版本，请检出它的标签，把 `APP_TAG` 设为该版本，然后运行 `npm run pull` 和 `npm start`。
 
