@@ -150,6 +150,27 @@ sipVoiceGateway:
 
 3. Убедитесь, что `GET /voices` на контейнере шлюза возвращает `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, ваши модели в `piperVoices` и пустой список `orphanedPiperVoices` без `warning`. OneUptime автоматически сопоставляет язык каждого вызова (например, `fr-FR`, `de-DE` или `en-US`) с подходящим голосовым файлом.
 
+### Регистрация транка SIP REGISTER
+
+По умолчанию (`SIP_REGISTER_ENABLED=false`) SIP Voice Gateway работает как статический IP-транк. Для АТС вроде **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** или **FreeSWITCH**, которым требуется активная регистрация RFC 3261 `REGISTER` (или маршрутизация входящих DID на зарегистрированную учётную запись SIP за NAT), включите регистрацию транка:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+В Docker Compose задайте `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300`, а при необходимости `SIP_AUTH_USERNAME` и `SIP_PUBLIC_HOST` в `config.env`. Текущее состояние регистрации (`disabled`, `registering`, `registered`, `failed`), срок действия и признак деградации отображаются в `GET /healthz` и `POST /test`, а при завершении работы шлюз корректно снимает регистрацию с `Expires: 0`.
+
 ## Следующие шаги
 
 :::cards

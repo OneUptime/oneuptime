@@ -132,6 +132,21 @@ spec:
         - name: SIP_LOCAL_IP
           value: {{ include "oneuptime.envValue" $sip.localIp }}
         {{- end }}
+        {{- $register := $sip.register | default dict }}
+        {{- if $register.enabled }}
+        - name: SIP_REGISTER_ENABLED
+          value: "true"
+        - name: SIP_REGISTER_EXPIRES
+          value: {{ default 300 $register.expiresSeconds | toString | quote }}
+        {{- if trim (toString (default "" $register.authUsername)) }}
+        - name: SIP_AUTH_USERNAME
+          value: {{ include "oneuptime.envValue" $register.authUsername }}
+        {{- end }}
+        {{- if trim (toString (default "" $register.contactHost)) }}
+        - name: SIP_PUBLIC_HOST
+          value: {{ include "oneuptime.envValue" $register.contactHost }}
+        {{- end }}
+        {{- end }}
         {{- if or $secretName (trim (toString (default "" $gw.gatewaySecret))) }}
         - name: GATEWAY_SECRET
           {{- if $secretName }}

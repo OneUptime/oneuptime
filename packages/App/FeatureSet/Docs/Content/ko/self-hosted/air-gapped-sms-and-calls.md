@@ -150,6 +150,27 @@ sipVoiceGateway:
 
 3. 게이트웨이 컨테이너의 `GET /voices`가 `warning` 없이 `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, `piperVoices`의 모델 목록 및 빈 `orphanedPiperVoices`를 반환하는지 확인합니다. OneUptime은 각 통화의 언어(예: `fr-FR`, `de-DE`, `en-US`)를 일치하는 음성 파일로 자동 라우팅합니다.
 
+### SIP REGISTER 트렁크 등록
+
+기본값(`SIP_REGISTER_ENABLED=false`)에서 SIP Voice Gateway는 정적 IP 피어 트렁크로 동작합니다. 활성 RFC 3261 `REGISTER` 바인딩을 요구하거나 NAT 뒤의 등록된 SIP 계정으로 수신 DID를 라우팅하는 **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM**, **FreeSWITCH** 등의 PBX에서는 트렁크 등록을 활성화하세요.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+Docker Compose에서는 `config.env`에 `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` 및 선택적으로 `SIP_AUTH_USERNAME`과 `SIP_PUBLIC_HOST`를 설정합니다. 실시간 등록 상태(`disabled`, `registering`, `registered`, `failed`), 만료 시각 및 성능 저하 여부는 `GET /healthz`와 `POST /test`에 표시되며 종료 시 게이트웨이가 `Expires: 0`으로 안전하게 등록을 해제합니다.
+
 ## 다음 단계
 
 :::cards

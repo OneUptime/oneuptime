@@ -150,6 +150,27 @@ sipVoiceGateway:
 
 3. 确认网关容器上的 `GET /voices` 返回 `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、`piperVoices` 中的模型列表以及空的 `orphanedPiperVoices` 列表且没有 `warning`。OneUptime 会自动将每次通话的语言（如 `fr-FR`、`de-DE` 或 `en-US`）路由到匹配的语音文件。
 
+### SIP REGISTER 中继注册
+
+默认情况下（`SIP_REGISTER_ENABLED=false`），SIP Voice Gateway 以静态 IP 对等中继模式运行。对于需要主动 RFC 3261 `REGISTER` 绑定的 PBX（如 **Wazo Platform**、**Asterisk / FreePBX**、**3CX**、**Cisco CUCM** 或 **FreeSWITCH**，或在 NAT 后将呼入 DID 路由到已注册 SIP 账号的场景），可启用中继注册：
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+在 Docker Compose 中，请在 `config.env` 中设置 `SIP_REGISTER_ENABLED=true`、`SIP_REGISTER_EXPIRES=300`，并按需设置 `SIP_AUTH_USERNAME` 和 `SIP_PUBLIC_HOST`。实时注册状态（`disabled`、`registering`、`registered`、`failed`）、到期时间及降级状态会在 `GET /healthz` 和 `POST /test` 中报告，且网关在关闭时会发送 `Expires: 0` 进行优雅注销。
+
 ## 后续步骤
 
 :::cards

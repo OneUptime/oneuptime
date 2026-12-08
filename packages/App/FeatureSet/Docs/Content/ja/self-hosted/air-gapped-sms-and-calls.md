@@ -150,6 +150,27 @@ sipVoiceGateway:
 
 3. ゲートウェイコンテナの `GET /voices` が `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、配置した `piperVoices`、空の `orphanedPiperVoices` を返し、`warning` が出ないことを確認します。OneUptime は各通話の言語（`fr-FR`、`de-DE`、`en-US` など）を対応する音声ファイルへ自動的にルーティングします。
 
+### SIP REGISTER トランク登録
+
+デフォルト（`SIP_REGISTER_ENABLED=false`）では、SIP Voice Gateway は静的 IP ピアトランクとして動作します。**Wazo Platform**、**Asterisk / FreePBX**、**3CX**、**Cisco CUCM**、または **FreeSWITCH** など、アクティブな RFC 3261 `REGISTER` バインディングを必要とする PBX（または NAT 配下の登録済み SIP アカウントに着信 DID をルーティングする環境）では、トランク登録を有効にします。
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+Docker Compose では、`config.env` に `SIP_REGISTER_ENABLED=true`、`SIP_REGISTER_EXPIRES=300`、および必要に応じて `SIP_AUTH_USERNAME` と `SIP_PUBLIC_HOST` を設定します。現在の登録状態（`disabled`、`registering`、`registered`、`failed`）、有効期限、および劣化状態は `GET /healthz` と `POST /test` に報告され、シャットダウン時には `Expires: 0` で正常に登録解除されます。
+
 ## 次のステップ
 
 :::cards

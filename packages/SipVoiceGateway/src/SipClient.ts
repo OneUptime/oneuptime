@@ -85,7 +85,7 @@ export interface SipBridgeLegResult {
   callerHungUp: boolean;
 }
 
-interface SipTransportHandle {
+export interface SipTransportHandle {
   localAddress: string;
   localPort: number;
   transportName: "UDP" | "TCP" | "TLS";
@@ -129,7 +129,7 @@ function randomTag(): string {
   return crypto.randomBytes(6).toString("hex");
 }
 
-function openSipTransport(
+export function openSipTransport(
   config: SipEndpointConfig,
   connectTimeoutMs: number,
 ): Promise<SipTransportHandle> {

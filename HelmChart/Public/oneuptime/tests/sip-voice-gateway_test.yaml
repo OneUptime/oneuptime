@@ -298,3 +298,60 @@ tests:
                   path: ca-certificates.pem
               optional: true
         documentIndex: 0
+
+  - it: emits no SIP_REGISTER_* env vars when sipVoiceGateway.sip.register.enabled is false
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "10.0.0.10"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_ENABLED
+          any: true
+        documentIndex: 0
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_EXPIRES
+          any: true
+        documentIndex: 0
+
+  - it: injects SIP_REGISTER_* env vars when sipVoiceGateway.sip.register.enabled is true
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "wazo.internal.gov"
+      sipVoiceGateway.sip.username: "oneuptime-trunk"
+      sipVoiceGateway.sip.register.enabled: true
+      sipVoiceGateway.sip.register.expiresSeconds: 180
+      sipVoiceGateway.sip.register.authUsername: "oneuptime-auth"
+      sipVoiceGateway.sip.register.contactHost: "10.20.0.50"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_ENABLED
+            value: "true"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_EXPIRES
+            value: "180"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_AUTH_USERNAME
+            value: "oneuptime-auth"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_PUBLIC_HOST
+            value: "10.20.0.50"
+        documentIndex: 0

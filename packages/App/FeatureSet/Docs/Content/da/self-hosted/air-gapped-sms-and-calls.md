@@ -150,6 +150,27 @@ sipVoiceGateway:
 
 3. Bekræft at `GET /voices` på gateway-containeren rapporterer `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, dine klargjorte modeller i `piperVoices` samt en tom `orphanedPiperVoices`-liste uden `warning`. OneUptime dirigerer automatisk hvert opkalds sprog (såsom `fr-FR`, `de-DE` eller `en-US`) til den matchende stemmefil.
 
+### SIP REGISTER-trunkregistrering
+
+Som standard (`SIP_REGISTER_ENABLED=false`) fungerer SIP Voice Gateway som en statisk IP-peer-trunk. Til PBX'er såsom **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** eller **FreeSWITCH**, der kræver en aktiv RFC 3261 `REGISTER`-binding (eller dirigerer indgående DID'er til en registreret SIP-konto bag NAT), skal du aktivere trunkregistrering:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+I Docker Compose angiver du `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` samt valgfrit `SIP_AUTH_USERNAME` og `SIP_PUBLIC_HOST` i `config.env`. Aktuel registreringsstatus (`disabled`, `registering`, `registered`, `failed`), udløbstidspunkt og forringet sundhed rapporteres på `GET /healthz` og `POST /test`, og gatewayen sender en kontrolleret afregistrering med `Expires: 0` ved nedlukning.
+
 ## Næste trin
 
 :::cards
