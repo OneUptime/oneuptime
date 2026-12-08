@@ -1,4 +1,9 @@
 import Encryption from "./Encryption";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+} from "../../Types/InstallationHealth/InstallKindWords";
+import { ServerInstallKind } from "../../Types/ServerSetup/ServerSetupChecklist";
 
 /*
  * WHETHER ENCRYPTION_SECRET IS THE KEY THIS DATABASE WAS ENCRYPTED WITH
@@ -64,6 +69,31 @@ export const ENCRYPTION_SECRET_MISMATCH_FIX: string =
   "Set ENCRYPTION_SECRET back to the value it had when the data was written (your config.env backup, the <release>-secrets Secret, or your secret store).";
 
 export const ENCRYPTION_SECRET_MISMATCH_MESSAGE: string = `${ENCRYPTION_SECRET_MISMATCH_PROBLEM} ${ENCRYPTION_SECRET_MISMATCH_FIX}`;
+
+/*
+ * The fix in the words of the standalone quickstart (#13059), which has no
+ * config.env and no Secret: its init-secrets keeps the key in the
+ * server-secrets volume, and its backup is oneuptime-secrets.tar (the Docker
+ * Compose guide, "Back up the quickstart"). The same words as
+ * InstallationHealth's EncryptionSecretMismatch on the quickstart.
+ */
+export const ENCRYPTION_SECRET_MISMATCH_FIX_ON: InstallKindWords = {
+  [ServerInstallKind.DockerComposeQuickstart]:
+    "Set ENCRYPTION_SECRET back to the value it had when the data was written: the quickstart keeps it in its server-secrets volume, which oneuptime-secrets.tar backs up (tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET prints it). Put that value in ENCRYPTION_SECRET in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+};
+
+// What is wrong, and what to do on this install: the message above anywhere else.
+export const getEncryptionSecretMismatchMessage: (
+  installKind: ServerInstallKind | null | undefined,
+) => string = (installKind: ServerInstallKind | null | undefined): string => {
+  const fix: string = getInstallKindWords({
+    installKind: installKind,
+    both: ENCRYPTION_SECRET_MISMATCH_FIX,
+    byInstallKind: ENCRYPTION_SECRET_MISMATCH_FIX_ON,
+  });
+
+  return `${ENCRYPTION_SECRET_MISMATCH_PROBLEM} ${fix}`;
+};
 
 // The setting that starts OneUptime anyway, by its name.
 export const ALLOW_ENCRYPTION_SECRET_MISMATCH: string =
@@ -203,12 +233,20 @@ export default class EncryptionKeyCheck {
    * stops it, unless ALLOW_ENCRYPTION_SECRET_MISMATCH=true; a sample that
    * does not read is said, once, and the boot goes on. Either line is an
    * error, logged whatever LOG_LEVEL is but OFF, and on one line: what
-   * npm run doctor and diagnose.sh look for in a container's log.
+   * npm run doctor and diagnose.sh look for in a container's log. Its fix
+   * is in the words of the install it runs on (installKind): the
+   * quickstart's own on the quickstart; left out, the words that name every
+   * install.
    */
   public static getBootAction(data: {
     result: EncryptionKeyCheckResult;
     allowMismatch: boolean;
+    installKind?: ServerInstallKind | null | undefined;
   }): EncryptionKeyCheckBootAction {
+    const mismatch: string = getEncryptionSecretMismatchMessage(
+      data.installKind,
+    );
+
     switch (data.result.verdict) {
       /*
        * The setting is named, never written as NAME=value: the log's
@@ -220,7 +258,7 @@ export default class EncryptionKeyCheck {
             refusesToStart: false,
             log: {
               level: "error",
-              message: `${ENCRYPTION_SECRET_MISMATCH_MESSAGE} ${ALLOW_ENCRYPTION_SECRET_MISMATCH} is true, so OneUptime starts anyway, and what it encrypts from now on is encrypted with this key. Take ${ALLOW_ENCRYPTION_SECRET_MISMATCH} out once ENCRYPTION_SECRET is right.`,
+              message: `${mismatch} ${ALLOW_ENCRYPTION_SECRET_MISMATCH} is true, so OneUptime starts anyway, and what it encrypts from now on is encrypted with this key. Take ${ALLOW_ENCRYPTION_SECRET_MISMATCH} out once ENCRYPTION_SECRET is right.`,
             },
           };
         }
@@ -229,7 +267,7 @@ export default class EncryptionKeyCheck {
           refusesToStart: true,
           log: {
             level: "error",
-            message: `${ENCRYPTION_SECRET_MISMATCH_MESSAGE} OneUptime did not start, so nothing is written with the wrong key. To start it with this key anyway, set ${ALLOW_ENCRYPTION_SECRET_MISMATCH} to true.`,
+            message: `${mismatch} OneUptime did not start, so nothing is written with the wrong key. To start it with this key anyway, set ${ALLOW_ENCRYPTION_SECRET_MISMATCH} to true.`,
           },
         };
       case EncryptionKeyCheckVerdict.SampleDoesNotMatch:
@@ -237,7 +275,7 @@ export default class EncryptionKeyCheck {
           refusesToStart: false,
           log: {
             level: "error",
-            message: `${ENCRYPTION_SECRET_MISMATCH_MESSAGE} (${data.result.sample?.unread || 0} of ${(data.result.sample?.read || 0) + (data.result.sample?.unread || 0)} stored values sampled do not decrypt with it.)`,
+            message: `${mismatch} (${data.result.sample?.unread || 0} of ${(data.result.sample?.read || 0) + (data.result.sample?.unread || 0)} stored values sampled do not decrypt with it.)`,
           },
         };
       case EncryptionKeyCheckVerdict.Unknown:
