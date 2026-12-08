@@ -128,7 +128,9 @@ import AlertViewIncidents from "../../../../App/FeatureSet/Dashboard/src/Pages/A
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import { LINK_OPTIONS_LIMIT } from "../../../../App/FeatureSet/Dashboard/src/Components/IncidentAlert/IncidentAlertLink";
 import Alert from "../../../Models/DatabaseModels/Alert";
+import AlertSeverity from "../../../Models/DatabaseModels/AlertSeverity";
 import AlertState from "../../../Models/DatabaseModels/AlertState";
+import { DatabaseBaseModelType } from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentAlert from "../../../Models/DatabaseModels/IncidentAlert";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
@@ -202,6 +204,23 @@ const recentIncidents: RecentIncidentsFunction = (): Array<Incident> => {
   return [newest, older];
 };
 
+/*
+ * The lists each page reads as it opens, to draw its rows: an incident's page
+ * the alerts' states and, since #13428 added the Severity column, their
+ * severities; an alert's page the incidents' states. The dialog's options are
+ * read only once it opens.
+ */
+const LISTS_READ_ON_OPEN: Map<
+  React.FunctionComponent<PageComponentProps>,
+  Array<DatabaseBaseModelType>
+> = new Map<
+  React.FunctionComponent<PageComponentProps>,
+  Array<DatabaseBaseModelType>
+>([
+  [IncidentViewAlerts, [AlertState, AlertSeverity]],
+  [AlertViewIncidents, [IncidentState]],
+]);
+
 let failOptions: boolean = false;
 
 type AnswerListFunction = (request: any) => Promise<unknown>;
@@ -209,7 +228,11 @@ type AnswerListFunction = (request: any) => Promise<unknown>;
 const answerList: AnswerListFunction = async (
   request: any,
 ): Promise<unknown> => {
-  if (request.modelType === AlertState || request.modelType === IncidentState) {
+  if (
+    request.modelType === AlertState ||
+    request.modelType === AlertSeverity ||
+    request.modelType === IncidentState
+  ) {
     return listResult([]);
   }
 
@@ -253,9 +276,21 @@ const openPage: OpenPageFunction = async (
     </MemoryRouter>,
   );
 
-  // The state list lands after the first render.
+  /*
+   * The page's lists land after the first render: each once, and nothing
+   * else read with them.
+   */
+  const lists: Array<DatabaseBaseModelType> = LISTS_READ_ON_OPEN.get(page)!;
+
   await waitFor(() => {
-    expect(getListMock).toHaveBeenCalledTimes(1);
+    const listed: Array<DatabaseBaseModelType> = getListMock.mock.calls.map(
+      (call: Array<any>): DatabaseBaseModelType => {
+        return call[0].modelType;
+      },
+    );
+
+    expect(listed).toHaveLength(lists.length);
+    expect(listed).toEqual(expect.arrayContaining(lists));
   });
   await waitFor(() => {
     expect(capturedTables.length).toBeGreaterThan(1);
