@@ -224,6 +224,7 @@ const CHAT_PAGES: ReadonlyArray<string> = [SLACK, TEAMS];
 const CONNECT_ENTRY_PAGES: ReadonlyArray<string> = [
   ...CHAT_PAGES,
   MATTERMOST,
+  MATRIX,
   "alerts/index",
   "incidents/index",
   "on-call/index",
@@ -611,7 +612,8 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
     expect(userSettings).toContain("useWorkspaceSideMenuSection(");
     expect(CONNECT_PAGE.test(userSettings)).toBe(false);
 
-    for (const page of CHAT_PAGES) {
+    // Matrix's page says it too, in its rule step.
+    for (const page of [...CHAT_PAGES, MATRIX]) {
       expect(englishPage(page)).toContain(
         "The **Workspace** section lists only the chat workspaces your project has connected",
       );
@@ -623,6 +625,7 @@ describe("Slack and Microsoft Teams, against the Dashboard and the server", () =
       [SLACK, "Install OneUptime in your Slack workspace"],
       [TEAMS, "Grant admin consent"],
       [MATTERMOST, "Connect the project"],
+      [MATRIX, "Test and connect in OneUptime"],
     ];
 
     for (const [page, step] of steps) {

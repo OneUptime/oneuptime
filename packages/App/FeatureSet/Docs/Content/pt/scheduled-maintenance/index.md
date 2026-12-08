@@ -55,7 +55,7 @@ Abra **Manutenção programada** no menu **Produtos** da barra superior. A lista
 | Seção         | O que você faz ali                                                                                                         |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | **Visão geral** | **Todos os eventos de manutenção**, **Eventos de manutenção em andamento**, cujo selo conta os eventos em andamento neste momento, e **Calendário de manutenção**: cada evento em um mês, uma semana ou um dia, ao lado dos calendários de fora do projeto que você adicionar. |
-| **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matriz**, conforme o que o projeto conectou, ou **Conectar um espaço de trabalho** quando não tem nenhum. |
+| **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**, conforme o que o projeto conectou, ou **Conectar um espaço de trabalho** quando não tem nenhum. |
 | **Regras**    | **Regras de proprietário**, **Regras de runbook**, **Regras de Rótulos**, **Regras de lembrete**, **Registros de auditoria**: quem criou, alterou ou excluiu qualquer uma delas, e quando. |
 | **Configurações** | **Estado da manutenção**, **Modelos de manutenção**, **Modelos de notas**, **Aprovação de notas públicas**, **Campos personalizados**, **Medições**, **Configurações do calendário**, **Numeração**. |
 

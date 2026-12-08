@@ -132,7 +132,7 @@ const LANGUAGES: ReadonlyArray<string> = fs
   .sort();
 
 describe("the menus the paths are held to, read from their sources", () => {
-  test("User Settings: where you are notified is open, Profile & Calendar and Workspace start folded", () => {
+  test("User Settings: where you are notified is open, Profile & Calendar and Workspace (Slack, Microsoft Teams, Mattermost and Matrix) start folded", () => {
     const sections: Array<SettingsMenuSection> = MENUS.userSettings.sections;
 
     expect(
@@ -161,10 +161,15 @@ describe("the menus the paths are held to, read from their sources", () => {
 
     expect(workspace.folded).toBe(true);
     // User Settings has no page to connect a workspace; it links your own account.
-    expect(workspace.items).toEqual(["Slack", "Microsoft Teams", "Mattermost"]);
+    expect(workspace.items).toEqual([
+      "Slack",
+      "Microsoft Teams",
+      "Mattermost",
+      "Matrix",
+    ]);
   });
 
-  test("Project Settings: Slack, Microsoft Teams and Mattermost are in the folded Workspace section", () => {
+  test("Project Settings: Slack, Microsoft Teams, Mattermost and Matrix are in the folded Workspace section", () => {
     const workspace: SettingsMenuSection = section(
       MENUS.projectSettings.sections,
       "Workspace",
@@ -172,12 +177,18 @@ describe("the menus the paths are held to, read from their sources", () => {
 
     expect(workspace.folded).toBe(true);
     expect(workspace.items).toEqual(
-      expect.arrayContaining(["Slack", "Microsoft Teams", "Mattermost"]),
+      expect.arrayContaining([
+        "Slack",
+        "Microsoft Teams",
+        "Mattermost",
+        "Matrix",
+      ]),
     );
     expect(MENUS.chatWorkspaces).toEqual([
       "Slack",
       "Microsoft Teams",
       "Mattermost",
+      "Matrix",
     ]);
   });
 
@@ -432,6 +443,19 @@ describe("every path OneUptime writes is one a reader can follow", () => {
     [
       "App/FeatureSet/Dashboard/src/Components/Mattermost/MattermostIntegration.tsx",
       [[PROJECT_SETTINGS, "Workspace", "Mattermost"]],
+    ],
+    // Matrix's refusal, its bot's reply to an unlinked sender, and its account card.
+    [
+      "Common/Server/API/MatrixAPI.ts",
+      [[PROJECT_SETTINGS, "Workspace", "Matrix"]],
+    ],
+    [
+      "Common/Server/Utils/Workspace/Matrix/MatrixActions.ts",
+      [[USER_SETTINGS, "Workspace", "Matrix"]],
+    ],
+    [
+      "App/FeatureSet/Dashboard/src/Components/Matrix/MatrixIntegration.tsx",
+      [[PROJECT_SETTINGS, "Workspace", "Matrix"]],
     ],
   ])(
     "%s names the real way there",
@@ -882,6 +906,52 @@ describe("Microsoft Teams is named as the product, never as the bare Teams", () 
     // What the maintainer saw: in Persian and Korean "Teams" is teams of people.
     for (const language of ["fa", "ko"]) {
       expect(drawnTitle(readLocale(language), "Teams")).not.toContain("Teams");
+    }
+  });
+});
+
+/*
+ * A chat workspace's entry - in both menus' Workspace section, its
+ * breadcrumbs, a record's tab - is the product's name, which every language
+ * writes as English does: it is on the Dashboard's list of what reads the
+ * same in every language. The Matrix integration (#13453) took the key
+ * "Matrix", which the ATT&CK Coverage page's toggle had worded as a
+ * mathematical matrix, so fourteen languages drew Project Settings →
+ * Workspace → Matriz, Matrice, マトリクス or 矩阵. The toggle has a key of
+ * its own now, "ATT&CK matrix".
+ */
+describe("each chat workspace is called by its product's name, in every language", () => {
+  test("each one's name is on the list of what reads the same in every language", () => {
+    const sameAsEnglish: Array<string> = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          PACKAGES_ROOT,
+          "App/FeatureSet/Dashboard/i18n/SameAsEnglish.json",
+        ),
+        "utf8",
+      ),
+    ) as Array<string>;
+
+    expect(MENUS.chatWorkspaces).toContain("Matrix");
+
+    for (const workspace of MENUS.chatWorkspaces) {
+      expect({ workspace, listed: sameAsEnglish.includes(workspace) }).toEqual({
+        workspace,
+        listed: true,
+      });
+    }
+  });
+
+  test("every language draws each one as written", () => {
+    for (const language of LANGUAGES) {
+      const locale: Record<string, unknown> = readLocale(language);
+
+      expect({
+        language,
+        drawn: MENUS.chatWorkspaces.map((workspace: string): string => {
+          return drawnTitle(locale, workspace);
+        }),
+      }).toEqual({ language, drawn: [...MENUS.chatWorkspaces] });
     }
   });
 });

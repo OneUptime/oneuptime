@@ -90,7 +90,7 @@ Ett projekts första policy kan göra det redan när den skapas: låt **Utlös d
 | **Scheman** | **Jourscheman**, **Tidslinje för jourscheman**, **Användaråsidosättningar**: vem som täcker upp för någon medan hen är borta, **Helgdagskalendrar**: helgdagar inlagda en gång för de lager och arbetstider som hoppar över dem, och **Kalenderflöden** |
 | **Avancerad** | **Exekveringsloggar** och **Arkiverade policyer** |
 | **Rapporter** | **Användarens jourtid**: hur länge varje person hade jour |
-| **Arbetsyta** | **Slack**, **Microsoft Teams** och **Mattermost**: regler som publicerar jourhändelser i en kanal |
+| **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matrix**: regler som publicerar jourhändelser i en kanal |
 | **Inställningar** | **Anpassade fält**, **Etikettregler** och **Ägarregler** |
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI** och **AI-assistenter**: jour konfigurerad från kod |
 

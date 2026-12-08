@@ -69905,6 +69905,7 @@
   "Send link again": "Send link again",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.",
   "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "ATT&CK matrix": "ATT&CK matrix",
   "MQTT Broker URL": "MQTT Broker URL",
   "MQTT CA Certificate (PEM)": "MQTT CA Certificate (PEM)",
   "MQTT Client Certificate (PEM)": "MQTT Client Certificate (PEM)",

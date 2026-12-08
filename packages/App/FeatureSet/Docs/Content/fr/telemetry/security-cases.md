@@ -225,7 +225,7 @@ Les cartes sont affichées pour les lecteurs du dossier qui peuvent aussi lire l
 
 ## Priorités et statuts des dossiers
 
-Chaque projet a ses propres priorités et statuts de dossier, sous **Produits → Événements de sécurité → Paramètres → Priorités des dossiers** et **Statuts des dossiers**. Renommez-les, changez leur couleur, faites-les glisser dans un autre ordre et ajoutez les vôtres, comme un statut « Triage » ou une priorité « Urgence » au-dessus de **Critique**. Un nouveau nom s'affiche partout à la fois : dans la file, sur les pages des dossiers et la vue d'ensemble, dans les notifications, dans Slack, Microsoft Teams et Mattermost, et dans les messages des playbooks.
+Chaque projet a ses propres priorités et statuts de dossier, sous **Produits → Événements de sécurité → Paramètres → Priorités des dossiers** et **Statuts des dossiers**. Renommez-les, changez leur couleur, faites-les glisser dans un autre ordre et ajoutez les vôtres, comme un statut « Triage » ou une priorité « Urgence » au-dessus de **Critique**. Un nouveau nom s'affiche partout à la fois : dans la file, sur les pages des dossiers et la vue d'ensemble, dans les notifications, dans Slack, Microsoft Teams, Mattermost et Matrix, et dans les messages des playbooks.
 
 Certains sont prédéfinis, car OneUptime lit ce qu'ils signifient. On peut les renommer et changer leur couleur, mais pas les supprimer ni les archiver, et ils gardent leur ordre :
 
@@ -238,7 +238,7 @@ Certains sont prédéfinis, car OneUptime lit ce qu'ils signifient. On peut les 
 | Les priorités Critique, Élevé, Medium, Low et Informatifs | Une détection ouvre son dossier à la priorité de sa gravité, et un dossier ouvert par quelqu'un commence à Medium |
 
 - L'emplacement d'un statut décide de ce que compte un dossier qui s'y trouve, comme le montre la colonne **Compte comme** : à partir du statut pris en charge, pris en charge ; à partir du statut confiné, confiné ; à partir du statut fermé, fermé. Un statut que vous ajoutez se place juste au-dessus du statut fermé, et faire passer un dossier dans un statut qui le ferme demande d'abord un verdict.
-- Le rang d'une priorité indique son urgence, la plus urgente en premier : **Pour les dossiers d'au moins**, les choix de notification et les règles Slack, Microsoft Teams et Mattermost lisent cet ordre. Une priorité que vous ajoutez se place à la fin, et la colonne **Gravité de la détection** indique quelles détections ouvrent leurs dossiers à chaque priorité prédéfinie.
+- Le rang d'une priorité indique son urgence, la plus urgente en premier : **Pour les dossiers d'au moins**, les choix de notification et les règles Slack, Microsoft Teams, Mattermost et Matrix lisent cet ordre. Une priorité que vous ajoutez se place à la fin, et la colonne **Gravité de la détection** indique quelles détections ouvrent leurs dossiers à chaque priorité prédéfinie.
 
 Pour ne plus utiliser un statut ou une priorité à vous, utilisez **Archiver** sur sa ligne. Plus personne ne peut le choisir, et l'API, Terraform et MCP le refusent, mais les dossiers qui l'ont le gardent, et vous pouvez toujours filtrer dessus. Les valeurs archivées sont listées dans la section repliée **Statuts de dossier archivés** ou **Priorités de dossier archivées** sous le tableau, où **Désarchiver** en rétablit une. **Supprimer** est refusé tant que des dossiers ont la valeur ou qu'un playbook part de la priorité.
 
@@ -319,9 +319,9 @@ Aucun message WhatsApp n'est envoyé pour les dossiers de sécurité. Une notifi
 
 Une étape en attente de votre approbation vous arrive dans Slack ou Microsoft Teams sous forme d'un message depuis lequel vous pouvez l'approuver, et son e-mail dit ce que l'étape va faire et pourquoi : voir [Approuver depuis Slack et Microsoft Teams](#approuver-depuis-slack-et-microsoft-teams).
 
-### Publier dans des canaux Slack, Microsoft Teams et Mattermost
+### Publier dans des canaux Slack, Microsoft Teams, Mattermost et Matrix
 
-Pour publier dans un canal, ajoutez une règle sous **Produits → Événements de sécurité → Espace de travail → Slack** (ou **Microsoft Teams**, **Mattermost** ou **Matrice**). Si aucun n'est connecté, la seule entrée de la section est **Connecter un espace de travail**. Une règle nomme les canaux où publier (et, dans Microsoft Teams, les conversations) et, si vous le souhaitez, les dossiers qu'elle concerne :
+Pour publier dans un canal, ajoutez une règle sous **Produits → Événements de sécurité → Espace de travail → Slack** (ou **Microsoft Teams**, **Mattermost** ou **Matrix**). Si aucun n'est connecté, la seule entrée de la section est **Connecter un espace de travail**. Une règle nomme les canaux où publier (et, dans Microsoft Teams, les conversations) et, si vous le souhaitez, les dossiers qu'elle concerne :
 
 | Condition | Correspond à |
 | --- | --- |
@@ -546,7 +546,7 @@ Au-dessus, un bandeau montre comment la sécurité est mise en place : ses sourc
 
 - **Risque des entités** classe les utilisateurs, hôtes et adresses selon leur score de risque, les plus à risque d'abord, et **Entités les plus à risque** sur la vue d'ensemble montre le haut de cette même liste. Sélectionnez une entité pour voir pourquoi elle est à risque. Sous la liste, **Rechercher une entité** recherche n'importe quelle valeur dans 30 jours d'événements, un domaine ou un hachage de fichier aussi, et l'ouvre dans **Corréler**.
 - **Bibliothèque de règles** propose des règles de détection prêtes à l'emploi, pour les menaces visant les identités, les terminaux, le cloud, le réseau, le web et Kubernetes. Chacune est une règle Sigma écrite pour les champs vers lesquels chaque source connectée est normalisée. Sa ligne indique ce qu'elle détecte, les tactiques et techniques MITRE ATT&CK auxquelles elle se rattache, les événements qu'elle lit et s'il en est arrivé au cours des 7 derniers jours (**Reçus** ou **Non reçus**), ainsi que sa gravité. Filtrez la liste par catégorie, par les données que lisent les règles et selon que vous les avez ajoutées ou non, ou cherchez-y par nom, technique ATT&CK ou gravité ; l'adresse de la page conserve les filtres. Sélectionnez une règle pour voir ses détails : comment commencer à envoyer les événements qu'elle lit, comment elle s'exécute, et sa règle Sigma. **Ajouter** la crée comme l'une de vos règles de détection, activée et ouvrant des dossiers plutôt que des alertes ; modifiez-la sous **Règles de détection** comme n'importe quelle autre. Les règles marquées **Recommandés** trouvent des menaces dans des données que OneUptime a déjà, et un bouton ajoute celles que vous n'avez pas encore.
-- **Couverture ATT&CK** liste les tactiques MITRE ATT&CK, chacune avec le nombre de ses techniques que couvrent vos règles activées, et le nombre de techniques en plus pour lesquelles la **Bibliothèque de règles** a des règles. Ouvrez une tactique pour voir ses techniques, ou passez à **Matrice** pour la matrice entière. Sélectionnez une technique pour voir les règles de la bibliothèque qui la couvrent, et ouvrir la **Bibliothèque de règles** sur elles.
+- **Couverture ATT&CK** liste les tactiques MITRE ATT&CK, chacune avec le nombre de ses techniques que couvrent vos règles activées, et le nombre de techniques en plus pour lesquelles la **Bibliothèque de règles** a des règles. Ouvrez une tactique pour voir ses techniques, ou passez à **Matrice ATT&CK** pour la matrice entière. Sélectionnez une technique pour voir les règles de la bibliothèque qui la couvrent, et ouvrir la **Bibliothèque de règles** sur elles.
 
 ## Automatiser
 

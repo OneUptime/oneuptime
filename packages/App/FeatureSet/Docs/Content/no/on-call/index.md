@@ -90,7 +90,7 @@ Den første policyen i et prosjekt kan gjøre dette allerede når den opprettes:
 | **Tidsplaner** | **Vaktplaner**, **Tidslinje for vaktplaner**, **Brukeroverstyringer**: hvem som dekker for noen mens de er borte, **Helligdagskalendere**: helligdager lagt inn én gang for lagene og arbeidstidene som hopper over dem, og **Kalenderfeeder** |
 | **Avansert** | **Utførelseslogger** og **Arkiverte policyer** |
 | **Rapporter** | **Brukerens vakttid**: hvor lenge hver person hadde vakt |
-| **Arbeidsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: regler som legger ut vakthendelser i en kanal |
+| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: regler som legger ut vakthendelser i en kanal |
 | **Innstillinger** | **Egendefinerte felt**, **Etikettregler** og **Eierregler** |
 | **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: vakt satt opp fra kode |
 

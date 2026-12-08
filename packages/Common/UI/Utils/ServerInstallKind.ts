@@ -3,7 +3,7 @@ import {
   SERVER_INSTALL_KIND_ENVIRONMENT_KEY,
   readServerInstallKind,
 } from "../../Types/InstallationHealth/InstallKindWords";
-import { ServerInstallKind } from "../../Types/ServerSetup/ServerSetupChecklist";
+import { ServerInstallKind } from "../../Types/ServerSetup/ServerInstallKind";
 
 /*
  * How the server that served this page was installed, as its env.js says

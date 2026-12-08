@@ -54,9 +54,11 @@ Ouvrez **Paramètres du projet** > **Espace de travail** > **Matrix**. Cliquez s
 - **URL du client web**: votre URL web Element, Tchap ou BwMessenger (ex. `https://element.internal.gov`) afin que **Ouvrir dans Matrix** ouvre votre propre client plutôt que `matrix.to`.
 - **Jeton HS Appservice**: le `hs_token` de votre enregistrement Appservice Matrix pour activer les commandes bot et réactions entrantes.
 
+Tant qu'aucun espace de travail n'est connecté, la section **Espace de travail** des menus Incidents, Alertes, Maintenance planifiée, Moniteurs et Astreinte contient **Connecter un espace de travail**, qui mène aussi ici.
+
 ### Ajouter une règle de notification
 
-Allez dans **Incidents** > **Espace de travail** > **Matrix** (ou Alertes, Moniteurs, Astreinte, Maintenances planifiées, Événements de sécurité ou SLO) et créez une règle. Voir [Règles de notification](#règles-de-notification).
+Allez dans **Incidents** > **Espace de travail** > **Matrix** (ou Alertes, Moniteurs, Astreinte, Maintenances planifiées, Événements de sécurité ou SLO) et créez une règle. La section **Espace de travail** ne liste que les espaces de discussion que votre projet a connectés, donc **Matrix** y apparaît dès qu'il est connecté. Voir [Règles de notification](#règles-de-notification).
 :::
 
 Le jeton d'accès du bot et le `hs_token` Appservice sont chiffrés uniquement côté serveur OneUptime et ne sont jamais renvoyés au navigateur.
@@ -82,7 +84,7 @@ Chaque lien est à usage unique, lié à la session navigateur qui l'a demandé 
 Les règles Matrix s'appliquent aux sept produits sous **Espace de travail** > **Matrix** : **Incidents** (y compris Épisodes et Résumés), **Alertes** (y compris Épisodes et Résumés), **Maintenances planifiées**, **Moniteurs**, **Astreinte**, **Événements de sécurité** et **SLO**. Voir [Règles de notification](/docs/workspace-connections/slack#règles-de-notification).
 
 - **Salons existants**: indiquez les noms de salons, alias (`#ops:matrix.internal.gov`) ou identifiants canoniques (`!roomid:matrix.internal.gov`) séparés par des virgules.
-- **Salons d'incident automatiques**: OneUptime crée un salon Matrix par incident, alerte, épisode ou maintenance selon la visibilité par défaut, invite les intervenants liés et ajoute le bouton **Ouvrir dans Matrix** ainsi que la carte des membres **Salon Matrix**.
+- **Salons d'incident automatiques**: OneUptime crée un salon Matrix par incident, alerte, épisode ou événement de maintenance selon la visibilité par défaut, invite les intervenants liés et ajoute le bouton **Ouvrir dans Matrix** ainsi que la carte des membres **Salon Matrix**.
 - **Messages formatés**: OneUptime publie chaque mise à jour en texte brut (`body`) et HTML assaini `org.matrix.custom.html` (`formatted_body`), tout en neutralisant `@room` dans les titres et descriptions cités.
 
 ## Commandes bot et Appservice

@@ -1,6 +1,6 @@
 # Matrix
 
-Conecte o OneUptime a qualquer homeserver Matrix (Synapse, Dendrite, Conduit) e a ecossistemas soberanos como Element, Tchap e BwMessenger. Publique incidentes, alertas, episódios, manutenções agendadas, monitores, SLOs e plantões em salas Matrix, crie salas privadas por incidente automaticamente e atue com comandos de bot ou reações.
+Conecte o OneUptime a qualquer homeserver Matrix (Synapse, Dendrite, Conduit) e a ecossistemas soberanos como Element, Tchap e BwMessenger. Publique incidentes, alertas, episódios, manutenções programadas, monitores, SLOs e plantões em salas Matrix, crie salas privadas por incidente automaticamente e atue com comandos de bot ou reações.
 
 :::cards
 - [Conectar Matrix](#conectar-matrix): Crie uma conta de bot no seu homeserver e conecte o projeto.
@@ -54,9 +54,11 @@ Abra **Configurações do projeto** > **Espaço de trabalho** > **Matrix**. Cliq
 - **URL do cliente web**: URL web do Element, Tchap ou BwMessenger (`https://element.internal.gov`) para que **Abrir no Matrix** abra seu cliente em vez de `matrix.to`.
 - **Token HS do Appservice**: o `hs_token` do registro Appservice para habilitar comandos e reações recebidos.
 
+Enquanto nenhum workspace estiver conectado, a seção **Espaço de trabalho** dos menus Incidentes, Alertas, Manutenção programada, Monitores e Plantão contém **Conectar um espaço de trabalho**, que também leva até aqui.
+
 ### Adicionar uma regra de notificação
 
-Acesse **Incidentes** > **Espaço de trabalho** > **Matrix** (ou Alertas, Monitores, Plantão, Manutenções, Eventos de segurança ou SLOs) e crie uma regra. Veja [Regras de notificação](#regras-de-notificação).
+Acesse **Incidentes** > **Espaço de trabalho** > **Matrix** (ou Alertas, Monitores, Plantão, Manutenções, Eventos de segurança ou SLOs) e crie uma regra. A seção **Espaço de trabalho** lista apenas os espaços de chat que o seu projeto conectou, então **Matrix** aparece ali assim que é conectado. Veja [Regras de notificação](#regras-de-notificação).
 :::
 
 O token do bot e o `hs_token` são armazenados criptografados apenas no servidor do OneUptime e nunca retornam ao navegador.
@@ -79,10 +81,10 @@ Cada link é de uso único, vinculado à sessão do navegador solicitante e expi
 
 ## Regras de notificação
 
-As regras Matrix funcionam em todos os sete produtos sob **Espaço de trabalho** > **Matrix**: **Incidentes**, **Alertas**, **Manutenções agendadas**, **Monitores**, **Plantão**, **Eventos de segurança** e **SLOs**. Veja [Regras de notificação](/docs/workspace-connections/slack#regras-de-notificação).
+As regras Matrix funcionam em todos os sete produtos sob **Espaço de trabalho** > **Matrix**: **Incidentes**, **Alertas**, **Manutenção programada**, **Monitores**, **Plantão**, **Eventos de segurança** e **SLOs**. Veja [Regras de notificação](/docs/workspace-connections/slack#regras-de-notificação).
 
 - **Salas existentes**: informe nomes de sala, aliases (`#ops:matrix.internal.gov`) ou IDs canônicos (`!roomid:matrix.internal.gov`) separados por vírgulas.
-- **Salas de incidente automáticas**: o OneUptime cria uma sala por incidente, alerta, episódio ou manutenção, convida responsáveis vinculados e exibe o botão **Abrir no Matrix** e o cartão **Sala do Matrix**.
+- **Salas de incidente automáticas**: o OneUptime cria uma sala por incidente, alerta, episódio ou evento de manutenção, convida responsáveis vinculados e exibe o botão **Abrir no Matrix** e o cartão **Sala do Matrix**.
 - **Mensagens formatadas**: o OneUptime envia texto simples (`body`) e HTML higienizado `org.matrix.custom.html` (`formatted_body`), neutralizando `@room` em textos citados.
 
 ## Comandos de bot e Appservice

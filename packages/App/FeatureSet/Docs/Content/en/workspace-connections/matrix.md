@@ -54,9 +54,11 @@ Open **Project Settings** > **Workspace** > **Matrix**. Click **Test connection*
 - **Web client URL**: your Element, Tchap, or BwMessenger web URL (such as `https://element.internal.gov`) so **Open in Matrix** buttons open rooms in your own client instead of `matrix.to`.
 - **Appservice HS token**: the `hs_token` from your Matrix Appservice registration if you want inbound bot commands and emoji reactions.
 
+Until a workspace is connected, the **Workspace** section of the Incidents, Alerts, Scheduled Maintenance, Monitors and On-Call menus holds **Connect a workspace**, which leads here too.
+
 ### Add a notification rule
 
-Go to **Incidents** > **Workspace** > **Matrix** (or Alerts, Monitors, On-Call, Scheduled Maintenance, Security Events, or SLOs) and create a rule. See [Notification rules](#notification-rules).
+Go to **Incidents** > **Workspace** > **Matrix** (or Alerts, Monitors, On-Call, Scheduled Maintenance, Security Events, or SLOs) and create a rule. The **Workspace** section lists only the chat workspaces your project has connected, so **Matrix** appears there once it is connected. See [Notification rules](#notification-rules).
 :::
 
 The bot access token and Appservice `hs_token` are stored encrypted on the OneUptime server only and are never returned to the browser.

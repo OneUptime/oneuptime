@@ -90,7 +90,7 @@ Open **Bereikbaarheid** via het menu **Producten** in de bovenste balk. Het open
 | **Schema's** | **Bereikbaarheidsschema's**, **Tijdlijn van bereikbaarheidsschema's**, **Gebruikersoverschrijvingen**: wie iemand vervangt terwijl die afwezig is, **Feestdagenagenda's**: feestdagen, één keer bijgehouden voor de lagen en werktijden die ze overslaan, en **Agendafeeds** |
 | **Geavanceerd** | **Uitvoeringslogboeken** en **Gearchiveerde beleidsregels** |
 | **Rapporten** | **Bereikbaarheidstijd gebruiker**: hoe lang elke persoon dienst had |
-| **Werkruimte** | **Slack**, **Microsoft Teams** en **Mattermost**: regels die bereikbaarheidsgebeurtenissen in een kanaal plaatsen |
+| **Werkruimte** | **Slack**, **Microsoft Teams**, **Mattermost** en **Matrix**: regels die bereikbaarheidsgebeurtenissen in een kanaal plaatsen |
 | **Instellingen** | **Aangepaste velden**, **Labelregels** en **Eigenaarsregels** |
 | **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI** en **AI-assistenten**: bereikbaarheid ingericht vanuit code |
 

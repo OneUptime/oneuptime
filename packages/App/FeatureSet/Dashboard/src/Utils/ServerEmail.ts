@@ -6,7 +6,6 @@ import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import UserUtil from "Common/UI/Utils/User";
 import URL from "Common/Types/API/URL";
-import EmailLog from "Common/Models/DatabaseModels/EmailLog";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 
 /*
@@ -181,20 +180,10 @@ export const canGetInvitationLinks: (serverEmail: ServerEmail) => boolean = (
 
 /*
  * Whether a list asks which of its pending people's latest invitation
- * email was not sent (#9511, useInvitationEmailsNotSent): for a reader who
- * may read the project's Email Logs, where the failure and its reason are
- * kept - the server reads them with the reader's own permissions whatever a
- * page asks - on a server not known to be unable to send email, where
- * every pending person says Invited already.
+ * emails were not sent is canReadInvitationEmailsNotSent, in
+ * Utils/InvitationEmailsNotSent: it reads the Email Log model, which every
+ * page's frame, loading this file, would otherwise load before it draws.
  */
-export const canReadInvitationEmailsNotSent: (
-  serverEmail: ServerEmail,
-) => boolean = (serverEmail: ServerEmail): boolean => {
-  return (
-    !cannotSendEmail(serverEmail) &&
-    PermissionGate.check(new EmailLog(), ModelAction.Read).isAllowed
-  );
-};
 
 /*
  * Whether a pending row whose latest invitation email was not sent offers

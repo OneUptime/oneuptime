@@ -1,5 +1,5 @@
 import { fillTemplate, translationKey } from "../Translator";
-import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { ServerInstallKind } from "../ServerSetup/ServerInstallKind";
 import { getInstallKindWords } from "../InstallationHealth/InstallKindWords";
 
 /*

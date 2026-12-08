@@ -54,9 +54,11 @@ Open **Projectinstellingen** > **Werkruimte** > **Matrix**. Klik op **Verbinding
 - **Webclient-URL**: de web-URL van Element, Tchap of BwMessenger (`https://element.internal.gov`) zodat **Openen in Matrix** je eigen client opent in plaats van `matrix.to`.
 - **Appservice HS-token**: het `hs_token` uit je Appservice-registratie om inkomende botcommando's en reacties te activeren.
 
+Zolang er geen workspace is gekoppeld, bevat de sectie **Werkruimte** van de menu's Incidenten, Waarschuwingen, Gepland onderhoud, Monitoren en Bereikbaarheid **Werkruimte koppelen**, dat ook hierheen leidt.
+
 ### Een meldingsregel toevoegen
 
-Ga naar **Incidenten** > **Werkruimte** > **Matrix** (of Waarschuwingen, Monitors, Piket, Gepland onderhoud, Beveiligingsgebeurtenissen of SLO's) en maak een regel. Zie [Meldingsregels](#meldingsregels).
+Ga naar **Incidenten** > **Werkruimte** > **Matrix** (of Waarschuwingen, Monitors, Piket, Gepland onderhoud, Beveiligingsgebeurtenissen of SLO's) en maak een regel. De sectie **Werkruimte** toont alleen de chatworkspaces die je project heeft gekoppeld, dus **Matrix** verschijnt daar zodra het is gekoppeld. Zie [Meldingsregels](#meldingsregels).
 :::
 
 Het bottoken en Appservice-`hs_token` worden uitsluitend versleuteld op de OneUptime-server opgeslagen en nooit aan de browser getoond.
@@ -82,7 +84,7 @@ Elke link werkt één keer, is gebonden aan de browsersessie en verloopt na 15 m
 Matrix-meldingsregels werken in alle zeven producten onder **Werkruimte** > **Matrix**: **Incidenten**, **Waarschuwingen**, **Gepland onderhoud**, **Monitors**, **Piket**, **Beveiligingsgebeurtenissen** en **SLO's**. Zie [Meldingsregels](/docs/workspace-connections/slack#meldingsregels).
 
 - **Bestaande kamers**: vul kamernamen, aliassen (`#ops:matrix.internal.gov`) of kamer-ID's (`!roomid:matrix.internal.gov`) in, gescheiden door komma's.
-- **Automatische incidentkamers**: OneUptime maakt per incident, waarschuwing, episode of onderhoud een kamer aan, nodigt gekoppelde leden uit en toont **Openen in Matrix** en de kaart **Matrix-kamer**.
+- **Automatische incidentkamers**: OneUptime maakt per incident, waarschuwing, episode of onderhoudsgebeurtenis een kamer aan, nodigt gekoppelde leden uit en toont **Openen in Matrix** en de kaart **Matrix-kamer**.
 - **Opgemaakte berichten**: OneUptime plaatst platte tekst (`body`) en opgeschoonde `org.matrix.custom.html` (`formatted_body`) en neutraliseert `@room` in geciteerde teksten.
 
 ## Botcommando's en Appservice
