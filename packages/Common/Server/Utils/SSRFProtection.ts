@@ -322,7 +322,9 @@ export default class SSRFProtection {
       try {
         whatwgParsed = new globalThis.URL(rawText);
       } catch {
-        throw new BadDataException(`${label} is not a valid URL`);
+        throw new BadDataException(
+          `${label} is not a valid URL. Use the full address, such as https://example.com.`,
+        );
       }
 
       const parsedScheme: string = whatwgParsed.protocol
@@ -350,7 +352,9 @@ export default class SSRFProtection {
       try {
         parsed = URL.fromString(rawUrl.toString());
       } catch {
-        throw new BadDataException(`${label} is not a valid URL`);
+        throw new BadDataException(
+          `${label} is not a valid URL. Use the full address, such as https://example.com.`,
+        );
       }
 
       const protocolValue: string = parsed.protocol.toString().toLowerCase();
@@ -396,7 +400,9 @@ export default class SSRFProtection {
         try {
           canonicalUrl = new globalThis.URL(rawUrl.toString());
         } catch {
-          throw new BadDataException(`${label} is not a valid URL`);
+          throw new BadDataException(
+            `${label} is not a valid URL. Use the full address, such as https://example.com.`,
+          );
         }
       }
     }
@@ -568,7 +574,9 @@ export default class SSRFProtection {
     }
 
     if (!canonicalUrl || !whatwgHostname) {
-      throw new BadDataException(`${label} is not a valid URL`);
+      throw new BadDataException(
+        `${label} is not a valid URL. Use the full address, such as https://example.com.`,
+      );
     }
 
     if (SSRFProtection.isIpLiteral(whatwgHostname)) {

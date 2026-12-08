@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/sip-voice-gateway",
-  "version": "18.4.0",
+  "version": "18.5.0",
   "description": "Standalone offline SIP + RTP + local TTS Voice Gateway for OneUptime air-gapped on-call alerting",
   "repository": {
     "type": "git",

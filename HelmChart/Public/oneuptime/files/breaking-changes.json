@@ -1,6 +1,12 @@
 {
-  "through": "18.4.0",
+  "through": "18.5.0",
   "releases": [
+    {
+      "version": "18.5.0",
+      "breakingChanges": [
+        "Helm: TLS to a database of yours is on whenever enabled says so, PostgreSQL's certificate is checked with ssl.verify, and the CA can come from a Secret (#12856) (e0cc83d)"
+      ]
+    },
     {
       "version": "18.4.0",
       "breakingChanges": [
