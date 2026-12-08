@@ -11477,6 +11477,14 @@
                                 "null"
                             ]
                         },
+                        "srtpMode": {
+                            "type": "string",
+                            "enum": [
+                                "off",
+                                "optional",
+                                "required"
+                            ]
+                        },
                         "register": {
                             "type": "object",
                             "properties": {

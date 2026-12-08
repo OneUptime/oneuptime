@@ -171,6 +171,26 @@ sipVoiceGateway:
 
 För Docker Compose anger du `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` samt valfritt `SIP_AUTH_USERNAME` och `SIP_PUBLIC_HOST` i `config.env`. Aktuell registreringsstatus (`disabled`, `registering`, `registered`, `failed`), utgångstid och försämrad hälsa rapporteras på `GET /healthz` och `POST /test`, och gatewayen skickar en ordnad avregistrering med `Expires: 0` vid avstängning.
 
+### Krypterad röstmedia (SDES-SRTP)
+
+Tillsammans med SIP över TLS (`transport: tls`) stöder SIP Voice Gateway **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` och `AES_CM_128_HMAC_SHA1_32`) för att end-to-end-kryptera G.711-röstljud och RFC 4733 DTMF-siffror för både utgående samtal och inkommande B2BUA-bryggor:
+
+- `off` (standard): okrypterad `RTP/AVP` för maximal bakåtkompatibilitet.
+- `optional`: erbjuder SDES-SRTP opportunistiskt och faller tillbaka på `RTP/AVP` om motparten inte stöder SRTP.
+- `required`: erbjuder endast `RTP/SAVP` och avvisar okrypterade motparter med `488 Not Acceptable Here`.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+För Docker Compose anger du `SIP_SRTP_MODE=required` (eller `optional`) i `config.env`. Infogade `a=crypto`-huvudnycklar maskeras automatiskt från loggar och felmeddelanden.
+
 ## Nästa steg
 
 :::cards

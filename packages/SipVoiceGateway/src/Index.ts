@@ -2,6 +2,7 @@ import SipVoiceGatewayServer from "./Server";
 import { SipEndpointConfig, SipTransportKind } from "./SipClient";
 import SipInboundServer, { SipInboundTransportMode } from "./SipInboundServer";
 import SipRegistrar from "./SipRegistrar";
+import { SipSrtpMode } from "./SrtpContext";
 import TtsEngine, { TtsBackendKind } from "./TtsEngine";
 
 function readBooleanEnv(name: string, fallback: boolean): boolean {
@@ -56,6 +57,16 @@ async function main(): Promise<void> {
   const gatewaySecret: string | undefined =
     process.env["GATEWAY_SECRET"] || undefined;
 
+  const rawSrtpMode: string = (
+    process.env["SIP_SRTP_MODE"] || "off"
+  ).toLowerCase();
+  const srtpMode: SipSrtpMode =
+    rawSrtpMode === "required"
+      ? "required"
+      : rawSrtpMode === "optional"
+        ? "optional"
+        : "off";
+
   const defaultSip: SipEndpointConfig | undefined = pbxHost
     ? {
         pbxHost,
@@ -68,6 +79,7 @@ async function main(): Promise<void> {
         localIp: process.env["SIP_LOCAL_IP"] || undefined,
         rtpPortMin,
         rtpPortMax,
+        srtpMode,
       }
     : undefined;
 
@@ -108,6 +120,7 @@ async function main(): Promise<void> {
       outboundSip: defaultSip,
       rtpPortMin,
       rtpPortMax,
+      srtpMode,
       tts: new TtsEngine({
         enginePreference: ttsEngine,
         piperVoicesDir,

@@ -6,6 +6,7 @@ import SipClient, {
   SipTransportKind,
 } from "./SipClient";
 import SipRegistrar, { SipRegistrationStatus } from "./SipRegistrar";
+import { scrubSdpCryptoKeys, SipSrtpMode } from "./SrtpContext";
 import TtsEngine, { TtsBackendKind, TtsVoicesInfo } from "./TtsEngine";
 
 /*
@@ -134,7 +135,9 @@ export default class SipVoiceGatewayServer {
     this.server = http.createServer(
       (req: http.IncomingMessage, res: http.ServerResponse) => {
         void this.handleRequest(req, res).catch((err: unknown) => {
-          const msg: string = err instanceof Error ? err.message : String(err);
+          const msg: string = scrubSdpCryptoKeys(
+            err instanceof Error ? err.message : String(err),
+          );
           if (!res.headersSent) {
             sendJson(res, 500, { ok: false, error: msg });
           }
@@ -187,6 +190,18 @@ export default class SipVoiceGatewayServer {
       throw new Error("SIP PBX host is not configured.");
     }
 
+    const rawSrtpMode: string = (
+      override?.srtpMode ||
+      base.srtpMode ||
+      "off"
+    ).toLowerCase();
+    const srtpMode: SipSrtpMode =
+      rawSrtpMode === "required"
+        ? "required"
+        : rawSrtpMode === "optional"
+          ? "optional"
+          : "off";
+
     return {
       pbxHost,
       pbxPort,
@@ -201,6 +216,7 @@ export default class SipVoiceGatewayServer {
         override?.rejectUnauthorized ?? base.rejectUnauthorized,
       rtpPortMin: override?.rtpPortMin ?? base.rtpPortMin,
       rtpPortMax: override?.rtpPortMax ?? base.rtpPortMax,
+      srtpMode,
     };
   }
 
@@ -232,6 +248,7 @@ export default class SipVoiceGatewayServer {
         ...(this.config.inboundSipEnabled && this.config.inboundSipListenPort
           ? { inboundSipPort: this.config.inboundSipListenPort }
           : {}),
+        srtpMode: this.config.defaultSip?.srtpMode || "off",
         sipRegistration: registration,
       });
       return;

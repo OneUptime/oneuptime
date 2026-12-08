@@ -171,6 +171,26 @@ sipVoiceGateway:
 
 在 Docker Compose 中，请在 `config.env` 中设置 `SIP_REGISTER_ENABLED=true`、`SIP_REGISTER_EXPIRES=300`，并按需设置 `SIP_AUTH_USERNAME` 和 `SIP_PUBLIC_HOST`。实时注册状态（`disabled`、`registering`、`registered`、`failed`）、到期时间及降级状态会在 `GET /healthz` 和 `POST /test` 中报告，且网关在关闭时会发送 `Expires: 0` 进行优雅注销。
 
+### 加密语音媒体（SDES-SRTP）
+
+除基于 TLS 的 SIP（`transport: tls`）外，SIP Voice Gateway 还支持 **RFC 3711 / RFC 4568 SDES-SRTP**（`AES_CM_128_HMAC_SHA1_80` 与 `AES_CM_128_HMAC_SHA1_32`），可在呼出通话和呼入 B2BUA 桥接中对 G.711 语音音频和 RFC 4733 DTMF 按键进行端到端加密：
+
+- `off`（默认）：明文 `RTP/AVP`，保持最佳向后兼容性。
+- `optional`：按需协商 SDES-SRTP，如果对端不支持 SRTP 则自动回退至 `RTP/AVP`。
+- `required`：仅提供 `RTP/SAVP`，并以 `488 Not Acceptable Here` 拒绝未加密的对端。
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+在 Docker Compose 中，请在 `config.env` 中设置 `SIP_SRTP_MODE=required`（或 `optional`）。内联 `a=crypto` 主密钥会自动从日志和错误消息中脱敏。
+
 ## 后续步骤
 
 :::cards

@@ -171,6 +171,26 @@ sipVoiceGateway:
 
 No Docker Compose, defina `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` e opcionalmente `SIP_AUTH_USERNAME` e `SIP_PUBLIC_HOST` em `config.env`. O status de registro em tempo real (`disabled`, `registering`, `registered`, `failed`), a expiração e a saúde degradada são informados em `GET /healthz` e `POST /test`, e o gateway envia o cancelamento ordenado `Expires: 0` no desligamento.
 
+### Mídia de voz criptografada (SDES-SRTP)
+
+Junto com SIP sobre TLS (`transport: tls`), o SIP Voice Gateway suporta **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` e `AES_CM_128_HMAC_SHA1_32`) para criptografar de ponta a ponta áudio G.711 e dígitos DTMF RFC 4733 em chamadas de saída e pontes B2BUA de entrada:
+
+- `off` (padrão): `RTP/AVP` sem criptografia para máxima compatibilidade retroativa.
+- `optional`: oferece SDES-SRTP oportunisticamente e recua para `RTP/AVP` caso o par remoto não suporte SRTP.
+- `required`: oferece apenas `RTP/SAVP` e rejeita pares sem criptografia com `488 Not Acceptable Here`.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+No Docker Compose, defina `SIP_SRTP_MODE=required` (ou `optional`) em `config.env`. Chaves mestras inline `a=crypto` são ocultadas automaticamente de logs e mensagens de erro.
+
 ## Próximos passos
 
 :::cards

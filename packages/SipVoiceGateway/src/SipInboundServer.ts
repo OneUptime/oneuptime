@@ -3,7 +3,13 @@ import dgram from "dgram";
 import net from "net";
 import os from "os";
 import { RtpSession } from "./RtpSession";
-import { parseSdpAnswer, ParsedSdpAnswer } from "./SdpParser";
+import {
+  formatSdpCryptoLine,
+  generateSdpCryptoAttribute,
+  parseSdpAnswer,
+  ParsedSdpAnswer,
+  SdpCryptoAttribute,
+} from "./SdpParser";
 import { signGatewayBody } from "./Server";
 import SipClient, { SipBridgeLegResult, SipEndpointConfig } from "./SipClient";
 import {
@@ -14,6 +20,7 @@ import {
   serializeSipResponse,
   SipMessage,
 } from "./SipMessage";
+import SrtpContext, { SipSrtpMode } from "./SrtpContext";
 import TtsEngine from "./TtsEngine";
 
 /*
@@ -40,6 +47,7 @@ export interface SipInboundServerConfig {
   outboundSip?: SipEndpointConfig | undefined;
   rtpPortMin?: number | undefined;
   rtpPortMax?: number | undefined;
+  srtpMode?: SipSrtpMode | undefined;
   frameIntervalMs?: number | undefined;
   tts: TtsEngine;
 }
@@ -129,6 +137,7 @@ function buildNegotiatedSdpAnswer(data: {
   localIp: string;
   localRtpPort: number;
   offer: ParsedSdpAnswer;
+  localCrypto?: SdpCryptoAttribute | undefined;
 }): string {
   const sid: string = String(Math.floor(Date.now() / 1000));
   const payloadTypes: Array<string> = [String(data.offer.codecPayloadType)];
@@ -144,7 +153,16 @@ function buildNegotiatedSdpAnswer(data: {
     payloadTypes.push(String(data.offer.telephoneEventPayloadType));
   }
 
-  lines.push(`m=audio ${data.localRtpPort} RTP/AVP ${payloadTypes.join(" ")}`);
+  const mediaProfile: string = data.localCrypto
+    ? data.offer.mediaProtocol === "RTP/SAVP" ||
+      data.offer.mediaProtocol === "RTP/SAVPF"
+      ? data.offer.mediaProtocol
+      : "RTP/AVP"
+    : "RTP/AVP";
+
+  lines.push(
+    `m=audio ${data.localRtpPort} ${mediaProfile} ${payloadTypes.join(" ")}`,
+  );
   lines.push(
     data.offer.codec === "PCMA"
       ? "a=rtpmap:8 PCMA/8000"
@@ -156,6 +174,10 @@ function buildNegotiatedSdpAnswer(data: {
       `a=rtpmap:${data.offer.telephoneEventPayloadType} telephone-event/8000`,
       `a=fmtp:${data.offer.telephoneEventPayloadType} 0-15`,
     );
+  }
+
+  if (data.localCrypto) {
+    lines.push(formatSdpCryptoLine(data.localCrypto));
   }
 
   lines.push("a=ptime:20", "a=sendrecv", "");
@@ -541,6 +563,70 @@ export default class SipInboundServer {
       return;
     }
 
+    // Negotiate SDES-SRTP policy for inbound leg
+    const srtpMode: SipSrtpMode =
+      this.config.srtpMode || this.config.outboundSip?.srtpMode || "off";
+    const remoteCrypto: SdpCryptoAttribute | undefined =
+      sdpOffer.cryptoAttributes[0];
+    const offerRequiresSrtp: boolean =
+      sdpOffer.mediaProtocol === "RTP/SAVP" ||
+      sdpOffer.mediaProtocol === "RTP/SAVPF";
+
+    let localAnswerCrypto: SdpCryptoAttribute | undefined = undefined;
+    let inboundSrtpPair: { send: SrtpContext; receive: SrtpContext } | null =
+      null;
+
+    if (srtpMode === "off") {
+      if (offerRequiresSrtp) {
+        await sendPacket(
+          serializeSipResponse({
+            statusCode: 488,
+            reasonPhrase: "Not Acceptable Here",
+            headers: [
+              ["Via", via],
+              ["From", from],
+              ["To", `${to};tag=${randomTag()}`],
+              ["Call-ID", callId],
+              ["CSeq", cseq],
+            ],
+          }),
+        );
+        return;
+      }
+    } else if (remoteCrypto) {
+      localAnswerCrypto = generateSdpCryptoAttribute(
+        remoteCrypto.tag,
+        remoteCrypto.suite,
+      );
+      inboundSrtpPair = {
+        send: new SrtpContext({
+          suite: localAnswerCrypto.suite,
+          masterKey: localAnswerCrypto.masterKey,
+          masterSalt: localAnswerCrypto.masterSalt,
+        }),
+        receive: new SrtpContext({
+          suite: remoteCrypto.suite,
+          masterKey: remoteCrypto.masterKey,
+          masterSalt: remoteCrypto.masterSalt,
+        }),
+      };
+    } else if (srtpMode === "required" || offerRequiresSrtp) {
+      await sendPacket(
+        serializeSipResponse({
+          statusCode: 488,
+          reasonPhrase: "Not Acceptable Here",
+          headers: [
+            ["Via", via],
+            ["From", from],
+            ["To", `${to};tag=${randomTag()}`],
+            ["Call-ID", callId],
+            ["CSeq", cseq],
+          ],
+        }),
+      );
+      return;
+    }
+
     const localIp: string = this.config.localIp || detectLocalIp(peerIp);
     const localTag: string = randomTag();
     const toWithTag: string = to.includes(";tag=")
@@ -553,6 +639,10 @@ export default class SipInboundServer {
       portMin: this.config.rtpPortMin,
       portMax: this.config.rtpPortMax,
     });
+
+    if (inboundSrtpPair) {
+      rtp.configureSrtp(inboundSrtpPair);
+    }
 
     rtp.configureRemote({
       remoteIp: sdpOffer.remoteIp,
@@ -606,6 +696,7 @@ export default class SipInboundServer {
       localIp,
       localRtpPort,
       offer: sdpOffer,
+      localCrypto: localAnswerCrypto,
     });
 
     await sendPacket(
