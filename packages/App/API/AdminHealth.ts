@@ -354,6 +354,7 @@ import {
   getRedisStats,
   PostgresDoctorHealthSnapshot,
   redactDdlSecrets,
+  scrubSecretsFromMessage,
   scrubSecretsFromText,
   SUPPORT_QUEUE_NAMES,
   toIsoOrNull,
@@ -485,7 +486,7 @@ const MAX_MIGRATION_FAILURES: number = 25;
  * instance whose schema predates the MigrationFailure table (its own migration
  * still pending) the query throws and we simply report no failures. Error text
  * is re-scrubbed here with the fuller support-bundle scrubber even though it is
- * masked at write time.
+ * masked at write time: as a message, which keeps its words (#13393).
  */
 async function getMigrationFailures(
   dataSource: NonNullable<ReturnType<typeof PostgresAppInstance.getDataSource>>,
@@ -511,9 +512,9 @@ async function getMigrationFailures(
     return rows.map((row: (typeof rows)[number]): JSONObject => {
       return {
         migrationName: String(row.migrationName),
-        errorMessage: scrubSecretsFromText(String(row.errorMessage || "")),
+        errorMessage: scrubSecretsFromMessage(String(row.errorMessage || "")),
         errorStack: row.errorStack
-          ? scrubSecretsFromText(String(row.errorStack))
+          ? scrubSecretsFromMessage(String(row.errorStack))
           : null,
         attemptedAt: toIsoOrNull(row.attemptedAt),
         hostName: row.hostName ? String(row.hostName) : null,
@@ -657,7 +658,7 @@ async function getPostgresMigrationStatus(): Promise<JSONObject> {
     logger.error("AdminHealth: failed to read Postgres migration status");
     logger.error(err);
     // Why it could not be read, so the doctor says so rather than none pending (#12759).
-    result["error"] = scrubSecretsFromText(
+    result["error"] = scrubSecretsFromMessage(
       err instanceof Error ? err.message : String(err),
     );
   }
@@ -766,7 +767,7 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
     logger.error("AdminHealth: failed to read data migration status");
     logger.error(err);
     // Why it could not be read, so the doctor says so rather than none pending (#12759).
-    result["error"] = scrubSecretsFromText(
+    result["error"] = scrubSecretsFromMessage(
       err instanceof Error ? err.message : String(err),
     );
   }
@@ -2827,7 +2828,7 @@ export async function readPrimaryHostTlsCertificateIssues(): Promise<Array<Insta
         daysUntilExpiry: 0,
         recentOrderFailures: notIssued.recentOrderFailures,
         lastOrderError: notIssued.lastOrderError
-          ? scrubSecretsFromText(notIssued.lastOrderError)
+          ? scrubSecretsFromMessage(notIssued.lastOrderError)
           : null,
         lastOrderCause: notIssued.lastOrderCause || null,
       },
@@ -2852,7 +2853,7 @@ export async function readPrimaryHostTlsCertificateIssues(): Promise<Array<Insta
       daysUntilExpiry: primaryHostCert.daysUntilExpiry,
       recentOrderFailures: primaryHostCert.recentOrderFailures,
       lastOrderError: primaryHostCert.lastOrderError
-        ? scrubSecretsFromText(primaryHostCert.lastOrderError)
+        ? scrubSecretsFromMessage(primaryHostCert.lastOrderError)
         : null,
       // What OneUptime read in its last failed order, for HOST's fix (#12969).
       lastOrderCause: primaryHostCert.lastOrderCause || null,
@@ -2871,7 +2872,7 @@ function serializeTlsDiagnosticItem(
     status: item.status,
     recentOrderFailures: item.recentOrderFailures,
     lastOrderError: item.lastOrderError
-      ? scrubSecretsFromText(item.lastOrderError)
+      ? scrubSecretsFromMessage(item.lastOrderError)
       : null,
     lastOrderCause: item.lastOrderCause || null,
     lastOrderFailedAt: toIsoOrNull(item.lastOrderFailedAt || null),
@@ -2903,7 +2904,9 @@ function serializeTlsCertificateSummary(
           domain: summary.primaryHostNotIssued.domain,
           recentOrderFailures: summary.primaryHostNotIssued.recentOrderFailures,
           lastOrderError: summary.primaryHostNotIssued.lastOrderError
-            ? scrubSecretsFromText(summary.primaryHostNotIssued.lastOrderError)
+            ? scrubSecretsFromMessage(
+                summary.primaryHostNotIssued.lastOrderError,
+              )
             : null,
           lastOrderCause: summary.primaryHostNotIssued.lastOrderCause || null,
           lastOrderFailedAt: toIsoOrNull(
@@ -2934,7 +2937,7 @@ export function getRedactedConfigWarnings(
       reason: warning.reason,
       message: isSecretVar
         ? `${warning.envVar} has an invalid value; using default.`
-        : scrubSecretsFromText(warning.message),
+        : scrubSecretsFromMessage(warning.message),
     };
   });
 }
@@ -2962,9 +2965,11 @@ function getRedactedPostgresSessionDiagnostics(): JSONObject | null {
     statementTimeoutStripped: diagnostics.statementTimeoutStripped,
     startupParametersStripped: diagnostics.startupParametersStripped,
     warnings: diagnostics.warnings.map((warning: string): string => {
-      return scrubSecretsFromText(warning);
+      return scrubSecretsFromMessage(warning);
     }),
-    error: diagnostics.error ? scrubSecretsFromText(diagnostics.error) : null,
+    error: diagnostics.error
+      ? scrubSecretsFromMessage(diagnostics.error)
+      : null,
   };
 }
 
@@ -2991,11 +2996,11 @@ async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> 
     configured: status.configured,
     connected: status.connected,
     checkedAt: status.checkedAt || null,
-    error: status.error ? scrubSecretsFromText(status.error) : null,
+    error: status.error ? scrubSecretsFromMessage(status.error) : null,
     fallbacks: {
       fallbackCount: fallbacks.fallbackCount,
       lastError: fallbacks.lastError
-        ? scrubSecretsFromText(fallbacks.lastError)
+        ? scrubSecretsFromMessage(fallbacks.lastError)
         : null,
       lastFallbackAt: fallbacks.lastFallbackAt,
     },
@@ -3043,7 +3048,7 @@ function followedUpdateChannel(): ReleaseChannel {
 /*
  * Twilio's callbacks, as Admin Health, the doctor and the support bundle
  * read them (#12940): why each kind was last refused names no token, and is
- * scrubbed as everything in the bundle is.
+ * scrubbed as every message in the bundle is (#13393).
  */
 export async function readScrubbedTwilioCallbacks(): Promise<InstallationHealthTwilioCallbacks> {
   const callbacks: InstallationHealthTwilioCallbacks =
@@ -3057,7 +3062,7 @@ export async function readScrubbedTwilioCallbacks(): Promise<InstallationHealthT
             return {
               ...kind,
               lastRefusalReason: kind.lastRefusalReason
-                ? scrubSecretsFromText(kind.lastRefusalReason)
+                ? scrubSecretsFromMessage(kind.lastRefusalReason)
                 : null,
             };
           },
@@ -3173,7 +3178,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
             connected: replicaStatus.connected,
             fallbackCount: fallbackStats.fallbackCount,
             error: replicaStatus.error
-              ? scrubSecretsFromText(replicaStatus.error)
+              ? scrubSecretsFromMessage(replicaStatus.error)
               : null,
           }
         : null,
@@ -3349,11 +3354,12 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
   serverSetup: async (): Promise<ServerSetupChecklistAnswer> => {
     /*
      * What each provider said reaches Admin Health, `npm run doctor` and
-     * the support bundle scrubbed, as everything in the bundle is (#12942).
+     * the support bundle scrubbed, as every message in the bundle is
+     * (#12942, #13393).
      */
     return InstallationHealthSetupReason.withScrubbedReasons(
       await ServerSetupChecklist.getAnswer(),
-      scrubSecretsFromText,
+      scrubSecretsFromMessage,
     );
   },
   serverProducts: (): Promise<ServerProductsAnswer> => {
@@ -3516,7 +3522,7 @@ export const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
             channel: entry.channel,
             state: entry.state,
             lastFailure: entry.lastFailure
-              ? scrubSecretsFromText(entry.lastFailure)
+              ? scrubSecretsFromMessage(entry.lastFailure)
               : null,
             // Since when it fails, for Admin Health and the doctor (#12951).
             failingSince: entry.failingSince,

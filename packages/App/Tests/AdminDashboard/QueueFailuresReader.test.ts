@@ -9,6 +9,10 @@ import {
   UNCHECKED_QUEUE_FAILURES,
 } from "Common/Types/InstallationHealth/QueueFailures";
 import { SpyInstance } from "jest-mock";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 /*
  * What the Background Queues page's "Why jobs failed" card reads (#12785):
@@ -161,6 +165,27 @@ describe("why each queue's jobs failed", () => {
     // Never a job's data.
     expect(JSON.stringify(answer)).not.toContain("jane@example.com");
     expect(JSON.stringify(answer)).not.toContain("hunter2");
+  });
+
+  test("gives each reason in words, the word after a keyword too, with the secret out (#13393)", async () => {
+    jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+    jest
+      .spyOn(Queue, "getQueueStats")
+      .mockImplementation(async (queueName: QueueName): Promise<QueueStats> => {
+        return queueName === QueueName.Worker ? stats(1, 0) : stats(0, 0);
+      });
+    jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([
+      failedJob({
+        failedReason: MESSAGE_WITH_A_SECRET,
+        finishedOn: new Date("2026-12-04T09:00:00.000Z"),
+      }),
+    ]);
+
+    const answer: QueueFailuresAnswer = await getQueueFailures();
+
+    expect(answer.queues[0]?.reasons[0]?.reason).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
+    );
   });
 
   test("names a queue it could not read, rather than say it has no failed job", async () => {

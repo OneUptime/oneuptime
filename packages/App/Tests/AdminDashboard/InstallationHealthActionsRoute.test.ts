@@ -137,6 +137,10 @@ import { ReauthenticationPurpose } from "Common/Types/Accounts/Reauthentication"
 import ObjectID from "Common/Types/ObjectID";
 import { ServerSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import { ServerTestSendResult } from "Common/Types/ServerSetup/ServerTestSend";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 type RouteLayer = {
   route?: {
@@ -545,6 +549,24 @@ describe("a master admin who confirmed it's them", () => {
         action: InstallationHealthActionKind.EnableClickhousePruning,
         byUserId: ADMIN_ID,
       }),
+    );
+  });
+
+  test("Instance Logs records why a fix failed in words, the word after a keyword too, with the secret out (#13393)", async () => {
+    signInAs(true);
+    jest
+      .spyOn(GlobalConfigService, "updateOneById")
+      .mockRejectedValue(new Error(MESSAGE_WITH_A_SECRET));
+
+    await post(InstallationHealthActionKind.EnableClickhousePruning, {
+      triggerPercent: 90,
+      targetPercent: 80,
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.status).toBe(InstanceHealthLogStatus.Failed);
+    expect(rows[0]!.message).toBe(
+      `Master admin ${ADMIN_ID} ran Turn On Automatic Pruning from OneUptime Health, and it failed: ${MESSAGE_WITH_A_SECRET_SCRUBBED}`,
     );
   });
 

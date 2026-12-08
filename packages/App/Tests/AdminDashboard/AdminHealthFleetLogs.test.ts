@@ -8,8 +8,15 @@ import {
 } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import { getApplicationLogs } from "../../API/AdminHealthProbes";
+import {
+  getApplicationLogs,
+  getDiagnosticLogs,
+} from "../../API/AdminHealthProbes";
+import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
+import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import Redis from "Common/Server/Infrastructure/Redis";
 import FleetLogStream from "Common/Server/Utils/Fleet/FleetLogStream";
+import logger from "Common/Server/Utils/Logger";
 import {
   DEFAULT_FLEET_LOG_QUERY,
   FleetLogAnswer,
@@ -21,6 +28,10 @@ import {
 import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import type { SpyInstance } from "jest-mock";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 /*
  * ---------------------------------------------------------------------------
@@ -193,5 +204,92 @@ describe("the application section of Diagnostic Logs", () => {
       replica: "oneuptime-app-6f7-q2",
     });
     expect(JSON.stringify(logs)).not.toContain(SECRET);
+  });
+});
+
+describe("the messages Diagnostic Logs shows keep their words (#13393)", () => {
+  test("a process's line, its stack and why Valkey could not be read keep the word after a keyword, with the secret out", async () => {
+    read.mockResolvedValue(
+      fleetAnswer({
+        source: FleetLogSource.ThisProcess,
+        records: [
+          {
+            id: "app-1764849598000-0",
+            time: "2026-12-04T11:59:58.000Z",
+            level: "ERROR",
+            role: FleetRole.App,
+            replica: "oneuptime-app-6f7-q2",
+            reference: null,
+            message: MESSAGE_WITH_A_SECRET,
+            stack: `Error: ${MESSAGE_WITH_A_SECRET}\n    at order (Order.ts:1:1)`,
+          },
+        ],
+        replicas: [{ role: FleetRole.App, replica: "oneuptime-app-6f7-q2" }],
+        unavailableReason: MESSAGE_WITH_A_SECRET,
+      }) as never,
+    );
+
+    const logs: JSONObject = await getApplicationLogs();
+
+    expect((logs["entries"] as JSONArray)[0]).toMatchObject({
+      message: MESSAGE_WITH_A_SECRET_SCRUBBED,
+      stack: `Error: ${MESSAGE_WITH_A_SECRET_SCRUBBED}\n    at order (Order.ts:1:1)`,
+    });
+    expect(logs["unavailableReason"]).toBe(MESSAGE_WITH_A_SECRET_SCRUBBED);
+  });
+
+  test("ClickHouse's errors and its failed queries' exceptions keep the word after a keyword, with the secret out", async () => {
+    jest.spyOn(logger, "debug").mockImplementation((): void => {});
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue(null);
+    jest.spyOn(Redis, "getClient").mockReturnValue(null);
+    // ClickHouse here answers each query by the table it reads.
+    jest.spyOn(ClickhouseAppInstance, "getDataSource").mockReturnValue({
+      query: async (options: {
+        query: string;
+      }): Promise<{ json: () => Promise<JSONObject> }> => {
+        let data: Array<JSONObject> = [];
+
+        if (options.query.includes("system.errors")) {
+          data = [
+            {
+              name: "AUTHENTICATION_FAILED",
+              code: 516,
+              count: 3,
+              last_error_time: "2026-12-04 11:59:58",
+              last_error_message: MESSAGE_WITH_A_SECRET,
+            },
+          ];
+        } else if (options.query.includes("system.query_log")) {
+          data = [
+            {
+              event_time: "2026-12-04 11:59:58",
+              query_id: "a1b2c3",
+              type: "ExceptionWhileProcessing",
+              exception_code: 516,
+              exception: MESSAGE_WITH_A_SECRET,
+            },
+          ];
+        }
+
+        return {
+          json: async (): Promise<JSONObject> => {
+            return { data: data };
+          },
+        };
+      },
+    } as unknown as ReturnType<typeof ClickhouseAppInstance.getDataSource>);
+
+    const clickhouse: JSONObject = (await getDiagnosticLogs())[
+      "clickhouse"
+    ] as JSONObject;
+
+    expect((clickhouse["errors"] as JSONArray)[0]).toMatchObject({
+      name: "AUTHENTICATION_FAILED",
+      lastErrorMessage: MESSAGE_WITH_A_SECRET_SCRUBBED,
+    });
+    expect((clickhouse["failedQueries"] as JSONArray)[0]).toMatchObject({
+      queryId: "a1b2c3",
+      exception: MESSAGE_WITH_A_SECRET_SCRUBBED,
+    });
   });
 });

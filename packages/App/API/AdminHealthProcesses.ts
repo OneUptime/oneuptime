@@ -8,7 +8,7 @@ import {
 import logger from "Common/Server/Utils/Logger";
 import { FleetProcessesAnswer } from "Common/Types/Fleet/FleetProcess";
 import { JSONObject } from "Common/Types/JSON";
-import { scrubSecretsFromText } from "./AdminHealthProbes";
+import { scrubSecretsFromMessage } from "./AdminHealthProbes";
 
 /*
  * EVERY RUNNING ONEUPTIME PROCESS, AND VALKEY'S RELEASE (#12796): what
@@ -66,7 +66,7 @@ export async function getFleetProcesses(): Promise<JSONObject> {
     ...(JSON.parse(JSON.stringify(answer)) as JSONObject),
     // Valkey's own error, scrubbed as a log line is: one can quote its URL.
     unavailableReason: answer.unavailableReason
-      ? scrubSecretsFromText(answer.unavailableReason)
+      ? scrubSecretsFromMessage(answer.unavailableReason)
       : null,
     valkey,
     ...(isQueueValkeySeparate ? { queueValkey } : {}),

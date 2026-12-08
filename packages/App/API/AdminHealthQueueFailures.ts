@@ -1,5 +1,5 @@
 import {
-  scrubSecretsFromText,
+  scrubSecretsFromMessage,
   SUPPORT_QUEUE_NAMES,
   toIsoOrNull,
 } from "./AdminHealthProbes";
@@ -55,7 +55,7 @@ const readQueueFailures: (
         ): { failedReason: string | null; failedAt: string | null } => {
           return {
             failedReason: job.failedReason
-              ? scrubSecretsFromText(String(job.failedReason))
+              ? scrubSecretsFromMessage(String(job.failedReason))
               : null,
             failedAt: toIsoOrNull(job.finishedOn),
           };
