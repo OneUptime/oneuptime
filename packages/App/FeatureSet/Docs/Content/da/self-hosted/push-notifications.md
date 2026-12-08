@@ -162,16 +162,16 @@ flowchart TB
 
 Fire ting skal alle være opfyldt, før en alarm tilsidesætter lydløs tilstand. Mangler blot én, leveres alarmen stadig – bare lydløst.
 
-1. **Personen har slået det til for den enhed.** Gemt pr. enhed, slået fra som standard, i `UserPush.isCriticalAlertEnabled`. En persons telefon og tablet er separate valg. Versioner af appen nyere end 1.6.0 rapporterer det igen, hver gang de åbnes, som slået fra, mens telefonens egne indstillinger ikke tillader kritiske alarmer, så enhedslisten viser, hvad telefonen faktisk vil gøre.
+1. **Personen har slået det til for den enhed.** Gemt pr. enhed, slået fra som standard, i `UserPush.isCriticalAlertEnabled`. En persons telefon og tablet er separate valg. Versioner af appen nyere end 1.6.0 rapporterer det igen, hver gang de åbnes, som slået fra, mens telefonens egne indstillinger ikke tillader kritiske advarsler, så enhedslisten viser, hvad telefonen faktisk vil gøre.
 2. **Den vagtregel, der sendte alarmen, beder om det.** Under **Brugerindstillinger > Sådan når man mig** står hver regel, der giver besked til en telefon, på ”Kritisk advarsel”, som er standard, eller på ”Normal”, der følger telefonens lydindstillinger – så en person kan blive vækket af en kritisk hændelse og få besked lydløst om en mindre. Gemt pr. regel i `UserNotificationRule.pushNotificationLevel`.
 3. **Serveren markerer alarmen som kritisk.** Den sender APNs' kritiske lyd-payload plus `interruptionLevel: critical` til iOS og bruger en kritisk notifikationskanal til Android: `oncall_critical` eller den valgte alarms egen kanal (se [Valg af alarmlyd](#valg-af-alarmlyd)).
 4. **Operativsystemet tillader det**, og det er her, de to platforme adskiller sig.
 
 :::tabs
 @tab iOS
-Kritiske alarmer på iOS kræver entitlementet `com.apple.developer.usernotifications.critical-alerts`, som Apple efter ansøgning tildeler pr. udviklerkonto til apps, der underretter folk om akutte hændelser. Ansøg om det via [Apples ansøgningsformular til Critical Alerts](https://developer.apple.com/contact/request/notifications-critical-alerts-entitlement/).
+Kritiske advarsler på iOS kræver entitlementet `com.apple.developer.usernotifications.critical-alerts`, som Apple efter ansøgning tildeler pr. udviklerkonto til apps, der underretter folk om akutte hændelser. Ansøg om det via [Apples ansøgningsformular til Critical Alerts](https://developer.apple.com/contact/request/notifications-critical-alerts-entitlement/).
 
-Den officielle app **OneUptime On-Call** i App Store har entitlementet fra **version 1.5.0**. Tidligere versioner har det ikke, og iOS tilbyder dem aldrig kritiske alarmer, så opdater appen, før du slår indstillingen til.
+Den officielle app **OneUptime On-Call** i App Store har entitlementet fra **version 1.5.0**. Tidligere versioner har det ikke, og iOS tilbyder dem aldrig kritiske advarsler, så opdater appen, før du slår indstillingen til.
 
 Hvis du selv bygger appen, er entitlementet valgfrit. En provisioneringsprofil kan ikke bære et entitlement, som teamet ikke har fået tildelt, og et build, der erklærer et, det ikke kan bære, **kan ikke signeres**. Kun profilen `production` i `packages/MobileApp/eas.json` slår det til, fordi Apple har tildelt det til det team, der udgiver den officielle app. En fork, der signerer med sit eget Apple-team, skal fjerne den `env`-post, indtil Apple også tildeler det team entitlementet. Når det er sket, slår du det til ved build:
 
@@ -181,9 +181,9 @@ EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT=true npx expo prebuild
 
 eller tilføj `EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT: "true"` til build-profilens `env`-blok i `packages/MobileApp/eas.json`.
 
-Slå på enheden **Settings > Notifications > Critical On-Call Alerts** til i appen, og tillad kritiske alarmer, når iOS spørger. iOS tilføjer først en kontakt **Critical Alerts** for appen under **Settings > Notifications > OneUptime On-Call** i iOS-indstillingerne, efter at appen har bedt om tilladelsen, så den kontakt findes ikke, før du slår indstillingen til i appen. Afviser du forespørgslen, kan du tillade kritiske alarmer senere med den kontakt i iOS-indstillingerne.
+Slå på enheden **Settings > Notifications > Critical On-Call Alerts** til i appen, og tillad kritiske advarsler, når iOS spørger. iOS tilføjer først en kontakt **Critical Alerts** for appen under **Settings > Notifications > OneUptime On-Call** i iOS-indstillingerne, efter at appen har bedt om tilladelsen, så den kontakt findes ikke, før du slår indstillingen til i appen. Afviser du forespørgslen, kan du tillade kritiske advarsler senere med den kontakt i iOS-indstillingerne.
 
-På et build uden entitlementet viser iOS hverken forespørgsel eller kontakt, og appens indstillingsskærm siger, at denne version af appen ikke kan modtage kritiske alarmer. Den sender ikke personen ud for at lede efter en kontakt, som iOS ikke viser.
+På et build uden entitlementet viser iOS hverken forespørgsel eller kontakt, og appens indstillingsskærm siger, at denne version af appen ikke kan modtage kritiske advarsler. Den sender ikke personen ud for at lede efter en kontakt, som iOS ikke viser.
 @tab Android
 Android har intet godkendelsestrin hos producenten, men omgåelse af Forstyr ikke tildeles af brugeren på en systemskærm frem for via en forespørgsel i appen. Når en person slår indstillingen til, åbner appen **Settings > Notifications > Do Not Disturb access** for vedkommende og tjekker igen, når vedkommende vender tilbage.
 
@@ -195,7 +195,7 @@ To mekanismer er i spil, og de dækker forskellige tilfælde:
 Android fastfryser en kanals indstillinger, når kanalen oprettes første gang, så de kan ikke ændres med en appopdatering – kun ved at udgive et nyt kanal-id.
 :::
 
-For at tjekke, at det virker, sender du en testnotifikation til enheden fra **Brugerindstillinger > Notifikationsmetoder > Push-notifikationer**. Når enheden har kritiske alarmer slået til, sendes testen også som en kritisk alarm – så sæt telefonen på lydløs først, og du hører, om en rigtig alarm ville nå dig. Den samme liste viser, om hver enhed har kritiske alarmer slået til, og for en telefon, der ikke har, hvordan du slår dem til.
+For at tjekke, at det virker, sender du en testnotifikation til enheden fra **Brugerindstillinger > Notifikationsmetoder > Push-notifikationer**. Når enheden har kritiske advarsler slået til, sendes testen også som en kritisk advarsel – så sæt telefonen på lydløs først, og du hører, om en rigtig advarsel ville nå dig. Den samme liste viser, om hver enhed har kritiske advarsler slået til, og for en telefon, der ikke har, hvordan du slår dem til.
 
 ### Valg af alarmlyd
 
@@ -208,7 +208,7 @@ En enhed beholder systemlyden, indtil den kører en version af appen, der tilbyd
 
 ### Gentagelse af en alarm, indtil den bekræftes
 
-En push-regel kan sende sin alarm igen, indtil nogen bekræfter den. Under **Brugerindstillinger > Sådan når man mig** indstiller du **Gentag indtil bekræftelse**, når du tilføjer en push-regel, eller ændrer det senere i reglens række: hvert minut eller hvert 2., 3., 5., 10., 15. eller 30. minut. Alarmen sendes igen med det interval, højst 10 gange mere, og stopper, så snart hændelsen, advarslen eller episoden er bekræftet. Et tilkald, der fortsætter efter en bekræftelse, som et nyt tilkald, gentages, indtil nogen, det har tilkaldt, svarer, eller hændelsen, advarslen eller episoden er løst: [Når flere politikker tilkalder](/docs/on-call/policies#når-flere-politikker-tilkalder) nævner dem. Gemt pr. regel i `UserNotificationRule.repeatEveryMinutes`, hvor 0, som er standard, sender alarmen én gang.
+En push-regel kan sende sin advarsel igen, indtil nogen bekræfter den. Under **Brugerindstillinger > Sådan når man mig** indstiller du **Gentag indtil bekræftelse**, når du tilføjer en push-regel, eller ændrer det senere i reglens række: hvert minut eller hvert 2., 3., 5., 10., 15. eller 30. minut. Advarslen sendes igen med det interval, højst 10 gange mere, og stopper, så snart hændelsen, advarslen eller episoden er bekræftet. Et tilkald, der fortsætter efter en bekræftelse, som et nyt tilkald, gentages, indtil nogen, det har tilkaldt, svarer, eller hændelsen, advarslen eller episoden er løst: [Når flere politikker tilkalder](/docs/on-call/policies#når-flere-politikker-tilkalder) nævner dem. Gemt pr. regel i `UserNotificationRule.repeatEveryMinutes`, hvor 0, som er standard, sender advarslen én gang.
 
 ## Fejlfinding
 
@@ -222,15 +222,15 @@ En push-regel kan sende sin alarm igen, indtil nogen bekræfter den. Under **Bru
 
 ### Ingen kontakt til Critical Alerts i iOS-indstillingerne
 
-- Opdater OneUptime On-Call fra App Store. Versioner før 1.5.0 blev bygget uden Apples entitlement til kritiske alarmer, og iOS viser slet ingen kontakt Critical Alerts for dem
+- Opdater OneUptime On-Call fra App Store. Versioner før 1.5.0 blev bygget uden Apples entitlement til kritiske advarsler, og iOS viser slet ingen kontakt Critical Alerts for dem
 - Slå **Settings > Notifications > Critical On-Call Alerts** til i appen. iOS tilføjer først kontakten til sine egne indstillinger, efter at appen har bedt om tilladelsen, og appen beder om den, når denne indstilling slås til
 - At fjerne og tilføje vagtnotifikationsregler eller push-enheder igen ændrer ikke på dette. Indstillingen hører til appen på enheden, ikke til en regel
 
-### Kritiske alarmer tilsidesætter ikke lydløs tilstand
+### Kritiske advarsler tilsidesætter ikke lydløs tilstand
 
 - Tjek, at kontakten er slået til for **den** enhed – indstillingen gælder pr. enhed, og en geninstallation eller en ny telefon, der er sat op fra bunden, opretter en ny enhedsregistrering (en telefon, der er sat op fra en sikkerhedskopi af den gamle, overtager den gamle telefons registrering, så snart den ikke længere modtager notifikationer, med den indstilling, appen havde)
 - Tjek vagtreglen for den alvorlighed under **Brugerindstillinger > Sådan når man mig**: en push-regel på ”Normal” følger telefonens lydindstillinger, uanset hvad enhedens kontakt siger
-- **iOS**: Bekræft, at buildet bærer Apples entitlement til kritiske alarmer (se ovenfor), og at Critical Alerts er tilladt under iOS Settings > Notifications > OneUptime On-Call
+- **iOS**: Bekræft, at buildet bærer Apples entitlement til kritiske advarsler (se ovenfor), og at Critical Alerts er tilladt under iOS Settings > Notifications > OneUptime On-Call
 - **Android**: Bekræft, at appen har adgang til Forstyr ikke under Settings > Notifications > Do Not Disturb access
 - **Android**: Hvis du har valgt en alarmlyd, skal dens egen notifikationskanal også have lov til at tilsidesætte Forstyr ikke; appens skærm Alarm Sound siger det, når den ikke har det
 - Indstillingsskærmen siger, hvilken af disse der mangler; den læser den aktuelle tilstand tilbage fra operativsystemet i stedet for at stole på, hvad appen sidst bad om, og fortæller serveren, hvad den finder

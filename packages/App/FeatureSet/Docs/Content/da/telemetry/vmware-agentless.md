@@ -18,7 +18,7 @@ flowchart TB
     OU --> V["VMware-sider,<br/>monitorer, alarmer og AI"]
 ```
 
-Med få minutters mellemrum logger sonden på vCenter med den konto, du har gemt, læser inventaret, ydelsestællerne og vSAN-statistikkerne og sender dem til OneUptime. De ankommer præcis som VMware-agentens, så hver VMware-side, hver [VMware-monitor](/docs/monitor/vmware-monitor), hver alarmskabelon og OneUptime AI læser dem på samme måde. Sonden beholder sin vCenter-session mellem indsamlingerne, så vCenters hændelseslog ikke fyldes med logins.
+Med få minutters mellemrum logger sonden på vCenter med den konto, du har gemt, læser inventaret, ydelsestællerne og vSAN-statistikkerne og sender dem til OneUptime. De ankommer præcis som VMware-agentens, så hver VMware-side, hver [VMware-monitor](/docs/monitor/vmware-monitor), hver advarselsskabelon og OneUptime AI læser dem på samme måde. Sonden beholder sin vCenter-session mellem indsamlingerne, så vCenters hændelseslog ikke fyldes med logins.
 
 ## Sonde eller agent?
 
@@ -126,7 +126,7 @@ Dens metrikker er større, end én upload fra en sonde må være. Brug [VMware-a
 ## Næste trin
 
 :::cards
-- [VMware-monitor](/docs/monitor/vmware-monitor): Alarmer om værter, virtuelle maskiner, datastores og klynger.
+- [VMware-monitor](/docs/monitor/vmware-monitor): Advarsler om værter, virtuelle maskiner, datastores og klynger.
 - [Brugerdefineret sonde](/docs/probe/custom-probe): Kør en sonde i vCenters netværk.
 - [VMware-agent](/docs/telemetry/vmware): Indsaml en vCenter med agenten i stedet.
 :::

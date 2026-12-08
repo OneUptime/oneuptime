@@ -1,6 +1,6 @@
 # Telegram-integratie
 
-Koppel een [Telegram](https://telegram.org)-bot aan uw zelfgehoste OneUptime-server zodat on-call medewerkers meldingen, incidenten en statusupdates rechtstreeks in Telegram ontvangen. De installatie duurt ongeveer een minuut met [@BotFather](https://t.me/BotFather) en werkt direct achter een VPN of firewall, zonder inkomende poort en zonder `curl`-opdracht.
+Koppel een [Telegram](https://telegram.org)-bot aan uw zelfgehoste OneUptime-server zodat on-call medewerkers waarschuwingen, incidenten en statusupdates rechtstreeks in Telegram ontvangen. De installatie duurt ongeveer een minuut met [@BotFather](https://t.me/BotFather) en werkt direct achter een VPN of firewall, zonder inkomende poort en zonder `curl`-opdracht.
 
 :::cards
 - [Uw bot koppelen](#uw-bot-koppelen): Maak een bot met `@BotFather` en koppel deze in één stap.
@@ -19,7 +19,7 @@ flowchart TB
     oneuptime -->|"Uitgaand HTTPS"| alert["Melding in chat<br/>van medewerker"]
 ```
 
-Het verzenden van meldingen gebruikt altijd uitgaand HTTPS van OneUptime naar `api.telegram.org`. Om een persoonlijk Telegram-account te koppelen stuurt elke medewerker `/start <code>` naar uw bot zodat OneUptime het chat-ID kan vastleggen. Standaard pollt OneUptime Telegram voor deze berichten via uitgaand HTTPS (**Poll Telegram for Messages**), zodat niets vanaf internet uw server hoeft te bereiken.
+Het verzenden van waarschuwingen gebruikt altijd uitgaand HTTPS van OneUptime naar `api.telegram.org`. Om een persoonlijk Telegram-account te koppelen stuurt elke medewerker `/start <code>` naar uw bot zodat OneUptime het chat-ID kan vastleggen. Standaard pollt OneUptime Telegram voor deze berichten via uitgaand HTTPS (**Poll Telegram for Messages**), zodat niets vanaf internet uw server hoeft te bereiken.
 
 ## Uw bot koppelen
 
@@ -130,7 +130,7 @@ Telegram levert webhooks alleen af op publieke HTTPS-endpoints met een vertrouwd
 
 :::cards
 - [Meldingsmethoden](/docs/notifications/notification-methods): Hoe medewerkers hun Telegram-account koppelen en verifiëren.
-- [Achter een VPN of firewall](/docs/self-hosted/behind-a-firewall#telegram): Houd OneUptime buiten het publieke internet terwijl u Telegram-meldingen gebruikt.
-- [Telegram-workflowstap](/docs/integrations/telegram): Plaats meldingen en incidentupdates vanuit een workflow in een Telegram-groep of -kanaal.
+- [Achter een VPN of firewall](/docs/self-hosted/behind-a-firewall#telegram): Houd OneUptime buiten het publieke internet terwijl u Telegram-waarschuwingen gebruikt.
+- [Telegram-workflowstap](/docs/integrations/telegram): Plaats waarschuwingen en incidentupdates vanuit een workflow in een Telegram-groep of -kanaal.
 - [Metrieken voor meldingslevering](/docs/self-hosted/notification-delivery-metrics): Meet bezorgpercentages en fouten van Telegram.
 :::

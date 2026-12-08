@@ -1,6 +1,6 @@
 # Bag en VPN eller firewall
 
-En selvhostet OneUptime kan holdes væk fra det offentlige internet: Den sender alle alarmer over udgående forbindelser. Et par ting kommer dog ind udefra. En vagthavende trykker på **Acknowledge** i en besked, Twilio melder en tast, der blev trykket under et opkald, og Slack melder et klik på en knap. Denne side gennemgår hver af dem: hvem der forbinder til din server, og på hvilken sti, så du kun udgiver det, du bruger, eller slet intet.
+En selvhostet OneUptime kan holdes væk fra det offentlige internet: Den sender alle advarsler over udgående forbindelser. Et par ting kommer dog ind udefra. En vagthavende trykker på **Acknowledge** i en besked, Twilio melder en tast, der blev trykket under et opkald, og Slack melder et klik på en knap. Denne side gennemgår hver af dem: hvem der forbinder til din server, og på hvilken sti, så du kun udgiver det, du bruger, eller slet intet.
 
 :::cards
 - [Hvem forbinder til din server](#hvem-forbinder-til-din-server): De vagthavendes telefoner og de udbydere, der kalder tilbage.
@@ -67,7 +67,7 @@ Når en vagthavende har kvitteret, åbner siden advarslen i dashboardet, som kun
 
 ### Telegram
 
-At sende alarmer kræver kun udgående HTTPS til `api.telegram.org`. At forbinde en konto kræver, at din server modtager den `/start`-besked, som en person sender til din bot, og det kan ske på to måder:
+At sende advarsler kræver kun udgående HTTPS til `api.telegram.org`. At forbinde en konto kræver, at din server modtager den `/start`-besked, som en person sender til din bot, og det kan ske på to måder:
 
 - **Hentning**: Slå **Poll Telegram for Messages** til under **Admin Dashboard > Indstillinger > Telegram**. OneUptime henter bottens beskeder fra Telegram med få sekunders mellemrum over udgående HTTPS, så intet behøver at nå din server.
 - **Webhook**: Telegram sender hver besked til `POST /api/notification/telegram/webhook`. Telegram [sender webhooks](https://core.telegram.org/bots/webhooks) fra `149.154.160.0/20` og `91.108.4.0/22`, så du kan nøjes med at tillade de adresser.
@@ -78,7 +78,7 @@ Når en vagthavende trykker 1 for at kvittere under et opkald, sender Twilio tas
 
 ### WhatsApp
 
-At sende alarmer og kvittere for tilkald kræver intet indgående. Meta sender leverings- og læsekvitteringer til `/api/notification/whatsapp/webhook`; uden dem kan OneUptimes WhatsApp-log ikke vise, om en besked blev leveret, læst eller mislykkedes, efter at Meta havde taget imod den. Meta signerer hver forespørgsel og offentliggør ingen faste adresser.
+At sende advarsler og kvittere for tilkald kræver intet indgående. Meta sender leverings- og læsekvitteringer til `/api/notification/whatsapp/webhook`; uden dem kan OneUptimes WhatsApp-log ikke vise, om en besked blev leveret, læst eller mislykkedes, efter at Meta havde taget imod den. Meta signerer hver forespørgsel og offentliggør ingen faste adresser.
 
 ### E-mail
 

@@ -374,7 +374,7 @@ Profiler gemmes lige så længe som dit projekts telemetri: **Projektindstilling
 ## Næste trin
 
 :::cards
-- [Profil-monitor](/docs/monitor/profiles-monitor): Få alarmer på de profiler, dine tjenester sender, efter antal og type.
+- [Profil-monitor](/docs/monitor/profiles-monitor): Få advarsler på de profiler, dine tjenester sender, efter antal og type.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Send de spor, dine profiler forbindes med.
 - [Kubernetes-agent](/docs/telemetry/kubernetes-agent): Profilér en hel klynge med agentens eBPF-profiler.
 :::

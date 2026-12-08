@@ -60,7 +60,7 @@ Klik op **Deze instellingen testen** onder **Testen voor het opslaan**. De test 
 | **Zones** | Optioneel. Leeg leest elke actieve zone van het account, ook zones die later worden toegevoegd. Eén verbinding leest hooguit 50 zones. |
 | **API-token** | Alleen het token, zonder `Bearer`. Het wordt versleuteld, nooit door de API teruggegeven en nooit meer getoond. Vervang het met **Inloggegevens bijwerken** bij de verbinding. |
 
-De stap **Opvragen** heeft ook een optionele **Beschrijving**, het **Opvraaginterval (minuten)**, een geheel getal van `1` tot `1440` dat begint bij `5`, en **Ingeschakeld**, dat aan begint. De gebeurtenissen van Cloudflare zijn aanvragen, geen meldingen, dus vraagt het formulier niet naar **Zaken openen vanaf**: zaken komen van de detectieregels die ze lezen.
+De stap **Opvragen** heeft ook een optionele **Beschrijving**, het **Opvraaginterval (minuten)**, een geheel getal van `1` tot `1440` dat begint bij `5`, en **Ingeschakeld**, dat aan begint. De gebeurtenissen van Cloudflare zijn aanvragen, geen waarschuwingen, dus vraagt het formulier niet naar **Zaken openen vanaf**: zaken komen van de detectieregels die ze lezen.
 
 ### Schrijftoegang is een aparte keuze
 

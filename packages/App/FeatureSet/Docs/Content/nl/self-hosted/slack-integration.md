@@ -1,6 +1,6 @@
 # Slack-integratie
 
-Verbind uw zelf gehoste OneUptime met Slack. U maakt een Slack-app aan vanuit het manifest dat uw server genereert, geeft OneUptime de inloggegevens van de app en verbindt elk project met een werkruimte. OneUptime plaatst daarna incidenten, meldingen en gepland onderhoud in uw kanalen, en uw team handelt ze vanuit Slack af.
+Verbind uw zelf gehoste OneUptime met Slack. U maakt een Slack-app aan vanuit het manifest dat uw server genereert, geeft OneUptime de inloggegevens van de app en verbindt elk project met een werkruimte. OneUptime plaatst daarna incidenten, waarschuwingen en gepland onderhoud in uw kanalen, en uw team handelt ze vanuit Slack af.
 
 Deze pagina is bedoeld voor wie de OneUptime-server beheert. Zodra Slack verbonden is, stelt u meldingsregels per project in: zie [Slack](/docs/workspace-connections/slack).
 
@@ -153,7 +153,7 @@ Het manifest stelt deze functies in. Elke functie bereikt uw server via de getoo
 
 ### Afbeeldingen in berichten
 
-Beschrijvingen van incidenten en meldingen kunnen screenshots bevatten, bijvoorbeeld die van een synthetische monitor (zie [Een schermafbeelding tonen](/docs/monitor/incident-alert-templating#een-schermafbeelding-tonen)). OneUptime toont ze in Slack-berichten door elk ervan als privébestand naar uw werkruimte te uploaden, en daarvoor is de botscope `files:write` nodig. Het gegenereerde manifest bevat die.
+Beschrijvingen van incidenten en waarschuwingen kunnen screenshots bevatten, bijvoorbeeld die van een synthetische monitor (zie [Een schermafbeelding tonen](/docs/monitor/incident-alert-templating#een-schermafbeelding-tonen)). OneUptime toont ze in Slack-berichten door elk ervan als privébestand naar uw werkruimte te uploaden, en daarvoor is de botscope `files:write` nodig. Het gegenereerde manifest bevat die.
 
 Hebt u uw Slack-app aangemaakt vanuit een ouder manifest, voeg dan `files:write` toe onder **OAuth & Permissions > Bot Token Scopes** (of werk de app bij vanuit het huidige manifest). Kies daarna opnieuw **Verbinden met Slack** in **Projectinstellingen > Werkruimte > Slack**, zodat de nieuwe scope wordt toegekend. Tot dan wordt elk screenshot getoond als de alternatieve tekst ervan.
 

@@ -1,11 +1,11 @@
 # Opsgenie
 
-Send OneUptime-hændelser til [Opsgenie](https://www.atlassian.com/software/opsgenie). Én arbejdsgang opretter en Opsgenie-alarm, når en OneUptime-hændelse erklæres, og en anden lukker den, når OneUptime-hændelsen er løst. Brug det, så længe Opsgenie stadig kalder dit team op, og OneUptime overvåger dine systemer.
+Send OneUptime-hændelser til [Opsgenie](https://www.atlassian.com/software/opsgenie). Én arbejdsgang opretter en Opsgenie-advarsel, når en OneUptime-hændelse erklæres, og en anden lukker den, når OneUptime-hændelsen er løst. Brug det, så længe Opsgenie stadig kalder dit team op, og OneUptime overvåger dine systemer.
 
 :::cards
 - [Gem API-nøglen](#gem-api-nøglen): Hold Opsgenies nøgle ude af dine arbejdsgange.
-- [Opret Opsgenie-alarmer](#opret-en-opsgenie-alarm-for-hver-hændelse): én arbejdsgang, to blokke.
-- [Luk dem](#luk-opsgenie-alarmen): En anden arbejdsgang, der følger hændelsens tilstand.
+- [Opret Opsgenie-advarsler](#opret-en-opsgenie-advarsel-for-hver-hændelse): én arbejdsgang, to blokke.
+- [Luk dem](#luk-opsgenie-advarslen): En anden arbejdsgang, der følger hændelsens tilstand.
 - [Fejlfinding](#fejlfinding): Når Opsgenie afviser en anmodning.
 :::
 
@@ -22,11 +22,11 @@ flowchart TB
     update -->|"luk via alias"| og
 ```
 
-Begge arbejdsgange kalder [Opsgenie Alert API](https://docs.opsgenie.com/docs/alert-api). Den første giver alarmen et `alias` dannet ud fra OneUptime-hændelsens ID, og den anden lukker alarmen via det alias.
+Begge arbejdsgange kalder [Opsgenie Alert API](https://docs.opsgenie.com/docs/alert-api). Den første giver advarslen et `alias` dannet ud fra OneUptime-hændelsens ID, og den anden lukker advarslen via det alias.
 
 ## Før du går i gang
 
-- En Opsgenie-integration af typen **API** og dens **API Key**. Tilføj en under **Settings → Integrations** i Opsgenie, eller under et teams **Integrations** for at sende alarmer til det team.
+- En Opsgenie-integration af typen **API** og dens **API Key**. Tilføj en under **Settings → Integrations** i Opsgenie, eller under et teams **Integrations** for at sende advarsler til det team.
 - Din Opsgenie-region. Konti i Europa, som logger ind på `app.eu.opsgenie.com`, bruger `api.eu.opsgenie.com`. Alle andre bruger `api.opsgenie.com`.
 - I OneUptime rettigheden til at oprette arbejdsgange og globale variabler. På OneUptime Cloud kræver arbejdsgange **Growth**-abonnementet eller højere.
 
@@ -40,7 +40,7 @@ Begge arbejdsgange kalder [Opsgenie Alert API](https://docs.opsgenie.com/docs/al
 
 En hemmelig variabel erstattes med `[REDACTED]` i kørselslogs, så nøglen vises aldrig i en kørsel.
 
-## Opret en Opsgenie-alarm for hver hændelse
+## Opret en Opsgenie-advarsel for hver hændelse
 
 :::steps
 ### Opret arbejdsgangen
@@ -51,7 +51,7 @@ Gå til **Arbejdsgange**, klik på **Opret arbejdsgang** og derefter på **Start
 
 Klik på den stiplede blok **Vælg, hvad der starter denne arbejdsgang**, og vælg **Ved oprettelse: Hændelse**. Klik på triggeren: dens **Felter, der sendes videre** starter med **Titel**, så klik på **Tilføj felt**, og vælg **Beskrivelse**.
 
-### Opret alarmen
+### Opret advarslen
 
 Klik på **Tilføj komponent**, tilføj en **API-kald POST (JSON)**-blok, og forbind triggerens **Succes**-punkt med den. Sæt dens **URL** til `https://api.opsgenie.com/v2/alerts`, eller `https://api.eu.opsgenie.com/v2/alerts` i Europa. Sæt under **Flere felter** dens **Anmodningsheadere** til:
 
@@ -73,12 +73,12 @@ Og dens **Anmodningsbrødtekst** til:
 
 ### Test det, og slå det derefter til
 
-Klik på **Kør arbejdsgang**, vælg en testhændelse under **Hændelse**, og kør den. Trinnet **API-kald POST (JSON)** viser et `202`-svar, og alarmen dukker op i Opsgenie et øjeblik senere. Slå derefter **Aktiveret** til øverst i **Bygger**.
+Klik på **Kør arbejdsgang**, vælg en testhændelse under **Hændelse**, og kør den. Trinnet **API-kald POST (JSON)** viser et `202`-svar, og advarslen dukker op i Opsgenie et øjeblik senere. Slå derefter **Aktiveret** til øverst i **Bygger**.
 :::
 
 Opsgenies skema er ordet `GenieKey`, et mellemrum og derefter nøglen. Opsgenie begrænser `message` til 130 tegn, og prioriteterne går fra `P1` til `P5`: se [Tilknyt prioriteter](#tilknyt-prioriteter) for at sende hver hændelses egen.
 
-## Luk Opsgenie-alarmen
+## Luk Opsgenie-advarslen
 
 En arbejdsgang har én trigger, så det kræver en anden arbejdsgang at lukke den, startet når en hændelses tilstand ændres.
 
@@ -95,7 +95,7 @@ Opret en arbejdsgang med navnet `Close Opsgenie alerts`, og vælg **Ved opdateri
 
 Tilføj en **Hvis / Ellers**-blok efter triggeren. Sæt **Værdi, der skal tjekkes** til `{{local.components.incident-on-update-1.returnValues.model.currentIncidentState.isResolvedState}}` og **Sammenligning** til **er sand**.
 
-### Luk alarmen
+### Luk advarslen
 
 Tilføj en **API-kald POST (JSON)**-blok efter **Ja**-siden, med de samme **Anmodningsheadere** og denne **URL**:
 
@@ -107,10 +107,10 @@ Sæt dens **Anmodningsbrødtekst** til `{ "source": "OneUptime", "note": "Resolv
 
 ### Slå det til
 
-Slå **Aktiveret** til, og løs derefter en testhændelse i OneUptime. Opsgenie lukker sin alarm.
+Slå **Aktiveret** til, og løs derefter en testhændelse i OneUptime. Opsgenie lukker sin advarsel.
 :::
 
-`identifierType=alias` fortæller Opsgenie, at adressen angiver alarmen ved dens alias og ikke ved dens eget ID.
+`identifierType=alias` fortæller Opsgenie, at adressen angiver advarslen ved dens alias og ikke ved dens eget ID.
 
 ## Tilknyt prioriteter
 
@@ -141,10 +141,10 @@ Nøglen er forkert, eller den hører til den anden region. Kontrollér, at heade
 :::
 
 :::details Lukningen svarer 404
-Ingen alarm har det alias. Begge arbejdsgange skal danne aliasset på samme måde, `oneuptime-` efterfulgt af hændelsens `_id`, og URL'en skal ende på `?identifierType=alias`.
+Ingen advarsel har det alias. Begge arbejdsgange skal danne aliasset på samme måde, `oneuptime-` efterfulgt af hændelsens `_id`, og URL'en skal ende på `?identifierType=alias`.
 :::
 
-:::details Alarmen dukker aldrig op, selvom trinnet viser 202
+:::details Advarslen dukker aldrig op, selvom trinnet viser 202
 Opsgenie svarer `202`, før den behandler anmodningen, så en anmodning, den senere afviser, viser stadig `202`. Find anmodningen i Opsgenies logs for at se, hvorfor den blev afvist, f.eks. en integration, der er slået fra.
 :::
 

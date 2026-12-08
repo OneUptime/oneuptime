@@ -25,7 +25,7 @@ Skaf et Twilio-telefonnummer med de SMS- og/eller stemmefunktioner, du har brug 
 
 ### Tjek kontoens grænser
 
-Tjek kontoens saldo, tilladelserne for destinationslande og de gældende krav til registrering af afsendere. Prøvekonti har begrænsninger på modtagere, geografi og andet, som kan forhindre rigtige alarmer fra OneUptime i at virke; læs [Twilios dokumentation om konti og prøveperioden](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account), før du tester. Brug en opgraderet konto i produktion.
+Tjek kontoens saldo, tilladelserne for destinationslande og de gældende krav til registrering af afsendere. Prøvekonti har begrænsninger på modtagere, geografi og andet, som kan forhindre rigtige advarsler fra OneUptime i at virke; læs [Twilios dokumentation om konti og prøveperioden](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account), før du tester. Brug en opgraderet konto i produktion.
 :::
 
 ## 2. Gem legitimationsoplysningerne i OneUptime

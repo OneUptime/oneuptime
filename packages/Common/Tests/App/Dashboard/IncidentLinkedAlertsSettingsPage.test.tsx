@@ -82,7 +82,7 @@ const PAGE_PATH: string = `/dashboard/${PROJECT_ID}/incidents/settings/linked-al
 
 const CARD_TITLE: string = "Linked Alerts";
 const CARD_DESCRIPTION: string =
-  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.";
+  "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.";
 
 const ACKNOWLEDGE_SWITCH: string =
   "Acknowledge Linked Alerts When Incident Is Acknowledged";
@@ -324,9 +324,11 @@ describe("Incidents → Settings → Linked Alerts", () => {
 
     const linkedAlertsCard: HTMLElement = await card();
 
+    // Three switches: the card names the two on for new projects (#13441).
     expect(linkedAlertsCard.textContent || "").toContain(
-      "Both are on for new projects.",
+      "The first two are on for new projects.",
     );
+    expect(linkedAlertsCard.textContent || "").not.toContain("Both are on");
     expect(
       await screen.findByTestId(
         `${LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID}-row`,

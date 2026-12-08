@@ -5,13 +5,13 @@ En **Log Recording Rule** gør logs til en metrik. Hvert minut tager den de logs
 :::cards
 - [Sådan virker en regel](#sådan-virker-en-regel): Buckets, timing, indhentning og huller.
 - [Opret en regel](#opret-en-regel): Felterne i regeleditoren.
-- [Eksempel: latens for SD-WAN-gateways](#eksempel-latens-for-sd-wan-gateways-fra-en-sophos-firewall): Fra firewall-syslog til en alarm pr. gateway.
+- [Eksempel: latens for SD-WAN-gateways](#eksempel-latens-for-sd-wan-gateways-fra-en-sophos-firewall): Fra firewall-syslog til en advarsel pr. gateway.
 - [Tilladelser](#tilladelser): Hvem der kan oprette, ændre og læse regler.
 :::
 
 ## Overblik
 
-Resultatet er en almindelig metrik. Vis den i **Metrikudforsker** og på dashboards, og få alarmer på den med en monitor af typen **Metrikker**, også alarmer pr. serie med **Gruppér efter**.
+Resultatet er en almindelig metrik. Vis den i **Metrikudforsker** og på dashboards, og få advarsler på den med en monitor af typen **Metrikker**, også advarsler pr. serie med **Gruppér efter**.
 
 Brug en optagelsesregel for logs, når det tal, du interesserer dig for, kun findes i dine logs: en firewalls SLA-opsummeringer, et batchjob, der logger, hvor lang tid det tog, svarstørrelserne i en adgangslog, eller bare hvor mange fejllogs en tjeneste skriver hvert minut.
 
@@ -100,7 +100,7 @@ Nøgler må indeholde bogstaver, cifre og `. _ : / -`.
 
 ### Gruppering og loftet for serier
 
-Hver grupperingsnøgle ganger antallet af serier, en regel skriver, så gruppér efter attributter, der identificerer noget, du vil se eller have alarmer på hver for sig (en gateway, en vært, en kunde), ikke efter attributter, der er forskellige i hver log, såsom et anmodnings-ID eller en klients IP-adresse.
+Hver grupperingsnøgle ganger antallet af serier, en regel skriver, så gruppér efter attributter, der identificerer noget, du vil se eller have advarsler på hver for sig (en gateway, en vært, en kunde), ikke efter attributter, der er forskellige i hver log, såsom et anmodnings-ID eller en klients IP-adresse.
 
 En regel skriver højst 1.000 serier pr. minut. Derudover beholdes de serier, der har flest matchende logs, og resten af det minut droppes. En log, der ikke bærer en af grupperingsattributterne, tæller stadig med; dens serie skrives uden den attribut.
 
@@ -112,7 +112,7 @@ En Sophos XGS-firewall med SD-WAN-logning slået til sender med få minutters me
 log_type="SD-WAN" log_component="SLA" profile_name="Branch-Internet" gw_name="WAN2" latency=11 jitter=2 packet_loss=0 gw_status="up" sla_status="SLA met"
 ```
 
-Dette eksempel gør de opsummeringer til en latensmetrik pr. gateway og giver en alarm, når én gateways latens bliver ved med at være høj.
+Dette eksempel gør de opsummeringer til en latensmetrik pr. gateway og giver en advarsel, når én gateways latens bliver ved med at være høj.
 
 ```mermaid title="Fra firewall-syslog til en alarm pr. gateway"
 flowchart TB
@@ -162,17 +162,17 @@ Gentag med `jitter` (`sdwan.gateway.jitter.ms`, enhed `ms`) og `packet_loss` (`s
 
 Inden for få minutter viser reglelisten et tidspunkt under **Beregnet indtil**, og `sdwan.gateway.latency.ms` dukker op i metrikudforskeren: vælg den, gruppér efter `gw_name`, og du har én latenslinje pr. gateway.
 
-### Få en alarm, når én gateways latens bliver ved med at være høj
+### Få en advarsel, når én gateways latens bliver ved med at være høj
 
 Opret en monitor af typen **Metrikker** (se [Metrik-monitor](/docs/monitor/metrics-monitor)):
 
 1. **Metrikforespørgsel:** `sdwan.gateway.latency.ms`, aggregering **Gennemsnit**, **Gruppér efter** `gw_name` og `profile_name`.
 2. **Rullende tidsvindue:** Past 15 Minutes. Firewallen rapporterer med få minutters mellemrum, så vinduet rummer flere punkter pr. gateway.
-3. **Aggregeringsstrategi:** **Alle værdier**: hvert punkt i vinduet skal overskride grænsen, så én langsom opsummering ikke vækker nogen. Brug i stedet **Gennemsnit** for at få en alarm ved et højt gennemsnit.
-4. **Kriterier:** Metric value **Større end** `150` åbner en alarm.
-5. Brug eventuelt grupperingsværdierne i alarmens titel, f.eks. `SD-WAN latency high on {{gw_name}} ({{profile_name}})`.
+3. **Aggregeringsstrategi:** **Alle værdier**: hvert punkt i vinduet skal overskride grænsen, så én langsom opsummering ikke vækker nogen. Brug i stedet **Gennemsnit** for at få en advarsel ved et højt gennemsnit.
+4. **Kriterier:** Metric value **Større end** `150` åbner en advarsel.
+5. Brug eventuelt grupperingsværdierne i advarslens titel, f.eks. `SD-WAN latency high on {{gw_name}} ({{profile_name}})`.
 
-Med gruppering sat er hver gateway sin egen serie: bliver WAN2 langsom, åbnes en alarm alene for WAN2, og den løses af sig selv, når WAN2 kommer sig. Se [Alarmer pr. serie](/docs/monitor/metrics-monitor#advarsler-pr-serie-group-by).
+Med gruppering sat er hver gateway sin egen serie: bliver WAN2 langsom, åbnes en advarsel alene for WAN2, og den løses af sig selv, når WAN2 kommer sig. Se [Advarsler pr. serie](/docs/monitor/metrics-monitor#advarsler-pr-serie-group-by).
 :::
 
 ## Godt at vide
@@ -196,7 +196,7 @@ Projektejere og Projektadministratorer kan alt dette. Projektmedlemmer, Seere og
 ## Næste trin
 
 :::cards
-- [Metrik-monitor](/docs/monitor/metrics-monitor): Få alarmer på de metrikker, dine regler skriver.
+- [Metrik-monitor](/docs/monitor/metrics-monitor): Få advarsler på de metrikker, dine regler skriver.
 - [Logpipelines](/docs/telemetry/log-pipelines): Træk de attributter ud, som en regel aggregerer.
 - [Syslog](/docs/telemetry/syslog): Send logs fra firewalls og servere til OneUptime.
 :::

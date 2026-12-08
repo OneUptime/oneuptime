@@ -152,7 +152,7 @@ const SOURCE_STRINGS: Array<SourceString> = [
 
   // Incidents > Settings > Linked Alerts
   {
-    text: "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
+    text: "Whether linked alerts follow their incident when it is acknowledged or resolved, and whether the incident follows them. The first two are on for new projects. Alerts never move back to an earlier state.",
     sources: [SETTINGS_PAGE],
   },
   {
@@ -198,7 +198,9 @@ const ALREADY_LINKED_MESSAGE: string =
  * default when they became on for new projects, and the auto-resolve
  * switch's description was cut to what the switch does and why it is off
  * (ShortDescriptionsGuard: a switch's description is at most 150
- * characters). Left behind, they would be orphans no page looks up.
+ * characters). The card's "Both are on for new projects" went when the
+ * auto-resolve switch, off by default, made three (#13441). Left behind,
+ * they would be orphans no page looks up.
  */
 const RETIRED_KEYS: Array<string> = [
   "Link New Alert",
@@ -206,6 +208,7 @@ const RETIRED_KEYS: Array<string> = [
   "When the incident is acknowledged, acknowledge every alert linked to it. This stops those alerts' on-call escalations and reminders. Alerts linked to an incident that is already acknowledged are acknowledged as they are linked.",
   "Choose whether the alerts linked to an incident follow it when the incident is acknowledged or resolved. Both are off by default. Alerts are never moved back to an earlier state, and reopening an incident does not reopen its alerts.",
   "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.",
+  "Whether alerts linked to an incident follow it when it is acknowledged or resolved. Both are on for new projects. Alerts never move back to an earlier state.",
 ];
 
 interface FeedLabel {

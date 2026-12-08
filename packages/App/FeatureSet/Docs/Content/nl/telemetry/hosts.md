@@ -277,7 +277,7 @@ OneUptime toont liever geen getal dan een oud getal: de host heeft 15 minuten ni
 
 :::cards
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Installeer de collector in plaats daarvan zelf en schrijf zelf zijn configuratie.
-- [Hostmonitor](/docs/monitor/host-monitor): Krijg meldingen over wat je hosts rapporteren.
+- [Hostmonitor](/docs/monitor/host-monitor): Krijg waarschuwingen over wat je hosts rapporteren.
 - [Ingestiesleutels](/docs/telemetry/ingestion-keys): Maak, beperk en roteer de sleutels waarmee hosts versturen.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Bewaak de nodes en workloads van een cluster.
 :::

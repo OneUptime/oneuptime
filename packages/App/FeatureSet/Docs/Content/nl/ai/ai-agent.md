@@ -240,7 +240,7 @@ Een fix mergen lost niets op totdat hij draait. Zodra een pull request met een f
 | --- | --- | --- | --- |
 | Een uitzondering | Of de uitzondering opnieuw voorkomt | **Opgelost in productie** | **Komt nog steeds voor na de fix** |
 | Een trage trace of een latentie-insight | De p99 van de bewerking die de fix noemt | **Sneller in productie** | **Nog steeds traag na de fix** |
-| De hoofdoorzaak van een incident of een melding | Of de monitor er nog een veroorzaakt | **Opgelost in productie** | **Opnieuw voorgekomen na de fix** |
+| De hoofdoorzaak van een incident of een waarschuwing | Of de monitor er nog een veroorzaakt | **Opgelost in productie** | **Opnieuw voorgekomen na de fix** |
 | Ontbrekende telemetrie, logging of tracing | Wat de fix toevoegt, en de rest van de telemetrie van de service | **Komt binnen in productie** | **Telemetrie gestopt na de fix** |
 
 Totdat een deploy hem uitlevert, staat bij de fix **Gemerged, wacht op een deploy**, daarna **Gedeployed, wordt in productie gevolgd** zolang hij gevolgd wordt. Een fix die binnen 14 dagen in geen enkele vastgelegde deploy zit, of waarover productie niets kan zeggen, staat op **Niet geverifieerd in productie**. [Automatische codefixes](/docs/ai/ai-sre#automatische-codefixes) beschrijft de regels. Een regressietest, betere foutafhandeling, een review en een verzoek in Code worden niet gevolgd: productie kan niet laten zien wat ze veranderen.
@@ -360,7 +360,7 @@ Al het andere is gelijk aan de knop:
 
 Een fix die vanzelf opent, werkt in de repository's die de passende regels noemen, of in elke verbonden repository als ze er geen noemen. **Herstel-pull-request openen** werkt alleen in een repository die de persoon die erop drukt in Code mag gebruiken, en vraagt eerst welke, als die persoon er meerdere mag gebruiken en geen ervan zo heet als de monitor (zie [Waar hersteltaken starten](#waar-hersteltaken-starten)).
 
-Bij een privé-incident of -waarschuwing vraagt **Herstel-pull-request openen** wat het goedkeuren van de correcties van het record vraagt, via de teams die het bezitten, en is de knop voor alle anderen vergrendeld, met de reden erbij. Iedereen met toegang tot de repository leest de pull request, dus de titel, de commit en de beschrijving zeggen wat de wijziging doet en niets over het record, en de code-agent wordt gevraagd het record buiten zijn samenvatting en buiten de opmerkingen die hij schrijft te houden. Een Runner van vóór deze wijziging krijgt zo'n correctie niet, en de taak mislukt met de melding de Runner bij te werken.
+Bij een privé-incident of -waarschuwing vraagt **Herstel-pull-request openen** wat het goedkeuren van de correcties van het record vraagt, via de teams die het bezitten, en is de knop voor alle anderen vergrendeld, met de reden erbij. Iedereen met toegang tot de repository leest de pull request, dus de titel, de commit en de beschrijving zeggen wat de wijziging doet en niets over het record, en de code-agent wordt gevraagd het record buiten zijn samenvatting en buiten de opmerkingen die hij schrijft te houden. Een Runner van vóór deze wijziging krijgt zo'n correctie niet, en de taak mislukt met het bericht de Runner bij te werken.
 
 ## Als een herstel mislukt
 

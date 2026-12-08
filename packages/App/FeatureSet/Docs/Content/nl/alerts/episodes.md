@@ -46,7 +46,7 @@ Een project zonder groeperingsregels ziet zes kant-en-klare regels in plaats van
 | Sjabloon                                             | Groepeert                                                                 | Tijdvenster |
 | ---------------------------------------------------- | ------------------------------------------------------------------------- | ----------- |
 | **Waarschuwingen van dezelfde monitor groeperen**    | Eén episode per monitor                                                   | 30 minuten  |
-| **Groepeer meldingen op dezelfde getroffen bron** | Eén episode per getroffen bron, ook over monitoren heen | 30 minuten  |
+| **Groepeer waarschuwingen op dezelfde getroffen bron** | Eén episode per getroffen bron, ook over monitoren heen | 30 minuten  |
 | **Waarschuwingen groeperen die tegelijk gebeuren**   | Eén gedeelde episode, welke monitor ook                                   | 10 minuten  |
 | **Waarschuwingen van verbonden services groeperen** | Eén episode voor services die elkaar aanroepen op de servicekaart | 30 minuten  |
 | **Waarschuwingen groeperen op ernst**                | Eén episode per ernstniveau                                               | 30 minuten  |

@@ -42,8 +42,8 @@ Start fra toppen af tabellen: jo højere en måde står, jo mindre er der at ved
 | --- | --- | --- |
 | [Zabbix](/docs/integrations/zabbix) | Begge | Gør Zabbix-problemer til hændelser eller advarsler, løser dem, når de er kommet sig, og kvitterer for eller lukker problemerne fra OneUptime. |
 | [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager) | Indgående | Gør Alertmanager-notifikationer til hændelser. |
-| [Grafana](/docs/integrations/grafana) | Indgående | Gør Grafana-alarmer til hændelser. |
-| [Datadog](/docs/integrations/datadog) | Indgående | Gør alarmer fra Datadog-monitorer til hændelser eller advarsler, og løser dem, når de er kommet sig. |
+| [Grafana](/docs/integrations/grafana) | Indgående | Gør Grafana-advarsler til hændelser. |
+| [Datadog](/docs/integrations/datadog) | Indgående | Gør advarsler fra Datadog-monitorer til hændelser eller advarsler, og løser dem, når de er kommet sig. |
 | [New Relic](/docs/integrations/new-relic) | Indgående | Gør New Relic-sager til hændelser eller advarsler, og løser dem, når sagen lukkes. |
 
 ### Sikkerhedsværktøjer
@@ -53,8 +53,8 @@ Start fra toppen af tabellen: jo højere en måde står, jo mindre er der at ved
 | [Huntress](/docs/integrations/huntress) | Indgående | Kalder vagten op ved hændelsesrapporter fra Huntress og løser hændelsen, når rapporten lukkes. |
 | [Google SecOps](/docs/integrations/google-secops) | Begge | Henter detektioner og indikatorer fra Google SecOps ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Begge | Henter hændelser fra Microsoft Sentinel ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Indgående | Henter alarmer fra Microsoft Defender XDR ind i Sikkerhedshændelser. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Indgående | Henter alarmer fra CrowdStrike Falcon ind i Sikkerhedshændelser. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Indgående | Henter advarsler fra Microsoft Defender XDR ind i Sikkerhedshændelser. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Indgående | Henter advarsler fra CrowdStrike Falcon ind i Sikkerhedshændelser. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Begge | Henter notable events fra Splunk ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
 | [Elastic Security](/docs/integrations/elastic-security) | Begge | Henter detektionsalarmer fra Elastic Security ind i Sikkerhedshændelser og sender det, OneUptime finder, dertil. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Indgående | Henter fund fra AWS Security Hub ind i Sikkerhedshændelser. |
@@ -62,7 +62,7 @@ Start fra toppen af tabellen: jo højere en måde står, jo mindre er der at ved
 | [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Indgående | Henter logins og mappeændringer fra Microsoft Entra ID og Microsoft 365-auditloggen ind i Sikkerhedshændelser. |
 | [Google Workspace](/docs/integrations/google-workspace) | Indgående | Henter logins, administratorændringer og detektioner fra Google Workspace ind i Sikkerhedshændelser. |
 | [Cloudflare](/docs/integrations/cloudflare) | Indgående | Henter det, som Cloudflares firewall blokerede, udfordrede og loggede, ind i Sikkerhedshændelser, ved siden af det, der nåede din app. |
-| [CrowdSec](/docs/integrations/crowdsec) | Indgående | Henter alarmer fra CrowdSec ind i Sikkerhedshændelser og bandlyser i CrowdSec de adresser, du blokerer. |
+| [CrowdSec](/docs/integrations/crowdsec) | Indgående | Henter advarsler fra CrowdSec ind i Sikkerhedshændelser og bandlyser i CrowdSec de adresser, du blokerer. |
 | [NeuVector](/docs/integrations/neuvector) | Indgående | Henter container-runtime-advarsler og CVE-scanningsrapporter fra NeuVector ind i Sikkerhedshændelser og sætter kompromitterede containere i karantæne fra playbooks. |
 
 ### Sagsstyring og IT-servicestyring
@@ -80,7 +80,7 @@ Start fra toppen af tabellen: jo højere en måde står, jo mindre er der at ved
 | Værktøj | Retning | Hvad det gør |
 | --- | --- | --- |
 | [PagerDuty](/docs/integrations/pagerduty) | Udgående | Udløser en hændelse i PagerDuty for hver OneUptime-hændelse og løser den sammen med hændelsen. |
-| [Opsgenie](/docs/integrations/opsgenie) | Udgående | Opretter en Opsgenie-alarm for hver OneUptime-hændelse og lukker den sammen med hændelsen. |
+| [Opsgenie](/docs/integrations/opsgenie) | Udgående | Opretter en Opsgenie-advarsel for hver OneUptime-hændelse og lukker den sammen med hændelsen. |
 
 ### Chatværktøjer
 
@@ -115,7 +115,7 @@ Et værktøj uden vejledning passer stadig ind i et af to mønstre. Kan det send
 
 ### Indgående: et andet værktøj sender data til OneUptime
 
-Til et alarmeringsværktøj starter du med en [monitor for indgående anmodninger](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system): den opretter én hændelse pr. alarm og løser den, når alarmen er overstået, uden at du skal bygge noget. Byg en arbejdsgang, når du har brug for din egen logik:
+Til et alarmeringsværktøj starter du med en [monitor for indgående anmodninger](/docs/monitor/incoming-request-monitor#modtagelse-af-advarsler-fra-et-andet-system): den opretter én hændelse pr. advarsel og løser den, når advarslen er overstået, uden at du skal bygge noget. Byg en arbejdsgang, når du har brug for din egen logik:
 
 :::steps
 1. Åbn **Arbejdsgange**, klik på **Opret arbejdsgang** og derefter på **Start fra bunden**. Giv arbejdsgangen et navn, og klik på **Opret arbejdsgang**.
@@ -184,7 +184,7 @@ En selvhostet OneUptime kalder andre værktøjer fra dit netværk, og andre vær
 
 :::cards
 - [Arbejdsgange – Oversigt](/docs/workflows/index): Hvordan arbejdsgange kører, og hvordan du bygger dit første.
-- [Indgående anmodning-monitor](/docs/monitor/incoming-request-monitor): Modtag alarmer fra ethvert værktøj uden arbejdsgang.
+- [Indgående anmodning-monitor](/docs/monitor/incoming-request-monitor): Modtag advarsler fra ethvert værktøj uden arbejdsgang.
 - [Jira](/docs/integrations/jira): En komplet tovejsintegration ud fra skabeloner.
 - [Arbejdsgangsvariabler](/docs/workflows/variables): Send data mellem blokke, og hold hemmeligheder ude af dem.
 :::

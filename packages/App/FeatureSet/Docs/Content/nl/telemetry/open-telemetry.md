@@ -472,6 +472,6 @@ De service komt uit het resource-attribuut `service.name`. Stel `OTEL_SERVICE_NA
 :::cards
 - [Zoeksyntaxis](/docs/telemetry/search-syntax): Logs, traces, metrics en uitzonderingen filteren in de explorers.
 - [Logpipelines](/docs/telemetry/log-pipelines): Logs parsen en verrijken zodra ze binnenkomen.
-- [Logmonitor](/docs/monitor/logs-monitor): Een melding krijgen wanneer overeenkomende logs verschijnen.
+- [Logmonitor](/docs/monitor/logs-monitor): Een waarschuwing krijgen wanneer overeenkomende logs verschijnen.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Hostmetrics en logbestanden met een collector verzamelen.
 :::

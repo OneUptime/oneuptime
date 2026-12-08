@@ -63,7 +63,7 @@ Klik på **Registrer enhed**, behold det foreslåede **Enhedsnavn**, for eksempe
 Klik på **Send testnotifikation** i dialogen **Browser registreret**. Dit skrivebord viser den gennem sin notifikationstjeneste; vises der intet, så se [Fejlfinding](#fejlfinding).
 :::
 
-En browser kan ikke ringe igennem dit skrivebords Forstyr ikke. Brug mobilappen med kritiske advarsler til alarmer, der skal vække dig: se [Android-installation](/docs/mobile-desktop-apps/android-installation#ring-igennem-lydløs).
+En browser kan ikke ringe igennem dit skrivebords Forstyr ikke. Brug mobilappen med kritiske advarsler til advarsler, der skal vække dig: se [Android-installation](/docs/mobile-desktop-apps/android-installation#ring-igennem-lydløs).
 
 På et selv-hostet OneUptime kræver browsernotifikationer serverens VAPID-nøgler: se [Push-notifikationer](/docs/self-hosted/push-notifications#selvhostet-opsætning).
 

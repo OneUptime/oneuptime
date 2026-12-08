@@ -46,7 +46,7 @@ Et projekt uden grupperingsregler ser seks færdige regler i stedet for en tom l
 | Skabelon                                      | Grupperer                                                                     | Tidsvindue  |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
 | **Gruppér advarsler fra samme monitor**   | Én episode pr. monitor                                                        | 30 minutter |
-| **Gruppér alarmer på den samme berørte ressource** | Én episode pr. berørt ressource, også på tværs af monitorer | 30 minutter |
+| **Gruppér advarsler på den samme berørte ressource** | Én episode pr. berørt ressource, også på tværs af monitorer | 30 minutter |
 | **Gruppér advarsler, der sker samtidig**      | Én fælles episode, uanset monitor                                             | 10 minutter |
 | **Gruppér advarsler på forbundne tjenester** | Én episode for tjenester, der kalder hinanden på tjenestekortet | 30 minutter |
 | **Gruppér advarsler efter alvorlighed**       | Én episode pr. alvorsgrad                                                     | 30 minutter |

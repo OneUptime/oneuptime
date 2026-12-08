@@ -250,6 +250,42 @@ describe("the check of the sentences", () => {
     expect(swedish.except!.test("Create Alert")).toBe(false);
   });
 
+  test("lets Dutch and Danish say an alert one way, and keep the words that name something else (#13441)", () => {
+    const dutch: SentenceRule = ruleOf("nl", "Alerts");
+    const danish: SentenceRule = ruleOf("da", "Alerts");
+
+    expect(dutch.dropped.test("Gekoppelde meldingen bekijken")).toBe(true);
+    expect(dutch.dropped.test("ID van meldingsincidentregel")).toBe(true);
+    expect(dutch.dropped.test("NeuVector-meldingen")).toBe(true);
+    expect(dutch.dropped.test("Gekoppelde waarschuwingen bekijken")).toBe(
+      false,
+    );
+    // A sign-in, an entry and an error message are words of their own.
+    expect(dutch.dropped.test("10 mislukte aanmeldingen")).toBe(false);
+    expect(dutch.dropped.test("met vermelding van de monitor")).toBe(false);
+    expect(dutch.dropped.test("De foutmelding luidt")).toBe(false);
+    // A notification is a melding, so a text that names one too keeps it.
+    expect(dutch.except!.test("Alert notification rules")).toBe(true);
+    expect(dutch.except!.test("Turn on critical alerts")).toBe(true);
+    expect(dutch.except!.test("Linked Alerts")).toBe(false);
+
+    expect(danish.dropped.test("Vis tilknyttede alarmer")).toBe(true);
+    expect(danish.dropped.test("Vis alarmerne")).toBe(true);
+    expect(danish.dropped.test("Grupperingsnøgle for alarmhændelse")).toBe(
+      true,
+    );
+    expect(danish.dropped.test("Vis tilknyttede advarsler")).toBe(false);
+    // The verb alarmere and its alarmering (alerting) stay.
+    expect(danish.dropped.test("Alarmerer, når værdien er over 90")).toBe(
+      false,
+    );
+    expect(danish.dropped.test("Alarmér på denne database")).toBe(false);
+    expect(danish.dropped.test("Valgfri alarmering")).toBe(false);
+    // An English that names a real alarm too keeps the Danish alarm for it.
+    expect(danish.except!.test("Alarm sound for critical alerts")).toBe(true);
+    expect(danish.except!.test("Linked Alerts")).toBe(false);
+  });
+
   test("lets Norwegian and Arabic give Offline, Disconnected and Not connected each its own word (#8767, #8781)", () => {
     const norwegian: SentenceRule = ruleOf("no", "Offline");
     const disconnected: SentenceRule = ruleOf("ar", "Disconnected");

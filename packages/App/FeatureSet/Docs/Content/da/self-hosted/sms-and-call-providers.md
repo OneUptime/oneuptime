@@ -12,7 +12,7 @@ OneUptime understøtter 13 indbyggede SMS- og taleopkaldsudbydere på tværs af 
 
 ## Kombineret routing
 
-SMS-levering og levering af taleopkald afgøres uafhængigt ved hver alarm, vagttilkald, telefonbekræftelse og statussidenotifikation. For eksempel kan en installation sende SMS via en intern SMPP-SMSC eller Amazon SNS, mens den foretager interaktive taleopkald via Telnyx, AWS End User Messaging eller den offline SIP Voice Gateway.
+SMS-levering og levering af taleopkald afgøres uafhængigt ved hver advarsel, vagttilkald, telefonbekræftelse og statussidenotifikation. For eksempel kan en installation sende SMS via en intern SMPP-SMSC eller Amazon SNS, mens den foretager interaktive taleopkald via Telnyx, AWS End User Messaging eller den offline SIP Voice Gateway.
 
 ```mermaid title="Uafhængig routing af SMS- og taleudbydere"
 flowchart TB

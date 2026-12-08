@@ -162,7 +162,7 @@
       "ecoCliTitle": "OneUptime CLI",
       "ecoCliBody": "Forespørg, opret og automatisér OneUptime-ressourcer direkte fra terminalen.",
       "ecoTerraformTitle": "Terraform-udbyder",
-      "ecoTerraformBody": "Administrer monitorer, alarmer, vagtplaner og statussider som kode.",
+      "ecoTerraformBody": "Administrer monitorer, advarsler, vagtplaner og statussider som kode.",
       "ecoMcpTitle": "MCP-server til AI",
       "ecoMcpBody": "Forbind Claude, Cursor og AI-agenter direkte til dit OneUptime-projekt.",
       "directoryTitle": "Gennemse ressourcer efter kategori",

@@ -472,6 +472,6 @@ Tjenesten kommer fra ressourceattributten `service.name`. Sæt `OTEL_SERVICE_NAM
 :::cards
 - [Søgesyntaks](/docs/telemetry/search-syntax): Filtrér logs, traces, metrikker og undtagelser i explorerne.
 - [Log-pipelines](/docs/telemetry/log-pipelines): Fortolk og berig logs, mens de ankommer.
-- [Log-monitor](/docs/monitor/logs-monitor): Få en alarm, når matchende logs dukker op.
+- [Log-monitor](/docs/monitor/logs-monitor): Få en advarsel, når matchende logs dukker op.
 - [Host OpenTelemetry Collector](/docs/telemetry/host-otel-collector): Indsaml værtsmetrikker og logfiler med en collector.
 :::

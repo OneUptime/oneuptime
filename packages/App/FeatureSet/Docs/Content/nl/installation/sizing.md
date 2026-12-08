@@ -135,7 +135,7 @@ Zet elke monitor op de sondes van waaruit hij moet controleren. Elke monitor die
 
 ### Automatisch schalen op waar sondes op wachten
 
-`/metrics/probe-scheduling`, op de poort van de app, telt het beeld van elke app-pod over de laatste minuut op. Schaal de app-pods met KEDA op de `queueDepth` ervan, naast CPU en geheugen, en geef een melding als monitors te laat worden uitgedeeld:
+`/metrics/probe-scheduling`, op de poort van de app, telt het beeld van elke app-pod over de laatste minuut op. Schaal de app-pods met KEDA op de `queueDepth` ervan, naast CPU en geheugen, en geef een waarschuwing als monitors te laat worden uitgedeeld:
 
 ```yaml
 keda:

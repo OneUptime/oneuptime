@@ -284,7 +284,7 @@ For selv at prissætte en model (en forhandlet pris, en fine-tune eller en model
 
 ## Daglige omkostningsbudgetter
 
-Et budget følger én dags forbrug i USD over UTC-døgnet. Hvert 15. minut lægger OneUptime dagens AI-forbrug sammen (hver tjeneste fra dens AI-kald, eller fra dens omkostningsmetrikker, når dens kald ikke rapporterer nogen omkostninger), viser det på budgettet og udgiver to metrikker. Et budget, hvis **Tæl udgifter fra** er **Udbyderkonti**, tæller i stedet, hvad dine forbundne konti blev faktureret: se [AI-udbyderkonti](/docs/telemetry/ai-provider-accounts#budgetter-og-alarmer).
+Et budget følger én dags forbrug i USD over UTC-døgnet. Hvert 15. minut lægger OneUptime dagens AI-forbrug sammen (hver tjeneste fra dens AI-kald, eller fra dens omkostningsmetrikker, når dens kald ikke rapporterer nogen omkostninger), viser det på budgettet og udgiver to metrikker. Et budget, hvis **Tæl udgifter fra** er **Udbyderkonti**, tæller i stedet, hvad dine forbundne konti blev faktureret: se [AI-udbyderkonti](/docs/telemetry/ai-provider-accounts#budgetter-og-advarsler).
 
 | Metrik | Hvad den er |
 | --- | --- |

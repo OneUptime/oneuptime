@@ -71,7 +71,7 @@ OneUptimeReplay.metric("cart.value", 42.5, { currency: "EUR" });
 | Kald | Hvad det sender |
 | --- | --- |
 | `track(name, properties?)` | En begivenhed, som **Begivenheder**, **Tragte** og **Fastholdelse af brugere** tæller, og en markør på afspilningens tidslinje, når sessionen optages. `name` ≤ 64 tegn; ≤ 20 egenskaber med streng-, tal- eller booleske værdier, nøgle ≤ 40 tegn, værdi ≤ 200 tegn. |
-| `metric(name, value, attributes?)` | Et tal, din side har målt, som et punkt i en af applikationens metrikker (se [Dashboards og alarmer](#dashboards-og-alarmer)). `name` ≤ 100 tegn af bogstaver, cifre, `_`, `.`, `-` og `/`, der begynder med et bogstav og ikke med `oneuptime.`; `value` et endeligt tal; `attributes` som egenskaberne for `track()`. |
+| `metric(name, value, attributes?)` | Et tal, din side har målt, som et punkt i en af applikationens metrikker (se [Dashboards og advarsler](#dashboards-og-advarsler)). `name` ≤ 100 tegn af bogstaver, cifre, `_`, `.`, `-` og `/`, der begynder med et bogstav og ikke med `oneuptime.`; `value` et endeligt tal; `attributes` som egenskaberne for `track()`. |
 
 Før optageren er indlæst, skal du lægge de samme kald i `window.OneUptimeReplayQueue` som `["track", name, properties]` og `["metric", name, value, attributes]` (se [JavaScript-API](/docs/telemetry/session-replay#javascript-api)).
 
@@ -122,9 +122,9 @@ Hver række er en kohorte og antallet af personer i den, og hver celle andelen a
 - **Rediger** omdøber en, og **Slet** sletter den for alle. **Ryd visning** lukker den, der er åben, og beholder det, siden viser.
 - Et link til en, der er slettet, eller som du ikke må se, siger det, og siden åbner uden den.
 
-## Dashboards og alarmer
+## Dashboards og advarsler
 
-Hver begivenhed tælles også, minut for minut, som en af applikationens metrikker, og hvert kald til `metric()` er et punkt i en metrik for sig, under det navn, kaldet angiver. Vis dem i diagrammer på applikationens side **Metrikker**, føj dem til et dashboard, eller lad en Metrik-monitor give alarm på dem; **Åbn Metrikker** under **Alle begivenheder** åbner siden.
+Hver begivenhed tælles også, minut for minut, som en af applikationens metrikker, og hvert kald til `metric()` er et punkt i en metrik for sig, under det navn, kaldet angiver. Vis dem i diagrammer på applikationens side **Metrikker**, føj dem til et dashboard, eller lad en Metrik-monitor give advarsel på dem; **Åbn Metrikker** under **Alle begivenheder** åbner siden.
 
 | Metrik | Hvad den tæller | Efter |
 | --- | --- | --- |
