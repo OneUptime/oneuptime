@@ -11,7 +11,12 @@ import {
   parseRaisedLogLevel,
 } from "Common/Types/AdminDashboard/RaisedLogLevel";
 import IconProp from "Common/Types/Icon/IconProp";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+} from "Common/Types/InstallationHealth/InstallKindWords";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
+import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import { translationKey } from "Common/Types/Translator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, {
@@ -25,6 +30,7 @@ import Dropdown, {
 } from "Common/UI/Components/Dropdown/Dropdown";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -82,15 +88,58 @@ const DURATION_NAMES: Record<number, string> = {
   240: translationKey("4 hours"),
 };
 
-const SERVICE_OPTIONS: Array<DropdownOption> = RAISED_LOG_LEVEL_SERVICES.map(
-  (service: RaisedLogLevelService): DropdownOption => {
-    return {
-      value: service,
-      label: SERVICE_NAMES[service],
-      description: SERVICE_DESCRIPTIONS[service],
-    };
+/*
+ * The kinds of service described as each install runs them (#13405): the
+ * Helm chart's pods only on Kubernetes. On Docker Compose the worker and
+ * telemetry writer tiers are the scale overlay's containers; the standalone
+ * quickstart runs neither, as its app runs the background jobs and writes
+ * the telemetry. An install of unknown kind reads SERVICE_DESCRIPTIONS.
+ */
+export const SERVICE_DESCRIPTIONS_ON: Readonly<
+  Partial<Record<RaisedLogLevelService, InstallKindWords>>
+> = {
+  [RaisedLogLevelService.Worker]: {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "The background jobs: the scale overlay's worker and critical-worker containers, or the app where it runs them.",
+    ),
+    [ServerInstallKind.Kubernetes]:
+      SERVICE_DESCRIPTIONS[RaisedLogLevelService.Worker],
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "The background jobs, which the app runs on the quickstart: the whole app logs at this level.",
+    ),
   },
-);
+  [RaisedLogLevelService.TelemetryWriter]: {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "The scale overlay's telemetry-writer containers.",
+    ),
+    [ServerInstallKind.Kubernetes]:
+      SERVICE_DESCRIPTIONS[RaisedLogLevelService.TelemetryWriter],
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "The quickstart runs no telemetry-writer containers: its app writes the telemetry, so raise App instead.",
+    ),
+  },
+};
+
+// The kinds of service to raise, each described as this install runs it.
+export const getRaiseLogLevelServiceOptions: (
+  installKind: ServerInstallKind | null | undefined,
+) => Array<DropdownOption> = (
+  installKind: ServerInstallKind | null | undefined,
+): Array<DropdownOption> => {
+  return RAISED_LOG_LEVEL_SERVICES.map(
+    (service: RaisedLogLevelService): DropdownOption => {
+      return {
+        value: service,
+        label: SERVICE_NAMES[service],
+        description: getInstallKindWords({
+          installKind: installKind,
+          both: SERVICE_DESCRIPTIONS[service],
+          byInstallKind: SERVICE_DESCRIPTIONS_ON[service],
+        }),
+      };
+    },
+  );
+};
 
 // LOG_LEVEL's own names, in every language.
 const LEVEL_OPTIONS: Array<DropdownOption> = RAISED_LOG_LEVEL_NAMES.map(
@@ -127,6 +176,9 @@ const readRaises: (data: JSONObject) => Array<RaisedLogLevel> = (
 
 const RaiseLogLevel: FunctionComponent = (): ReactElement => {
   const translator: Translator = useTranslator();
+  const serviceOptions: Array<DropdownOption> = getRaiseLogLevelServiceOptions(
+    getPageServerInstallKind(),
+  );
   const [raises, setRaises] = useState<Array<RaisedLogLevel>>([]);
   const [service, setService] = useState<RaisedLogLevelService>(
     RaisedLogLevelService.App,
@@ -262,8 +314,8 @@ const RaiseLogLevel: FunctionComponent = (): ReactElement => {
             </label>
             <Dropdown
               inputId="raise-log-level-service"
-              options={SERVICE_OPTIONS}
-              value={SERVICE_OPTIONS.find((option: DropdownOption): boolean => {
+              options={serviceOptions}
+              value={serviceOptions.find((option: DropdownOption): boolean => {
                 return option.value === service;
               })}
               isClearable={false}

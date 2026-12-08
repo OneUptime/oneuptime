@@ -19,7 +19,14 @@ import SecretPatternsJson from "./SecretPatterns.json";
  *     case, `keep` the start of the match left as it was, then the
  *     `separator` after it, when it has one, written " = " when it holds
  *     an equals sign and " " when not, as the JavaScript replacements write
- *     it, and `mask` in place of the rest.
+ *     it, and `mask` in place of the rest. POSIX has no look-around: a
+ *     word boundary is the character before the word, which `keep` keeps
+ *     ((^|[^a-z0-9_])), and what must follow a match is matched and given
+ *     back - a value's closing quote ends what is masked, so a ")" after it
+ *     stays - or hidden with it: the rest of a word an AWS access key id
+ *     begins. The copies of awsAccessKey and jwt take a URL-encoded
+ *     character (%3D) for a boundary too: they found a key or a token
+ *     after one before they had a boundary, and still do (#13408).
  *
  * diagnose.sh is downloaded on its own, so it keeps a copy of the POSIX
  * rules, which Tests/Ops/DiagnoseSupportBundle.test.js holds to this file.
@@ -78,4 +85,34 @@ export function getSecretTextPattern(name: string): RegExp {
   }
 
   return new RegExp(rule.pattern, rule.flags);
+}
+
+/*
+ * The rules of secretsInText that find a secret where a SQL statement
+ * writes it, which come first, in this order: a ClickHouse user's password
+ * (#13399); the secret access key and the session token an S3 table
+ * function or engine is called with, an Azure storage account's key, and
+ * the password of mysql(), postgresql(), mongodb(), redis(), remote() and
+ * remoteSecure() and of their table and database engines (#13408). Each
+ * reads the shape of a statement and never a word of a sentence, so the
+ * App hides them in a message a person reads too, and an MCP event
+ * (Types/Mcp/McpClosedLoopEvent) in its text. Each replaces its value
+ * after what it keeps (group 1) and the spaces after that (group 2).
+ */
+export const STATEMENT_SECRET_RULE_NAMES: ReadonlyArray<string> = [
+  "userPassword",
+  "userPasswordInList",
+  "s3SecretKey",
+  "s3SessionToken",
+  "azureAccountKey",
+  "tableFunctionPassword",
+  "databaseEnginePassword",
+  "remotePassword",
+];
+
+// The JavaScript pattern of each statement rule, in order, each a new RegExp.
+export function getStatementSecretPatterns(): Array<RegExp> {
+  return STATEMENT_SECRET_RULE_NAMES.map((name: string): RegExp => {
+    return getSecretTextPattern(name);
+  });
 }

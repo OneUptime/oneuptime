@@ -265,3 +265,123 @@ tests:
             targetPort: sip-tcp
             protocol: TCP
         documentIndex: 1
+
+  - it: mounts ssl.trustedCaBundle and injects NODE_EXTRA_CA_CERTS in sip-voice-gateway for existingConfigMap and existingSecret
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      ssl.trustedCaBundle.existingSecret: corp-pki
+      ssl.trustedCaBundle.key: root-ca.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            secret:
+              secretName: corp-pki
+              items:
+                - key: root-ca.pem
+                  path: ca-certificates.pem
+              optional: true
+        documentIndex: 0
+
+  - it: emits no SIP_REGISTER_* env vars when sipVoiceGateway.sip.register.enabled is false
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "10.0.0.10"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_ENABLED
+          any: true
+        documentIndex: 0
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_EXPIRES
+          any: true
+        documentIndex: 0
+
+  - it: injects SIP_REGISTER_* env vars when sipVoiceGateway.sip.register.enabled is true
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "wazo.internal.gov"
+      sipVoiceGateway.sip.username: "oneuptime-trunk"
+      sipVoiceGateway.sip.register.enabled: true
+      sipVoiceGateway.sip.register.expiresSeconds: 180
+      sipVoiceGateway.sip.register.authUsername: "oneuptime-auth"
+      sipVoiceGateway.sip.register.contactHost: "10.20.0.50"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_ENABLED
+            value: "true"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_REGISTER_EXPIRES
+            value: "180"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_AUTH_USERNAME
+            value: "oneuptime-auth"
+        documentIndex: 0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_PUBLIC_HOST
+            value: "10.20.0.50"
+        documentIndex: 0
+
+  - it: emits no SIP_SRTP_MODE when sipVoiceGateway.sip.srtpMode is off (default)
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "10.0.0.10"
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_SRTP_MODE
+          any: true
+        documentIndex: 0
+
+  - it: injects SIP_SRTP_MODE when sipVoiceGateway.sip.srtpMode is optional or required
+    templates:
+      - templates/sip-voice-gateway.yaml
+    set:
+      sipVoiceGateway.enabled: true
+      sipVoiceGateway.sip.pbxHost: "10.0.0.10"
+      sipVoiceGateway.sip.transport: "tls"
+      sipVoiceGateway.sip.srtpMode: "required"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SIP_SRTP_MODE
+            value: "required"
+        documentIndex: 0

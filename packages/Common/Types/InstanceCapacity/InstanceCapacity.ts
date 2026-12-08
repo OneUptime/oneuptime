@@ -23,6 +23,7 @@ import {
   parseInstanceCapacityTrend,
 } from "./InstanceCapacityForecast";
 import {
+  QUEUE_JOBS_SETTINGS,
   QUEUE_WAIT_DEFAULT_LIMIT,
   QUEUE_WAIT_SECONDS,
   QueueJobsRunBy,
@@ -751,26 +752,40 @@ export interface InstanceCapacitySettingSentence {
 }
 
 /*
+ * The installs each setting has a sentence of its own for: Docker Compose
+ * and Kubernetes (#12793), and the standalone quickstart
+ * (compose.quickstart.yml, #13405), whose settings are in the .env beside
+ * it and which has no config.env, npm script or Helm value.
+ */
+export type InstanceCapacitySettingInstall =
+  | ServerInstallKind.DockerCompose
+  | ServerInstallKind.Kubernetes
+  | ServerInstallKind.DockerComposeQuickstart;
+
+// ClickHouse's disk where Docker Compose runs it, the quickstart's too.
+const CLICKHOUSE_DISK_ON_DOCKER_COMPOSE: InstanceCapacitySettingSentence = {
+  template: translationKey(
+    "Give ClickHouse more disk: grow the disk of the server Docker Compose runs on, which holds the {{volume}} volume. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
+  ),
+  slots: {
+    volume: "clickhouse",
+  },
+};
+
+/*
  * ClickHouse's disk on each install (#12783). The Helm chart grows
  * ClickHouse's volume in place when its storage class allows it, as
  * diagnose.sh says; Docker Compose keeps ClickHouse's data in a volume on
- * the server's own disk, which no setting of config.env sizes. Keeping
- * less telemetry is the other way, on every install.
+ * the server's own disk, which no setting of config.env sizes, and so does
+ * the standalone quickstart (#13405). Keeping less telemetry is the other
+ * way, on every install.
  */
 export const INSTANCE_CAPACITY_CLICKHOUSE_DISK_SETTINGS: Readonly<
-  Record<
-    ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
-    InstanceCapacitySettingSentence
-  >
+  Record<InstanceCapacitySettingInstall, InstanceCapacitySettingSentence>
 > = {
-  [ServerInstallKind.DockerCompose]: {
-    template: translationKey(
-      "Give ClickHouse more disk: grow the disk of the server Docker Compose runs on, which holds the {{volume}} volume. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
-    ),
-    slots: {
-      volume: "clickhouse",
-    },
-  },
+  [ServerInstallKind.DockerCompose]: CLICKHOUSE_DISK_ON_DOCKER_COMPOSE,
+  [ServerInstallKind.DockerComposeQuickstart]:
+    CLICKHOUSE_DISK_ON_DOCKER_COMPOSE,
   [ServerInstallKind.Kubernetes]: {
     template: translationKey(
       "Give ClickHouse more disk: raise {{size}} in the Helm values ({{altinitySize}} with the Altinity operator) and run {{upgrade}}. Or keep less telemetry: lower its retention, or turn on automatic pruning under ClickHouse capacity policy on the ClickHouse page.",
@@ -810,10 +825,7 @@ const POSTGRES_DISK_CNPG_SETTING: InstanceCapacitySettingSentence = {
 };
 
 export const INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS: Readonly<
-  Record<
-    ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
-    InstanceCapacitySettingSentence
-  >
+  Record<InstanceCapacitySettingInstall, InstanceCapacitySettingSentence>
 > = {
   [ServerInstallKind.DockerCompose]: {
     template: translationKey(
@@ -832,6 +844,18 @@ export const INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS: Readonly<
       upgrade: "helm upgrade",
     },
   },
+  /*
+   * The quickstart's PostgreSQL is always one an operator sized: it reads
+   * the size of its volume from POSTGRES_VOLUME_SIZE_BYTES in its .env.
+   */
+  [ServerInstallKind.DockerComposeQuickstart]: {
+    template: translationKey(
+      "Give PostgreSQL more disk: grow the disk it keeps its data on, then set {{size}} in .env beside compose.quickstart.yml to its new size, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+    slots: {
+      size: POSTGRES_VOLUME_SETTINGS.compose,
+    },
+  },
 };
 
 /*
@@ -841,17 +865,18 @@ export const INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS: Readonly<
  * same, Docker Compose's config.env: what a server that cannot tell how it
  * was installed says. `on` names it for each install only (#12793):
  * Docker Compose's config.env and the profiles of docker-compose.scale.yml,
- * never a Helm value; the Helm values, never config.env.
+ * never a Helm value; the Helm values, never config.env; and the
+ * standalone quickstart's .env beside compose.quickstart.yml, with
+ * docker compose -f compose.quickstart.yml up -d to apply it, never
+ * config.env, npm or a Helm value (#13405). The quickstart runs no
+ * PgBouncer, worker or telemetry writer of its own, and one global probe.
  */
 export const INSTANCE_CAPACITY_SETTINGS: Readonly<
   Record<
     InstanceCapacitySetting,
     InstanceCapacitySettingSentence & {
       on: Readonly<
-        Record<
-          ServerInstallKind.DockerCompose | ServerInstallKind.Kubernetes,
-          InstanceCapacitySettingSentence
-        >
+        Record<InstanceCapacitySettingInstall, InstanceCapacitySettingSentence>
       >;
     }
   >
@@ -889,6 +914,16 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
         slots: {
           memoryLimit: "valkey.master.resources.limits.memory",
           maxmemory: "valkey.maxmemory",
+          external: "maxmemory",
+        },
+      },
+      // The quickstart's Valkey reads VALKEY_MAX_MEMORY: it has no scale overlay.
+      [ServerInstallKind.DockerComposeQuickstart]: {
+        template: translationKey(
+          "Give Valkey more memory: raise {{compose}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. On an external Valkey, raise its {{external}}.",
+        ),
+        slots: {
+          compose: "VALKEY_MAX_MEMORY",
           external: "maxmemory",
         },
       },
@@ -936,6 +971,15 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
           appReplicaCount: "app.replicaCount",
         },
       },
+      /*
+       * The quickstart runs no worker containers: its app works every
+       * queue unless its .env says otherwise, which QUEUE_JOBS_SETTINGS
+       * words once who runs the jobs is known.
+       */
+      [ServerInstallKind.DockerComposeQuickstart]:
+        QUEUE_JOBS_SETTINGS[ServerInstallKind.DockerComposeQuickstart][
+          QueueJobsRunBy.App
+        ],
     },
   },
   [InstanceCapacitySetting.TelemetryWriters]: {
@@ -960,6 +1004,15 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
         ),
         slots: {
           replicaCount: "telemetryWriter.replicaCount",
+        },
+      },
+      // The quickstart's app writes telemetry itself, unless its .env names writers.
+      [ServerInstallKind.DockerComposeQuickstart]: {
+        template: translationKey(
+          "The telemetry writers are turning inserts away. The quickstart runs none of its own: these are the ones {{writerUrl}} in .env beside compose.quickstart.yml names. Give them more room where they run, or remove {{writerUrl}} so the app inserts telemetry itself, then run docker compose -f compose.quickstart.yml up -d.",
+        ),
+        slots: {
+          writerUrl: "TELEMETRY_WRITER_URL",
         },
       },
     },
@@ -996,6 +1049,16 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
           pgbouncer: "pgbouncer.enabled: true",
           maxOpenConnections: "deployment.databaseMaxOpenConnections",
           maxConnections: "max_connections",
+        },
+      },
+      // The quickstart has no PgBouncer to turn on.
+      [ServerInstallKind.DockerComposeQuickstart]: {
+        template: translationKey(
+          "Raise PostgreSQL's {{maxConnections}} in .env beside compose.quickstart.yml, or lower the connections the app opens with {{maxOpenConnections}}, then run docker compose -f compose.quickstart.yml up -d.",
+        ),
+        slots: {
+          maxConnections: "POSTGRES_MAX_CONNECTIONS",
+          maxOpenConnections: "DATABASE_MAX_OPEN_CONNECTIONS",
         },
       },
     },
@@ -1039,6 +1102,20 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
           upgrade: "helm upgrade",
         },
       },
+      /*
+       * A PgBouncer the quickstart's .env points DATABASE_HOST at is one of
+       * your own: its settings are its own, PostgreSQL's in .env.
+       */
+      [ServerInstallKind.DockerComposeQuickstart]: {
+        template: translationKey(
+          "Give PgBouncer's pool more connections: raise its {{poolSize}} and {{maxDbConnections}} where it runs, together with PostgreSQL's {{maxConnections}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. Or give PostgreSQL more CPU, so each statement holds its connection for less time.",
+        ),
+        slots: {
+          poolSize: "default_pool_size",
+          maxDbConnections: "max_db_connections",
+          maxConnections: "POSTGRES_MAX_CONNECTIONS",
+        },
+      },
     },
   },
   /*
@@ -1055,6 +1132,10 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
           ServerInstallKind.DockerCompose
         ],
       [ServerInstallKind.Kubernetes]: POSTGRES_DISK_CHART_SETTING,
+      [ServerInstallKind.DockerComposeQuickstart]:
+        INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS[
+          ServerInstallKind.DockerComposeQuickstart
+        ],
     },
   },
   [InstanceCapacitySetting.PostgresDiskCnpg]: {
@@ -1065,6 +1146,10 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
           ServerInstallKind.DockerCompose
         ],
       [ServerInstallKind.Kubernetes]: POSTGRES_DISK_CNPG_SETTING,
+      [ServerInstallKind.DockerComposeQuickstart]:
+        INSTANCE_CAPACITY_POSTGRES_DISK_EXTERNAL_SETTINGS[
+          ServerInstallKind.DockerComposeQuickstart
+        ],
     },
   },
   [InstanceCapacitySetting.PostgresDiskExternal]: {
@@ -1141,6 +1226,16 @@ export const INSTANCE_CAPACITY_SETTINGS: Readonly<
           replicaCount: "replicaCount",
           monitoringWorkers: "monitoringWorkers",
           monitorFetchLimit: "monitorFetchLimit",
+        },
+      },
+      // The quickstart runs one global probe, probe-1.
+      [ServerInstallKind.DockerComposeQuickstart]: {
+        template: translationKey(
+          "Let the probe check more monitors at once, and give it the CPU and memory to match: raise {{compose1}} in .env beside compose.quickstart.yml if {{name1}} is the probe's name, then run docker compose -f compose.quickstart.yml up -d.",
+        ),
+        slots: {
+          compose1: "GLOBAL_PROBE_1_MONITORING_WORKERS",
+          name1: "GLOBAL_PROBE_1_NAME",
         },
       },
     },
@@ -2800,10 +2895,11 @@ export default class InstanceCapacityUtil {
   }
 
   /*
-   * A setting's sentence for the install named: its own on Docker Compose
-   * and on Kubernetes, the one that names both otherwise (#12793). The
-   * workers', when who runs the jobs is known too, names only theirs
-   * (getQueueJobsSetting, #12931): the QueueBacklog finding's own fix.
+   * A setting's sentence for the install named: its own on Docker Compose,
+   * on Kubernetes and on the standalone quickstart (#13405), the one that
+   * names both otherwise (#12793). The workers', when who runs the jobs is
+   * known too, names only theirs (getQueueJobsSetting, #12931): the
+   * QueueBacklog finding's own fix.
    */
   public static getSettingSentence(
     setting: InstanceCapacitySetting,
@@ -2825,7 +2921,8 @@ export default class InstanceCapacityUtil {
     }
 
     return installKind === ServerInstallKind.DockerCompose ||
-      installKind === ServerInstallKind.Kubernetes
+      installKind === ServerInstallKind.Kubernetes ||
+      installKind === ServerInstallKind.DockerComposeQuickstart
       ? settings.on[installKind]
       : { template: settings.template, slots: settings.slots };
   }

@@ -48,7 +48,7 @@ Auflösungsreihenfolge für jeden Kanal:
 | HTTP-Vorlage (SMSEagle / Teltonika / Benutzerdefiniert) | Ja | Ja | Benutzerdefiniert | Nein | Ja |
 | Natives SMPP v3.4 | Ja | Nein | Nein | Nein | Ja |
 | Natives SNPP (RFC 1861) | Ja | Nein | Nein | Nein | Ja |
-| SIP Voice Gateway | Nein | Ja | Ja | Nein | Ja |
+| SIP Voice Gateway | Nein | Ja | Ja | Ja | Ja |
 | Benutzerdefiniertes SMS- und Anruf-Gateway | Ja | Ja | Über Aktions-URLs | Nein | Ja |
 
 ## Im Dashboard konfigurieren

@@ -23,7 +23,9 @@ import { FastestRun, fastestRun } from "Common/Tests/Helpers/FastestRun";
  * a separator and a long value that is almost a word make are read in
  * well under two seconds too. And so are the shapes of a ClickHouse
  * user's password, an S3 call's secret key and a run of keywords (#13399),
- * and of "Bearer" and what follows it (#13400).
+ * of "Bearer" and what follows it (#13400), and of the password, the key
+ * or the session token a table function, a table engine or a database
+ * engine is called with, and an Azure connection string's key (#13408).
  * ---------------------------------------------------------------------------
  */
 
@@ -76,6 +78,80 @@ const SHAPES: Array<[string, string]> = [
   ["Bearer and a long word", "Bearer " + repeat("a", LENGTH) + "1"],
   ["Bearer and a word of many parts", "Bearer " + repeat("a-", LENGTH) + "1"],
   ["Bearer and a token, again and again", repeat("Bearer abcdefgh1 ", LENGTH)],
+  /*
+   * The password, key and session token of a table function, a table
+   * engine and a database engine, and a connection string's key (#13408).
+   */
+  [
+    "a table function's password with no end",
+    "mysql('a', 'b', 'c', 'd', '" + repeat("e", LENGTH),
+  ],
+  ["table function calls run together", repeat("mysql('a',", LENGTH)],
+  ["table function calls of bare arguments", repeat("mysql(a,a,a,a,", LENGTH)],
+  ["a backquote never closed", "mysql(`" + repeat("a", LENGTH)],
+  [
+    "a database engine's password of doubled quotes",
+    "CREATE DATABASE d ENGINE = MySQL('a', 'b', 'c', '" + repeat("''", LENGTH),
+  ],
+  [
+    "four arguments, doubled quotes and no closing bracket",
+    "MySQL('a', 'b', 'c', '" + repeat("''", LENGTH) + "' x",
+  ],
+  ["database and a long name", "database " + repeat("a", LENGTH)],
+  [
+    "database on cluster, again and again",
+    repeat("database d on cluster ", LENGTH),
+  ],
+  ["a Redis engine, again and again", repeat("engine = redis(", LENGTH)],
+  [
+    "ExternalDistributed and bare arguments",
+    "ExternalDistributed(" + repeat("a,", LENGTH),
+  ],
+  [
+    "remote and a table function with no end",
+    "remote('a', f(" + repeat("x", LENGTH),
+  ],
+  [
+    "remote and dotted names, again and again",
+    repeat("remote(a, b.c, ", LENGTH),
+  ],
+  [
+    "remote and a quoted name of dots with no end",
+    "remote('a', '" + repeat("b.", LENGTH),
+  ],
+  [
+    "remote and an opening quote, again and again",
+    repeat("remote(a, '", LENGTH),
+  ],
+  [
+    "an S3 call's session token with no end",
+    "s3('a', 'b', 'c', '" + repeat("d", LENGTH),
+  ],
+  [
+    "an S3 call's session token of letters and doubled quotes",
+    "s3('a', 'b', 'c', '" + repeat("d''", LENGTH),
+  ],
+  [
+    "S3 calls of four arguments run together",
+    repeat("s3('a','b','c','d',", LENGTH),
+  ],
+  [
+    "S3 session tokens, one a line, never closed",
+    repeat("s3('a','b','c','x\n", LENGTH),
+  ],
+  [
+    "an Azure account key with no end",
+    "azureBlobStorage('a', 'b', 'c', 'd', '" + repeat("e", LENGTH),
+  ],
+  [
+    "Azure cluster calls run together",
+    repeat("azureBlobStorageCluster(a,b,c,d,e,", LENGTH),
+  ],
+  ["AccountKey=, again and again", repeat("AccountKey=", LENGTH)],
+  [
+    "account_key and a run of keywords",
+    "account_key " + repeat("account_key = ", LENGTH),
+  ],
 ];
 
 // The shapes a keyword, its separator and a value that is almost a word make.

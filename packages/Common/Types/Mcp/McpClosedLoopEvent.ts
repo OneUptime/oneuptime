@@ -1,4 +1,8 @@
 import { replacePrivateKeyBlocks } from "../../Utils/PrivateKeyBlocks";
+import {
+  getSecretTextPattern,
+  getStatementSecretPatterns,
+} from "../../Server/Utils/SecretPatterns";
 
 /*
  * Closed-loop MCP event types emitted over SSE (`GET /mcp/events`) and signed
@@ -7,8 +11,10 @@ import { replacePrivateKeyBlocks } from "../../Utils/PrivateKeyBlocks";
  * failures, or code-fault insights fire.
  *
  * Pure schema, validation, filter matching, private-record redaction, secret
- * scrubbing, and SSE wire framing live here with zero server or IO
- * dependencies.
+ * scrubbing, and SSE wire framing live here with zero IO dependencies. The
+ * one module it reads from Common/Server, SecretPatterns, is data alone:
+ * the patterns of SecretPatterns.json, which secret scrubbing shares with
+ * the support bundles and Admin Health (#13408).
  */
 
 export type McpClosedLoopEventType =
@@ -170,6 +176,7 @@ const SENSITIVE_KEY_FRAGMENTS: ReadonlyArray<string> = [
   "apikey",
   "privatekey",
   "accesskey",
+  "accountkey",
   "secretkey",
   "signingkey",
   "encryptionkey",
@@ -203,7 +210,35 @@ const NON_SENSITIVE_KEY_EXACT: ReadonlySet<string> = new Set<string>([
 ]);
 
 const TEXT_SECRET_KEY_WORDS: string =
-  "password|passwd|passphrase|secret|token|credential|credentials|authorization|cookie|api[_-]?key|private[_-]?key|access[_-]?key|secret[_-]?key|signing[_-]?key|connection[_-]?string|dsn|cluster[_-]?key|agent[_-]?key|runner[_-]?key|probe[_-]?key|ingestion[_-]?key|license[_-]?key";
+  "password|passwd|passphrase|secret|token|credential|credentials|authorization|cookie|api[_-]?key|private[_-]?key|access[_-]?key|account[_-]?key|secret[_-]?key|signing[_-]?key|connection[_-]?string|dsn|cluster[_-]?key|agent[_-]?key|runner[_-]?key|probe[_-]?key|ingestion[_-]?key|license[_-]?key";
+
+/*
+ * SecretPatterns.json's rules for a secret where a SQL statement writes it
+ * - a ClickHouse user's password, an S3 call's secret access key and
+ * session token, an Azure storage account's key, the password of mysql(),
+ * postgresql(), mongodb(), redis() and remote() and of their table and
+ * database engines - and for the key of an Azure connection string: the
+ * rules the support bundles and Admin Health hide them with (#13408). An
+ * event's summary or details can quote a failed query. The statement rules
+ * run first, as the App runs them, each value replaced inside its quotes;
+ * the connection string's rule runs last (scrubSecretsFromText says why).
+ *
+ * The rest of what this file hides stays its own:
+ *
+ *   - the shared keyword rules (credentialSetting and the like) hide the
+ *     word after "password", "secret" or "token" and a space, as SQL writes
+ *     a value, so an event's sentence - "the token is invalid" - would lose
+ *     the words the agent reading it needs. TEXT_SCRUB_PATTERNS hides a
+ *     value after "=" or ":", or in quotes, after a key's name instead;
+ *   - its token rules find more kinds than the shared ones: an AWS key id
+ *     of any prefix (ASIA and the like), GitHub, Slack, OpenAI and
+ *     OneUptime tokens, and a private key's PEM block.
+ */
+const SHARED_STATEMENT_SECRET_PATTERNS: ReadonlyArray<RegExp> =
+  getStatementSecretPatterns();
+const SHARED_CONNECTION_STRING_KEY_PATTERN: RegExp = getSecretTextPattern(
+  "azureConnectionStringKey",
+);
 
 const BOUNDED_KEY_PART: string = "[A-Za-z0-9_.-]{0,32}";
 
@@ -932,12 +967,31 @@ export function scrubSecretsFromText(text: string): string {
     MCP_EVENT_REDACTED_PLACEHOLDER,
   ).text;
 
+  for (const pattern of SHARED_STATEMENT_SECRET_PATTERNS) {
+    scrubbed = scrubbed.replace(
+      pattern,
+      (_match: string, kept: string, separator: string): string => {
+        return `${kept}${separator}'${MCP_EVENT_REDACTED_PLACEHOLDER}'`;
+      },
+    );
+  }
+
   for (const pattern of TEXT_SCRUB_PATTERNS) {
     pattern.regex.lastIndex = 0;
     scrubbed = scrubbed.replace(pattern.regex, pattern.replacement);
   }
 
-  return scrubbed;
+  /*
+   * Last: this file's own key rule ends a value at "]", so run after the
+   * shared rule it would read "AccountKey=[REDACTED]" as a key to hide
+   * again, and write "[REDACTED]]". The shared rule hides what that rule
+   * misses, a SharedAccessSignature=, and leaves a value already hidden as
+   * it is.
+   */
+  return scrubbed.replace(
+    SHARED_CONNECTION_STRING_KEY_PATTERN,
+    `$1${MCP_EVENT_REDACTED_PLACEHOLDER}`,
+  );
 }
 
 function scrubUnknownValue(
