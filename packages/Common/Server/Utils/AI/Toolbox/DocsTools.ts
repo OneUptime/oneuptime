@@ -43,7 +43,7 @@ import {
   getFirstOffProduct,
   getProductsOfDashboardPage,
   getProductsOfRecordPage,
-} from "../Docs/DashboardPageProducts";
+} from "../Docs/DashboardPageProductCatalog";
 import DashboardRecordPageFinder from "../Docs/DashboardRecordPageFinder";
 import { readDashboardRecordName } from "../Docs/DashboardRecordReaders";
 import {

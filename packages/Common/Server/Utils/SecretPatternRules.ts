@@ -3,6 +3,11 @@ import SecretPatternsJson from "./SecretPatterns.json";
 /*
  * WHAT EVERY SUPPORT BUNDLE HIDES, IN ONE FILE THEY ALL READ (#12797).
  *
+ * This module is named apart from SecretPatterns.json: Node gives an import
+ * of a name the JSON beside it under ts-node (npm run dev, the scripts),
+ * before a module of the same name, and the JSON has none of the functions
+ * below (ModuleNamedLikeJsonGuard).
+ *
  * OneUptime writes a support bundle in three places: the App
  * (/api/admin/health/support-bundle), `npm run doctor -- --bundle` on a
  * Docker Compose host (Scripts/Install/SupportBundle.js) and

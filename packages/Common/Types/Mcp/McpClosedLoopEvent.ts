@@ -2,7 +2,7 @@ import { replacePrivateKeyBlocks } from "../../Utils/PrivateKeyBlocks";
 import {
   getSecretTextPattern,
   getStatementSecretPatterns,
-} from "../../Server/Utils/SecretPatterns";
+} from "../../Server/Utils/SecretPatternRules";
 
 /*
  * Closed-loop MCP event types emitted over SSE (`GET /mcp/events`) and signed
@@ -12,7 +12,7 @@ import {
  *
  * Pure schema, validation, filter matching, private-record redaction, secret
  * scrubbing, and SSE wire framing live here with zero IO dependencies. The
- * one module it reads from Common/Server, SecretPatterns, is data alone:
+ * one module it reads from Common/Server, SecretPatternRules, is data alone:
  * the patterns of SecretPatterns.json, which secret scrubbing shares with
  * the support bundles and Admin Health (#13408).
  */

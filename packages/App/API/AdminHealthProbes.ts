@@ -16,7 +16,7 @@ import logger from "Common/Server/Utils/Logger";
 import {
   getSecretTextPattern,
   getStatementSecretPatterns,
-} from "Common/Server/Utils/SecretPatterns";
+} from "Common/Server/Utils/SecretPatternRules";
 import { JSONArray, JSONObject, JSONValue } from "Common/Types/JSON";
 import { getClickhouseClusterName } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 import {

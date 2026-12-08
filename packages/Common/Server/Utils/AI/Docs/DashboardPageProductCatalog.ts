@@ -20,6 +20,10 @@ import {
  * catalog (DashboardPages.json) that needs one, by its route; App's
  * AIDashboardPagesCatalog test writes it beside the catalog. A record's
  * pages carry theirs in their own catalog (DashboardRecordPages.json).
+ *
+ * Named apart from DashboardPageProducts.json: Node gives an import of a
+ * name the JSON beside it under ts-node (npm run dev, the scripts), before
+ * a module of the same name (ModuleNamedLikeJsonGuard).
  */
 
 const PAGE_PRODUCTS: Readonly<Record<string, Array<ProductKey>>> =

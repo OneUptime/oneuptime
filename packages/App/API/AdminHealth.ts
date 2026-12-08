@@ -208,7 +208,7 @@ import Response from "Common/Server/Utils/Response";
 import {
   SECRET_SETTING_NAME_EXCEPTIONS,
   SECRET_SETTING_NAME_PATTERN,
-} from "Common/Server/Utils/SecretPatterns";
+} from "Common/Server/Utils/SecretPatternRules";
 import OneUptimeDate from "Common/Types/Date";
 import PaymentRequiredException from "Common/Types/Exception/PaymentRequiredException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
