@@ -49,9 +49,17 @@ OneUptime कहता है:
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+[स्टैंडअलोन त्वरित शुरुआत](/docs/installation/docker-compose#स्टैंडअलोन-त्वरित-शुरुआत-न-क्लोन-न-nodejs) पर, उसकी `.env` के अपने बैकअप में देखें, अगर उसने `ENCRYPTION_SECRET` सेट किया था, या `oneuptime-secrets.tar` में, जो `server-secrets` वॉल्यूम का [उसका बैकअप](/docs/installation/docker-compose#त्वरित-शुरुआत-का-बैकअप-लें) है, जहाँ त्वरित शुरुआत कुंजी रखती है। यह उसे बैकअप से प्रिंट करता है:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### ENCRYPTION_SECRET को वापस उस पर सेट करें
 
 Docker Compose के साथ, इसे `config.env` में रखें और `npm start` चलाएँ। Kubernetes के साथ, `encryptionSecret` (या चार्ट को दिया गया आपका Secret) इस पर सेट करें और `helm upgrade` चलाएँ। जब `ENCRYPTION_SECRET_FILE` किसी फ़ाइल का नाम देता है, तो OneUptime कुंजी उसकी जगह उस फ़ाइल से पढ़ता है, और केवल शुरू होते समय: मान उस फ़ाइल में रखें, या उस सीक्रेट स्टोर में जिससे वह फ़ाइल आती है, फिर OneUptime को रीस्टार्ट करें (`npm start`, या `kubectl rollout restart deployment -n <namespace>`)।
+
+स्टैंडअलोन त्वरित शुरुआत पर, उसे `compose.quickstart.yml` के पास वाली `.env` में `ENCRYPTION_SECRET` में रखें और `docker compose -f compose.quickstart.yml up -d` चलाएँ: उसका `init-secrets` OneUptime के शुरू होने से पहले उसे `server-secrets` वॉल्यूम में लिख देता है।
 :::
 
 उस मान के बिना, सहेजे गए क्रेडेंशियल वापस पढ़े नहीं जा सकते। फिर भी OneUptime को उसकी मौजूदा कुंजी से शुरू करने के लिए, `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` सेट करें: Docker Compose के साथ `config.env` में, या Kubernetes के साथ चार्ट के `extraEnv` में:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+स्टैंडअलोन त्वरित शुरुआत पर, `compose.quickstart.yml` के पास वाली `.env` में `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` सेट करें, फिर `docker compose -f compose.quickstart.yml up -d` चलाएँ।
 
 तब OneUptime शुरू होता है, हर शुरुआत पर बताता है कि कुंजी मेल नहीं खाती, और तब से जो लिखता है उसे अपनी मौजूदा कुंजी से एन्क्रिप्ट करता है। हर सहेजा गया क्रेडेंशियल फिर से दर्ज करें, और नई API, प्रोब और इंजेशन कुंजियाँ बनाएँ। `ENCRYPTION_SECRET` सही होते ही यह सेटिंग हटा दें: दो कुंजियों से एन्क्रिप्ट मानों का मिश्रण, केवल एक कुंजी से एन्क्रिप्ट मानों से ज़्यादा मुश्किल से रिकवर होता है।
 

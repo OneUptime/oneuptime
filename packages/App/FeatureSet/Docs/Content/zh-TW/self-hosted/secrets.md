@@ -49,9 +49,17 @@ OneUptime 會顯示：
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+在[獨立快速開始](/docs/installation/docker-compose#獨立快速開始無需複製無需-nodejs)上，如果它的 `.env` 設定過 `ENCRYPTION_SECRET`，就在你對該 `.env` 的備份中尋找；否則在 `oneuptime-secrets.tar` 中尋找，它是快速開始存放金鑰的 `server-secrets` 磁碟區的[備份](/docs/installation/docker-compose#備份快速開始)。下面的指令會從備份中印出它：
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### 將 ENCRYPTION_SECRET 設回該值
 
 使用 Docker Compose 時，把它放進 `config.env` 並執行 `npm start`。使用 Kubernetes 時，把 `encryptionSecret`（或你提供給 chart 的 Secret）設為該值，然後執行 `helm upgrade`。當 `ENCRYPTION_SECRET_FILE` 指定了一個檔案時，OneUptime 會改從該檔案讀取金鑰，而且只在啟動時讀取：把該值放進那個檔案，或放進該檔案所來自的密鑰儲存庫，然後重新啟動 OneUptime（`npm start`，或 `kubectl rollout restart deployment -n <namespace>`）。
+
+在獨立快速開始上，把它寫入 `compose.quickstart.yml` 旁邊的 `.env` 中的 `ENCRYPTION_SECRET`，然後執行 `docker compose -f compose.quickstart.yml up -d`：它的 `init-secrets` 會在 OneUptime 啟動前把它寫入 `server-secrets` 磁碟區。
 :::
 
 沒有那個值，就無法讀回已儲存的認證資訊。若仍要用現有的金鑰啟動 OneUptime，請設定 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`：使用 Docker Compose 時設定在 `config.env` 中，使用 Kubernetes 時設定在 chart 的 `extraEnv` 中：
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+在獨立快速開始上，在 `compose.quickstart.yml` 旁邊的 `.env` 中設定 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`，然後執行 `docker compose -f compose.quickstart.yml up -d`。
 
 OneUptime 便會啟動，每次啟動時都說明金鑰不符，並從此以現有的金鑰加密它寫入的內容。請重新輸入每一項已儲存的認證資訊，並建立新的 API、探測器和擷取金鑰。`ENCRYPTION_SECRET` 正確之後，請移除這項設定：以兩把金鑰加密的混合值，比任何一把金鑰單獨加密的值都更難復原。
 

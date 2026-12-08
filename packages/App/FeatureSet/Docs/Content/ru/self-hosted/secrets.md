@@ -49,9 +49,17 @@ OneUptime сообщает:
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+В [автономном быстром старте](/docs/installation/docker-compose#автономный-быстрый-старт-без-клонирования-и-без-nodejs) ищите его в резервной копии его `.env`, если тот задавал `ENCRYPTION_SECRET`, или в `oneuptime-secrets.tar` — [его резервной копии](/docs/installation/docker-compose#резервное-копирование-быстрого-старта) тома `server-secrets`, где быстрый старт хранит ключ. Эта команда выводит ключ из резервной копии:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Верните это значение в ENCRYPTION_SECRET
 
 В Docker Compose укажите его в `config.env` и выполните `npm start`. В Kubernetes задайте его в `encryptionSecret` (или в Secret, который вы передаёте чарту) и выполните `helm upgrade`. Если `ENCRYPTION_SECRET_FILE` указывает на файл, OneUptime берёт ключ из этого файла и читает его только при запуске: запишите значение в этот файл или в хранилище секретов, из которого он берётся, а затем перезапустите OneUptime (`npm start` или `kubectl rollout restart deployment -n <namespace>`).
+
+В автономном быстром старте укажите его в `ENCRYPTION_SECRET` в файле `.env` рядом с `compose.quickstart.yml` и выполните `docker compose -f compose.quickstart.yml up -d`: его `init-secrets` записывает значение в том `server-secrets` до запуска OneUptime.
 :::
 
 Без этого значения сохранённые учётные данные прочитать не удастся. Чтобы всё равно запустить OneUptime с тем ключом, который у него есть, задайте `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: в `config.env` в Docker Compose или в `extraEnv` чарта в Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+В автономном быстром старте задайте `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` в файле `.env` рядом с `compose.quickstart.yml`, затем выполните `docker compose -f compose.quickstart.yml up -d`.
 
 Тогда OneUptime запускается, при каждом запуске сообщает, что ключ не совпадает, и с этого момента шифрует то, что записывает, имеющимся ключом. Введите все сохранённые учётные данные заново и создайте новые ключи API, ключи зондов и ключи приёма. Уберите эту настройку, как только `ENCRYPTION_SECRET` станет правильным: смесь значений под двумя ключами восстановить труднее, чем значения под любым одним из них.
 

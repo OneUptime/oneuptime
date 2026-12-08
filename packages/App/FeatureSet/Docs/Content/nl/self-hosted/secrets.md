@@ -49,9 +49,17 @@ Kijk in uw back-up van `config.env`, in uw geheimenopslag, of in het Secret van 
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+Bij de [zelfstandige snelstart](/docs/installation/docker-compose#zelfstandige-snelstart-geen-clone-geen-nodejs) kijkt u in uw back-up van zijn `.env`, als die `ENCRYPTION_SECRET` zette, of in `oneuptime-secrets.tar`, [zijn back-up](/docs/installation/docker-compose#een-back-up-van-de-snelstart-maken) van het volume `server-secrets`, waarin de snelstart de sleutel bewaart. Dit toont hem uit de back-up:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### ENCRYPTION_SECRET daarop terugzetten
 
 Zet hem bij Docker Compose in `config.env` en voer `npm start` uit. Stel bij Kubernetes `encryptionSecret` (of het Secret dat u de chart geeft) daarop in en voer `helm upgrade` uit. Als `ENCRYPTION_SECRET_FILE` een bestand noemt, leest OneUptime de sleutel in plaats daarvan uit dat bestand, en alleen bij het starten: zet de waarde in dat bestand, of in de geheimenopslag waar het vandaan komt, en start OneUptime daarna opnieuw (`npm start`, of `kubectl rollout restart deployment -n <namespace>`).
+
+Bij de zelfstandige snelstart zet u hem als `ENCRYPTION_SECRET` in de `.env` naast `compose.quickstart.yml` en voert u `docker compose -f compose.quickstart.yml up -d` uit: zijn `init-secrets` schrijft hem in het volume `server-secrets` voordat OneUptime start.
 :::
 
 Zonder die waarde zijn de opgeslagen inloggegevens niet terug te lezen. Om OneUptime toch te starten met de sleutel die het heeft, stelt u `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` in: in `config.env` bij Docker Compose, of in de `extraEnv` van de chart bij Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+Bij de zelfstandige snelstart zet u `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` in de `.env` naast `compose.quickstart.yml` en voert u daarna `docker compose -f compose.quickstart.yml up -d` uit.
 
 OneUptime start dan, zegt bij elke start dat de sleutel niet overeenkomt, en versleutelt wat het vanaf dan schrijft met de sleutel die het heeft. Voer alle opgeslagen inloggegevens opnieuw in, en maak nieuwe API-, sonde- en ingestiesleutels. Haal de instelling weg zodra `ENCRYPTION_SECRET` klopt: een mengeling van waarden onder twee sleutels is moeilijker te herstellen dan elk van beide.
 

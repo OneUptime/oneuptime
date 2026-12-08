@@ -49,9 +49,17 @@ Cercalo nel tuo backup di `config.env`, nel tuo archivio di segreti o nel Secret
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+Sull'[avvio rapido autonomo](/docs/installation/docker-compose#avvio-rapido-autonomo-senza-clonazione-senza-nodejs), cerca nel tuo backup del suo `.env`, se impostava `ENCRYPTION_SECRET`, o in `oneuptime-secrets.tar`, [il suo backup](/docs/installation/docker-compose#fare-il-backup-dellavvio-rapido) del volume `server-secrets`, dove l'avvio rapido tiene la chiave. Questo comando la stampa dal backup:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Reimpostare ENCRYPTION_SECRET su quel valore
 
 Con Docker Compose, mettilo in `config.env` ed esegui `npm start`. Con Kubernetes, imposta su di esso `encryptionSecret` (o il Secret che dai al chart) ed esegui `helm upgrade`. Quando `ENCRYPTION_SECRET_FILE` indica un file, OneUptime legge invece la chiave da quel file, e solo all'avvio: metti il valore in quel file, o nell'archivio di segreti da cui proviene, poi riavvia OneUptime (`npm start`, o `kubectl rollout restart deployment -n <namespace>`).
+
+Sull'avvio rapido autonomo, mettilo in `ENCRYPTION_SECRET` nel `.env` accanto a `compose.quickstart.yml` ed esegui `docker compose -f compose.quickstart.yml up -d`: il suo `init-secrets` lo scrive nel volume `server-secrets` prima che OneUptime parta.
 :::
 
 Senza quel valore, le credenziali memorizzate non possono essere rilette. Per avviare comunque OneUptime con la chiave che ha, imposta `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: in `config.env` con Docker Compose, oppure nell'`extraEnv` del chart con Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+Sull'avvio rapido autonomo, imposta `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` nel `.env` accanto a `compose.quickstart.yml`, poi esegui `docker compose -f compose.quickstart.yml up -d`.
 
 OneUptime allora si avvia, dice a ogni avvio che la chiave non corrisponde, e da quel momento cifra ciò che scrive con la chiave che ha. Inserisci di nuovo ogni credenziale memorizzata, e crea nuove chiavi API, di sonda e di acquisizione. Togli l'impostazione appena `ENCRYPTION_SECRET` è giusto: un insieme di valori sotto due chiavi è più difficile da recuperare di ciascuna delle due.
 

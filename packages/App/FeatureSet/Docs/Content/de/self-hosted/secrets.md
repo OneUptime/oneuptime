@@ -49,9 +49,17 @@ Suchen Sie in Ihrem Backup von `config.env`, in Ihrem Secret Manager oder im Sec
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+Beim [eigenständigen Schnellstart](/docs/installation/docker-compose#eigenständiger-schnellstart-ohne-klonen-ohne-nodejs) suchen Sie in Ihrem Backup seiner `.env`, falls diese `ENCRYPTION_SECRET` gesetzt hat, oder in `oneuptime-secrets.tar`, [seinem Backup](/docs/installation/docker-compose#den-schnellstart-sichern) des Volumes `server-secrets`, in dem der Schnellstart den Schlüssel aufbewahrt. Dieser Befehl gibt ihn aus dem Backup aus:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### ENCRYPTION_SECRET auf diesen Wert zurücksetzen
 
 Mit Docker Compose tragen Sie ihn in `config.env` ein und führen `npm start` aus. Mit Kubernetes setzen Sie `encryptionSecret` (oder das Secret, das Sie dem Chart geben) auf ihn und führen `helm upgrade` aus. Wenn `ENCRYPTION_SECRET_FILE` eine Datei nennt, liest OneUptime den Schlüssel stattdessen aus dieser Datei, und nur beim Start: Tragen Sie den Wert in diese Datei ein, oder in den Secret Manager, aus dem sie stammt, und starten Sie OneUptime dann neu (`npm start` oder `kubectl rollout restart deployment -n <namespace>`).
+
+Beim eigenständigen Schnellstart tragen Sie ihn als `ENCRYPTION_SECRET` in die `.env` neben `compose.quickstart.yml` ein und führen `docker compose -f compose.quickstart.yml up -d` aus: Sein `init-secrets` schreibt ihn in das Volume `server-secrets`, bevor OneUptime startet.
 :::
 
 Ohne diesen Wert lassen sich die gespeicherten Anmeldedaten nicht zurücklesen. Um OneUptime trotzdem mit dem Schlüssel zu starten, den es hat, setzen Sie `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: mit Docker Compose in `config.env`, mit Kubernetes in `extraEnv` des Charts:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+Beim eigenständigen Schnellstart setzen Sie `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` in der `.env` neben `compose.quickstart.yml` und führen dann `docker compose -f compose.quickstart.yml up -d` aus.
 
 OneUptime startet dann, meldet bei jedem Start, dass der Schlüssel nicht passt, und verschlüsselt alles, was es von da an schreibt, mit dem Schlüssel, den es hat. Geben Sie alle gespeicherten Anmeldedaten erneut ein, und erstellen Sie neue API-, Sonden- und Ingestion-Schlüssel. Entfernen Sie die Einstellung wieder, sobald `ENCRYPTION_SECRET` stimmt: Eine Mischung von Werten unter zwei Schlüsseln lässt sich schwerer retten als Werte unter nur einem davon.
 

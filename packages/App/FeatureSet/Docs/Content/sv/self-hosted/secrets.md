@@ -49,9 +49,17 @@ Leta i din säkerhetskopia av `config.env`, i ditt hemlighetslager eller i Secre
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+På den [fristående snabbstarten](/docs/installation/docker-compose#fristående-snabbstart-ingen-kloning-ingen-nodejs) letar du i din säkerhetskopia av dess `.env`, om den satte `ENCRYPTION_SECRET`, eller i `oneuptime-secrets.tar`, [dess säkerhetskopia](/docs/installation/docker-compose#säkerhetskopiera-snabbstarten) av volymen `server-secrets`, där snabbstarten förvarar nyckeln. Det här skriver ut den från säkerhetskopian:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Sätt tillbaka ENCRYPTION_SECRET till det
 
 Med Docker Compose lägger du in det i `config.env` och kör `npm start`. Med Kubernetes sätter du `encryptionSecret` (eller den Secret du ger chartet) till det och kör `helm upgrade`. När `ENCRYPTION_SECRET_FILE` namnger en fil läser OneUptime nyckeln från den filen i stället, och bara vid start: lägg värdet i den filen, eller i det hemlighetslager den kommer från, och starta sedan om OneUptime (`npm start`, eller `kubectl rollout restart deployment -n <namespace>`).
+
+På den fristående snabbstarten sätter du den i `ENCRYPTION_SECRET` i `.env` bredvid `compose.quickstart.yml` och kör `docker compose -f compose.quickstart.yml up -d`: dess `init-secrets` skriver in den i volymen `server-secrets` innan OneUptime startar.
 :::
 
 Utan det värdet går de lagrade inloggningsuppgifterna inte att läsa tillbaka. För att ändå starta OneUptime med den nyckel den har sätter du `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: i `config.env` med Docker Compose, eller i chartets `extraEnv` med Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+På den fristående snabbstarten sätter du `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` i `.env` bredvid `compose.quickstart.yml` och kör sedan `docker compose -f compose.quickstart.yml up -d`.
 
 OneUptime startar då, säger vid varje start att nyckeln inte stämmer, och krypterar det den skriver från och med då med den nyckel den har. Ange varje lagrad inloggningsuppgift igen, och skapa nya API-, sond- och intagningsnycklar. Ta bort inställningen när `ENCRYPTION_SECRET` är rätt: en blandning av värden under två nycklar är svårare att återställa än vilken som helst av dem.
 

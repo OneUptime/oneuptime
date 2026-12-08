@@ -49,9 +49,17 @@ Se i sikkerhetskopien din av `config.env`, i hemmelighetslageret ditt eller i Se
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+På den [frittstående hurtigstarten](/docs/installation/docker-compose#frittstående-hurtigstart-ingen-kloning-ingen-nodejs) ser du i sikkerhetskopien av `.env`-filen dens, hvis den satte `ENCRYPTION_SECRET`, eller i `oneuptime-secrets.tar`, [sikkerhetskopien](/docs/installation/docker-compose#ta-sikkerhetskopi-av-hurtigstarten) av volumet `server-secrets`, der hurtigstarten oppbevarer nøkkelen. Dette skriver den ut fra sikkerhetskopien:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Sett ENCRYPTION_SECRET tilbake til den
 
 Med Docker Compose legger du den i `config.env` og kjører `npm start`. Med Kubernetes setter du `encryptionSecret` (eller Secret-en du gir chartet) til den og kjører `helm upgrade`. Når `ENCRYPTION_SECRET_FILE` nevner en fil, leser OneUptime nøkkelen fra den filen i stedet, og bare ved oppstart: Legg verdien i den filen, eller i hemmelighetslageret den kommer fra, og start deretter OneUptime på nytt (`npm start`, eller `kubectl rollout restart deployment -n <namespace>`).
+
+På den frittstående hurtigstarten setter du den i `ENCRYPTION_SECRET` i `.env` ved siden av `compose.quickstart.yml` og kjører `docker compose -f compose.quickstart.yml up -d`: `init-secrets` skriver den inn i volumet `server-secrets` før OneUptime starter.
 :::
 
 Uten den verdien kan den lagrede påloggingsinformasjonen ikke leses tilbake. For likevel å starte OneUptime med nøkkelen den har, setter du `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: i `config.env` med Docker Compose, eller i chartets `extraEnv` med Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+På den frittstående hurtigstarten setter du `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` i `.env` ved siden av `compose.quickstart.yml`, og kjører deretter `docker compose -f compose.quickstart.yml up -d`.
 
 OneUptime starter da, sier ved hver start at nøkkelen ikke stemmer, og krypterer det den skriver fra da av, med nøkkelen den har. Skriv inn all lagret påloggingsinformasjon på nytt, og lag nye API-, sonde- og inntaksnøkler. Ta ut innstillingen når `ENCRYPTION_SECRET` er riktig: En blanding av verdier under to nøkler er vanskeligere å gjenopprette enn hver av dem.
 

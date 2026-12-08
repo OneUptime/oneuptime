@@ -49,9 +49,17 @@ Cherchez dans votre sauvegarde de `config.env`, dans votre coffre de secrets, ou
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+Sur le [démarrage rapide autonome](/docs/installation/docker-compose#démarrage-rapide-autonome-sans-clonage-sans-nodejs), cherchez dans votre sauvegarde de son `.env`, s'il définissait `ENCRYPTION_SECRET`, ou dans `oneuptime-secrets.tar`, [sa sauvegarde](/docs/installation/docker-compose#sauvegarder-le-démarrage-rapide) du volume `server-secrets`, où le démarrage rapide garde la clé. Cette commande l'affiche depuis la sauvegarde :
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Remettre ENCRYPTION_SECRET à cette valeur
 
 Avec Docker Compose, mettez-la dans `config.env` et exécutez `npm start`. Avec Kubernetes, réglez `encryptionSecret` (ou le Secret que vous donnez au chart) sur cette valeur et exécutez `helm upgrade`. Quand `ENCRYPTION_SECRET_FILE` nomme un fichier, OneUptime lit la clé dans ce fichier à la place, et seulement à son démarrage : mettez la valeur dans ce fichier, ou dans le coffre de secrets d'où il vient, puis redémarrez OneUptime (`npm start`, ou `kubectl rollout restart deployment -n <namespace>`).
+
+Sur le démarrage rapide autonome, mettez-la dans `ENCRYPTION_SECRET` dans le `.env` à côté de `compose.quickstart.yml` et lancez `docker compose -f compose.quickstart.yml up -d` : son `init-secrets` l'écrit dans le volume `server-secrets` avant que OneUptime démarre.
 :::
 
 Sans cette valeur, les identifiants stockés ne peuvent pas être relus. Pour démarrer quand même OneUptime avec la clé qu'il a, définissez `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` : dans `config.env` avec Docker Compose, ou dans l'`extraEnv` du chart avec Kubernetes :
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+Sur le démarrage rapide autonome, définissez `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` dans le `.env` à côté de `compose.quickstart.yml`, puis lancez `docker compose -f compose.quickstart.yml up -d`.
 
 OneUptime démarre alors, indique à chaque démarrage que la clé ne correspond pas, et chiffre ce qu'il écrit à partir de là avec la clé qu'il a. Saisissez de nouveau chaque identifiant stocké, et créez de nouvelles clés d'API, de sonde et d'ingestion. Retirez le paramètre une fois `ENCRYPTION_SECRET` correct : un mélange de valeurs sous deux clés est plus difficile à récupérer que l'une ou l'autre.
 

@@ -49,9 +49,17 @@ Procure no seu backup do `config.env`, no seu cofre de segredos ou no Secret do 
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+No [início rápido independente](/docs/installation/docker-compose#início-rápido-independente-sem-clonar-sem-nodejs), procure no seu backup do `.env` dele, se ele definia `ENCRYPTION_SECRET`, ou em `oneuptime-secrets.tar`, [o backup dele](/docs/installation/docker-compose#fazer-backup-do-início-rápido) do volume `server-secrets`, onde o início rápido guarda a chave. Isto a imprime a partir do backup:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Volte o ENCRYPTION_SECRET para esse valor
 
 Com o Docker Compose, coloque-o no `config.env` e execute `npm start`. Com o Kubernetes, defina `encryptionSecret` (ou o Secret que você dá ao chart) com ele e execute `helm upgrade`. Quando `ENCRYPTION_SECRET_FILE` nomeia um arquivo, o OneUptime lê a chave desse arquivo em vez disso, e só ao iniciar: coloque o valor nesse arquivo, ou no cofre de segredos de onde ele vem, e depois reinicie o OneUptime (`npm start`, ou `kubectl rollout restart deployment -n <namespace>`).
+
+No início rápido independente, coloque-o em `ENCRYPTION_SECRET` no `.env` ao lado de `compose.quickstart.yml` e rode `docker compose -f compose.quickstart.yml up -d`: o `init-secrets` dele o grava no volume `server-secrets` antes de o OneUptime iniciar.
 :::
 
 Sem esse valor, as credenciais armazenadas não podem ser lidas de volta. Para iniciar o OneUptime mesmo assim, com a chave que ele tem, defina `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: no `config.env` com o Docker Compose, ou no `extraEnv` do chart com o Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+No início rápido independente, defina `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` no `.env` ao lado de `compose.quickstart.yml` e depois rode `docker compose -f compose.quickstart.yml up -d`.
 
 O OneUptime então inicia, diz a cada inicialização que a chave não corresponde, e criptografa o que grava daí em diante com a chave que tem. Digite de novo cada credencial armazenada, e crie novas chaves de API, de sonda e de ingestão. Retire a configuração assim que o `ENCRYPTION_SECRET` estiver certo: uma mistura de valores sob duas chaves é mais difícil de recuperar do que qualquer uma delas.
 

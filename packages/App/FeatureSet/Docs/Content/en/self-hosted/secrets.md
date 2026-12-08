@@ -49,9 +49,17 @@ Look in your backup of `config.env`, in your secret store, or in the Secret of t
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+On the [standalone quickstart](/docs/installation/docker-compose#standalone-quickstart-no-clone-no-nodejs), look in your backup of its `.env`, if that set `ENCRYPTION_SECRET`, or in `oneuptime-secrets.tar`, [its backup](/docs/installation/docker-compose#back-up-the-quickstart) of the `server-secrets` volume, where the quickstart keeps the key. This prints it from the backup:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Set ENCRYPTION_SECRET back to it
 
 With Docker Compose, put it in `config.env` and run `npm start`. With Kubernetes, set `encryptionSecret` (or the Secret you give the chart) to it and run `helm upgrade`. When `ENCRYPTION_SECRET_FILE` names a file, OneUptime reads the key from that file instead, and only as it starts: put the value in that file, or in the secret store it comes from, then restart OneUptime (`npm start`, or `kubectl rollout restart deployment -n <namespace>`).
+
+On the standalone quickstart, put it in `ENCRYPTION_SECRET` in the `.env` beside `compose.quickstart.yml` and run `docker compose -f compose.quickstart.yml up -d`: its `init-secrets` writes it into the `server-secrets` volume before OneUptime starts.
 :::
 
 Without that value, the stored credentials cannot be read back. To start OneUptime with the key it has anyway, set `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: in `config.env` with Docker Compose, or in the chart's `extraEnv` with Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+On the standalone quickstart, set `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` in the `.env` beside `compose.quickstart.yml`, then run `docker compose -f compose.quickstart.yml up -d`.
 
 OneUptime then starts, says on every start that the key does not match, and encrypts what it writes from then on with the key it has. Enter each stored credential again, and make new API, probe and ingestion keys. Take the setting out once `ENCRYPTION_SECRET` is right: a mix of values under two keys is harder to recover than either.
 
