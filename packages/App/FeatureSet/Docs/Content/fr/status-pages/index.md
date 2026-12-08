@@ -119,6 +119,7 @@ La page publique est une application à part, avec un petit ensemble de routes :
 - `/incidents` et `/incidents/:id` — la liste des incidents et un incident donné.
 - `/announcements` et `/announcements/:id`.
 - `/scheduled-events` et `/scheduled-events/:id`.
+- `/requests` — l'onglet **Demandes**, où les visiteurs remplissent les formulaires que la page joint et suivent les demandes qu'ils ont envoyées. Il n'apparaît que si la page joint un formulaire.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` et `/unsubscribe/:token` — les liens des messages que reçoivent les abonnés.
 - `/rss` — le flux.

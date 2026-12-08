@@ -119,6 +119,7 @@ API または Terraform で作成したページにも、以下の設定と同�
 - `/incidents` と `/incidents/:id`: インシデントの一覧と個々のインシデント。
 - `/announcements` と `/announcements/:id`。
 - `/scheduled-events` と `/scheduled-events/:id`。
+- `/requests` — **リクエスト**タブ。訪問者はページに添付されたフォームに入力し、送信したリクエストのその後を確認します。ページにフォームが添付されている場合にのみ表示されます。
 - `/subscribe/email`、`/subscribe/sms`、`/subscribe/slack`、`/subscribe/microsoft-teams`、`/subscribe/webhooks`。
 - `/confirm-subscription/:id`、`/update-subscription/:token`、`/unsubscribe/:token`: 購読者が受け取るメッセージ内のリンク。
 - `/rss`: フィード。

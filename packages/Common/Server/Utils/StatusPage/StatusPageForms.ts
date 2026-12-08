@@ -18,6 +18,7 @@ import {
   PublicFormSubmissionResult,
 } from "../../../Types/Form/FormPublic";
 import { isStatusPageMasterPasswordRequired } from "../../../Types/StatusPage/StatusPageAccess";
+import { STATUS_PAGE_NOT_FOUND_MESSAGE } from "../../../Types/StatusPage/StatusPageArchive";
 import {
   StatusPageAttachedFormSummary,
   StatusPageFormRequestSummary,
@@ -141,6 +142,13 @@ export default class StatusPageForms {
         projectId: true,
         isArchived: true,
         isPublicStatusPage: true,
+        /*
+         * What the list and the visitor's requests read of each form, and
+         * never its logo or favicon: the list shows no images. A form's
+         * images go only with the form itself (getForm) and its requests,
+         * read there by FormService, which keeps only files of the form's
+         * own project (FileOwnership.keepProjectFile).
+         */
         forms: {
           _id: true,
           projectId: true,
@@ -153,17 +161,6 @@ export default class StatusPageForms {
           requireSsoForLogin: true,
           enableFollowUps: true,
           allowSignedInVisitorsToSeeAllRequests: true,
-          logoAltText: true,
-          logoFile: {
-            file: true,
-            fileType: true,
-            projectId: true,
-          },
-          faviconFile: {
-            file: true,
-            fileType: true,
-            projectId: true,
-          },
         },
       },
       props: {
@@ -171,8 +168,12 @@ export default class StatusPageForms {
       },
     });
 
+    /*
+     * Gone since its access check let the visitor in: the answer that check
+     * gives an archived page, as every public route does (StatusPageArchive).
+     */
     if (!statusPage || statusPage.isArchived || !statusPage.projectId) {
-      throw new NotFoundException("Status Page not found");
+      throw new NotFoundException(STATUS_PAGE_NOT_FOUND_MESSAGE);
     }
 
     const attachedForms: Array<Form> = statusPage.forms || [];

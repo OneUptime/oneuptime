@@ -105,6 +105,13 @@ import { DataSource, Logger } from "typeorm";
  * rows either: 10 statements and 10,000 rows per request on the same page
  * before, 9 and none after, with the same uptimes.
  *
+ * Since #13478 the settings say whether the page shows a Requests tab, for
+ * the forms it attaches: joined to the page's own read and decided where
+ * the settings are built, so a page with a form costs what one without did.
+ * Measured on 2026-12-08: 46 statements a first view, none again, 11 in
+ * another pod, as before. Where billing is on, building the settings also
+ * reads the project's plan, unless ProjectService has kept it.
+ *
  * Opt in with RUN_POSTGRES_STATUS_PAGE_VIEW_STATEMENT_TESTS=true against a
  * database the registered migrations have been applied to, e.g.
  *
@@ -159,6 +166,9 @@ const TABLES: Array<string> = [
   "StatusPageOIDC",
   "StatusPagePrivateUser",
   "StatusPagePrivateUserSession",
+  // The forms a page attaches: its settings read them for its Requests tab (#13478).
+  "Form",
+  "StatusPageForm",
   "Monitor",
   "MonitorStatus",
   "MonitorStatusTimeline",
@@ -498,6 +508,21 @@ describePostgres(
       await insert("StatusPageDownMonitorStatus", {
         statusPageId: statusPageId,
         monitorStatusId: offline,
+      });
+
+      // A form visitors send requests with: the page shows its Requests tab (#13478).
+      const formId: ObjectID = ObjectID.generate();
+      await insert("Form", {
+        _id: formId,
+        projectId: projectId,
+        name: "Report an issue",
+        shareKey: ObjectID.generate(),
+        isEnabled: true,
+        version: 1,
+      });
+      await insert("StatusPageForm", {
+        statusPageId: statusPageId,
+        formId: formId,
       });
 
       const coreGroupId: ObjectID = ObjectID.generate();
@@ -1100,9 +1125,10 @@ describePostgres(
       domain: 0,
       /*
        * Its custom domain, single sign-on, the page (which file each image
-       * is, never its bytes), two link lists, and the page's rules of who
-       * may read it: read with GET, the settings of a page for everyone are
-       * sent with a public Cache-Control (#12390).
+       * is, never its bytes, and the forms it attaches, #13478), two link
+       * lists, and the page's rules of who may read it: read with GET, the
+       * settings of a page for everyone are sent with a public Cache-Control
+       * (#12390).
        */
       masterPage: 6,
       /*
@@ -1133,6 +1159,11 @@ describePostgres(
       expect(
         (overview["activeAnnouncements"] as Array<JSONObject>).length,
       ).toBe(1);
+
+      // Its Requests tab, for the form it attaches (#13478).
+      expect((first["masterPage"]!.answer.body as JSONObject)["hasForms"]).toBe(
+        true,
+      );
 
       const second: Dictionary<CountedAnswer> = await viewOnCustomDomain(page);
       expectAnswered(second);

@@ -25,6 +25,16 @@ export const STATUS_PAGE_FORM_REQUEST_PARAMETER: string =
   FORM_REQUEST_PARAMETER;
 export const STATUS_PAGE_FORM_ID_PARAMETER: string = "formId";
 
+/*
+ * What the forms routes answer an address whose status page id is not an id
+ * at all, so names no status page. A form id that is not one gets the
+ * answer every form a visitor may not use gets (FORM_NOT_AVAILABLE_MESSAGE,
+ * FormService), and a page that is not there - archived, say - the answer
+ * every public route gives it (STATUS_PAGE_NOT_FOUND_MESSAGE).
+ */
+export const STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE: string =
+  "This status page could not be found. Check the link and open it again.";
+
 export interface StatusPageAttachedFormSummary {
   formId: string;
   name: string;

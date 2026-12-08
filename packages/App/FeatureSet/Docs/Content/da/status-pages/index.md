@@ -119,6 +119,7 @@ Den offentlige side er en applikation for sig, med et lille sæt ruter:
 - `/incidents` og `/incidents/:id`: listen over hændelser og en enkelt hændelse.
 - `/announcements` og `/announcements/:id`.
 - `/scheduled-events` og `/scheduled-events/:id`.
+- `/requests` — fanen **Anmodninger**, hvor besøgende udfylder de formularer, siden har tilknyttet, og følger op på de anmodninger, de har sendt. Den vises kun, når siden har en formular tilknyttet.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` og `/unsubscribe/:token`: linkene i de beskeder, abonnenterne får.
 - `/rss`: feedet.

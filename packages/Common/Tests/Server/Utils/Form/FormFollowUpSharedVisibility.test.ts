@@ -3,7 +3,6 @@ import FormSubmission from "../../../../Models/DatabaseModels/FormSubmission";
 import FormSubmissionFollower from "../../../../Models/DatabaseModels/FormSubmissionFollower";
 import FormSubmissionMessage from "../../../../Models/DatabaseModels/FormSubmissionMessage";
 import StatusPage from "../../../../Models/DatabaseModels/StatusPage";
-import URL from "../../../../Types/API/URL";
 import Email from "../../../../Types/Email";
 import NotFoundException from "../../../../Types/Exception/NotFoundException";
 import {
@@ -27,6 +26,7 @@ import FormFollowUp from "../../../../Server/Utils/Form/FormFollowUp";
 import * as FormFollowUpRecords from "../../../../Server/Utils/Form/FormFollowUpRecords";
 import * as FormTargets from "../../../../Server/Utils/Form/FormTargets";
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -78,7 +78,11 @@ function makeSubmission(
   sub.title = title;
   sub.targetType = FormTargetType.Incident;
   sub.incidentId = INCIDENT_ID;
-  sub.statusPageId = statusPageId;
+
+  if (statusPageId) {
+    sub.statusPageId = statusPageId;
+  }
+
   sub.createdAt = new Date("2026-12-08T10:00:00.000Z");
   return sub;
 }
@@ -274,7 +278,7 @@ describe("FormFollowUp shared visibility and status page links", () => {
     jest
       .spyOn(FormService, "getPublicFormUrl")
       .mockResolvedValue(`https://oneuptime.com/accounts/form/${SHARE_KEY}`);
-    const sendMailSpy: jest.SpiedFunction<typeof MailService.sendMail> = jest
+    const sendMailSpy: SpyInstance<typeof MailService.sendMail> = jest
       .spyOn(MailService, "sendMail")
       .mockResolvedValue(undefined as never);
 
@@ -333,9 +337,9 @@ describe("FormFollowUp shared visibility and status page links", () => {
     jest.spyOn(StatusPageService, "findOneById").mockResolvedValue(statusPage);
     jest
       .spyOn(StatusPageService, "getStatusPageURL")
-      .mockResolvedValue(URL.fromString("https://status.client.example"));
+      .mockResolvedValue("https://status.client.example");
 
-    const sendMailSpy: jest.SpiedFunction<typeof MailService.sendMail> = jest
+    const sendMailSpy: SpyInstance<typeof MailService.sendMail> = jest
       .spyOn(MailService, "sendMail")
       .mockResolvedValue(undefined as never);
 
@@ -392,7 +396,7 @@ describe("FormFollowUp shared visibility and status page links", () => {
       .spyOn(FormService, "getPublicFormUrl")
       .mockResolvedValue(`https://oneuptime.com/accounts/form/${SHARE_KEY}`);
 
-    const sendMailSpy: jest.SpiedFunction<typeof MailService.sendMail> = jest
+    const sendMailSpy: SpyInstance<typeof MailService.sendMail> = jest
       .spyOn(MailService, "sendMail")
       .mockResolvedValue(undefined as never);
 

@@ -119,6 +119,7 @@ La página pública es una aplicación propia, con un pequeño conjunto de rutas
 - `/incidents` y `/incidents/:id`: la lista de incidencias y una incidencia concreta.
 - `/announcements` y `/announcements/:id`.
 - `/scheduled-events` y `/scheduled-events/:id`.
+- `/requests` — la pestaña **Solicitudes**, donde los visitantes rellenan los formularios que adjunta la página y siguen las solicitudes que enviaron. Solo aparece cuando la página adjunta un formulario.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` y `/unsubscribe/:token`: los enlaces de los mensajes que reciben los suscriptores.
 - `/rss`: el feed.

@@ -224,8 +224,10 @@ import {
 } from "../../Types/Form/FormPublic";
 import {
   STATUS_PAGE_FORMS_API_PREFIX,
+  STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
   StatusPageFormsListResponse,
 } from "../../Types/StatusPage/StatusPageForms";
+import { FORM_NOT_AVAILABLE_MESSAGE } from "../Services/FormService";
 import StatusPageImageCache, {
   StatusPageImage,
   StatusPageImageFile,
@@ -3102,14 +3104,23 @@ export default class StatusPageAPI extends BaseAPI<
       FormRateLimitBucket.Submit,
     );
 
+    /*
+     * An id in the address that is not an id names nothing, and is refused
+     * before anything is read: a status page's with a sentence that says to
+     * check the link, a form's with the answer every form a visitor may not
+     * use gets.
+     */
     const parseStatusPageObjectId: (
       raw: string | undefined,
-      label: string,
-    ) => ObjectID = (raw: string | undefined, label: string): ObjectID => {
+      notFoundMessage: string,
+    ) => ObjectID = (
+      raw: string | undefined,
+      notFoundMessage: string,
+    ): ObjectID => {
       const text: string = (raw || "").trim();
 
       if (!ObjectID.isValidUUID(text)) {
-        throw new NotFoundException(`${label} not found`);
+        throw new NotFoundException(notFoundMessage);
       }
 
       return new ObjectID(text);
@@ -3125,7 +3136,7 @@ export default class StatusPageAPI extends BaseAPI<
 
           const statusPageId: ObjectID = parseStatusPageObjectId(
             req.params["statusPageId"],
-            "Status Page",
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
           );
 
           const result: StatusPageFormsListResponse =
@@ -3156,11 +3167,11 @@ export default class StatusPageAPI extends BaseAPI<
 
           const statusPageId: ObjectID = parseStatusPageObjectId(
             req.params["statusPageId"],
-            "Status Page",
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
           );
           const formId: ObjectID = parseStatusPageObjectId(
             req.params["formId"],
-            "Form",
+            FORM_NOT_AVAILABLE_MESSAGE,
           );
 
           const form: PublicForm = await StatusPageForms.getForm({
@@ -3192,11 +3203,11 @@ export default class StatusPageAPI extends BaseAPI<
 
           const statusPageId: ObjectID = parseStatusPageObjectId(
             req.params["statusPageId"],
-            "Status Page",
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
           );
           const formId: ObjectID = parseStatusPageObjectId(
             req.params["formId"],
-            "Form",
+            FORM_NOT_AVAILABLE_MESSAGE,
           );
           const clientIp: string | undefined = resolveClientIp(req);
 
@@ -3233,11 +3244,11 @@ export default class StatusPageAPI extends BaseAPI<
 
           const statusPageId: ObjectID = parseStatusPageObjectId(
             req.params["statusPageId"],
-            "Status Page",
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
           );
           const formId: ObjectID = parseStatusPageObjectId(
             req.params["formId"],
-            "Form",
+            FORM_NOT_AVAILABLE_MESSAGE,
           );
 
           const request: PublicFormRequest =
@@ -3271,11 +3282,11 @@ export default class StatusPageAPI extends BaseAPI<
 
           const statusPageId: ObjectID = parseStatusPageObjectId(
             req.params["statusPageId"],
-            "Status Page",
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
           );
           const formId: ObjectID = parseStatusPageObjectId(
             req.params["formId"],
-            "Form",
+            FORM_NOT_AVAILABLE_MESSAGE,
           );
           const body: Record<string, unknown> = FormAPI.readFollowUpBody(
             req.body,
@@ -3314,11 +3325,11 @@ export default class StatusPageAPI extends BaseAPI<
 
           const statusPageId: ObjectID = parseStatusPageObjectId(
             req.params["statusPageId"],
-            "Status Page",
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
           );
           const formId: ObjectID = parseStatusPageObjectId(
             req.params["formId"],
-            "Form",
+            FORM_NOT_AVAILABLE_MESSAGE,
           );
           const body: Record<string, unknown> = FormAPI.readFollowUpBody(
             req.body,
@@ -3359,11 +3370,11 @@ export default class StatusPageAPI extends BaseAPI<
 
           const statusPageId: ObjectID = parseStatusPageObjectId(
             req.params["statusPageId"],
-            "Status Page",
+            STATUS_PAGE_FORMS_PAGE_NOT_FOUND_MESSAGE,
           );
           const formId: ObjectID = parseStatusPageObjectId(
             req.params["formId"],
-            "Form",
+            FORM_NOT_AVAILABLE_MESSAGE,
           );
 
           await StatusPageForms.stopFollowingRequest({
@@ -9733,6 +9744,12 @@ export default class StatusPageAPI extends BaseAPI<
 
     delete item.name;
 
+    /*
+     * The page's project, to hold its forms to (below):
+     * keepOwnStatusPageImages takes it off the page.
+     */
+    const projectId: ObjectID | undefined = item.projectId;
+
     // Only images of the page's own project, and no project id.
     keepOwnStatusPageImages(item);
 
@@ -9798,7 +9815,7 @@ export default class StatusPageAPI extends BaseAPI<
     });
 
     const hasForms: boolean = await StatusPageForms.hasReachableForms({
-      projectId: item.projectId,
+      projectId: projectId,
       isPublicStatusPage: Boolean(item.isPublicStatusPage),
       enableMasterPassword: item.enableMasterPassword,
       hasMasterPassword: Boolean(item.masterPassword),

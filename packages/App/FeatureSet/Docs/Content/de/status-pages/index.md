@@ -119,6 +119,7 @@ Die öffentliche Seite ist eine eigene App mit wenigen Routen:
 - `/incidents` und `/incidents/:id` – die Vorfallliste und ein einzelner Vorfall.
 - `/announcements` und `/announcements/:id`.
 - `/scheduled-events` und `/scheduled-events/:id`.
+- `/requests` — der Tab **Anfragen**, in dem Besucher die Formulare ausfüllen, die die Seite anhängt, und ihre gesendeten Anfragen verfolgen. Er erscheint nur, wenn die Seite ein Formular anhängt.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` und `/unsubscribe/:token` – die Links in den Nachrichten, die Abonnenten bekommen.
 - `/rss` – der Feed.

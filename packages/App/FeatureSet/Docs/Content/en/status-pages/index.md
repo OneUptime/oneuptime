@@ -119,6 +119,7 @@ The public page is its own app, with a small set of routes:
 - `/incidents` and `/incidents/:id` — the incident list and a single incident.
 - `/announcements` and `/announcements/:id`.
 - `/scheduled-events` and `/scheduled-events/:id`.
+- `/requests` — the **Requests** tab, where visitors fill in the forms the page attaches and follow up on the requests they sent. It shows only when the page attaches a form.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` and `/unsubscribe/:token` — the links in the messages subscribers get.
 - `/rss` — the feed.

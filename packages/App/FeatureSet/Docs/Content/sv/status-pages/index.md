@@ -119,6 +119,7 @@ Den offentliga sidan är en egen applikation, med en liten uppsättning rutter:
 - `/incidents` och `/incidents/:id`: listan över incidenter och en enskild incident.
 - `/announcements` och `/announcements/:id`.
 - `/scheduled-events` och `/scheduled-events/:id`.
+- `/requests` — fliken **Förfrågningar**, där besökare fyller i formulären som sidan har kopplat och följer upp förfrågningarna de har skickat. Den visas bara när sidan har ett kopplat formulär.
 - `/subscribe/email`, `/subscribe/sms`, `/subscribe/slack`, `/subscribe/microsoft-teams`, `/subscribe/webhooks`.
 - `/confirm-subscription/:id`, `/update-subscription/:token` och `/unsubscribe/:token`: länkarna i meddelandena prenumeranterna får.
 - `/rss`: flödet.
