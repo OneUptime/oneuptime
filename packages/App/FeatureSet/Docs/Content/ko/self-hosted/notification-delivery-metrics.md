@@ -141,7 +141,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Meta가 상태를 보고할 때까지 |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | 메일 서비스가 보고할 때까지 |
 
-벨이 울리다 끊겼거나, 통화 중이었거나, 거절된 전화는 `not_answered`입니다. 더 이상 없는 앱으로 보낸 푸시는 `undelivered`이고, 읽은 WhatsApp 메시지는 전달된 것으로 세며, 영구적으로 반송된 이메일은 `undelivered`입니다. 스팸으로 표시된 이메일은 도착했으므로 신고율에만 셉니다. `notification.provider.config`가 `project`인 것은 프로젝트 자체의 Twilio 계정으로 보낸 SMS와 전화뿐입니다.
+벨이 울리다 끊겼거나, 통화 중이었거나, 거절된 전화는 `not_answered`입니다. 더 이상 없는 앱으로 보낸 푸시는 `undelivered`이고, 읽은 WhatsApp 메시지는 전달된 것으로 세며, 영구적으로 반송된 이메일은 `undelivered`입니다. 스팸으로 표시된 이메일은 도착했으므로 신고율에만 셉니다. `notification.provider.config`가 `project`인 것은 프로젝트 자체의 SMS 및 전화 공급자로 보낸 SMS와 전화뿐입니다.
 
 상태는 공급자가 보고할 수 있는 곳에서만 도착합니다.
 

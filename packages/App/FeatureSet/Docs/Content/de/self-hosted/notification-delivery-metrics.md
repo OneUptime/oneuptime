@@ -141,7 +141,7 @@ Eine Nachricht an den eigenen Webhook eines Statusseiten-Abonnenten zählt einma
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Bis Meta den Status meldet |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Bis der Maildienst es meldet |
 
-Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, eine gelesene WhatsApp-Nachricht zählt als zugestellt, und eine E-Mail, die endgültig unzustellbar war, ist `undelivered`. Eine als Spam markierte E-Mail zählt nur für die Beschwerdequote: Sie ist angekommen. `notification.provider.config` ist `project` nur für SMS und Anrufe über das eigene Twilio-Konto eines Projekts.
+Ein Anruf, der ausklingelte, besetzt war oder abgelehnt wurde, ist `not_answered`. Ein Push an eine App, die nicht mehr da ist, ist `undelivered`, eine gelesene WhatsApp-Nachricht zählt als zugestellt, und eine E-Mail, die endgültig unzustellbar war, ist `undelivered`. Eine als Spam markierte E-Mail zählt nur für die Beschwerdequote: Sie ist angekommen. `notification.provider.config` ist `project` nur für SMS und Anrufe über den eigenen SMS- und Anrufanbieter eines Projekts.
 
 Status kommen nur dort an, wo der Anbieter sie melden kann:
 

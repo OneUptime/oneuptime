@@ -17,6 +17,7 @@ import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNoti
 import NotificationDeliveryMetrics, {
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import URL from "Common/Types/API/URL";
 import {
@@ -555,6 +556,30 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
         data: expect.objectContaining({ status: SmsStatus.Delivered }),
       }),
     );
+    // No account in the callback's address: the installation's own.
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        providerConfig: NotificationProviderConfig.Global,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // A project's own Vonage account: its callback's address says so.
+    await processVonageSmsStatusCallback({
+      smsLogIdRaw: smsLogId.toString(),
+      token: "sms-tok",
+      body: { status: "delivered" },
+      authorizationHeader: `Bearer ${jwt}`,
+      query: { providerConfig: "project" },
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        providerConfig: NotificationProviderConfig.Project,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
 
     const callRes: { statusCode: number; message: string } =
       await processVonageCallStatusCallback({
@@ -562,6 +587,7 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
         token: "call-tok",
         body: { status: "machine" },
         authorizationHeader: `Bearer ${jwt}`,
+        query: { providerConfig: "project" },
       });
     expect(callRes.statusCode).toBe(200);
     expect(callCas).toHaveBeenCalledWith(
@@ -573,6 +599,7 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
     expect(metricsSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: NotificationDeliveryProvider.Vonage,
+        providerConfig: NotificationProviderConfig.Project,
         status: NotificationDeliveryStatus.NotAnswered,
       }),
     );

@@ -22,6 +22,7 @@ import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import { getGlobalChannelProviderConfig } from "../../Config";
 import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { verifySipVoiceGatewaySignature } from "./SipVoiceGatewayCallProvider";
+import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
 
 export interface MappedSipVoiceOutcome {
   callStatus: CallStatus;
@@ -133,6 +134,7 @@ export async function processSipVoiceGatewayStatusCallback(data: {
   rawBody: string;
   signatureHeader?: string | undefined;
   body: JSONObject;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let callLogId: ObjectID;
 
@@ -232,6 +234,7 @@ export async function processSipVoiceGatewayStatusCallback(data: {
   NotificationDeliveryMetrics.recordDelivery({
     channel: NotificationDeliveryChannel.Call,
     provider: NotificationDeliveryProvider.SipVoiceGateway,
+    providerConfig: getProviderConfigOfCallback(data.query),
     isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
     status: mapped.deliveryStatus,
     timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(

@@ -141,7 +141,7 @@ En besked til en statusside-abonnents egen webhook tælles én gang, uanset hvor
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Indtil Meta melder status |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Indtil mailtjenesten melder det |
 
-Et opkald, der ringede ud, var optaget eller blev afvist, er `not_answered`. En push til en app, der ikke findes længere, er `undelivered`, en læst WhatsApp-besked tæller som leveret, og en e-mail, der blev afvist for altid, er `undelivered`. En e-mail, der er markeret som spam, tælles kun med i klageandelen: den kom frem. `notification.provider.config` er kun `project` for SMS og opkald på et projekts egen Twilio-konto.
+Et opkald, der ringede ud, var optaget eller blev afvist, er `not_answered`. En push til en app, der ikke findes længere, er `undelivered`, en læst WhatsApp-besked tæller som leveret, og en e-mail, der blev afvist for altid, er `undelivered`. En e-mail, der er markeret som spam, tælles kun med i klageandelen: den kom frem. `notification.provider.config` er kun `project` for SMS og opkald hos et projekts egen SMS- og opkaldsudbyder.
 
 Statusser kommer kun, hvor udbyderen kan melde dem:
 

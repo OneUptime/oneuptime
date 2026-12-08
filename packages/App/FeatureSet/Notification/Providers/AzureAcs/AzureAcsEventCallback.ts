@@ -10,6 +10,7 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CallStatus, {
   isCallStatusBeforeAnOutcome,
@@ -32,6 +33,10 @@ import {
   terminateAzureAcsCall,
   triggerAzureAcsConnectedAction,
 } from "./AzureAcsCallProvider";
+import {
+  getProviderConfigOfAccount,
+  getProviderConfigOfCallback,
+} from "../../Utils/StatusCallbackProviderConfig";
 
 const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
   SmsStatus.Delivered,
@@ -96,14 +101,24 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-async function verifyAzureEventGridToken(token: string): Promise<boolean> {
+/*
+ * The account whose Event Grid subscription an event came in on, by the
+ * webhookSecret in its address: the installation's own Azure Communication
+ * Services config, or a project's. Null when no config has the secret.
+ */
+async function findAzureEventGridTokenAccount(
+  token: string,
+): Promise<NotificationProviderConfig | null> {
   const clean: string = (token || "").trim();
 
   if (!clean) {
-    return false;
+    return null;
   }
 
-  const candidates: Array<string> = [];
+  const candidates: Array<{
+    secret: string;
+    account: NotificationProviderConfig;
+  }> = [];
   const globalSms: ResolvedCallAndSmsProviderConfig | null =
     await getGlobalChannelProviderConfig(TwilioMessageKind.SMS);
 
@@ -113,7 +128,10 @@ async function verifyAzureEventGridToken(token: string): Promise<boolean> {
     typeof globalSms.providerSecrets?.["webhookSecret"] === "string" &&
     globalSms.providerSecrets["webhookSecret"].trim()
   ) {
-    candidates.push(globalSms.providerSecrets["webhookSecret"].trim());
+    candidates.push({
+      secret: globalSms.providerSecrets["webhookSecret"].trim(),
+      account: NotificationProviderConfig.Global,
+    });
   }
 
   const projectConfigs: Array<ProjectCallSMSConfig> =
@@ -133,17 +151,20 @@ async function verifyAzureEventGridToken(token: string): Promise<boolean> {
       typeof parsed["webhookSecret"] === "string" &&
       parsed["webhookSecret"].trim()
     ) {
-      candidates.push(parsed["webhookSecret"].trim());
+      candidates.push({
+        secret: parsed["webhookSecret"].trim(),
+        account: NotificationProviderConfig.Project,
+      });
     }
   }
 
   for (const expected of candidates) {
-    if (timingSafeEqualStr(clean, expected)) {
-      return true;
+    if (timingSafeEqualStr(clean, expected.secret)) {
+      return expected.account;
     }
   }
 
-  return false;
+  return null;
 }
 
 async function findAzureAcsAccessKey(data: {
@@ -206,9 +227,11 @@ export async function processAzureEventGridSmsWebhook(data: {
   jsonBody?: JSONObject | undefined;
   text?: string | undefined;
 }> {
-  const authorized: boolean = await verifyAzureEventGridToken(data.token);
+  // The account whose Event Grid subscription the events came in on.
+  const account: NotificationProviderConfig | null =
+    await findAzureEventGridTokenAccount(data.token);
 
-  if (!authorized) {
+  if (!account) {
     return { statusCode: 403, text: "Forbidden" };
   }
 
@@ -311,6 +334,7 @@ export async function processAzureEventGridSmsWebhook(data: {
         NotificationDeliveryMetrics.recordDelivery({
           channel: NotificationDeliveryChannel.SMS,
           provider: NotificationDeliveryProvider.AzureCommunicationServices,
+          providerConfig: getProviderConfigOfAccount(account),
           isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
           status:
             nextStatus === SmsStatus.Delivered
@@ -352,6 +376,7 @@ export async function processAzureAcsCallEventsWebhook(data: {
   callLogIdRaw: string;
   token: string;
   events: Array<JSONObject>;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let callLogId: ObjectID;
 
@@ -503,6 +528,7 @@ export async function processAzureAcsCallEventsWebhook(data: {
       NotificationDeliveryMetrics.recordDelivery({
         channel: NotificationDeliveryChannel.Call,
         provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        providerConfig: getProviderConfigOfCallback(data.query),
         isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
         status: deliveryStatus,
         timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
