@@ -674,7 +674,7 @@ describe("the Security Events page on hunts", () => {
     const text: string = hunts();
 
     expect(text).toContain(
-      `To post what hunts find to Slack, Microsoft Teams or Mattermost, add a rule to **${NOTIFICATION_RULES_CARD_TITLES[NotificationRuleEventType.SecurityHunt]}** under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**),`,
+      `To post what hunts find to Slack, Microsoft Teams, Mattermost or Matrix, add a rule to **${NOTIFICATION_RULES_CARD_TITLES[NotificationRuleEventType.SecurityHunt]}** under **Products → Security Events → Workspace → Slack** (or **Microsoft Teams**, or **Mattermost**, or **Matrix**),`,
     );
     expect(text).toContain(
       `the hunts it is for by **${NotificationRuleConditionCheckOn.SecurityHuntName}**: a name that is, contains, starts with or ends with your text.`,

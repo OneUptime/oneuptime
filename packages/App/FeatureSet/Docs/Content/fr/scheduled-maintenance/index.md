@@ -55,7 +55,7 @@ Ouvrez **Maintenance planifiée** depuis le menu **Produits** de la barre supér
 | Section       | Ce que vous y faites                                                                                                       |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | **Vue d'ensemble** | **Tous les événements de maintenance**, **Événements de maintenance en cours**, dont le badge compte les événements en cours en ce moment, et **Calendrier de maintenance** : chaque événement sur un mois, une semaine ou un jour, à côté des calendriers extérieurs au projet que vous ajoutez. |
-| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrice**, selon ce que le projet a connecté, ou **Connecter un espace de travail** s'il n'en a aucun. |
+| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrix**, selon ce que le projet a connecté, ou **Connecter un espace de travail** s'il n'en a aucun. |
 | **Règles**    | **Règles de propriétaire**, **Règles de runbook**, **Règles d'étiquettes**, **Règles de rappel**, **Journaux d'audit** : qui a créé, modifié ou supprimé l'une d'elles, et quand. |
 | **Paramètres** | **État de la maintenance**, **Modèles de maintenance**, **Modèles de notes**, **Approbation des notes publiques**, **Champs personnalisés**, **Mesures**, **Paramètres du calendrier**, **Numérotation**. |
 

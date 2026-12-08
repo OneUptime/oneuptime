@@ -26899,7 +26899,7 @@
   "Materialized At": "Matérialisé le",
   "Materialized Path": "Chemin matérialisé",
   "Materialized View": "Vue matérialisée",
-  "Matrix": "Matrice",
+  "Matrix": "Matrix",
   "Matroska video": "vidéo Matroska",
   "Mattermost": "Mattermost",
   "Mattermost Account": "Compte Mattermost",
@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Ce projet n'est plus connecté au serveur Matrix depuis lequel le lien a été envoyé. Envoyez-vous un nouveau lien et réessayez.",
   "Matrix Notification Rules": "Règles de notification Matrix",
   "Send link again": "Renvoyer le lien",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Saisissez l'URL de votre serveur Matrix et le jeton d'accès de votre bot dédié OneUptime. Les paramètres optionnels d'Appservice et de client web se trouvent sous Plus de champs."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Saisissez l'URL de votre serveur Matrix et le jeton d'accès de votre bot dédié OneUptime. Les paramètres optionnels d'Appservice et de client web se trouvent sous Plus de champs.",
+  "ATT&CK matrix": "Matrice ATT&CK"
 }

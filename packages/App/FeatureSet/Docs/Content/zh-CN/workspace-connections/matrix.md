@@ -54,9 +54,11 @@ OneUptime 直接与您的 Matrix 主服务器通信，不依赖任何外部云�
 - **网页客户端 URL**: 可选的 Element、Tchap 或 BwMessenger 网址（`https://element.internal.gov`），用于让 **在 Matrix 中打开** 跳转到自有客户端而非 `matrix.to`。
 - **Appservice HS 令牌**: 来自 Matrix Appservice 注册文件的 `hs_token`，用于接收机器人命令和表情反应。
 
+在连接工作区之前，事件、警报、计划维护、监视器和值班菜单的 **工作区** 部分中有 **连接工作区**，它同样会带您来到这里。
+
 ### 添加通知规则
 
-前往 **事件** > **工作区** > **Matrix**（或告警、监视器、值班、计划维护、安全事件、SLO）创建规则。参见[通知规则](#通知规则)。
+前往 **事件** > **工作区** > **Matrix**（或告警、监视器、值班、计划维护、安全事件、SLO）创建规则。**工作区** 部分只列出您的项目已连接的聊天工作区，因此 **Matrix** 会在连接后出现在那里。参见[通知规则](#通知规则)。
 :::
 
 机器人访问令牌与 Appservice `hs_token` 仅在 OneUptime 服务端加密保存，绝不会返回给浏览器。
@@ -82,7 +84,7 @@ OneUptime 会发送一条包含验证链接的私信。请在 15 分钟内在同
 Matrix 通知规则覆盖 **工作区** > **Matrix** 下的全部七个产品：**事件**、**告警**、**计划维护**、**监视器**、**值班**、**安全事件**和 **SLO**。详细条件请参见[通知规则](/docs/workspace-connections/slack#通知规则)。
 
 - **现有房间**: 填写房间名、别名（`#ops:matrix.internal.gov`）或规范房间 ID（`!roomid:matrix.internal.gov`），以逗号分隔。
-- **自动创建事件房间**: OneUptime 为每条事件、告警、聚合事件或维护创建房间，邀请已关联的响应人员，并在详情页显示 **在 Matrix 中打开** 按钮和 **Matrix 房间** 成员卡片。
+- **自动创建事件房间**: OneUptime 为每条事件、告警、聚合事件或维护事件创建房间，邀请已关联的响应人员，并在详情页显示 **在 Matrix 中打开** 按钮和 **Matrix 房间** 成员卡片。
 - **格式化消息**: 同时发送纯文本 `body` 与经过净化的 `org.matrix.custom.html` `formatted_body`，并中和引用文本中的 `@room`。
 
 ## 机器人命令与 Appservice

@@ -33,7 +33,7 @@ flowchart LR
 | 區段 | 頁面 | 詳細閱讀 |
 | --- | --- | --- |
 | **基礎** | **專案**、**產品**、**標籤**、**連線資料來源**、**成員引導** | [專案詳細資訊](#專案詳細資訊)、[名稱唯一](#名稱唯一)、[產品](#產品)、[標籤](#標籤) |
-| **工作區** | **Slack**、**Microsoft Teams**、**Mattermost**、**矩陣**、**通知規則**、**視訊通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[Matrix](/docs/workspace-connections/matrix)、[視訊通話](/docs/workspace-connections/video-calls) |
+| **工作區** | **Slack**、**Microsoft Teams**、**Mattermost**、**Matrix**、**通知規則**、**視訊通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[Matrix](/docs/workspace-connections/matrix)、[視訊通話](/docs/workspace-connections/video-calls) |
 | **遙測與 APM** | **擷取金鑰**、**資料保留**、**隱私與遮罩**、**使用量** | [擷取金鑰](/docs/telemetry/ingestion-keys)、[資料保留](/docs/telemetry/data-retention)、[捨棄過濾器與清理規則](/docs/telemetry/drop-filters-and-scrub-rules)、[遙測使用量](/docs/telemetry/usage) |
 | **通知** | **通知管道**、**通知日誌**、**行動應用程式** | [通知](#通知) |
 | **人工智慧** | **AI 功能**、**LLM 提供商**、**AI 點數**、**MCP 伺服器**、**外部 MCP 伺服器**、**AI 成效**、**AI 活動** | [LLM 提供者](/docs/ai/llm-provider)、[外部 MCP 伺服器](/docs/ai/external-mcp-servers)、[MCP 伺服器](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#成本控制) |
@@ -62,7 +62,7 @@ flowchart LR
 
 新專案中預設開啟。先前已有的專案保持關閉，因為專案的 API 用戶端和 Terraform 設定可能依賴重複的名稱：準備好後再開啟。
 
-開關下方，卡片依類型列出專案中已被多次使用的每個名稱，並附上每筆記錄的連結和建立日期。OpenStack 預算會在其所屬雲端的**支出**頁面開啟，工作區摘要會在其所屬 Slack、Microsoft Teams 或 Mattermost 頁面的**摘要**分頁開啟。AI 代理在儀表板中沒有頁面，因此卡片只列出它們的名稱、不附連結，並會說明這一點。開啟開關不會拒絕任何已有的內容：這些記錄會照常運作，直到有人重新命名它們，只有新記錄或重新命名才需要使用自己的名稱。以任意大小寫用記錄自身的名稱再次儲存，不算重新命名。
+開關下方，卡片依類型列出專案中已被多次使用的每個名稱，並附上每筆記錄的連結和建立日期。OpenStack 預算會在其所屬雲端的**支出**頁面開啟，工作區摘要會在其所屬 Slack、Microsoft Teams、Mattermost 或 Matrix 頁面的**摘要**分頁開啟。AI 代理在儀表板中沒有頁面，因此卡片只列出它們的名稱、不附連結，並會說明這一點。開啟開關不會拒絕任何已有的內容：這些記錄會照常運作，直到有人重新命名它們，只有新記錄或重新命名才需要使用自己的名稱。以任意大小寫用記錄自身的名稱再次儲存，不算重新命名。
 
 每種類型自己的清單也會標示這些記錄，顯示 **與另一個監測器同名**（或範本、金鑰等）和每筆記錄的建立日期，並在清單上方說明有多少筆。清單只標示你可以開啟的記錄。
 

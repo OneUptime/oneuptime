@@ -90,7 +90,7 @@ Et projekts første politik kan gøre det allerede, når den oprettes: lad **Udl
 | **Tidsplaner** | **Vagtplaner**, **Tidslinje for vagtplaner**, **Brugertilsidesættelser**: hvem der dækker for nogen, mens de er fraværende, **Helligdagskalendere**: helligdage registreret én gang for de lag og arbejdstider, der springer dem over, og **Kalenderfeeds** |
 | **Avanceret** | **Udførelseslogs** og **Arkiverede politikker** |
 | **Rapporter** | **Brugerens vagttid**: hvor længe hver person havde vagt |
-| **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: regler, der sender vagthændelser til en kanal |
+| **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: regler, der sender vagthændelser til en kanal |
 | **Indstillinger** | **Brugerdefinerede felter**, **Etiketregler** og **Ejerregler** |
 | **Udvikler** | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: vagt sat op fra kode |
 

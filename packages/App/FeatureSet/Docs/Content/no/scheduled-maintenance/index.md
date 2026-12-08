@@ -55,7 +55,7 @@ Kunngjøringer beskrives på [Abonnenter og kunngjøringer](/docs/status-pages/s
 | Seksjon       | Hva du gjør der                                                                                                            |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | **Oversikt**  | **Alle vedlikeholdshendelser**, **Pågående vedlikeholdshendelser**, der merket teller hendelsene som pågår akkurat nå, og **Vedlikeholdskalender**: hver hendelse på en måned, en uke eller en dag, ved siden av kalenderne utenfor prosjektet som du legger til. |
-| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrise**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
+| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
 | **Regler**    | **Eierregler**, **Runbook-regler**, **Etikettregler**, **Påminnelsesregler**, **Revisjonslogger**: hvem som opprettet, endret eller slettet en av dem, og når. |
 | **Innstillinger** | **Vedlikeholdsstatus**, **Vedlikeholdsmaler**, **Notatmaler**, **Godkjenning av offentlige notater**, **Egendefinerte felt**, **Målinger**, **Kalenderinnstillinger**, **Nummerering**.       |
 

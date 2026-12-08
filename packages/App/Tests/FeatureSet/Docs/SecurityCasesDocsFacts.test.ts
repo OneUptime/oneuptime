@@ -2930,9 +2930,9 @@ describe("Security Cases and Playbooks docs", () => {
     }
   });
 
-  it("lists the conditions a Security Case rule offers in Slack, Microsoft Teams and Mattermost", () => {
+  it("lists the conditions a Security Case rule offers in Slack, Microsoft Teams, Mattermost and Matrix", () => {
     const conditionRows: Array<Array<string>> = rowsOf(
-      "Post to Slack, Microsoft Teams and Mattermost channels",
+      "Post to Slack, Microsoft Teams, Mattermost and Matrix channels",
     );
     const offered: Array<string> =
       NotificationRuleConditionUtil.getCheckOnByEventType(
@@ -2947,10 +2947,10 @@ describe("Security Cases and Playbooks docs", () => {
         .sort(),
     ).toEqual([...offered].sort());
     expect(page).toContain(
-      "the notification choices and the Slack, Microsoft Teams and Mattermost rules read this order.",
+      "the notification choices and the Slack, Microsoft Teams, Mattermost and Matrix rules read this order.",
     );
     expect(page).toContain(
-      "in Slack, Microsoft Teams and Mattermost, and in playbook messages.",
+      "in Slack, Microsoft Teams, Mattermost and Matrix, and in playbook messages.",
     );
   });
 
@@ -2976,6 +2976,8 @@ describe("Security Cases and Playbooks docs", () => {
         "The channels and chats the rule posts in.",
       ],
       [WorkspaceType.Mattermost, "The channels the rule posts in."],
+      // Matrix names its rooms, which the page calls channels with the others.
+      [WorkspaceType.Matrix, "The rooms the rule posts in."],
     ];
 
     for (const [workspaceType, destination] of destinations) {
@@ -2993,7 +2995,7 @@ describe("Security Cases and Playbooks docs", () => {
 
     const rules: string = section(
       page,
-      "Post to Slack, Microsoft Teams and Mattermost channels",
+      "Post to Slack, Microsoft Teams, Mattermost and Matrix channels",
     );
 
     expect(rules).toContain(
@@ -3009,7 +3011,7 @@ describe("Security Cases and Playbooks docs", () => {
   it("says a rule's Updates step picks its notices, each as the step names it, and Key updates only leaves the assignments out", () => {
     const rules: string = section(
       page,
-      "Post to Slack, Microsoft Teams and Mattermost channels",
+      "Post to Slack, Microsoft Teams, Mattermost and Matrix channels",
     );
     const notices: Array<NotificationRuleUpdateKind> =
       NotificationRuleUpdates.getChoosableKinds(
@@ -3223,11 +3225,11 @@ describe("Security Cases and Playbooks docs", () => {
 
   it("says ATT&CK Coverage opens on the tactics, the Rule Library's count beside each, and the matrix a switch away", () => {
     expect(section(page, "Find threats")).toContain(
-      "- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **Matrix** for the whole matrix.",
+      "- **ATT&CK Coverage** lists the MITRE ATT&CK tactics, each with how many of its techniques your enabled rules cover, and how many more the **Rule Library** has rules for. Open a tactic for its techniques, or switch to **ATT&CK matrix** for the whole matrix.",
     );
     expect(readAttackCoverageView(null)).toBe(AttackCoverageView.Tactics);
     expect(ATTACK_COVERAGE_VIEW_LABELS[AttackCoverageView.Matrix]).toBe(
-      "Matrix",
+      "ATT&CK matrix",
     );
     expect(TACTIC_LIBRARY_COUNT).toBe("+{{count}} in the Rule Library");
   });

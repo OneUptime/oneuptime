@@ -33,7 +33,7 @@ flowchart LR
 | 섹션 | 페이지 | 자세히 읽기 |
 | --- | --- | --- |
 | **기본** | **프로젝트**, **제품**, **레이블**, **데이터 소스 연결**, **구성원 온보딩** | [프로젝트 세부 정보](#프로젝트-세부-정보), [고유한 이름](#고유한-이름), [제품](#제품), [레이블](#레이블) |
-| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **매트릭스**, **알림 규칙**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [화상 통화](/docs/workspace-connections/video-calls) |
+| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **Matrix**, **알림 규칙**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [화상 통화](/docs/workspace-connections/video-calls) |
 | **텔레메트리 및 APM** | **수집 키**, **데이터 보존**, **개인정보 보호 및 스크럽**, **사용량** | [수집 키](/docs/telemetry/ingestion-keys), [데이터 보존](/docs/telemetry/data-retention), [드롭 필터 및 스크럽 규칙](/docs/telemetry/drop-filters-and-scrub-rules), [텔레메트리 사용량](/docs/telemetry/usage) |
 | **알림** | **알림 채널**, **알림 로그**, **모바일 앱** | [알림](#알림) |
 | **AI** | **AI 기능**, **LLM 공급자**, **AI 크레딧**, **MCP 서버**, **외부 MCP 서버**, **AI 성과**, **AI 활동** | [LLM 공급자](/docs/ai/llm-provider), [외부 MCP 서버](/docs/ai/external-mcp-servers), [MCP 서버](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#비용-관리) |
@@ -62,7 +62,7 @@ flowchart LR
 
 새 프로젝트에서는 켜져 있습니다. 전부터 있던 프로젝트에서는 꺼져 있습니다. 그 프로젝트의 API 클라이언트와 Terraform 구성이 반복되는 이름에 기대고 있을 수 있기 때문입니다. 준비가 되면 켜세요.
 
-스위치 아래 카드에는 프로젝트에서 이미 두 번 이상 쓰이는 이름이 종류별로 나열되며, 각 레코드로 가는 링크와 만든 날짜가 함께 표시됩니다. OpenStack 예산은 해당 클라우드의 **지출** 페이지에서, 워크스페이스 요약은 해당 Slack, Microsoft Teams 또는 Mattermost 페이지의 **요약** 탭에서 열립니다. AI 에이전트는 대시보드에 페이지가 없으므로, 카드는 링크 없이 이름만 보여 주고 그 사실을 알려 줍니다. 스위치를 켜도 이미 있는 것은 거부되지 않습니다. 그런 레코드는 누군가 이름을 바꿀 때까지 계속 작동하며, 자기만의 이름이 필요한 것은 새 레코드와 이름 바꾸기뿐입니다. 레코드를 자기 이름 그대로 다시 저장하는 것은 대소문자와 관계없이 이름 바꾸기가 아닙니다.
+스위치 아래 카드에는 프로젝트에서 이미 두 번 이상 쓰이는 이름이 종류별로 나열되며, 각 레코드로 가는 링크와 만든 날짜가 함께 표시됩니다. OpenStack 예산은 해당 클라우드의 **지출** 페이지에서, 워크스페이스 요약은 해당 Slack, Microsoft Teams, Mattermost 또는 Matrix 페이지의 **요약** 탭에서 열립니다. AI 에이전트는 대시보드에 페이지가 없으므로, 카드는 링크 없이 이름만 보여 주고 그 사실을 알려 줍니다. 스위치를 켜도 이미 있는 것은 거부되지 않습니다. 그런 레코드는 누군가 이름을 바꿀 때까지 계속 작동하며, 자기만의 이름이 필요한 것은 새 레코드와 이름 바꾸기뿐입니다. 레코드를 자기 이름 그대로 다시 저장하는 것은 대소문자와 관계없이 이름 바꾸기가 아닙니다.
 
 각 종류의 목록도 그런 레코드에 **다른 항목(모니터)과 같은 이름**(템플릿, 키 등도 마찬가지)과 각각 만든 날짜를 표시하고, 목록 위에 몇 개인지 알려 줍니다. 목록은 열 수 있는 레코드만 표시합니다.
 

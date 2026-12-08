@@ -26899,7 +26899,7 @@
   "Materialized At": "Materialized At",
   "Materialized Path": "Materialized Path",
   "Materialized View": "Materialiserad vy",
-  "Matrix": "Matris",
+  "Matrix": "Matrix",
   "Matroska video": "Matroska-video",
   "Mattermost": "Mattermost",
   "Mattermost Account": "Mattermost-konto",
@@ -69843,7 +69843,7 @@
   "Matrix is not connected yet!": "Matrix är inte anslutet än!",
   "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.": "Anslut din Matrix-homeserver till det här projektet och välj här vilka aviseringar som skickas till vilka rum.",
   "Connect with Matrix": "Anslut med Matrix",
-  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Skicka incidenter, larm och planerat underhåll till dina Matrix-rum (Element, Tchap, BwMessenger, Synapse), skapa automatiskt incidentrum och låt teamet agera med botkommandon.",
+  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "Skicka incidenter, larm och schemalagt underhåll till dina Matrix-rum (Element, Tchap, BwMessenger, Synapse), skapa automatiskt incidentrum och låt teamet agera med botkommandon.",
   "OneUptime is connected to Matrix": "OneUptime är anslutet till Matrix",
   "It posts as {{bot}} on {{server}}: what your notification rules send, and a room for each incident with responders invited. Each member links their Matrix user ID to run commands as themselves.": "Den publicerar som {{bot}} på {{server}}: det dina aviseringsregler skickar samt ett rum för varje incident med inbjudna deltagare. Varje medlem kopplar sitt Matrix-användar-ID för att köra kommandon i eget namn.",
   "Your Matrix account is connected": "Ditt Matrix-konto är anslutet",
@@ -69853,7 +69853,7 @@
   "OneUptime sent a link to {{userId}} in Matrix. Open it in this browser to finish connecting. It works once, for 15 minutes.": "OneUptime skickade en länk till {{userId}} i Matrix. Öppna den i den här webbläsaren för att slutföra anslutningen. Den fungerar en gång under 15 minuter.",
   "Send a link to your Matrix account": "Skicka en länk till ditt Matrix-konto",
   "Matrix is not connected to this project yet": "Matrix är ännu inte anslutet till det här projektet",
-  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "En projektadministratör ansluter det under Projektinställningar → Arbetsyta → Matrix. Sedan kan du ansluta ditt eget Matrix-konto här.",
+  "A Project Admin connects it under Project Settings → Workspace → Matrix. Then you can connect your own Matrix account here.": "En Projektadministratör ansluter det under Projektinställningar → Arbetsyta → Matrix. Sedan kan du ansluta ditt eget Matrix-konto här.",
   "Optional room visibility, web client link target, and Appservice HS token for inbound bot commands.": "Valfri rumsynlighet, måladress för webbklient och Appservice HS-token för inkommande botkommandon.",
   "Connection succeeded as {{bot}} ({{rooms}} joined rooms).": "Anslutningen lyckades som {{bot}} ({{rooms}} anslutna rum).",
   "Disconnect Matrix Account": "Koppla från Matrix-konto",
@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Det här projektet är inte längre anslutet till den Matrix-homeserver som länken skickades från. Skicka en ny länk till dig själv och försök igen.",
   "Matrix Notification Rules": "Matrix-aviseringsregler",
   "Send link again": "Skicka länk igen",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Ange URL för din Matrix-homeserver och åtkomsttoken för din dedikerade OneUptime-bot. Valfria inställningar för Appservice och webbklient finns under Fler fält."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Ange URL för din Matrix-homeserver och åtkomsttoken för din dedikerade OneUptime-bot. Valfria inställningar för Appservice och webbklient finns under Fler fält.",
+  "ATT&CK matrix": "ATT&CK-matris"
 }

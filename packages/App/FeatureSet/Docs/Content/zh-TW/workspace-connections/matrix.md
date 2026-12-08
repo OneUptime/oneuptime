@@ -54,9 +54,11 @@ OneUptime 直接與您的 Matrix 主伺服器通訊，不依賴任何外部雲�
 - **網頁用戶端 URL**: 選用的 Element、Tchap 或 BwMessenger 網址（`https://element.internal.gov`），讓 **在 Matrix 中開啟** 改為開啟自有客戶端而非 `matrix.to`。
 - **Appservice HS 權杖**: 來自 Matrix Appservice 註冊檔的 `hs_token`，用於啟用傳入的機器人指令與表情反應。
 
+在連接工作區之前，事件、警示、排定維護、監測器和待命選單的 **工作區** 區段中有 **連線工作區**，它同樣會帶您來到這裡。
+
 ### 新增通知規則
 
-前往 **事件** > **工作區** > **Matrix**（或警示、監測器、值班、排定維護、資安事件、SLO）建立規則。詳見[通知規則](#通知規則)。
+前往 **事件** > **工作區** > **Matrix**（或警示、監測器、值班、排定維護、資安事件、SLO）建立規則。**工作區** 區段只列出您的專案已連接的聊天工作區，因此 **Matrix** 會在連接後出現在那裡。詳見[通知規則](#通知規則)。
 :::
 
 機器人存取權杖與 Appservice `hs_token` 僅於 OneUptime 伺服器端加密儲存，絕不回傳至瀏覽器。
@@ -82,7 +84,7 @@ OneUptime 會傳送包含驗證連結的私人訊息。請於 15 分鐘內在同
 Matrix 通知規則涵蓋 **工作區** > **Matrix** 下的全部七項產品：**事件**、**警示**、**排定維護**、**監測器**、**值班**、**資安事件**與 **SLO**。完整條件請見[通知規則](/docs/workspace-connections/slack#通知規則)。
 
 - **現有聊天室**: 輸入聊天室名稱、別名（`#ops:matrix.internal.gov`）或正式 ID（`!roomid:matrix.internal.gov`），以逗號分隔。
-- **自動建立事件聊天室**: OneUptime 為每個事件、警示、彙整事件或維護建立聊天室，邀請已連結的回應人員，並在詳細頁面顯示 **在 Matrix 中開啟** 按鈕與 **Matrix 聊天室** 成員卡片。
+- **自動建立事件聊天室**: OneUptime 為每個事件、警示、彙整事件或維護事件建立聊天室，邀請已連結的回應人員，並在詳細頁面顯示 **在 Matrix 中開啟** 按鈕與 **Matrix 聊天室** 成員卡片。
 - **格式化訊息**: 同時發佈純文字 `body` 與淨化後的 `org.matrix.custom.html` `formatted_body`，並中和引用內容中的 `@room`。
 
 ## 機器人指令與 Appservice

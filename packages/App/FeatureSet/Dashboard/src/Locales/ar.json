@@ -26899,7 +26899,7 @@
   "Materialized At": "وقت التجسيد",
   "Materialized Path": "المسار المادي",
   "Materialized View": "طريقة عرض مُجسَّدة",
-  "Matrix": "المصفوفة",
+  "Matrix": "Matrix",
   "Matroska video": "فيديو Matroska",
   "Mattermost": "Mattermost",
   "Mattermost Account": "حساب Mattermost",
@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "لم يعد هذا المشروع متصلاً بخادم Matrix الرئيسي الذي أُرسل منه الرابط. يُرجى إرسال رابط جديد لنفسك والمحاولة مرة أخرى.",
   "Matrix Notification Rules": "قواعد إشعارات Matrix",
   "Send link again": "إرسال الرابط مرة أخرى",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "أدخل عنوان خادم Matrix الرئيسي ورمز وصول البوت المخصص لـ OneUptime. إعدادات Appservice وعميل الويب الاختيارية مطوية تحت المزيد من الحقول."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "أدخل عنوان خادم Matrix الرئيسي ورمز وصول البوت المخصص لـ OneUptime. إعدادات Appservice وعميل الويب الاختيارية مطوية تحت المزيد من الحقول.",
+  "ATT&CK matrix": "مصفوفة ATT&CK"
 }

@@ -26899,7 +26899,7 @@
   "Materialized At": "زمان ذخیره دائمی",
   "Materialized Path": "مسیر اجداد",
   "Materialized View": "نمای مادی‌شده",
-  "Matrix": "ماتریس",
+  "Matrix": "Matrix",
   "Matroska video": "ویدیوی Matroska",
   "Mattermost": "Mattermost",
   "Mattermost Account": "حساب Mattermost",
@@ -69843,7 +69843,7 @@
   "Matrix is not connected yet!": "Matrix هنوز متصل نشده است!",
   "Connect your Matrix homeserver to this project, then choose here which notifications are posted to which rooms.": "سرور اصلی Matrix خود را به این پروژه متصل کنید و سپس اینجا انتخاب کنید کدام اعلان‌ها به کدام اتاق‌ها ارسال شوند.",
   "Connect with Matrix": "اتصال با Matrix",
-  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "رخدادها، هشدارها و تعمیرات زمان‌بندی‌شده را در اتاق‌های Matrix (Element، Tchap، BwMessenger، Synapse) ارسال کنید، اتاق‌های مدیریت رخداد را خودکار بسازید و با دستورات ربات اقدام کنید.",
+  "Post incidents, alerts and scheduled maintenance to your Matrix rooms (Element, Tchap, BwMessenger, Synapse), auto-create incident war rooms, and let responders act with bot commands.": "رخدادها، هشدارها و تعمیر و نگهداری زمان‌بندی‌شده را در اتاق‌های Matrix (Element، Tchap، BwMessenger، Synapse) ارسال کنید، اتاق‌های مدیریت رخداد را خودکار بسازید و با دستورات ربات اقدام کنید.",
   "OneUptime is connected to Matrix": "OneUptime به Matrix متصل است",
   "It posts as {{bot}} on {{server}}: what your notification rules send, and a room for each incident with responders invited. Each member links their Matrix user ID to run commands as themselves.": "با شناسه {{bot}} در {{server}} ارسال می‌کند: پیام‌های قوانین اعلان و یک اتاق برای هر رخداد با دعوت از پاسخ‌دهندگان. هر عضو شناسه کاربری Matrix خود را متصل می‌کند تا دستورات را با هویت خود اجرا کند.",
   "Your Matrix account is connected": "حساب Matrix شما متصل است",
@@ -69905,5 +69905,6 @@
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "این پروژه دیگر به سرور اصلی Matrix که پیوند از آن ارسال شده بود متصل نیست. لطفاً پیوند جدیدی برای خود ارسال کنید و دوباره تلاش کنید.",
   "Matrix Notification Rules": "قوانین اعلان Matrix",
   "Send link again": "ارسال دوباره پیوند",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "نشانی سرور اصلی Matrix و توکن دسترسی ربات اختصاصی OneUptime را وارد کنید. تنظیمات اختیاری Appservice و کلاینت وب در بخش فیلدهای بیشتر قرار دارند."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "نشانی سرور اصلی Matrix و توکن دسترسی ربات اختصاصی OneUptime را وارد کنید. تنظیمات اختیاری Appservice و کلاینت وب در بخش فیلدهای بیشتر قرار دارند.",
+  "ATT&CK matrix": "ماتریس ATT&CK"
 }

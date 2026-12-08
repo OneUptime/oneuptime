@@ -54,9 +54,11 @@ Inviter botten til alle eksisterende Matrix-rum, som OneUptime skal sende til. F
 - **Webklient-URL**: web-URL til Element, Tchap eller BwMessenger (`https://element.internal.gov`), så **Åbn i Matrix** åbner din egen klient i stedet for `matrix.to`.
 - **Appservice HS-token**: `hs_token` fra din Appservice-registrering til indgående botkommandoer og reaktioner.
 
+Indtil et workspace er forbundet, indeholder sektionen **Arbejdsområde** i menuerne Hændelser, Advarsler, Planlagt vedligeholdelse, Monitorer og Vagt **Forbind et arbejdsområde**, som også fører hertil.
+
 ### Tilføj en notifikationsregel
 
-Gå til **Hændelser** > **Arbejdsområde** > **Matrix** (eller Alarmer, Monitorer, Vagtplan, Vedligeholdelse, Sikkerhedshændelser eller SLO'er) og opret en regel. Se [Notifikationsregler](#notifikationsregler).
+Gå til **Hændelser** > **Arbejdsområde** > **Matrix** (eller Alarmer, Monitorer, Vagtplan, Vedligeholdelse, Sikkerhedshændelser eller SLO'er) og opret en regel. Sektionen **Arbejdsområde** viser kun de chat-workspaces, dit projekt har forbundet, så **Matrix** vises der, så snart det er forbundet. Se [Notifikationsregler](#notifikationsregler).
 :::
 
 Bottens adgangstoken og Appservice-`hs_token` gemmes kun krypteret på OneUptime-serveren og sendes aldrig tilbage til browseren.
@@ -82,7 +84,7 @@ Hvert link kan kun bruges én gang, er bundet til browsersessionen og udløber e
 Matrix-regler virker i alle syv produkter under **Arbejdsområde** > **Matrix**: **Hændelser**, **Alarmer**, **Planlagt vedligeholdelse**, **Monitorer**, **Vagtplan**, **Sikkerhedshændelser** og **SLO'er**. Se [Notifikationsregler](/docs/workspace-connections/slack#notifikationsregler).
 
 - **Eksisterende rum**: angiv rumnavne, aliaser (`#ops:matrix.internal.gov`) eller kanoniske rum-id'er (`!roomid:matrix.internal.gov`) adskilt med komma.
-- **Automatiske hændelsesrum**: OneUptime opretter et rum pr. hændelse, alarm, episode eller vedligeholdelse, inviterer tilknyttede deltagere og viser **Åbn i Matrix** samt kortet **Matrix-rum**.
+- **Automatiske hændelsesrum**: OneUptime opretter et rum pr. hændelse, alarm, episode eller vedligeholdelseshændelse, inviterer tilknyttede deltagere og viser **Åbn i Matrix** samt kortet **Matrix-rum**.
 - **Formaterede beskeder**: OneUptime sender både ren tekst (`body`) og renset `org.matrix.custom.html` (`formatted_body`) og neutraliserer `@room` i citerede tekster.
 
 ## Botkommandoer og Appservice

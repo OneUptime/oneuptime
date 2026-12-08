@@ -90,7 +90,7 @@ Open **On-Call** from the **Products** menu in the top bar. It opens on **On-Cal
 | **Schedules** | **On-Call Schedules**, **Schedule Timeline**, **User Overrides**: who covers for someone while they are away, **Holiday Calendars**: public holidays kept once for the layers and working hours that leave them out, and **Calendar Feeds** |
 | **Advanced** | **Execution Logs** and **Archived Policies** |
 | **Reports** | **User On-Call Time**: how long each person was on call |
-| **Workspace** | **Slack**, **Microsoft Teams** and **Mattermost**: rules that post on-call events to a channel |
+| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost** and **Matrix**: rules that post on-call events to a channel |
 | **Settings** | **Custom Fields**, **Label Rules** and **Owner Rules** |
 | **Developer** | **Terraform**, **Crossplane**, **API**, **CLI** and **AI Assistants**: on-call set up from code |
 
