@@ -97,6 +97,8 @@ export const DOCS_INDEX_IDLE_MS: number = 30 * 60 * 1000;
 const IDLE_CHECK_MS: number = 5 * 60 * 1000;
 // How much more a page named exactly what is asked counts (DocsAIReader.rank).
 const EXACT_NAME_BOOST: number = 1.5;
+// What a page's name counts for when the question asks about none of its other words (DocsAIReader.rank).
+const NAME_SHARE_FLOOR: number = 0.75;
 const namesAsAsked: WeakMap<AIDocsIndexedPage, string> = new WeakMap();
 const FENCE_LINE: RegExp = /^\s*(```|~~~)/;
 const HEADING_LINE: RegExp = /^(#{2,3})\s+(.+?)\s*#*\s*$/;
@@ -1441,6 +1443,7 @@ export default class DocsAIReader implements AIDocsReader {
       let nameScore: number = 0;
       let score: number = 0;
       let matched: number = 0;
+      let namedWords: number = 0;
 
       for (let word: number = 0; word < readers.length; word++) {
         const reader: DocsTermReader = readers[word]!;
@@ -1453,6 +1456,10 @@ export default class DocsAIReader implements AIDocsReader {
           (fields & IN_PAGE_GROUP ? 2 : 0) +
           bodyWeight(bodyCount, page.bodyLength);
 
+        if (nameTermScore > 0) {
+          namedWords++;
+        }
+
         if (nameTermScore + termScore > 0) {
           matched++;
           nameScore += weights[word]! * nameTermScore;
@@ -1463,6 +1470,22 @@ export default class DocsAIReader implements AIDocsReader {
       if (matched === 0) {
         continue;
       }
+
+      /*
+       * A name counts for the share of it the question asks about: a
+       * page named for that and little more is more about it. Russian
+       * "Обзор страниц статуса" (Status Pages Overview) is two thirds
+       * "страница статуса", "Ресурсы и группы страницы статуса" (Status
+       * Page Resources and Groups) half, so "Как создать страницу
+       * статуса?" finds the overview, which says how, first (#7875).
+       */
+      const nameWords: number = DocsAIReader.nameAsAsked(page, index.language)
+        .split(" ")
+        .filter(Boolean).length;
+      nameScore *=
+        NAME_SHARE_FLOOR +
+        (1 - NAME_SHARE_FLOOR) *
+          Math.min(1, namedWords / Math.max(1, nameWords));
 
       /*
        * A page that holds more of the question's words beats one that
