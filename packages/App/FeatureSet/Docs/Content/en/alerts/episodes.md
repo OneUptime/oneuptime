@@ -65,7 +65,7 @@ Click **Create Custom Rule** under the templates, or **Create Alert Grouping Rul
 
 #### Combine fields, for Custom
 
-**Custom** adds a **Group By** step with six switches: **Group By Monitor**, **Group By Alert Severity**, **Group By Alert Title**, **Group By Alert Labels**, **Group By Monitor Labels** and **Group By Connected Services**. Labels group by their exact set.
+**Custom** adds a **Group By** step with seven switches: **Group By Monitor**, **Group By Alert Severity**, **Group By Alert Title**, **Group By Alert Labels**, **Group By Monitor Labels**, **Group By Connected Services** and **Group By Affected Resource**. Labels group by their exact set.
 
 #### Narrow it down
 

@@ -65,7 +65,7 @@ Fate clic su **Crea regola personalizzata** sotto i modelli, o su **Crea regola 
 
 #### Combinare i campi, per Personalizzato
 
-**Personalizzato** aggiunge un passaggio **Raggruppa per** con sei interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso**, **Raggruppa per etichette monitor** e **Raggruppa per servizi collegati**. Le etichette raggruppano in base al loro insieme esatto.
+**Personalizzato** aggiunge un passaggio **Raggruppa per** con sette interruttori: **Raggruppa per monitor**, **Raggruppa per gravità avviso**, **Raggruppa per titolo avviso**, **Raggruppa per etichette avviso**, **Raggruppa per etichette monitor**, **Raggruppa per servizi collegati** e **Raggruppa per risorsa interessata**. Le etichette raggruppano in base al loro insieme esatto.
 
 #### Restringere il campo
 

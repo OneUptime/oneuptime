@@ -65,7 +65,7 @@ Klik på **Opret brugerdefineret regel** under skabelonerne eller på **Opret gr
 
 #### Kombinér felter, for Brugerdefineret
 
-**Brugerdefineret** tilføjer et trin **Gruppér efter** med seks kontakter: **Gruppér efter monitor**, **Gruppér efter advarselsalvorlighed**, **Gruppér efter advarselstitel**, **Gruppér efter advarselsetiketter**, **Gruppér efter monitoretiketter** og **Gruppér efter forbundne tjenester**. Etiketter grupperer efter deres nøjagtige sæt.
+**Brugerdefineret** tilføjer et trin **Gruppér efter** med syv kontakter: **Gruppér efter monitor**, **Gruppér efter advarselsalvorlighed**, **Gruppér efter advarselstitel**, **Gruppér efter advarselsetiketter**, **Gruppér efter monitoretiketter**, **Gruppér efter forbundne tjenester** og **Gruppér efter berørt ressource**. Etiketter grupperer efter deres nøjagtige sæt.
 
 #### Afgræns den
 

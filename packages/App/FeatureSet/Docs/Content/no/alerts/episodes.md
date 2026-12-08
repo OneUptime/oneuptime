@@ -65,7 +65,7 @@ Klikk på **Opprett egendefinert regel** under malene, eller på **Opprett grupp
 
 #### Kombiner felt, for Egendefinert
 
-**Egendefinert** legger til et trinn **Grupper etter** med seks brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter** og **Grupper etter tilkoblede tjenester**. Etiketter grupperer etter det nøyaktige settet sitt.
+**Egendefinert** legger til et trinn **Grupper etter** med sju brytere: **Grupper etter monitor**, **Grupper etter varselalvorlighet**, **Grupper etter varseltittel**, **Grupper etter varseletiketter**, **Grupper etter monitoretiketter**, **Grupper etter tilkoblede tjenester** og **Grupper etter berørt ressurs**. Etiketter grupperer etter det nøyaktige settet sitt.
 
 #### Avgrens den
 

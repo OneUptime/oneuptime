@@ -65,7 +65,7 @@ Clique em **Criar regra personalizada** abaixo dos modelos, ou em **Criar regra 
 
 #### Combinar campos, para Personalizado
 
-**Personalizado** adiciona uma etapa **Agrupar Por** com seis interruptores: **Agrupar Por Monitor**, **Agrupar Por Severidade de Alerta**, **Agrupar Por Título de Alerta**, **Agrupar Por Rótulos de Alerta**, **Agrupar Por Rótulos de Monitor** e **Agrupar Por Serviços Conectados**. Os rótulos agrupam pelo seu conjunto exato.
+**Personalizado** adiciona uma etapa **Agrupar Por** com sete interruptores: **Agrupar Por Monitor**, **Agrupar Por Severidade de Alerta**, **Agrupar Por Título de Alerta**, **Agrupar Por Rótulos de Alerta**, **Agrupar Por Rótulos de Monitor**, **Agrupar Por Serviços Conectados** e **Agrupar por recurso afetado**. Os rótulos agrupam pelo seu conjunto exato.
 
 #### Restringir
 

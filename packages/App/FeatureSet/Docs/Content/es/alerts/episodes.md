@@ -65,7 +65,7 @@ Haz clic en **Crear regla personalizada** debajo de las plantillas, o en **Crear
 
 #### Combinar campos, para Personalizado
 
-**Personalizado** añade un paso **Agrupar por** con seis interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor** y **Agrupar por servicios conectados**. Las etiquetas agrupan por su conjunto exacto.
+**Personalizado** añade un paso **Agrupar por** con siete interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor**, **Agrupar por servicios conectados** y **Agrupar por recurso afectado**. Las etiquetas agrupan por su conjunto exacto.
 
 #### Acotarla
 

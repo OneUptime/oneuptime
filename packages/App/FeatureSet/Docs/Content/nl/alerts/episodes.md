@@ -65,7 +65,7 @@ Klik op **Aangepaste regel maken** onder de sjablonen, of op **Groeperingsregel 
 
 #### Velden combineren, voor Aangepast
 
-**Aangepast** voegt een stap **Groeperen op** toe met zes schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels**, **Groeperen op monitorlabels** en **Groeperen op verbonden services**. Labels groeperen op hun exacte set.
+**Aangepast** voegt een stap **Groeperen op** toe met zeven schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels**, **Groeperen op monitorlabels**, **Groeperen op verbonden services** en **Groeperen op getroffen bron**. Labels groeperen op hun exacte set.
 
 #### Afbakenen
 

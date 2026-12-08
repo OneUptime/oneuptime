@@ -65,7 +65,7 @@ Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie R
 
 #### Felder kombinieren, für Benutzerdefiniert
 
-**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit sechs Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen**, **Gruppieren nach Überwachungsbeschriftungen** und **Gruppieren nach verbundenen Diensten**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
+**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit sieben Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen**, **Gruppieren nach Überwachungsbeschriftungen**, **Gruppieren nach verbundenen Diensten** und **Nach betroffener Ressource gruppieren**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
 
 #### Eingrenzen
 

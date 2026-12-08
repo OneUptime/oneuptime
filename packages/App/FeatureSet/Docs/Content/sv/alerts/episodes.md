@@ -65,7 +65,7 @@ Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa gruppering
 
 #### Kombinera fält, för Anpassad
 
-**Anpassad** lägger till ett steg **Gruppera efter** med sex reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter**, **Gruppera efter övervakningsetiketter** och **Gruppera efter anslutna tjänster**. Etiketter grupperar efter sin exakta uppsättning.
+**Anpassad** lägger till ett steg **Gruppera efter** med sju reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter**, **Gruppera efter övervakningsetiketter**, **Gruppera efter anslutna tjänster** och **Gruppera efter påverkad resurs**. Etiketter grupperar efter sin exakta uppsättning.
 
 #### Avgränsa den
 

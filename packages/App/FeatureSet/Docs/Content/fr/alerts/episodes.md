@@ -65,7 +65,7 @@ Cliquez sur **Créer une règle personnalisée** sous les modèles, ou sur **Cr�
 
 #### Combiner des champs, pour Personnalisé
 
-**Personnalisé** ajoute une étape **Regrouper par** avec six interrupteurs : **Regrouper par moniteur**, **Regrouper par gravité d'alerte**, **Regrouper par titre d'alerte**, **Regrouper par étiquettes d'alerte**, **Regrouper par étiquettes de moniteur** et **Regrouper par services connectés**. Les étiquettes regroupent selon leur ensemble exact.
+**Personnalisé** ajoute une étape **Regrouper par** avec sept interrupteurs : **Regrouper par moniteur**, **Regrouper par gravité d'alerte**, **Regrouper par titre d'alerte**, **Regrouper par étiquettes d'alerte**, **Regrouper par étiquettes de moniteur**, **Regrouper par services connectés** et **Regrouper par ressource affectée**. Les étiquettes regroupent selon leur ensemble exact.
 
 #### Restreindre
 
