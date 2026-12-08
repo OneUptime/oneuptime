@@ -33,7 +33,7 @@ flowchart LR
 | 섹션 | 페이지 | 자세히 읽기 |
 | --- | --- | --- |
 | **기본** | **프로젝트**, **제품**, **레이블**, **데이터 소스 연결**, **구성원 온보딩** | [프로젝트 세부 정보](#프로젝트-세부-정보), [고유한 이름](#고유한-이름), [제품](#제품), [레이블](#레이블) |
-| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **알림 규칙**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [화상 통화](/docs/workspace-connections/video-calls) |
+| **워크스페이스** | **Slack**, **Microsoft Teams**, **Mattermost**, **매트릭스**, **알림 규칙**, **화상 통화** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [화상 통화](/docs/workspace-connections/video-calls) |
 | **텔레메트리 및 APM** | **수집 키**, **데이터 보존**, **개인정보 보호 및 스크럽**, **사용량** | [수집 키](/docs/telemetry/ingestion-keys), [데이터 보존](/docs/telemetry/data-retention), [드롭 필터 및 스크럽 규칙](/docs/telemetry/drop-filters-and-scrub-rules), [텔레메트리 사용량](/docs/telemetry/usage) |
 | **알림** | **알림 채널**, **알림 로그**, **모바일 앱** | [알림](#알림) |
 | **AI** | **AI 기능**, **LLM 공급자**, **AI 크레딧**, **MCP 서버**, **외부 MCP 서버**, **AI 성과**, **AI 활동** | [LLM 공급자](/docs/ai/llm-provider), [외부 MCP 서버](/docs/ai/external-mcp-servers), [MCP 서버](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#비용-관리) |

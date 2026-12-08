@@ -33,7 +33,7 @@ flowchart LR
 | 區段 | 頁面 | 詳細閱讀 |
 | --- | --- | --- |
 | **基礎** | **專案**、**產品**、**標籤**、**連線資料來源**、**成員引導** | [專案詳細資訊](#專案詳細資訊)、[名稱唯一](#名稱唯一)、[產品](#產品)、[標籤](#標籤) |
-| **工作區** | **Slack**、**Microsoft Teams**、**Mattermost**、**通知規則**、**視訊通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[視訊通話](/docs/workspace-connections/video-calls) |
+| **工作區** | **Slack**、**Microsoft Teams**、**Mattermost**、**矩陣**、**通知規則**、**視訊通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[Matrix](/docs/workspace-connections/matrix)、[視訊通話](/docs/workspace-connections/video-calls) |
 | **遙測與 APM** | **擷取金鑰**、**資料保留**、**隱私與遮罩**、**使用量** | [擷取金鑰](/docs/telemetry/ingestion-keys)、[資料保留](/docs/telemetry/data-retention)、[捨棄過濾器與清理規則](/docs/telemetry/drop-filters-and-scrub-rules)、[遙測使用量](/docs/telemetry/usage) |
 | **通知** | **通知管道**、**通知日誌**、**行動應用程式** | [通知](#通知) |
 | **人工智慧** | **AI 功能**、**LLM 提供商**、**AI 點數**、**MCP 伺服器**、**外部 MCP 伺服器**、**AI 成效**、**AI 活動** | [LLM 提供者](/docs/ai/llm-provider)、[外部 MCP 伺服器](/docs/ai/external-mcp-servers)、[MCP 伺服器](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#成本控制) |
