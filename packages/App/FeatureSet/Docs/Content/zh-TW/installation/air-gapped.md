@@ -191,7 +191,7 @@ IMAGE_REGISTRY=registry.example.com
 
 | 連線 | 時機 | 在隔離網路內 |
 | --- | --- | --- |
-| 行動應用程式推播 | 有人在這台伺服器上登入 OneUptime 行動應用程式：推播會經由 OneUptime 位於 `oneuptime.com` 的推播中繼，或使用你自己權杖的 Expo。 | 改為透過電子郵件、Webhook 或你網路內的聊天伺服器呼叫人員。請參閱[推播通知](/docs/self-hosted/push-notifications)。 For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
+| 行動應用程式推播 | 有人在這台伺服器上登入 OneUptime 行動應用程式：推播會經由 OneUptime 位於 `oneuptime.com` 的推播中繼，或使用你自己權杖的 Expo。 | 改為透過電子郵件、Webhook 或你網路內的聊天伺服器呼叫人員。請參閱[推播通知](/docs/self-hosted/push-notifications)。 For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). Pair it with the auditable, zero-GMS pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) for MDM-managed Android alerting. |
 | DNS 監測器的 DNSSEC 檢查 | 沒有設定自己 DNS 伺服器的 DNS 監測器，會向 `8.8.8.8` 檢查 DNSSEC。 | 為每個 DNS 監測器設定你自己的 DNS 伺服器。 |
 | 網域監測器 | 它們會從透過 IANA 找到的各註冊管理機構 RDAP 伺服器讀取註冊資料。 | 不使用網域監測器。 |
 | MCP 登入 | 以位址指明其中繼資料的 MCP 用戶端，會從該位址讀取中繼資料。 | 設定 `mcpOAuth.disableClientIdMetadataDocuments: true`。 |
