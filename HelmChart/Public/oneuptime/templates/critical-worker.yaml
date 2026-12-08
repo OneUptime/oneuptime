@@ -105,8 +105,16 @@ spec:
         {{- . | nindent 8 }}
         {{- end }}
       {{- end }}
-      # No init container waits for PostgreSQL: the critical worker waits for
-      # its datastores itself, live and not ready, and says which and why (#12920).
+      {{- /*
+        The critical worker waits for its datastores itself, live and not
+        ready, and says which and why (#12920). An image older than 18.5.0
+        exits instead, and waits for PostgreSQL in an init container
+        (oneuptime.postgres.runtimeWaitInitContainer).
+      */}}
+      {{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "critical-worker" "ImageName" "app" "Own" $.Values.criticalWorker.containerSecurityContext) }}
+      initContainers:
+        {{- . | nindent 8 }}
+      {{- end }}
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "critical-worker" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "critical-worker" }}
