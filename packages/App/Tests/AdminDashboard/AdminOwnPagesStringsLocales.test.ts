@@ -468,6 +468,15 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
  */
 const ENTERPRISE_READ_AS_WRITTEN: Readonly<Record<string, string>> = {
   CorpoApp: "an example custom channel's name, typed over",
+  /*
+   * The Custom Channels page's MQTT fields (#13445), kept as written as
+   * AdminSharedStringsLocales keeps them (CUSTOM_CHANNELS_AS_WRITTEN).
+   */
+  "oneuptime-notifier": "an example MQTT username, typed over",
+  "-----BEGIN CERTIFICATE-----":
+    "the PEM header a certificate starts with, pasted as written",
+  "-----BEGIN PRIVATE KEY-----":
+    "the PEM header a private key starts with, pasted as written",
   "email@yourcompany.com": "an example address, typed over",
   // Settings > Help and Support's link field (#10864-#10866).
   "https://help.yourcompany.com": "an example link, typed over",

@@ -321,6 +321,15 @@ const SAME_AS_ENGLISH: Record<string, Array<string>> = {
     "PUT",
     "SMSEagle",
     "Teltonika",
+    /*
+     * The Custom Channels page's MQTT placeholders (#13445), as every
+     * language keeps them (AdminOwnPagesStringsLocales'
+     * ENTERPRISE_READ_AS_WRITTEN): an example username, typed over, and the
+     * PEM headers a certificate and a private key start with.
+     */
+    "oneuptime-notifier",
+    "-----BEGIN CERTIFICATE-----",
+    "-----BEGIN PRIVATE KEY-----",
   ],
 };
 
