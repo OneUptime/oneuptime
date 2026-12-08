@@ -129,8 +129,17 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.nginx.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-        {{- if and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      {{- $sysctlTuning := and $.Values.nginx.sysctlTuning $.Values.nginx.sysctlTuning.enabled }}
+      {{- /*
+        The certificate sidecar connects until PostgreSQL answers, with its
+        status server up meanwhile (Nginx/Utils/PostgresConnection.ts). An
+        image older than 18.5.0 exits instead, and waits for PostgreSQL in an
+        init container (oneuptime.postgres.runtimeWaitInitContainer).
+      */}}
+      {{- $postgresWait := include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "nginx" "Own" $.Values.nginx.containerSecurityContext) }}
+      {{- if or $sysctlTuning $postgresWait }}
       initContainers:
+        {{- if $sysctlTuning }}
         # Widen the ephemeral source-port range and enable TIME_WAIT reuse so
         # the ingress never runs out of local ports while proxying the ingest
         # and telemetry firehose to the backend Service. These net.* sysctls
@@ -165,9 +174,10 @@ spec:
               cpu: 50m
               memory: 32Mi
         {{- end }}
-      # No init container waits for PostgreSQL: the certificate sidecar
-      # connects until it answers, with its status server up meanwhile
-      # (Nginx/Utils/PostgresConnection.ts).
+        {{- with $postgresWait }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- end }}
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx") }}
           name: {{ printf "%s-%s" $.Release.Name "nginx"  }}

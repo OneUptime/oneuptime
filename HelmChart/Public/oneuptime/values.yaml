@@ -1947,7 +1947,10 @@ migrate:
   # containerSecurityContext).
   containerSecurityContext: {}
   # Resources for this Job's wait-for-postgres init container, so it complies
-  # with LimitRange / ResourceQuota admission policies.
+  # with LimitRange / ResourceQuota admission policies. The app, worker,
+  # critical worker, telemetry writer, ingest and nginx pods take them too for
+  # the one they get when their image is older than 18.5.0, whose process
+  # exits rather than wait for PostgreSQL itself.
   waitForPostgres:
     resources:
       requests:

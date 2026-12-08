@@ -13,6 +13,14 @@ tests:
   # with the setting to check. The ingress's certificate sidecar connects
   # until PostgreSQL answers, with its status server up meanwhile
   # (Nginx/Utils/PostgresConnection.ts).
+  #
+  # An image older than 18.5.0 does neither: its process exits. Such images
+  # run under this chart where a registry publishes OneUptime's images
+  # releases behind it, as Iron Bank does (IronBank/values.yaml). Their pods
+  # still wait for PostgreSQL in an init container
+  # (oneuptime.postgres.runtimeWaitInitContainer), and only theirs: the
+  # second half of this file. Tests/Ops/RuntimePodsWaitForPostgres.test.js
+  # runs its script.
 
   # --- no pod waits in an init container -------------------------------------------
   - it: starts the app without an init container
@@ -131,3 +139,467 @@ tests:
           value: wait-for-postgres
       - notExists:
           path: spec.template.spec.initContainers[0].env[?(@.name == "PG_WAIT_SECONDS")]
+
+  # === An image older than 18.5.0 =================================================
+  # Its process tries PostgreSQL four times, five seconds apart, and exits. Iron
+  # Bank's install check restarted the app and the ingress so, on 18.3.0's
+  # images. Its pod waits for PostgreSQL first, in an init container.
+
+  # --- which images wait: the release the tag names --------------------------------
+  - it: makes the app of an 18.3.0 image wait for PostgreSQL, in its own image
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 1
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: docker.io/oneuptime/app:18.3.0
+      - equal:
+          path: spec.template.spec.initContainers[0].command[0]
+          value: bash
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGHOST
+            value: ou-postgresql.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGPORT
+            value: "5432"
+
+  # The release workflow pins the packaged chart's images to its own version.
+  - it: gives the app of the chart's own release, 18.5.0, no init container
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.5.0
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
+  - it: makes the last release before it wait, 18.4.x
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.4.9
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+
+  - it: gives a later release's app no init container
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 19.0.0
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
+  - it: reads the release out of an Enterprise tag, and waits in the Enterprise image
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.type: enterprise-edition
+      image.tag: 18.4.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: docker.io/oneuptime/app:enterprise-18.4.0
+
+  - it: reads the release out of a tag written with a v
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: v18.3.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+
+  # A tag that names no release is taken for a current image.
+  - it: gives an image tagged latest no init container
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: latest
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
+  - it: gives an image by digest alone no init container
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.app: registry.example.com/oneuptime/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
+  - it: gives a build of your own no init container, though its tag starts with an older release
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.app: registry.example.com/oneuptime/app:18.3.0-patched
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
+  # --- Iron Bank's images ----------------------------------------------------------
+  # IronBank/values.yaml names each of OneUptime's images in image.overrides.
+  - it: makes the app wait in Iron Bank's App image, when it is older than 18.5.0
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.type: enterprise-edition
+      image.overrides.app: registry1.dso.mil/ironbank/oneuptime/app:18.3.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: registry1.dso.mil/ironbank/oneuptime/app:18.3.0
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: registry1.dso.mil/ironbank/oneuptime/app:18.3.0
+
+  # Its certificate sidecar connects to PostgreSQL, and the container exits
+  # when it cannot.
+  - it: makes the ingress wait in Iron Bank's ingress image, when it is older than 18.5.0
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.nginx: registry1.dso.mil/ironbank/oneuptime/ingress:18.3.0
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 1
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: registry1.dso.mil/ironbank/oneuptime/ingress:18.3.0
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGHOST
+            value: ou-postgresql.oneuptime.svc.cluster.local
+
+  # Each pod by its own image: the ingress's is not the app's.
+  - it: leaves the ingress of a current image alone while the app's image is older
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.app: registry1.dso.mil/ironbank/oneuptime/app:18.3.0
+      image.overrides.nginx: registry1.dso.mil/ironbank/oneuptime/ingress:18.5.0
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
+  - it: keeps the ingress's sysctl tuning first, and waits after it
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+      nginx.sysctlTuning.enabled: true
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 2
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: sysctl-tuning
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: wait-for-postgres
+
+  # --- every pod whose process connects to PostgreSQL as it starts ----------------
+  - it: makes the worker of an older image wait too, in the app's image
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      image.tag: 18.3.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: docker.io/oneuptime/app:18.3.0
+
+  - it: makes the critical worker of an older image wait too, in the app's image
+    templates:
+      - templates/critical-worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      criticalWorker.enabled: true
+      image.tag: 18.3.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: docker.io/oneuptime/app:18.3.0
+
+  - it: makes the telemetry writer of an older image wait too, in the app's image
+    templates:
+      - templates/telemetry-writer.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      telemetryWriter.enabled: true
+      image.tag: 18.3.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: docker.io/oneuptime/app:18.3.0
+
+  - it: makes ingest of an older image wait too, in the app's image
+    templates:
+      - templates/ingest.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ingest.enabled: true
+      image.tag: 18.3.0
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: wait-for-postgres
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: docker.io/oneuptime/app:18.3.0
+
+  # --- what it waits for -----------------------------------------------------------
+  # pgbouncer accepts connections before PostgreSQL does, so the pod waits for
+  # the database behind it, as the migrate Job does.
+  - it: waits for the database, not for pgbouncer in front of it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+      pgbouncer.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGHOST
+            value: ou-postgresql.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: ou-pgbouncer.oneuptime.svc.cluster.local
+
+  - it: waits for a CloudNativePG cluster's primary
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGHOST
+            value: ou-postgresql-cnpg-rw.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGPORT
+            value: "5432"
+
+  - it: waits for a database you run yourself, at its address as the app reads it
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+      postgresql.enabled: false
+      externalPostgres.host: " db.example.com\n"
+      externalPostgres.port: 6543
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGHOST
+            value: db.example.com
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PGPORT
+            value: "6543"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: DATABASE_HOST
+            value: db.example.com
+
+  # --- it never holds a pod for good ------------------------------------------------
+  # After five minutes it starts the process anyway, which tries again itself.
+  - it: gives up after five minutes
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: PG_WAIT_SECONDS
+            value: "300"
+
+  # --- under the pod's own restrictions and resources -------------------------------
+  - it: runs under the app container's own security context
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+      containerSecurityContext:
+        runAsNonRoot: true
+      app.containerSecurityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: runs under the chart-wide container security context when the pod has none of its own
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+      containerSecurityContext:
+        runAsNonRoot: true
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value:
+            runAsNonRoot: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            runAsNonRoot: true
+
+  - it: runs under a platform preset's container context, as every container does
+    templates:
+      - templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.tag: 18.3.0
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+
+  - it: takes the migrate Job's wait resources
+    templates:
+      - templates/worker.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      worker.enabled: true
+      image.tag: 18.3.0
+      migrate.waitForPostgres.resources:
+        requests:
+          cpu: 20m
+          memory: 32Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].resources.requests
+          value:
+            cpu: 20m
+            memory: 32Mi

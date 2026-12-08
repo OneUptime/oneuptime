@@ -1969,6 +1969,105 @@ its userlist at startup.
   {{- end }}
 {{- end -}}
 
+{{/*
+"true" when an image reference names a OneUptime release older than 18.5.0,
+and nothing otherwise. From 18.5.0 OneUptime's processes wait for PostgreSQL,
+Valkey and ClickHouse as they start, live and not ready (#12920). An older
+one tries PostgreSQL four times, five seconds apart, and exits. The release
+is the tag's, as oneuptime.imageReleaseVersion reads it ("18.3.0",
+"v18.3.0", "enterprise-18.3.0"). A tag that names none ("release", "latest",
+a digest alone, a build of your own) is taken for a current image.
+Usage: {{`{{- if include "oneuptime.imagePredatesDatastoreWait" $image }}`}}
+*/}}
+{{- define "oneuptime.imagePredatesDatastoreWait" -}}
+{{- $version := include "oneuptime.imageReleaseVersion" (toString .) -}}
+{{- if and $version (semverCompare "<18.5.0-0" $version) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The init container that holds a runtime pod until PostgreSQL accepts
+connections, for a pod whose image predates 18.5.0
+(oneuptime.imagePredatesDatastoreWait), and nothing for any other: the app's,
+the worker's, the critical worker's, the telemetry writer's, ingest's and the
+ingress's, whose processes connect to PostgreSQL as they start.
+
+Since 18.5.0 those processes wait for their datastores themselves (#12920),
+and the pods need no init container. An older image's process exits when
+PostgreSQL does not answer within about 15 seconds, and on a fresh install
+the database is still pulling its image and initializing then, so each pod
+restarted at least once. Older images run under a newer chart where a
+registry publishes OneUptime's images releases behind it, as Iron Bank does
+(IronBank/values.yaml), and where an upgrade keeps an earlier release's
+image.tag (helm upgrade --reuse-values). The Iron Bank install check counts
+restarts (HelmChart/Tests/suites/iron-bank-install.sh).
+
+It waits for the backend, never the pooler, which accepts connections before
+PostgreSQL does, and it never holds a pod for good:
+
+  - A service mesh whose sidecar starts after the init containers (Istio's or
+    Linkerd's, when they do not run it as a native sidecar) sends every
+    connection they open to a proxy that is not running yet, so they reach
+    nothing. When the Kubernetes API does not answer either, that is where
+    this pod is, and it starts the process, which connects through the proxy
+    once it runs.
+  - After PG_WAIT_SECONDS it starts the process anyway, which tries again
+    itself.
+
+It runs the pod's own image, which has bash, so the node pulls nothing more,
+under the security context of the pod's own container, with the resources
+of the migrate Job's wait (migrate.waitForPostgres.resources).
+
+  {{`{{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "app" "Own" $.Values.app.containerSecurityContext) }}`}}
+  {{`initContainers:`}}
+    {{`{{- . | nindent 8 }}`}}
+  {{`{{- end }}`}}
+
+Root is the chart's root context. ServiceName and ImageName are
+oneuptime.image's; Own is the container's own security context, as
+oneuptime.securityContext.container takes it.
+*/}}
+{{- define "oneuptime.postgres.runtimeWaitInitContainer" -}}
+{{- $values := .Root.Values -}}
+{{- if include "oneuptime.imagePredatesDatastoreWait" (include "oneuptime.image" (dict "Values" $values "ServiceName" .ServiceName "ImageName" .ImageName)) -}}
+- name: wait-for-postgres
+  image: {{ include "oneuptime.image" (dict "Values" $values "ServiceName" .ServiceName "ImageName" .ImageName) }}
+  imagePullPolicy: {{ $values.image.pullPolicy }}
+  {{- include "oneuptime.securityContext.container" (dict "Values" $values "Own" .Own "Indent" 2) }}
+  {{- /* The migrate Job's wait-for-postgres resources: the same bash loop. */}}
+  {{- with (($values.migrate).waitForPostgres).resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  command:
+    - bash
+    - -c
+    - |
+      reachable() {
+        (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null
+      }
+      until reachable "$PGHOST" "$PGPORT"; do
+        if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && ! reachable "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}"; then
+          echo "Neither postgres at $PGHOST:$PGPORT nor the Kubernetes API answers: this pod's connections go through a proxy that starts after this container, such as a service mesh's sidecar. Starting the process, which connects through it."
+          exit 0
+        fi
+        if [ "$SECONDS" -ge "$PG_WAIT_SECONDS" ]; then
+          echo "postgres at $PGHOST:$PGPORT did not answer in $PG_WAIT_SECONDS s. Starting the process, which tries again itself."
+          exit 0
+        fi
+        echo "waiting for postgres at $PGHOST:$PGPORT ..."
+        sleep 3
+      done
+      echo "postgres reachable at $PGHOST:$PGPORT"
+  env:
+    - name: PGHOST
+      value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .Root) }}
+    - name: PGPORT
+      value: {{ include "oneuptime.postgres.backendPort" .Root | quote }}
+    - name: PG_WAIT_SECONDS
+      value: "300"
+{{- end -}}
+{{- end -}}
+
 {{- define "oneuptime.env.common" }}
 {{- /* The credentials set in the values, which the pods read from <release>-integrations (templates/_integrations.tpl, #12865). */}}
 {{- $integrations := include "oneuptime.integrations.inline" $ | fromJson }}
