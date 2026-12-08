@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} vlag",
   "{{count}} regression": "{{count}} regressie",
   "{{count}} regressions": "{{count}} regressies",
-  "{{count}} regressions_one": "{{count}} regressie"
+  "{{count}} regressions_one": "{{count}} regressie",
+  "Token Authentication": "Tokenauthenticatie",
+  "None (Static Auth)": "Geen (statische authenticatie)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0-clientgegevens",
+  "Custom Login Endpoint": "Aangepast inlogeindpunt",
+  "Token Endpoint URL": "Token-eindpunt-URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0-client-ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0-clientgeheim",
+  "OAuth 2.0 Scope": "OAuth 2.0-bereik",
+  "Token HTTP Method": "Token HTTP-methode",
+  "Token Content Type": "Token-inhoudstype",
+  "Token Request Body Template": "Sjabloon voor tokenverzoektekst",
+  "Token Response JSON Path": "JSON-pad van tokenantwoord",
+  "Token Expiry JSON Path": "JSON-pad van tokenvervaltijd",
+  "Token Header Name": "Naam van tokenheader",
+  "Token Header Prefix": "Voorvoegsel van tokenheader"
 }

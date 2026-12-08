@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} फ़्लैग",
   "{{count}} regression": "{{count}} गिरावट",
   "{{count}} regressions": "{{count}} गिरावटें",
-  "{{count}} regressions_one": "{{count}} गिरावट"
+  "{{count}} regressions_one": "{{count}} गिरावट",
+  "Token Authentication": "टोकन प्रमाणीकरण",
+  "None (Static Auth)": "कोई नहीं (स्थिर प्रमाणीकरण)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 क्लाइंट क्रेडेंशियल",
+  "Custom Login Endpoint": "कस्टम लॉगिन एंडपॉइंट",
+  "Token Endpoint URL": "टोकन एंडपॉइंट URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 क्लाइंट ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 क्लाइंट सीक्रेट",
+  "OAuth 2.0 Scope": "OAuth 2.0 स्कोप",
+  "Token HTTP Method": "टोकन HTTP विधि",
+  "Token Content Type": "टोकन सामग्री प्रकार",
+  "Token Request Body Template": "टोकन अनुरोध बॉडी टेम्पलेट",
+  "Token Response JSON Path": "टोकन प्रतिक्रिया JSON पथ",
+  "Token Expiry JSON Path": "टोकन समाप्ति JSON पथ",
+  "Token Header Name": "टोकन हेडर नाम",
+  "Token Header Prefix": "टोकन हेडर उपसर्ग"
 }

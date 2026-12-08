@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "Закрытый ключ клиента (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Необязательный закрытый ключ для клиентского сертификата mTLS. Хранится в зашифрованном виде.",
   "CA Certificate (PEM)": "Сертификат ЦС (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Необязательный сертификат ЦС, которому доверяет этот брокер в дополнение к доверенному пакету ЦС кластера."
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Необязательный сертификат ЦС, которому доверяет этот брокер в дополнение к доверенному пакету ЦС кластера.",
+  "Token Authentication": "Аутентификация по токену",
+  "None (Static Auth)": "Нет (статическая аутентификация)",
+  "OAuth 2.0 Client Credentials": "Учетные данные клиента OAuth 2.0",
+  "Custom Login Endpoint": "Пользовательский эндпоинт входа",
+  "Token Endpoint URL": "URL эндпоинта токена",
+  "OAuth 2.0 Client ID": "ID клиента OAuth 2.0",
+  "OAuth 2.0 Client Secret": "Секрет клиента OAuth 2.0",
+  "OAuth 2.0 Scope": "Область действия OAuth 2.0",
+  "Token HTTP Method": "HTTP-метод токена",
+  "Token Content Type": "Тип содержимого токена",
+  "Token Request Body Template": "Шаблон тела запроса токена",
+  "Token Response JSON Path": "JSON-путь токена в ответе",
+  "Token Expiry JSON Path": "JSON-путь срока действия токена",
+  "Token Header Name": "Имя заголовка токена",
+  "Token Header Prefix": "Префикс заголовка токена"
 }

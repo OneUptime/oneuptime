@@ -107,6 +107,10 @@ callProvider:
 > [!NOTE]
 > 在 Helm Chart 中，内联的 `smsProvider.secretsJson` 和 `callProvider.secretsJson` 值会存储在 `<release>-integrations` Secret 中，并通过 `secretKeyRef` 注入，而非以明文 Pod 环境变量形式传递。对于生产集群，请通过 `existingSecret.name` 传入外部管理的 Secret。
 
+### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+
+For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+
 ## 投递回调
 
 云端和本地提供商通过带签名的 webhook 端点，将异步投递状态和交互式按键操作回报给 OneUptime：

@@ -14,11 +14,35 @@ import {
   HttpTemplateVariables,
   matchesSuccessBodyPattern,
 } from "./HttpTemplateRenderer";
+import HttpTemplateTokenManager, {
+  AcquiredHttpTemplateToken,
+  extractTokenExchangeConfig,
+  formatTokenHeaderValue,
+  HttpTemplateTokenExchangeConfig,
+} from "./HttpTemplateTokenManager";
 
 export interface HttpTemplateExecutionResult {
   providerMessageId: string;
   statusMessage: string;
   fromNumber?: Phone | undefined;
+}
+
+function withInjectedTokenHeader(
+  baseHeaders: Record<string, string>,
+  headerName: string,
+  headerValue: string,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  const lowerTarget: string = headerName.toLowerCase();
+
+  for (const [k, v] of Object.entries(baseHeaders)) {
+    if (k.toLowerCase() !== lowerTarget) {
+      result[k] = v;
+    }
+  }
+
+  result[headerName] = headerValue;
+  return result;
 }
 
 export default class HttpTemplateExecutor {
@@ -45,21 +69,85 @@ export default class HttpTemplateExecutor {
     const slotIdentifier: string =
       data.config.configId || `${built.preset}:${built.url.split("?")[0]}`;
 
-    const response: ProviderHttpResponse = await ProviderHttpClient.request({
-      providerName: built.providerLabel,
-      mode: "private",
-      url: built.url,
-      method: built.method,
-      headers: built.headers,
-      body: built.body,
-      timeoutMs: built.timeoutMs,
-      slotKey: ProviderHttpClient.buildSlotKey(
-        built.providerLabel,
+    const tokenConfig: HttpTemplateTokenExchangeConfig | null =
+      extractTokenExchangeConfig({
+        config: data.config.providerConfig,
+        secrets: data.config.providerSecrets,
+        providerLabel: built.providerLabel,
+        timeoutMs: built.timeoutMs,
+        tls: built.tls,
+      });
+
+    let headers: Record<string, string> = { ...built.headers };
+    let acquiredToken: AcquiredHttpTemplateToken | null = null;
+
+    if (tokenConfig) {
+      acquiredToken = await HttpTemplateTokenManager.getToken({
         slotIdentifier,
-      ),
-      secretsToScrub,
-      tls: built.tls,
-    });
+        tokenConfig,
+        extraSecretsToScrub: secretsToScrub,
+      });
+      if (!secretsToScrub.includes(acquiredToken.token)) {
+        secretsToScrub.push(acquiredToken.token);
+      }
+      headers = withInjectedTokenHeader(
+        headers,
+        acquiredToken.headerName,
+        formatTokenHeaderValue(acquiredToken.headerPrefix, acquiredToken.token),
+      );
+    }
+
+    const sendOnce: (
+      requestHeaders: Record<string, string>,
+    ) => Promise<ProviderHttpResponse> = async (
+      requestHeaders: Record<string, string>,
+    ): Promise<ProviderHttpResponse> => {
+      return await ProviderHttpClient.request({
+        providerName: built.providerLabel,
+        mode: "private",
+        url: built.url,
+        method: built.method,
+        headers: requestHeaders,
+        body: built.body,
+        timeoutMs: built.timeoutMs,
+        slotKey: ProviderHttpClient.buildSlotKey(
+          built.providerLabel,
+          slotIdentifier,
+        ),
+        secretsToScrub,
+        tls: built.tls,
+      });
+    };
+
+    let response: ProviderHttpResponse = await sendOnce(headers);
+
+    /*
+     * On HTTP 401 with token exchange enabled, invalidate the cached token and
+     * perform exactly one clean re-authentication + retry so a revoked or
+     * clock-skewed token never drops an on-call page.
+     */
+    if (response.status === 401 && tokenConfig && acquiredToken) {
+      HttpTemplateTokenManager.invalidate(acquiredToken.cacheKey);
+      const refreshedToken: AcquiredHttpTemplateToken =
+        await HttpTemplateTokenManager.getToken({
+          slotIdentifier,
+          tokenConfig,
+          extraSecretsToScrub: secretsToScrub,
+          forceRefresh: true,
+        });
+      if (!secretsToScrub.includes(refreshedToken.token)) {
+        secretsToScrub.push(refreshedToken.token);
+      }
+      const retryHeaders: Record<string, string> = withInjectedTokenHeader(
+        built.headers,
+        refreshedToken.headerName,
+        formatTokenHeaderValue(
+          refreshedToken.headerPrefix,
+          refreshedToken.token,
+        ),
+      );
+      response = await sendOnce(retryHeaders);
+    }
 
     if (response.status < 200 || response.status >= 300) {
       const scrubbedBody: string = ProviderHttpClient.scrub(

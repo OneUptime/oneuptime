@@ -107,6 +107,10 @@ Valori validi per `GLOBAL_CALL_PROVIDER`: `twilio`, `gateway`, `http-template`, 
 > [!NOTE]
 > Nel chart Helm, i valori inline `smsProvider.secretsJson` e `callProvider.secretsJson` vengono archiviati nel Secret `<release>-integrations` e iniettati tramite `secretKeyRef` anziché come semplici variabili d'ambiente del pod. Per i cluster di produzione, passa un Secret gestito esternamente con `existingSecret.name`.
 
+### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+
+For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+
 ## Callback di consegna
 
 I provider cloud e locali inviano in modo asincrono lo stato di consegna e i tasti premuti sul tastierino a OneUptime tramite endpoint webhook firmati:

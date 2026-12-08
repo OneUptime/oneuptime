@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} indicateur",
   "{{count}} regression": "{{count}} régression",
   "{{count}} regressions": "{{count}} régressions",
-  "{{count}} regressions_one": "{{count}} régression"
+  "{{count}} regressions_one": "{{count}} régression",
+  "Token Authentication": "Authentification par jeton",
+  "None (Static Auth)": "Aucune (authentification statique)",
+  "OAuth 2.0 Client Credentials": "Identifiants client OAuth 2.0",
+  "Custom Login Endpoint": "Point de terminaison de connexion personnalisé",
+  "Token Endpoint URL": "URL du point de terminaison de jeton",
+  "OAuth 2.0 Client ID": "ID client OAuth 2.0",
+  "OAuth 2.0 Client Secret": "Secret client OAuth 2.0",
+  "OAuth 2.0 Scope": "Portée OAuth 2.0",
+  "Token HTTP Method": "Méthode HTTP du jeton",
+  "Token Content Type": "Type de contenu du jeton",
+  "Token Request Body Template": "Modèle de corps de requête de jeton",
+  "Token Response JSON Path": "Chemin JSON de la réponse du jeton",
+  "Token Expiry JSON Path": "Chemin JSON d'expiration du jeton",
+  "Token Header Name": "Nom de l'en-tête du jeton",
+  "Token Header Prefix": "Préfixe de l'en-tête du jeton"
 }

@@ -31,7 +31,40 @@ export interface CallAndSmsProviderFieldSpec {
   advanced?: boolean | undefined;
   options?: ReadonlyArray<ProviderFieldSelectOption> | undefined;
   channel?: "both" | "sms" | "call" | undefined;
+  showIf?:
+    | ((
+        values: Record<string, string | number | boolean | undefined>,
+      ) => boolean)
+    | undefined;
 }
+
+const isTokenExchangeEnabled: (
+  values: Record<string, string | number | boolean | undefined>,
+) => boolean = (
+  values: Record<string, string | number | boolean | undefined>,
+): boolean => {
+  const mode: string = String(values["tokenAuthMode"] || "none").trim();
+  return mode === "oauth2-client-credentials" || mode === "custom-login";
+};
+
+const isOAuth2ClientCredentials: (
+  values: Record<string, string | number | boolean | undefined>,
+) => boolean = (
+  values: Record<string, string | number | boolean | undefined>,
+): boolean => {
+  return (
+    String(values["tokenAuthMode"] || "none").trim() ===
+    "oauth2-client-credentials"
+  );
+};
+
+const isCustomLoginTokenAuth: (
+  values: Record<string, string | number | boolean | undefined>,
+) => boolean = (
+  values: Record<string, string | number | boolean | undefined>,
+): boolean => {
+  return String(values["tokenAuthMode"] || "none").trim() === "custom-login";
+};
 
 const PROVIDER_ICONS: Readonly<Record<CallAndSmsProviderType, IconProp>> = {
   [CallAndSmsProviderType.Twilio]: IconProp.Phone,
@@ -280,6 +313,143 @@ const PROVIDER_FIELDS: Readonly<
       isSecret: false,
       required: false,
       advanced: true,
+    },
+    {
+      key: "tokenAuthMode",
+      title: "Token Authentication",
+      inputType: "select",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      options: [
+        { value: "none", label: "None (Static Auth)" },
+        {
+          value: "oauth2-client-credentials",
+          label: "OAuth 2.0 Client Credentials",
+        },
+        { value: "custom-login", label: "Custom Login Endpoint" },
+      ],
+    },
+    {
+      key: "tokenUrl",
+      title: "Token Endpoint URL",
+      exampleValue:
+        "https://idp.internal/realms/ops/protocol/openid-connect/token",
+      inputType: "url",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isTokenExchangeEnabled,
+    },
+    {
+      key: "oauth2ClientId",
+      title: "OAuth 2.0 Client ID",
+      exampleValue: "oneuptime-sms",
+      inputType: "text",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isOAuth2ClientCredentials,
+    },
+    {
+      key: "oauth2ClientSecret",
+      title: "OAuth 2.0 Client Secret",
+      exampleValue: "Client secret",
+      inputType: "password",
+      isSecret: true,
+      required: false,
+      advanced: true,
+      showIf: isOAuth2ClientCredentials,
+    },
+    {
+      key: "oauth2Scope",
+      title: "OAuth 2.0 Scope",
+      exampleValue: "sms:send",
+      inputType: "text",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isOAuth2ClientCredentials,
+    },
+    {
+      key: "tokenMethod",
+      title: "Token HTTP Method",
+      inputType: "select",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isCustomLoginTokenAuth,
+      options: [
+        { value: "POST", label: "POST" },
+        { value: "PUT", label: "PUT" },
+        { value: "GET", label: "GET" },
+      ],
+    },
+    {
+      key: "tokenContentType",
+      title: "Token Content Type",
+      inputType: "select",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isTokenExchangeEnabled,
+      options: [
+        {
+          value: "application/x-www-form-urlencoded",
+          label: "application/x-www-form-urlencoded",
+        },
+        { value: "application/json", label: "application/json" },
+      ],
+    },
+    {
+      key: "tokenBodyTemplate",
+      title: "Token Request Body Template",
+      exampleValue: '{"username":"{{username}}","password":"{{password}}"}',
+      inputType: "textarea",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isCustomLoginTokenAuth,
+    },
+    {
+      key: "tokenResponseJsonPath",
+      title: "Token Response JSON Path",
+      exampleValue: "access_token",
+      inputType: "text",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isTokenExchangeEnabled,
+    },
+    {
+      key: "tokenExpiresInJsonPath",
+      title: "Token Expiry JSON Path",
+      exampleValue: "expires_in",
+      inputType: "text",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isTokenExchangeEnabled,
+    },
+    {
+      key: "tokenHeaderName",
+      title: "Token Header Name",
+      exampleValue: "Authorization",
+      inputType: "text",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isTokenExchangeEnabled,
+    },
+    {
+      key: "tokenHeaderPrefix",
+      title: "Token Header Prefix",
+      exampleValue: "Bearer ",
+      inputType: "text",
+      isSecret: false,
+      required: false,
+      advanced: true,
+      showIf: isTokenExchangeEnabled,
     },
   ],
   [CallAndSmsProviderType.Smpp]: [

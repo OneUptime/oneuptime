@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} funktionsflag",
   "{{count}} regression": "{{count}} med regression",
   "{{count}} regressions": "{{count}} med regression",
-  "{{count}} regressions_one": "{{count}} med regression"
+  "{{count}} regressions_one": "{{count}} med regression",
+  "Token Authentication": "Token-godkendelse",
+  "None (Static Auth)": "Ingen (statisk godkendelse)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0-klientoplysninger",
+  "Custom Login Endpoint": "Brugerdefineret login-endepunkt",
+  "Token Endpoint URL": "Token-endepunktets URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0-klient-id",
+  "OAuth 2.0 Client Secret": "OAuth 2.0-klienthemmelighed",
+  "OAuth 2.0 Scope": "OAuth 2.0-omfang",
+  "Token HTTP Method": "Token HTTP-metode",
+  "Token Content Type": "Token-indholdstype",
+  "Token Request Body Template": "Skabelon til token-anmodningstekst",
+  "Token Response JSON Path": "JSON-sti til token-svar",
+  "Token Expiry JSON Path": "JSON-sti til token-udløb",
+  "Token Header Name": "Navn på token-header",
+  "Token Header Prefix": "Præfiks for token-header"
 }

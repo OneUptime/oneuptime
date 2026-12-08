@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "用戶端私鑰 (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "與 mTLS 用戶端憑證相符的選用私鑰。以靜態加密方式儲存。",
   "CA Certificate (PEM)": "CA 憑證 (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "除叢集受信任 CA 憑證套件外，針對此代理受信任的選用 CA 憑證。"
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "除叢集受信任 CA 憑證套件外，針對此代理受信任的選用 CA 憑證。",
+  "Token Authentication": "權杖驗證",
+  "None (Static Auth)": "無（靜態驗證）",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 用戶端認證",
+  "Custom Login Endpoint": "自訂登入端點",
+  "Token Endpoint URL": "權杖端點 URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 用戶端 ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 用戶端密鑰",
+  "OAuth 2.0 Scope": "OAuth 2.0 範圍",
+  "Token HTTP Method": "權杖 HTTP 方法",
+  "Token Content Type": "權杖內容類型",
+  "Token Request Body Template": "權杖請求本文範本",
+  "Token Response JSON Path": "權杖回應 JSON 路徑",
+  "Token Expiry JSON Path": "權杖到期時間 JSON 路徑",
+  "Token Header Name": "權杖標頭名稱",
+  "Token Header Prefix": "權杖標頭前綴"
 }

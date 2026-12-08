@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "クライアント秘密鍵 (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "mTLS クライアント証明書に対応する任意の秘密鍵。保存時は暗号化されます。",
   "CA Certificate (PEM)": "CA 証明書 (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "クラスターの信頼済み CA バンドルに加えてこのブローカーで信頼する任意の CA 証明書。"
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "クラスターの信頼済み CA バンドルに加えてこのブローカーで信頼する任意の CA 証明書。",
+  "Token Authentication": "トークン認証",
+  "None (Static Auth)": "なし（静的認証）",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 クライアント認証情報",
+  "Custom Login Endpoint": "カスタムログインエンドポイント",
+  "Token Endpoint URL": "トークンエンドポイント URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 クライアント ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 クライアントシークレット",
+  "OAuth 2.0 Scope": "OAuth 2.0 スコープ",
+  "Token HTTP Method": "トークン HTTP メソッド",
+  "Token Content Type": "トークンのコンテンツタイプ",
+  "Token Request Body Template": "トークンリクエスト本文テンプレート",
+  "Token Response JSON Path": "トークン応答 JSON パス",
+  "Token Expiry JSON Path": "トークン有効期限 JSON パス",
+  "Token Header Name": "トークンヘッダー名",
+  "Token Header Prefix": "トークンヘッダープレフィックス"
 }

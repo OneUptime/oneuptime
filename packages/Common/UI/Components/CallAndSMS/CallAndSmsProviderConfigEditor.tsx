@@ -46,7 +46,9 @@ const CallAndSmsProviderConfigEditor: FunctionComponent<
   const allFields: Array<CallAndSmsProviderFieldSpec> = getProviderFieldSpecs(
     props.providerType,
     props.channel,
-  );
+  ).filter((f: CallAndSmsProviderFieldSpec): boolean => {
+    return !f.showIf || f.showIf(props.values);
+  });
   const basicFields: Array<CallAndSmsProviderFieldSpec> = allFields.filter(
     (f: CallAndSmsProviderFieldSpec): boolean => {
       return !f.advanced;

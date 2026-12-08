@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "المفتاح الخاص للعميل (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "مفتاح خاص اختياري يطابق شهادة عميل mTLS. يُحفظ مشفّراً في التخزين.",
   "CA Certificate (PEM)": "شهادة المرجع المصدق (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "شهادة مرجع مصدق اختيارية موثوقة لهذا الوسيط بالإضافة إلى حزمة شهادات CA الموثوقة للمجموعة."
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "شهادة مرجع مصدق اختيارية موثوقة لهذا الوسيط بالإضافة إلى حزمة شهادات CA الموثوقة للمجموعة.",
+  "Token Authentication": "مصادقة الرمز المميز",
+  "None (Static Auth)": "بدون (مصادقة ثابتة)",
+  "OAuth 2.0 Client Credentials": "بيانات اعتماد عميل OAuth 2.0",
+  "Custom Login Endpoint": "نقطة نهاية تسجيل دخول مخصصة",
+  "Token Endpoint URL": "رابط نقطة نهاية الرمز المميز",
+  "OAuth 2.0 Client ID": "معرّف عميل OAuth 2.0",
+  "OAuth 2.0 Client Secret": "سر عميل OAuth 2.0",
+  "OAuth 2.0 Scope": "نطاق OAuth 2.0",
+  "Token HTTP Method": "طريقة HTTP للرمز المميز",
+  "Token Content Type": "نوع محتوى الرمز المميز",
+  "Token Request Body Template": "قالب نص طلب الرمز المميز",
+  "Token Response JSON Path": "مسار JSON لاستجابة الرمز المميز",
+  "Token Expiry JSON Path": "مسار JSON لانتهاء صلاحية الرمز المميز",
+  "Token Header Name": "اسم ترويسة الرمز المميز",
+  "Token Header Prefix": "بادئة ترويسة الرمز المميز"
 }

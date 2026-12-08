@@ -7504,5 +7504,20 @@
   "Client Private Key (PEM)": "Privat klientnyckel (PEM)",
   "Optional private key matching the mTLS client certificate. Kept encrypted at rest.": "Valfri privat nyckel som matchar mTLS-klientcertifikatet. Lagras krypterat.",
   "CA Certificate (PEM)": "CA-certifikat (PEM)",
-  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Valfritt CA-certifikat som betros för denna mäklare utöver klustrets betrodda CA-paket."
+  "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.": "Valfritt CA-certifikat som betros för denna mäklare utöver klustrets betrodda CA-paket.",
+  "Token Authentication": "Tokenautentisering",
+  "None (Static Auth)": "Ingen (statisk autentisering)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0-klientuppgifter",
+  "Custom Login Endpoint": "Anpassad inloggningsslutpunkt",
+  "Token Endpoint URL": "Token-slutpunkts-URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0-klient-ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0-klienthemlighet",
+  "OAuth 2.0 Scope": "OAuth 2.0-omfång",
+  "Token HTTP Method": "Token HTTP-metod",
+  "Token Content Type": "Token-innehållstyp",
+  "Token Request Body Template": "Mall för tokenbegärans innehåll",
+  "Token Response JSON Path": "JSON-sökväg för tokensvar",
+  "Token Expiry JSON Path": "JSON-sökväg för tokenutgång",
+  "Token Header Name": "Namn på token-huvud",
+  "Token Header Prefix": "Prefix för token-huvud"
 }

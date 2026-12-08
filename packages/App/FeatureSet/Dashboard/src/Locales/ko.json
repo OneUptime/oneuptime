@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "플래그 {{count}}개",
   "{{count}} regression": "악화 {{count}}건",
   "{{count}} regressions": "악화 {{count}}건",
-  "{{count}} regressions_one": "악화 {{count}}건"
+  "{{count}} regressions_one": "악화 {{count}}건",
+  "Token Authentication": "토큰 인증",
+  "None (Static Auth)": "없음 (정적 인증)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 클라이언트 자격 증명",
+  "Custom Login Endpoint": "사용자 지정 로그인 엔드포인트",
+  "Token Endpoint URL": "토큰 엔드포인트 URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 클라이언트 ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 클라이언트 시크릿",
+  "OAuth 2.0 Scope": "OAuth 2.0 범위",
+  "Token HTTP Method": "토큰 HTTP 메서드",
+  "Token Content Type": "토큰 콘텐츠 유형",
+  "Token Request Body Template": "토큰 요청 본문 템플릿",
+  "Token Response JSON Path": "토큰 응답 JSON 경로",
+  "Token Expiry JSON Path": "토큰 만료 JSON 경로",
+  "Token Header Name": "토큰 헤더 이름",
+  "Token Header Prefix": "토큰 헤더 접두사"
 }

@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} 个开关",
   "{{count}} regression": "{{count}} 处退化",
   "{{count}} regressions": "{{count}} 处退化",
-  "{{count}} regressions_one": "{{count}} 处退化"
+  "{{count}} regressions_one": "{{count}} 处退化",
+  "Token Authentication": "令牌身份验证",
+  "None (Static Auth)": "无（静态身份验证）",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 客户端凭据",
+  "Custom Login Endpoint": "自定义登录端点",
+  "Token Endpoint URL": "令牌端点 URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 客户端 ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 客户端密钥",
+  "OAuth 2.0 Scope": "OAuth 2.0 作用域",
+  "Token HTTP Method": "令牌 HTTP 方法",
+  "Token Content Type": "令牌内容类型",
+  "Token Request Body Template": "令牌请求正文模板",
+  "Token Response JSON Path": "令牌响应 JSON 路径",
+  "Token Expiry JSON Path": "令牌过期时间 JSON 路径",
+  "Token Header Name": "令牌标头名称",
+  "Token Header Prefix": "令牌标头前缀"
 }

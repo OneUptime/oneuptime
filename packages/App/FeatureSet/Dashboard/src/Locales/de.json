@@ -69821,5 +69821,20 @@
   "{{count}} flags_one": "{{count}} Flag",
   "{{count}} regression": "{{count}} Regression",
   "{{count}} regressions": "{{count}} Regressionen",
-  "{{count}} regressions_one": "{{count}} Regression"
+  "{{count}} regressions_one": "{{count}} Regression",
+  "Token Authentication": "Token-Authentifizierung",
+  "None (Static Auth)": "Keine (Statische Authentifizierung)",
+  "OAuth 2.0 Client Credentials": "OAuth 2.0 Client Credentials",
+  "Custom Login Endpoint": "Benutzerdefinierter Login-Endpunkt",
+  "Token Endpoint URL": "Token-Endpunkt-URL",
+  "OAuth 2.0 Client ID": "OAuth 2.0 Client-ID",
+  "OAuth 2.0 Client Secret": "OAuth 2.0 Client-Secret",
+  "OAuth 2.0 Scope": "OAuth 2.0 Scope",
+  "Token HTTP Method": "Token-HTTP-Methode",
+  "Token Content Type": "Token-Content-Type",
+  "Token Request Body Template": "Vorlage für Token-Anfragetext",
+  "Token Response JSON Path": "JSON-Pfad für Token-Antwort",
+  "Token Expiry JSON Path": "JSON-Pfad für Token-Ablaufzeit",
+  "Token Header Name": "Name des Token-Headers",
+  "Token Header Prefix": "Präfix des Token-Headers"
 }
