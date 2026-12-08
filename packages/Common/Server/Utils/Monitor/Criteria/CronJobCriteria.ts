@@ -20,7 +20,8 @@ import CaptureSpan from "../../Telemetry/CaptureSpan";
  *   - Cron Job Run Failed:   the last run ended with a fail ping or a
  *                            non-zero exit code.
  *   - Cron Job Run Too Long: the run in progress, or the last one, went over
- *                            the maximum duration.
+ *                            the maximum duration; the last one counts until
+ *                            a run finishes in time.
  *
  * A filter is met, and says why, when the check's answer is the one the
  * filter asks for (True or False).
@@ -92,17 +93,16 @@ export default class CronJobCriteria {
         return null;
       }
 
-      const durationInSeconds: number | null =
-        CronJobSchedule.getTooLongDurationInSeconds({
+      const tooLong: { durationInSeconds: number; isOngoing: boolean } | null =
+        CronJobSchedule.getTooLongRun({
           state: state,
           config: input.cronJobMonitor,
           now: now,
         });
 
-      problem =
-        durationInSeconds !== null
-          ? `Run ${state?.isRunning ? "has been going for" : "took"} ${Math.round(durationInSeconds / 60)} min, over the ${input.cronJobMonitor.maxDurationInMinutes} min maximum`
-          : null;
+      problem = tooLong
+        ? `Run ${tooLong.isOngoing ? "has been going for" : "took"} ${Math.round(tooLong.durationInSeconds / 60)} min, over the ${input.cronJobMonitor.maxDurationInMinutes} min maximum`
+        : null;
       allClear = "No run went over the maximum duration";
     }
 

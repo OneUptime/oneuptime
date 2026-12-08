@@ -160,6 +160,23 @@ describe("CronJobCriteria", () => {
       ).toBeNull();
     });
 
+    test("the next run within the maximum so far: the last one took too long", async () => {
+      const nextRunning: CronJobRunState = {
+        lastStartedAt: "2026-01-01T11:55:00.000Z",
+        lastFinishedAt: "2026-01-01T11:14:00.000Z",
+        lastResult: CronJobRunResult.Success,
+        lastDurationInSeconds: 14 * 60,
+        isRunning: true,
+      };
+
+      expect(
+        await check(CheckOn.CronJobRunTooLong, FilterType.True, nextRunning),
+      ).toBe("Run took 14 min, over the 10 min maximum");
+      expect(
+        await check(CheckOn.CronJobRunTooLong, FilterType.False, nextRunning),
+      ).toBeNull();
+    });
+
     test("a run within the maximum", async () => {
       const quick: CronJobRunState = {
         lastStartedAt: "2026-01-01T11:55:00.000Z",
