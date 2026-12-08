@@ -1,4 +1,4 @@
-import { sha256Hex } from "../AutoRemediation/RemediationPlanFingerprint";
+import { sha256Hex } from "../../Utils/DataSecurity/Sha256Hex";
 import { JSONObject, JSONValue } from "../JSON";
 import { NO_BREAK_SPACE } from "../NoBreakSpaces";
 import { translationKey } from "../Translator";
