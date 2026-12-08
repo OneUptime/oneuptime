@@ -102,7 +102,7 @@ const components: Array<ComponentMetadata> = [
         type: ComponentInputType.JSON,
         name: translationKey("Output JSON Schema"),
         description: translationKey(
-          "Optional JSON Schema for structured output. Validated JSON is returned in Structured Output for deterministic branching.",
+          "A JSON Schema for structured output. Validated JSON is returned in Structured Output for deterministic branching.",
         ),
         required: false,
         id: "output-schema",

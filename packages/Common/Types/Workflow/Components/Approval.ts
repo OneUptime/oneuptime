@@ -111,7 +111,7 @@ const components: Array<ComponentMetadata> = [
         type: ComponentInputType.Text,
         name: translationKey("Notify Channels"),
         description: translationKey(
-          "Optional comma-separated targets to send interactive approval cards to (for example slack:#ops, teams:<channel-id>, mattermost:#ops, or email:oncall@example.com).",
+          "Comma-separated targets to send interactive approval cards to (for example slack:#ops, teams:<channel-id>, mattermost:#ops, or email:oncall@example.com).",
         ),
         required: false,
         id: "notify-channels",
@@ -122,7 +122,7 @@ const components: Array<ComponentMetadata> = [
         type: ComponentInputType.LongText,
         name: translationKey("Action Preview"),
         description: translationKey(
-          "Optional command, payload, or diff preview included in the approval fingerprint and cards.",
+          "A command, payload, or diff preview included in the approval fingerprint and cards.",
         ),
         required: false,
         id: "action-preview",
@@ -133,7 +133,7 @@ const components: Array<ComponentMetadata> = [
         type: ComponentInputType.Text,
         name: translationKey("Requested By User ID"),
         description: translationKey(
-          "Optional user ID of the person who initiated this request, used to enforce separation of duties.",
+          "The user ID of the person who initiated this request, used to enforce separation of duties.",
         ),
         required: false,
         id: "requested-by-user-id",
