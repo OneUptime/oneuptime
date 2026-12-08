@@ -99,6 +99,9 @@ const MAX_MOVE_TRIES: number = 3;
 // "550", where an answer is "550 5.1.1 ...": not the digits of an address or a host.
 const SMTP_REPLY_CODE: RegExp = /(?:^|[^\d.])([245]\d{2})(?![\d.])/;
 
+// A provider's code is one word ("5.1.1"): anything with a space is not one.
+const ONE_WORD: RegExp = /^\S+$/;
+
 // What each event moves a row to, and from what.
 const NEXT_STATUS: Readonly<
   Record<EmailEventKind, { to: MailStatus; from: ReadonlyArray<MailStatus> }>
@@ -176,7 +179,7 @@ export default class EmailEventRecorder {
    */
   public static getPageBounceMessage(event: EmailDeliveryEvent): string {
     const code: string | undefined =
-      event.code && /^\S+$/.test(event.code) ? event.code : undefined;
+      event.code && ONE_WORD.test(event.code) ? event.code : undefined;
     let answer: string = (event.detail || "").replace(/\s+/g, " ").trim();
 
     // Its own full stop off: the line ends with one.

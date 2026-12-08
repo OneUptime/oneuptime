@@ -695,7 +695,10 @@ describe("every page with a side menu highlights where the person is", () => {
     jest
       .spyOn(ProjectUtil, "getCurrentProject")
       .mockReturnValue(
-        Object.assign(new Project(), MENU_PROPS["project"] as object),
+        Object.assign(
+          new Project(),
+          MENU_PROPS["project"] as Record<string, unknown>,
+        ),
       );
   });
 
