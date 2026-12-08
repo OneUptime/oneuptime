@@ -10,9 +10,11 @@ import {
   ProbeReplicaIssueKind,
   readProbeConfigEnvPrefix,
 } from "../Probe/ProbeReplicaDiagnostics";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import {
   INSTALLATION_HEALTH_CUSTOM_PROBE_FIX,
   INSTALLATION_HEALTH_HELM_PROBE_FIX,
+  QUICKSTART_PROBE_CONFIG_ENV_PREFIX,
 } from "./ProbeFixOnDeployment";
 
 /*
@@ -39,6 +41,14 @@ import {
  *   - Network device polls waiting: how many it polls at once.
  *   - Stalls (event-loop drift): CPU. Docker Compose's probes have no CPU
  *     setting, so there it is how many checks it runs at once.
+ *
+ * The standalone quickstart (compose.quickstart.yml, #13059) runs one
+ * probe, probe-1, set by GLOBAL_PROBE_1_* in the .env beside
+ * compose.quickstart.yml: its fixes name those and docker compose -f
+ * compose.quickstart.yml up -d, given the install kind. Its memory limit,
+ * GLOBAL_PROBE_1_MEMORY_LIMIT, is none unless .env sets one. Any other
+ * probe reads there as one run by hand: the quickstart reads no other
+ * probe's settings and has no Helm chart.
  */
 
 export type ProbeReplicaDegradedKind =
@@ -106,6 +116,9 @@ export const PROBE_REPLICA_DEGRADED_FIX: Readonly<{
   composeStalls: string;
   helmStalls: string;
   customStalls: string;
+  quickstartSyntheticChecks: string;
+  quickstartDevicePolls: string;
+  quickstartStalls: string;
 }> = {
   droppedResults: translationKey(
     "OneUptime did not take them in time: it was restarting or out of reach, or answered busy while its queue was full, and the probe's log says which. Fix that, then restart the probe: the count runs from when it started.",
@@ -133,6 +146,16 @@ export const PROBE_REPLICA_DEGRADED_FIX: Readonly<{
   ),
   customStalls: translationKey(
     "Give the probe more CPU where it runs, or have it run fewer checks at once: lower PROBE_MONITORING_WORKERS.",
+  ),
+  // The standalone quickstart's probe-1 (#13059), beside Docker Compose's.
+  quickstartSyntheticChecks: translationKey(
+    "Let it run more synthetic checks at once: raise {{setting}} in .env beside compose.quickstart.yml, and GLOBAL_PROBE_1_MEMORY_LIMIT with it if .env sets one, then run docker compose -f compose.quickstart.yml up -d. Each check takes up to 1.5 GiB of memory, so give the server the memory for them.",
+  ),
+  quickstartDevicePolls: translationKey(
+    "Let the probe poll more devices at once, and give it the CPU to match: raise {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+  ),
+  quickstartStalls: translationKey(
+    "Give the server more CPU, or have the probe run fewer checks at once: lower {{setting}} in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
   ),
 };
 
@@ -207,11 +230,33 @@ function nameReplicas(hostnames: Array<string>): string {
     : named;
 }
 
+/*
+ * How the first of a kind's copies is run, which names its fix: the
+ * standalone quickstart's probe-1 (quickstartPrefix, GLOBAL_PROBE_1),
+ * Docker Compose's (prefix), the chart's (helm), or by hand (none).
+ */
+interface ProbeRunBy {
+  quickstartPrefix: string | null;
+  prefix: string | null;
+  helm: ProbeHelmDeployment | null;
+}
+
 function getSyntheticChecksFix(
   replica: ProbeReplicaDiagnostics | undefined,
-  prefix: string | null,
-  helm: ProbeHelmDeployment | null,
+  runBy: ProbeRunBy,
 ): ProbeFix {
+  const prefix: string | null = runBy.prefix;
+  const helm: ProbeHelmDeployment | null = runBy.helm;
+
+  if (runBy.quickstartPrefix) {
+    return {
+      fix: PROBE_REPLICA_DEGRADED_FIX.quickstartSyntheticChecks,
+      values: {
+        setting: `${runBy.quickstartPrefix}_SYNTHETIC_MONITOR_MAX_CONCURRENCY`,
+      },
+    };
+  }
+
   if (prefix) {
     return {
       fix: PROBE_REPLICA_DEGRADED_FIX.composeSyntheticChecks,
@@ -242,10 +287,19 @@ function getSyntheticChecksFix(
   return { fix: PROBE_REPLICA_DEGRADED_FIX.customSyntheticChecks, values: {} };
 }
 
-function getDevicePollsFix(
-  prefix: string | null,
-  helm: ProbeHelmDeployment | null,
-): ProbeFix {
+function getDevicePollsFix(runBy: ProbeRunBy): ProbeFix {
+  const prefix: string | null = runBy.prefix;
+  const helm: ProbeHelmDeployment | null = runBy.helm;
+
+  if (runBy.quickstartPrefix) {
+    return {
+      fix: PROBE_REPLICA_DEGRADED_FIX.quickstartDevicePolls,
+      values: {
+        setting: `${runBy.quickstartPrefix}_NETWORK_DEVICE_POLL_CONCURRENCY`,
+      },
+    };
+  }
+
   if (prefix) {
     return {
       fix: PROBE_REPLICA_DEGRADED_FIX.composeDevicePolls,
@@ -263,10 +317,17 @@ function getDevicePollsFix(
   return { fix: INSTALLATION_HEALTH_CUSTOM_PROBE_FIX.devicePolls, values: {} };
 }
 
-function getStallsFix(
-  prefix: string | null,
-  helm: ProbeHelmDeployment | null,
-): ProbeFix {
+function getStallsFix(runBy: ProbeRunBy): ProbeFix {
+  const prefix: string | null = runBy.prefix;
+  const helm: ProbeHelmDeployment | null = runBy.helm;
+
+  if (runBy.quickstartPrefix) {
+    return {
+      fix: PROBE_REPLICA_DEGRADED_FIX.quickstartStalls,
+      values: { setting: `${runBy.quickstartPrefix}_MONITORING_WORKERS` },
+    };
+  }
+
   if (prefix) {
     return {
       fix: PROBE_REPLICA_DEGRADED_FIX.composeStalls,
@@ -287,15 +348,20 @@ function getStallsFix(
 /*
  * The findings of one probe's copies: one for each kind of trouble any of
  * them has, in PROBE_REPLICA_DEGRADED_KINDS' order. `secondsWords` says a
- * number of seconds ("{{count}} seconds"), the catalogue's.
+ * number of seconds ("{{count}} seconds"), the catalogue's. `installKind`
+ * says the standalone quickstart's (#13059); left out, the fixes read as
+ * they always did.
  */
 export function getProbeReplicaDegradedFindings(data: {
   probe: ProbeFleetProbeDiagnostics;
   secondsWords: Readonly<{ one: string; other: string }>;
+  installKind?: ServerInstallKind | null | undefined;
 }): Array<ProbeReplicaDegradedFinding> {
   const findings: Array<ProbeReplicaDegradedFinding> = [];
   const counts: Partial<Record<ProbeReplicaIssueKind, number>> =
     data.probe.evaluation?.issueCountsByKind || {};
+  const isQuickstart: boolean =
+    data.installKind === ServerInstallKind.DockerComposeQuickstart;
 
   for (const kind of PROBE_REPLICA_DEGRADED_KINDS) {
     const affected: {
@@ -325,9 +391,22 @@ export function getProbeReplicaDegradedFindings(data: {
     const prefix: string | null = readProbeConfigEnvPrefix(
       first?.configEnvPrefix,
     );
-    const helm: ProbeHelmDeployment | null = prefix
-      ? null
-      : readProbeHelmDeployment(first?.helmDeployment);
+    /*
+     * On the standalone quickstart, its probe-1 names the quickstart's own
+     * steps, and any other probe the PROBE_* variables of one run by hand.
+     */
+    const runBy: ProbeRunBy = isQuickstart
+      ? {
+          quickstartPrefix:
+            prefix === QUICKSTART_PROBE_CONFIG_ENV_PREFIX ? prefix : null,
+          prefix: null,
+          helm: null,
+        }
+      : {
+          quickstartPrefix: null,
+          prefix: prefix,
+          helm: prefix ? null : readProbeHelmDeployment(first?.helmDeployment),
+        };
     const values: Record<string, string> = {
       replicas: nameReplicas(hostnames) || data.probe.probeName,
     };
@@ -353,11 +432,11 @@ export function getProbeReplicaDegradedFindings(data: {
         break;
       }
       case ProbeReplicaIssueKind.SyntheticSaturated: {
-        fix = getSyntheticChecksFix(first, prefix, helm);
+        fix = getSyntheticChecksFix(first, runBy);
         break;
       }
       case ProbeReplicaIssueKind.DevicePollSaturated: {
-        fix = getDevicePollsFix(prefix, helm);
+        fix = getDevicePollsFix(runBy);
         break;
       }
       case ProbeReplicaIssueKind.HighEventLoopDrift: {
@@ -372,7 +451,7 @@ export function getProbeReplicaDegradedFindings(data: {
           count: Math.max(1, Math.round(driftMs / 1000)),
           ...data.secondsWords,
         };
-        fix = getStallsFix(prefix, helm);
+        fix = getStallsFix(runBy);
         break;
       }
     }

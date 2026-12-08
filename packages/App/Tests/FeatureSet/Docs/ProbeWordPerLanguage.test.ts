@@ -199,12 +199,13 @@ function asName(words: ProbeWords): OneName {
  * environment variable (PROBE_KEY), a list of a JSON object's fields
  * ({probeName, isConnected}), an endpoint's path, which no language
  * translates (/metrics/probe-scheduling, in OneUptime Health's fix), a Helm
- * value with Probe inside its name (registerProbeKey), and one of
+ * value with Probe inside its name (registerProbeKey), one of
  * OneUptime's images with its tag (oneuptime/probe:{{serverRelease}}, in
- * OneUptime Health's release fixes).
+ * OneUptime Health's release fixes), and the standalone quickstart's probe
+ * service (probe-1, in its update fix, #13059).
  */
 const NAMES_NOT_WORDS: RegExp =
-  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\{[A-Za-z_][\w]*(?:,\s*[A-Za-z_][\w]*)+\}|(?<![\w/])\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+|\b[a-z]+Probe[A-Z][A-Za-z0-9]*\b|\boneuptime\/[a-z0-9_-]+(?::(?:\{\{\w+\}\}|[\w.-]+))?/g;
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\{[A-Za-z_][\w]*(?:,\s*[A-Za-z_][\w]*)+\}|(?<![\w/])\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+|\b[a-z]+Probe[A-Z][A-Za-z0-9]*\b|\boneuptime\/[a-z0-9_-]+(?::(?:\{\{\w+\}\}|[\w.-]+))?|\bprobe-1\b/g;
 
 /*
  * The other word a text says for a probe, or the explorer word where its

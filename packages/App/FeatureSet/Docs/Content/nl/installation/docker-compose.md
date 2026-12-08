@@ -138,9 +138,8 @@ De snelstart draait OneUptime vanuit één bestand, om het uit te proberen: gebr
 - `npm run backup` en `npm run restore`, en wat Serverinstelling in het Admin Dashboard van hun back-ups toont: [Een back-up van de snelstart maken](#een-back-up-van-de-snelstart-maken) doet het met de hand.
 - `npm run doctor`, en de controles die `npm start` doet voor en nadat het OneUptime start: de snelstart heeft hieronder een eigen doctor.
 - Geheugenlimieten afgestemd op de server: stel ze bij minder dan 16 GB geheugen zelf in `.env` in, zoals de kop van het bestand laat zien.
-- De overlay voor weinig RAM en de schaal-overlay, de meegeleverde ClamAV en het append-only-bestand van Valkey (`VALKEY_APPEND_ONLY`).
+- De overlay voor weinig RAM en de schaal-overlay.
 - OTLP via gRPC op poort 4317, die de volledige installatie opent: de snelstart opent hem alleen zolang `ONEUPTIME_OTLP_GRPC_PORT` in `.env` is ingesteld, zoals de kop van het bestand laat zien.
-- Een eigen certificeringsinstantie (`TRUSTED_CA_CERTIFICATES_FILE`): de snelstart koppelt zo'n bestand niet.
 
 Als u Docker met de Compose v2-plugin al hebt en OneUptime wilt starten zonder de repository te klonen of Node.js op de host te installeren, downloadt u het zelfstandige bestand `compose.quickstart.yml`, met het seccomp-profiel van de sonde ernaast, en start u het in die map:
 
@@ -484,7 +483,7 @@ Om het certificaat te vernieuwen, kopieert u de nieuwe bestanden over de oude, o
 
 **OneUptime-gezondheid** in het Admin Dashboard waarschuwt 14 dagen voordat het certificaat waarmee `HOST` wordt geserveerd verloopt, en stuurt de serverbeheerders een e-mail. Het zegt ook wanneer de ingress in plaats daarvan zijn tijdelijke certificaat serveert, wat gebeurt wanneer hij het uwe nog nooit heeft kunnen serveren, en waar u moet kijken.
 
-De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt geen map `certs`: draai OneUptime met het installatieprogramma om uw eigen certificaat te gebruiken.
+De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt de map `certs` naast `compose.quickstart.yml` op dezelfde manier aan zijn ingress: kopieer de bestanden daarheen, zet dezelfde regels in zijn `.env` en voer `docker compose -f compose.quickstart.yml up -d` uit. Bestaat de map niet, dan maakt Docker hem aan zodra de snelstart start, op Linux met root als eigenaar: maak hem eerst zelf aan met `mkdir certs` om er zonder `sudo` bestanden in te kopiëren. De snelstart heeft geen `npm start` dat de bestanden controleert: als zijn ingress ze niet serveert, zegt `docker compose -f compose.quickstart.yml logs ingress` waarom.
 
 ### Uw eigen reverse proxy gebruiken
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` controleert eerst het bestand. Het stopt wanneer het bestand ontbreekt of geen certificaat bevat, en zegt hoeveel certificeringsinstanties OneUptime vertrouwt.
 :::
 
-Docker Compose koppelt het bestand alleen-lezen aan de app, de ingress, de sondes en de globale Runner, en aan de worker, de kritieke worker en de telemetry writer van de schaal-overlay. Elk daarvan vertrouwt het naast de openbare certificeringsinstanties: voor e-mail, single sign-on, webhooks, LLM-providers, Let's Encrypt of [uw eigen ACME-server](#certificaten-bestellen-bij-een-andere-acme-server-of-via-dns), en elke monitor. Bij het starten geven de sondes het ook aan de browsers van synthetische monitors. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt zo'n bestand niet: draai OneUptime met het installatieprogramma om een eigen certificeringsinstantie te vertrouwen.
+Docker Compose koppelt het bestand alleen-lezen aan de app, de ingress, de sondes en de globale Runner, en aan de worker, de kritieke worker en de telemetry writer van de schaal-overlay. Elk daarvan vertrouwt het naast de openbare certificeringsinstanties: voor e-mail, single sign-on, webhooks, LLM-providers, Let's Encrypt of [uw eigen ACME-server](#certificaten-bestellen-bij-een-andere-acme-server-of-via-dns), en elke monitor. Bij het starten geven de sondes het ook aan de browsers van synthetische monitors. De [zelfstandige snelstart](#zelfstandige-snelstart-geen-clone-geen-nodejs) koppelt het op dezelfde manier aan zijn app, ingress, sonde, globale Runner en doctor: noem het in zijn `.env`, vanuit de map waarin `compose.quickstart.yml` staat, zoals `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`, en voer daarna `docker compose -f compose.quickstart.yml up -d` uit. Hij heeft geen `npm start` dat het bestand controleert: als het bestand er niet is, stopt de start voordat er een container wordt vervangen.
 
 Elke container leest het bestand wanneer hij start. Herstart OneUptime nadat u de inhoud van het bestand hebt gewijzigd:
 
@@ -1644,6 +1643,10 @@ Download het bestand elke keer: het bevat de instellingen van elke release en hu
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#instellingen-waarvan-de-standaardwaarde-is-gewijzigd) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 Net als bij `npm run update` draaien de databasemigraties van de nieuwe release terwijl de app start: `up -d` wacht er tot 20 minuten op, en start `ingress`, `probe-1` en `global-runner` zodra de app klaar is. Stopt het met `dependency failed to start` terwijl `docker compose -f compose.quickstart.yml logs app` nog `Still applying` zegt, laat de migratie dan afmaken en voer daarna opnieuw `docker compose -f compose.quickstart.yml up -d` uit.
+
+Vanaf de release na 18.4.0 bewaart de Valkey van de snelstart zijn gegevens in een volume `valkey` en leest hij `VALKEY_APPEND_ONLY` uit de `.env`, zoals die van de volledige installatie: zonder die regel is het `no`, en bewaart Valkey niets op schijf, zoals voorheen. Zet daar `VALKEY_APPEND_ONLY=yes` om de taken die wachten om te draaien en de telemetrie die al is aangenomen te bewaren bij een herstart van Valkey. De meegeleverde ClamAV start alleen als de `.env` `COMPOSE_PROFILES=clamav` bevat, en OneUptime scant uploads ermee zodra daar ook `CLAMAV_HOST=clamav` staat.
+
+Het nieuwe bestand koppelt ook de map `certs` ernaast aan de ingress, en het bestand dat `TRUSTED_CA_CERTIFICATES_FILE` noemt aan de app, de ingress, de sonde, de globale Runner en de doctor, zoals de volledige installatie doet: uw eigen certificaat en uw eigen certificeringsinstantie werken vanuit de `.env`. Docker maakt de map `certs` leeg aan als die er niet is. Zet uw `.env` al `TRUSTED_CA_CERTIFICATES_FILE`, dat voorheen geen enkele container bereikte, leg dat bestand dan op zijn plaats voordat u bijwerkt: zolang het er niet is, stopt `up -d` met Docker's `bind source path does not exist` voordat het een container vervangt.
 
 ### Een back-up van de snelstart maken
 

@@ -73,6 +73,7 @@ export const DATASTORE_VERSION_WORDS: Readonly<{
     fix: string;
     fixOnDockerCompose: string;
     fixOnKubernetes: string;
+    fixOnDockerComposeQuickstart: string;
   };
   untested: { words: string; fix: string };
 }> = {
@@ -99,6 +100,13 @@ export const DATASTORE_VERSION_WORDS: Readonly<{
     ),
     fixOnKubernetes: translationKey(
       "Move the chart's PostgreSQL to CloudNativePG with postgresOperator.cnpg.migrateFrom: standalone, or upgrade a database of your own as its provider describes.",
+    ),
+    /*
+     * The standalone quickstart (compose.quickstart.yml, #13059) pins its
+     * PostgreSQL and has no npm run upgrade-postgres: what holds there.
+     */
+    fixOnDockerComposeQuickstart: translationKey(
+      "Back up, then upgrade a database of your own as its provider describes. The quickstart's own PostgreSQL is the version compose.quickstart.yml names: the quickstart has no command that moves its data to a newer version.",
     ),
   },
   untested: {

@@ -49,9 +49,17 @@ OneUptime は次のように伝えます:
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+[スタンドアロン・クイックスタート](/docs/installation/docker-compose#スタンドアロンクイックスタートクローン不要nodejs-不要) では、`.env` で `ENCRYPTION_SECRET` を設定していた場合はその `.env` のバックアップを、そうでなければ `oneuptime-secrets.tar` を探します。これは、クイックスタートが鍵を保管する `server-secrets` ボリュームの[バックアップ](/docs/installation/docker-compose#クイックスタートをバックアップする)です。次のコマンドでバックアップから鍵を表示できます:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### ENCRYPTION_SECRET をその値に戻す
 
 Docker Compose では、その値を `config.env` に書いて `npm start` を実行します。Kubernetes では、`encryptionSecret` (またはチャートに渡す Secret) をその値にして `helm upgrade` を実行します。`ENCRYPTION_SECRET_FILE` がファイルを指定している場合、OneUptime は代わりにそのファイルからキーを読み込み、それも起動時にだけ読み込みます。その値をそのファイル、またはファイルの取得元のシークレットストアに入れてから、OneUptime を再起動します (`npm start`、または `kubectl rollout restart deployment -n <namespace>`)。
+
+スタンドアロン・クイックスタートでは、その値を `compose.quickstart.yml` の横にある `.env` の `ENCRYPTION_SECRET` に書き、`docker compose -f compose.quickstart.yml up -d --force-recreate app ingress` を実行します: `init-secrets` が、OneUptime の起動前にその値を `server-secrets` ボリュームに書き込みます。
 :::
 
 その値がなければ、保存された認証情報を読み戻すことはできません。それでも今あるキーで OneUptime を起動するには、`ALLOW_ENCRYPTION_SECRET_MISMATCH=true` を設定します。Docker Compose では `config.env` に、Kubernetes ではチャートの `extraEnv` に設定します:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+スタンドアロン・クイックスタートでは、`compose.quickstart.yml` の横にある `.env` に `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` を設定してから、`docker compose -f compose.quickstart.yml up -d` を実行します。
 
 すると OneUptime は起動し、起動のたびにキーが一致しないことを伝え、それ以降に書き込むものを今あるキーで暗号化します。保存されていた認証情報をそれぞれ入力し直し、API、プローブ、取り込みのキーを新しく作成してください。`ENCRYPTION_SECRET` が正しくなったら、この設定を取り除いてください。二つのキーで書かれた値が混在すると、どちらか一方だけの場合より復旧が難しくなります。 データの書き込みに使ったキーが完全に失われた場合は、代わりに一つの意図的な手順で締めくくります。OneUptime が持っているキーを、データベースのキーにする手順です。`adopt` の入力を求め、そのキーでデータベースのキーチェックを書き込むので、OneUptime は再び起動のたびにそのキーを確認します。また、そのキーでまだ復号できない保存済みの値を、テーブル、列、行ごとに一覧表示します。それが入力し直す認証情報です。その後この設定を取り除くと、**OneUptime のヘルス** の **暗号化シークレット** の検出結果が消えます:
 
@@ -83,6 +93,8 @@ kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.j
 
 その後 `extraEnv` から `ALLOW_ENCRYPTION_SECRET_MISMATCH` を取り除き、`helm upgrade` を実行します。
 :::
+
+スタンドアロン・クイックスタートでは、その検出結果の **ENCRYPTION_SECRET を採用** を押し、`compose.quickstart.yml` の横にある `.env` から `ALLOW_ENCRYPTION_SECRET_MISMATCH` を取り除いてから、`docker compose -f compose.quickstart.yml up -d` を実行します。
 
 ## ENCRYPTION_SECRET をローテーションする
 

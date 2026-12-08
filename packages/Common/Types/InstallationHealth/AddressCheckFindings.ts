@@ -23,7 +23,8 @@ import { translationKey } from "../Translator";
  *
  * Each step that failed (AddressCheck) is a finding of OneUptime Health's
  * catalogue - its title, its guide - in words for what the check saw, with
- * the fix of the proxy its answers named (ProxyFixes). The server builds
+ * the fix of the proxy its answers named (ProxyFixes), in the standalone
+ * quickstart's own words on it (#13059). The server builds
  * them, and everyone says them as built: `npm run doctor` and diagnose.sh
  * print them under the ids they carry, and Admin > Health > Network &
  * domains shows each under its step. OTLP over gRPC that does not get
@@ -185,7 +186,7 @@ export default class AddressCheckFindings {
       level: level,
       title: catalogue.title,
       words: words,
-      fix: getProxyFix(fixKind, result.proxy),
+      fix: getProxyFix(fixKind, result.proxy, installKind),
       values: values,
       guidePath: InstallationHealthUtil.getGuide(id, installKind),
     });

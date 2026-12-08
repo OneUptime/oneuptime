@@ -23,7 +23,11 @@ import InstallationHealthUtil, {
   InstallationHealthSharedVisitorAddress,
   InstallationHealthTlsCertificateIssue,
 } from "./InstallationHealth";
-import { readServerInstallKind } from "./InstallKindWords";
+import {
+  InstallKindWords,
+  getInstallKindWords,
+  readServerInstallKind,
+} from "./InstallKindWords";
 import NetworkCheckUtil, {
   NetworkCheckHostResult,
   NetworkCheckOutcome,
@@ -273,6 +277,7 @@ export const NETWORK_PAGE_WORDS: Readonly<{
   sharedAddressesNone: string;
   sharedAddressesNotRead: string;
   aroundTheProxy: string;
+  aroundTheProxyOnQuickstart: string;
   direct: string;
   throughProxy: string;
 }> = {
@@ -347,8 +352,27 @@ export const NETWORK_PAGE_WORDS: Readonly<{
   aroundTheProxy: translationKey(
     "Checked where OneUptime runs: npm run doctor on Docker Compose and diagnose.sh on Kubernetes say when its gateway can be opened without going through your proxy.",
   ),
+  /*
+   * The standalone quickstart's (#13059): its doctor reads neither its
+   * ports nor TRUSTED_PROXY_HOPS (Scripts/Install/QuickstartDoctor.js),
+   * so nothing says it. Its gateway's ports are .env's
+   * ONEUPTIME_HTTP_PORT and STATUS_PAGE_HTTPS_PORT, as on Docker Compose.
+   */
+  aroundTheProxyOnQuickstart: translationKey(
+    "Not checked on the quickstart: its doctor does not say when its gateway can be opened without going through your proxy. With the proxy on this server, publish the gateway on 127.0.0.1 only, such as ONEUPTIME_HTTP_PORT=127.0.0.1:8080 and STATUS_PAGE_HTTPS_PORT=127.0.0.1:8443 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+  ),
   direct: translationKey("Direct"),
   throughProxy: translationKey("Through the proxy {{proxy}}"),
+};
+
+/*
+ * Where the gateway around the proxy is checked, beside `aroundTheProxy`,
+ * which names Docker Compose's and Kubernetes' doctors: the standalone
+ * quickstart's own (#13059), whose doctor does not check it.
+ */
+export const NETWORK_PAGE_AROUND_THE_PROXY_ON: InstallKindWords = {
+  [ServerInstallKind.DockerComposeQuickstart]:
+    NETWORK_PAGE_WORDS.aroundTheProxyOnQuickstart,
 };
 
 /*
@@ -785,7 +809,13 @@ export default class NetworkPageUtil {
       key: "around-the-proxy",
       title: NETWORK_PAGE_TITLES.aroundTheProxy,
       state: NetworkPageRowState.NotChecked,
-      detail: words(NETWORK_PAGE_WORDS.aroundTheProxy),
+      detail: words(
+        getInstallKindWords({
+          installKind: page.installKind,
+          both: NETWORK_PAGE_WORDS.aroundTheProxy,
+          byInstallKind: NETWORK_PAGE_AROUND_THE_PROXY_ON,
+        }),
+      ),
       finding: null,
     });
 

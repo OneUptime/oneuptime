@@ -14,7 +14,6 @@ import ComponentVersionsUtil, {
   ComponentProcessVersion,
   ComponentRelease,
   ComponentRunnerVersion,
-  GLOBAL_RUNNER_RELEASE_FIX,
   InstallationVersions,
 } from "Common/Types/InstallationHealth/ComponentVersions";
 import ProcessHealthUtil from "Common/Types/InstallationHealth/ProcessHealth";
@@ -286,6 +285,10 @@ export const VersionsList: FunctionComponent<{
   const probeFix: string = ComponentVersionsUtil.getGlobalProbeReleaseFix(
     versions.installKind,
   );
+  // The standalone quickstart updates its global-runner with its own steps (#13059).
+  const runnerFix: string = ComponentVersionsUtil.getGlobalRunnerReleaseFix(
+    versions.installKind,
+  );
 
   return (
     <div className="space-y-6">
@@ -460,7 +463,7 @@ export const VersionsList: FunctionComponent<{
                 <ReleaseLine
                   serverVersion={serverVersion}
                   version={runner.version}
-                  fix={GLOBAL_RUNNER_RELEASE_FIX}
+                  fix={runnerFix}
                   testId="version-release"
                 />
               </li>

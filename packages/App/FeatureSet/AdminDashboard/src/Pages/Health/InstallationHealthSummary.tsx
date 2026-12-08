@@ -162,15 +162,24 @@ export const INSTALLATION_HEALTH_COPY: {
 
 /*
  * The description on an install that has no npm run doctor (#12793): on
- * Kubernetes, OneUptime's check is diagnose.sh; a server that cannot tell
+ * Kubernetes, OneUptime's check is diagnose.sh; on the standalone
+ * quickstart, its own doctor service (#13059); a server that cannot tell
  * how it was installed names both. Docker Compose's is the description
  * above.
  */
 export const INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL: Readonly<
-  Record<ServerInstallKind.Kubernetes | ServerInstallKind.Unknown, string>
+  Record<
+    | ServerInstallKind.Kubernetes
+    | ServerInstallKind.DockerComposeQuickstart
+    | ServerInstallKind.Unknown,
+    string
+  >
 > = {
   [ServerInstallKind.Kubernetes]: translationKey(
     "Checked every 5 minutes, worst first. On Kubernetes, ./diagnose.sh also checks the pods, the address and the certificate.",
+  ),
+  [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+    "Checked every 5 minutes, worst first. On the server, docker compose -f compose.quickstart.yml run --rm doctor also checks the databases and the app.",
   ),
   [ServerInstallKind.Unknown]: translationKey(
     "Checked every 5 minutes, worst first. On the server, npm run doctor (Docker Compose) or ./diagnose.sh (Kubernetes) also checks the containers, the address and the certificate.",
@@ -193,6 +202,10 @@ export const getInstallationHealthDescription: (
           [ServerInstallKind.Kubernetes]:
             INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
               ServerInstallKind.Kubernetes
+            ],
+          [ServerInstallKind.DockerComposeQuickstart]:
+            INSTALLATION_HEALTH_DESCRIPTION_ON_INSTALL[
+              ServerInstallKind.DockerComposeQuickstart
             ],
         },
       })

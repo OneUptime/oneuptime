@@ -49,9 +49,17 @@ Se i din backup af `config.env`, i dit hemmelighedslager eller i Secret'en for d
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
+På den [selvstændige hurtigstart](/docs/installation/docker-compose#selvstændig-hurtigstart-ingen-kloning-ingen-nodejs) skal du kigge i din backup af dens `.env`, hvis den satte `ENCRYPTION_SECRET`, eller i `oneuptime-secrets.tar`, [dens backup](/docs/installation/docker-compose#tag-backup-af-hurtigstarten) af volumen `server-secrets`, hvor hurtigstarten gemmer nøglen. Dette udskriver den fra backuppen:
+
+```bash
+tar -x -O -f oneuptime-secrets.tar oneuptime-secrets/ENCRYPTION_SECRET
+```
+
 ### Sæt ENCRYPTION_SECRET tilbage til den
 
 Med Docker Compose sætter du den i `config.env` og kører `npm start`. Med Kubernetes sætter du `encryptionSecret` (eller den Secret, du giver chartet) til den og kører `helm upgrade`. Når `ENCRYPTION_SECRET_FILE` nævner en fil, læser OneUptime nøglen fra den fil i stedet, og kun ved opstart: læg værdien i den fil, eller i det hemmelighedslager, den kommer fra, og genstart så OneUptime (`npm start`, eller `kubectl rollout restart deployment -n <namespace>`).
+
+På den selvstændige hurtigstart skal du sætte den i `ENCRYPTION_SECRET` i `.env` ved siden af `compose.quickstart.yml` og køre `docker compose -f compose.quickstart.yml up -d --force-recreate app ingress`: dens `init-secrets` skriver den ind i volumen `server-secrets`, før OneUptime starter.
 :::
 
 Uden den værdi kan de gemte loginoplysninger ikke læses igen. For alligevel at starte OneUptime med den nøgle, den har, skal du sætte `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`: i `config.env` med Docker Compose eller i chartets `extraEnv` med Kubernetes:
@@ -61,6 +69,8 @@ extraEnv:
   - name: ALLOW_ENCRYPTION_SECRET_MISMATCH
     value: "true"
 ```
+
+På den selvstændige hurtigstart skal du sætte `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` i `.env` ved siden af `compose.quickstart.yml` og derefter køre `docker compose -f compose.quickstart.yml up -d`.
 
 OneUptime starter så, siger ved hver start, at nøglen ikke matcher, og krypterer det, den skriver fra da af, med den nøgle, den har. Indtast hver gemt loginoplysning igen, og lav nye API-, sonde- og indtagelsesnøgler. Fjern indstillingen, når `ENCRYPTION_SECRET` er rigtig: en blanding af værdier under to nøgler er sværere at gendanne end hver af dem. Når den nøgle, dataene blev skrevet med, er tabt for altid, så afslut i stedet med ét bevidst trin: gør den nøgle, OneUptime har, til databasens. Trinnet beder dig skrive `adopt`, skriver databasens nøgletjek med den nøgle, så OneUptime igen tjekker den ved hver start, og viser de gemte værdier, der stadig ikke kan dekrypteres med den, efter tabel, kolonne og række: det er de loginoplysninger, du skal indtaste igen. Fjern så indstillingen, og fundet **Krypteringshemmelighed** på **OneUptime-tilstand** forsvinder:
 
@@ -83,6 +93,8 @@ kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.j
 
 Fjern så `ALLOW_ENCRYPTION_SECRET_MISMATCH` fra `extraEnv`, og kør `helm upgrade`.
 :::
+
+På den selvstændige hurtigstart skal du trykke på **Overtag ENCRYPTION_SECRET** ved det fund, så fjerne `ALLOW_ENCRYPTION_SECRET_MISMATCH` fra `.env` ved siden af `compose.quickstart.yml` og køre `docker compose -f compose.quickstart.yml up -d`.
 
 ## Roter ENCRYPTION_SECRET
 

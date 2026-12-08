@@ -138,9 +138,8 @@ curl -fsSL https://oneuptime.com/install.sh | \
 - `npm run backup` 和 `npm run restore`，以及 Admin Dashboard 的服务器设置中显示的有关其备份的信息：[备份快速开始](#备份快速开始)改为手动完成。
 - `npm run doctor`，以及 `npm start` 在启动 OneUptime 前后所做的检查：快速开始有它自己的 doctor，见下文。
 - 按服务器大小设定的内存上限：内存少于 16 GB 时，请按文件开头的说明，自己在 `.env` 中设置。
-- low-RAM 和 scale 覆盖文件、自带的 ClamAV，以及 Valkey 的 append-only 文件（`VALKEY_APPEND_ONLY`）。
+- low-RAM 和 scale 覆盖文件。
 - 端口 4317 上基于 gRPC 的 OTLP，完整安装会打开它：快速开始只有在 `.env` 设置了 `ONEUPTIME_OTLP_GRPC_PORT` 时才会打开它，如文件开头所示。
-- 你自己的证书颁发机构（`TRUSTED_CA_CERTIFICATES_FILE`）：快速开始不会挂载这样的文件。
 
 如果你已经安装了带 Compose v2 插件的 Docker，并希望在不克隆仓库或不在主机上安装 Node.js 的情况下启动 OneUptime，可以下载独立的 `compose.quickstart.yml` 文件，并在它旁边放上探测器的 seccomp 配置文件，然后在该文件夹中启动：
 
@@ -484,7 +483,7 @@ npm start
 
 Admin Dashboard 中的 **OneUptime 健康状况** 会在 `HOST` 所用的证书到期前 14 天发出警告，并给服务器管理员发送电子邮件。当 ingress 改为提供它的临时证书时（这发生在它从未能够提供你的证书时），它也会说明，并指出该去哪里查看。
 
-[独立快速开始](#独立快速开始无需克隆无需-nodejs)不挂载 `certs` 文件夹：要使用你自己的证书，请用安装程序运行 OneUptime。
+[独立快速开始](#独立快速开始无需克隆无需-nodejs)也以同样的方式把 `compose.quickstart.yml` 旁边的 `certs` 文件夹挂载到它的 ingress 中：把文件复制到那里，在它的 `.env` 中写入同样的几行，然后运行 `docker compose -f compose.quickstart.yml up -d`。文件夹不存在时，Docker 会在快速开始启动时创建它，在 Linux 上其所有者为 root：要不用 `sudo` 就能把文件复制进去，请先用 `mkdir certs` 自己创建它。快速开始没有检查这些文件的 `npm start`：如果它的 ingress 没有提供这些证书，`docker compose -f compose.quickstart.yml logs ingress` 会说明原因。
 
 ### 使用你自己的反向代理
 
@@ -1098,7 +1097,7 @@ npm start
 `npm start` 会先检查该文件。文件缺失或其中没有证书时，它会停止；否则它会说明 OneUptime 信任多少个证书颁发机构。
 :::
 
-Docker Compose 以只读方式把该文件挂载到应用、ingress、探测器和全局 Runner 中，以及扩展覆盖配置的 worker、critical worker 和遥测写入器中。它们每一个除了信任公共证书颁发机构，也信任该文件中的机构：用于邮件、单点登录、Webhook、LLM 提供商、Let's Encrypt 或[你自己的 ACME 服务器](#从其他-acme-服务器或通过-dns-申请证书)，以及每个监视器。探测器启动时，还会把它交给合成监视器的浏览器。[独立快速开始](#独立快速开始无需克隆无需-nodejs)不会挂载这样的文件：要信任你自己的证书颁发机构，请用安装程序运行 OneUptime。
+Docker Compose 以只读方式把该文件挂载到应用、ingress、探测器和全局 Runner 中，以及扩展覆盖配置的 worker、critical worker 和遥测写入器中。它们每一个除了信任公共证书颁发机构，也信任该文件中的机构：用于邮件、单点登录、Webhook、LLM 提供商、Let's Encrypt 或[你自己的 ACME 服务器](#从其他-acme-服务器或通过-dns-申请证书)，以及每个监视器。探测器启动时，还会把它交给合成监视器的浏览器。[独立快速开始](#独立快速开始无需克隆无需-nodejs)也以同样的方式把它挂载到自己的应用、ingress、探测器、全局 Runner 和 doctor 中：在它的 `.env` 中按 `compose.quickstart.yml` 所在文件夹的相对路径指定它，例如 `TRUSTED_CA_CERTIFICATES_FILE=./certs/ca-certificates.pem`，然后运行 `docker compose -f compose.quickstart.yml up -d`。它没有检查该文件的 `npm start`：文件不存在时，启动会在替换任何容器之前停止。
 
 每个容器在启动时读取该文件。更改文件内容后，请重新启动 OneUptime：
 
@@ -1644,6 +1643,10 @@ docker compose -f compose.quickstart.yml up -d
 The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#默认值已更改的设置) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
 与 `npm run update` 一样，新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
+
+从 18.4.0 之后的版本起，快速开始的 Valkey 把数据保存在 `valkey` 卷中，并像完整安装的 Valkey 一样从 `.env` 读取 `VALKEY_APPEND_ONLY`：不设置时为 `no`，Valkey 和以前一样不在磁盘上保存任何内容。在那里设置 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重启后保留等待运行的任务和已接收的遥测数据。自带的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 时才会启动，再加上 `CLAMAV_HOST=clamav` 后，OneUptime 会用它扫描上传的文件。
+
+新文件还会像完整安装一样，把它旁边的 `certs` 文件夹挂载到 ingress 中，并把 `TRUSTED_CA_CERTIFICATES_FILE` 指向的文件挂载到应用、ingress、探测器、全局 Runner 和 doctor 中：你自己的证书和你自己的证书颁发机构都可以通过 `.env` 使用。`certs` 文件夹不存在时，Docker 会创建一个空文件夹。如果你的 `.env` 已经设置了 `TRUSTED_CA_CERTIFICATES_FILE`（以前它不会传到任何容器），请在更新前把该文件放到位：在它不存在期间，`up -d` 会在替换任何容器之前以 Docker 的 `bind source path does not exist` 停止。
 
 ### 备份快速开始
 

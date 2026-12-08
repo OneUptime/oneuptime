@@ -15,6 +15,8 @@ import ReceivingGapsUtil, {
   ReceivingGapReason,
   ReceivingPeriod,
 } from "../../Utils/Telemetry/ReceivingGaps";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
+import { InstallKindWords, getInstallKindWords } from "./InstallKindWords";
 
 /*
  * WHEN ONEUPTIME WAS NOT RECEIVING, AND THE TELEMETRY IT ACCEPTED AND LOST
@@ -169,9 +171,20 @@ export interface NotReceivingVerdict {
   totalMs: number;
 }
 
-// What each reason a loss was recorded for says in a finding, and its fix.
+/*
+ * What each reason a loss was recorded for says in a finding, and its fix:
+ * `fix` for every install, and `fixOn`, where its steps differ, the words
+ * of an install of its own (InstallKindWords), which getTelemetryLostFix
+ * picks. The fix of the queue's Valkey names config.env, npm start and the
+ * Helm values, none of which the standalone quickstart has: its Valkey
+ * reads VALKEY_APPEND_ONLY from the .env beside compose.quickstart.yml and
+ * keeps its file in the valkey volume, as the full install's does (#13059).
+ */
 export const TELEMETRY_LOST_WORDS: Readonly<
-  Record<TelemetryIngestLossReason, { words: string; fix: string }>
+  Record<
+    TelemetryIngestLossReason,
+    { words: string; fix: string; fixOn?: InstallKindWords | undefined }
+  >
 > = {
   [TelemetryIngestLossReason.StorageRefused]: {
     words: translationKey(
@@ -188,6 +201,11 @@ export const TELEMETRY_LOST_WORDS: Readonly<
     fix: translationKey(
       "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Keep Valkey's data across restarts: set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. If Valkey already keeps its data, read its log (docker compose -f compose.quickstart.yml logs valkey) for a flush or a failover.",
+      ),
+    },
   },
   [TelemetryIngestLossReason.BodyExpired]: {
     words: translationKey(
@@ -196,6 +214,12 @@ export const TELEMETRY_LOST_WORDS: Readonly<
     fix: translationKey(
       "Give the workers that store telemetry more CPU and memory, or more replicas, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health.",
     ),
+    // The quickstart's app container works its queues itself: it has no workers to add replicas of.
+    fixOn: {
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Give the app container, which stores telemetry, more CPU and memory, such as a larger server, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health.",
+      ),
+    },
   },
   [TelemetryIngestLossReason.ScrubRulesUnreadable]: {
     words: translationKey(
@@ -238,6 +262,20 @@ export const NOT_RECEIVING_WORDS: Readonly<{
   ),
   ongoingFix: translationKey(
     "Check that the containers or pods that take in data are running, and read their log. A process with RECEIVES_INGRESS_TRAFFIC=false does not count.",
+  ),
+};
+
+/*
+ * The not-receiving fix in the standalone quickstart's own words (#13059),
+ * which getNotReceivingFix picks: its app container is the one process
+ * that takes in data, as it sets no RECEIVES_INGRESS_TRAFFIC, and it has no
+ * pods.
+ */
+export const NOT_RECEIVING_ONGOING_FIX_ON: Readonly<{
+  [ServerInstallKind.DockerComposeQuickstart]: string;
+}> = {
+  [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+    "Check that the app container, which takes in data, is running (docker compose -f compose.quickstart.yml ps), and read its log (docker compose -f compose.quickstart.yml logs app).",
   ),
 };
 
@@ -413,6 +451,41 @@ export default class ReceivingHistoryUtil {
       .sort((a: TelemetryLostVerdict, b: TelemetryLostVerdict): number => {
         return b.endsAt.getTime() - a.endsAt.getTime();
       });
+  }
+
+  /*
+   * The fix of telemetry lost for a reason, on this install: its own words
+   * where the reason has them (`fixOn`), otherwise the words for every
+   * install, as a server that cannot tell, or a caller that does not say,
+   * reads them.
+   */
+  public static getTelemetryLostFix(
+    reason: TelemetryIngestLossReason,
+    installKind?: ServerInstallKind | null | undefined,
+  ): string {
+    const words: { fix: string; fixOn?: InstallKindWords | undefined } =
+      TELEMETRY_LOST_WORDS[reason];
+
+    return getInstallKindWords({
+      installKind: installKind,
+      both: words.fix,
+      byInstallKind: words.fixOn,
+    });
+  }
+
+  /*
+   * The fix of a time OneUptime is still not receiving while every
+   * datastore answers, on this install: the standalone quickstart's own
+   * words, otherwise the words for every install.
+   */
+  public static getNotReceivingFix(
+    installKind?: ServerInstallKind | null | undefined,
+  ): string {
+    return getInstallKindWords({
+      installKind: installKind,
+      both: NOT_RECEIVING_WORDS.ongoingFix,
+      byInstallKind: NOT_RECEIVING_ONGOING_FIX_ON,
+    });
   }
 
   /*

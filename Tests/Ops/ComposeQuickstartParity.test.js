@@ -19,6 +19,14 @@
  * in .env reaches the service the setting of the same name in config.env
  * reaches in the full install; and hold the quickstart's probe to the full
  * install's hardening.
+ *
+ * Settings were not all (#13117, #13060): TRUSTED_CA_CERTIFICATES_FILE,
+ * SSL_CERTIFICATE_FILE and SSL_CERTIFICATE_KEY_FILE reached the quickstart's
+ * containers, but name files of the server that only the full install
+ * mounted, and its Valkey and ClamAV were not the full install's. So these
+ * check too that every file a setting names is mounted where each service
+ * that reads it reads it, and that Valkey and ClamAV run as in the full
+ * install.
  */
 
 const fs = require("fs");
@@ -36,12 +44,28 @@ const {
   SECRETS_FROM_VOLUMES,
   BEGIN_LINE,
   END_LINE,
+  MOUNTS,
+  STAND_IN,
+  MOUNTS_BEGIN_LINE,
+  MOUNTS_END_LINE,
+  SERVICES_BEGIN_LINE,
+  SERVICES_END_LINE,
   withDefaults,
   writtenSettings,
   settingsBlock,
   withSettingsBlock,
+  quickstartSourceOf,
+  quickstartMounts,
+  mountsBlock,
+  withMountsBlock,
+  withMountAliases,
+  withNamedVolumes,
+  writtenServiceLines,
+  writtenServices,
+  withWrittenServices,
   generatedQuickstart,
 } = require("../../Scripts/Install/GenerateQuickstart");
+const { pathInIngress } = require("../../packages/Nginx/HostCertificate");
 
 const REQUIRE_DOCKER = process.env.RUN_COMPOSE_DATABASE_RUNTIME_TESTS === "1";
 const describeWithCompose =
@@ -59,6 +83,10 @@ const PROBE_PROFILE_PATH = path.join(
 const SERVICE_NAMES = SERVICES.map((entry) => {
   return entry.service;
 });
+
+// How the quickstart's Valkey reads its password, from the server-secrets volume.
+const READ_PASSWORD =
+  'VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)";';
 
 /*
  * The settings a service of the quickstart may have otherwise than the full
@@ -172,8 +200,8 @@ function renderFullInstall(settings, configFlags) {
  * its own, with `dotEnv` (the text of a .env file) beside it, or no .env.
  */
 function renderQuickstart(dotEnv, configFlags) {
-  const folder = fs.mkdtempSync(
-    path.join(os.tmpdir(), "oneuptime-quickstart-"),
+  const folder = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-quickstart-")),
   );
 
   try {
@@ -185,10 +213,110 @@ function renderQuickstart(dotEnv, configFlags) {
       fs.writeFileSync(path.join(folder, ".env"), dotEnv);
     }
 
-    return composeConfig([file], folder, cleanEnvironment(), configFlags);
+    return Object.assign(
+      composeConfig([file], folder, cleanEnvironment(), configFlags),
+      // Where it was, which a path in .env is read from.
+      { folder },
+    );
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
+}
+
+/*
+ * The settings that name a file of the server: each that Compose reads, by
+ * Scripts/Install/SettingRegistry.json, and whose name ends in _FILE. For
+ * each, the paths the guide gives it, and where each service that reads the
+ * file reads it, in its container (#13117).
+ */
+const FILES_SETTINGS_NAME = {
+  // Node.js, where NODE_EXTRA_CA_CERTS points, in each service that sets it.
+  TRUSTED_CA_CERTIFICATES_FILE: {
+    values: ["./certs/ca-certificates.pem", "/srv/pki/corp-root-ca.pem"],
+    readers: (config) => {
+      return Object.keys(config.services).filter((name) => {
+        return Boolean(
+          (config.services[name].environment || {}).NODE_EXTRA_CA_CERTS,
+        );
+      });
+    },
+    readAt: (service) => {
+      return service.environment.NODE_EXTRA_CA_CERTS;
+    },
+  },
+  // The ingress, which serves HOST with it (Nginx/HostCertificate.js).
+  SSL_CERTIFICATE_FILE: {
+    values: ["./certs/oneuptime.crt"],
+    readers: () => {
+      return ["ingress"];
+    },
+    readAt: (service, value) => {
+      return pathInIngress(value);
+    },
+  },
+  SSL_CERTIFICATE_KEY_FILE: {
+    values: ["./certs/oneuptime.key"],
+    readers: () => {
+      return ["ingress"];
+    },
+    readAt: (service, value) => {
+      return pathInIngress(value);
+    },
+  },
+};
+
+/*
+ * The file of the server that `file`, a path in the container of `service`
+ * (rendered), is, through a bind mount of it: { file, readOnly }, or null
+ * when no mount has it.
+ */
+function serverFileOf(service, file) {
+  for (const volume of service.volumes || []) {
+    if (volume.type !== "bind") {
+      continue;
+    }
+
+    if (file === volume.target) {
+      return { file: volume.source, readOnly: volume.read_only === true };
+    }
+
+    if (file.startsWith(`${volume.target}/`)) {
+      return {
+        file: path.posix.join(
+          volume.source,
+          file.slice(volume.target.length + 1),
+        ),
+        readOnly: volume.read_only === true,
+      };
+    }
+  }
+
+  return null;
+}
+
+/*
+ * Each service of `config` (rendered from `folder`) that reads the file
+ * `name` names when set to `value`, and whether it has that file, read-only,
+ * where it reads it.
+ */
+function filesRead(config, folder, name, value) {
+  const entry = FILES_SETTINGS_NAME[name];
+  const expected = path.posix.isAbsolute(value)
+    ? value
+    : path.posix.join(folder, value);
+
+  return entry
+    .readers(config)
+    .sort()
+    .map((reader) => {
+      const service = config.services[reader];
+      const found = serverFileOf(service, entry.readAt(service, value));
+
+      return {
+        reader,
+        mounted: Boolean(found && found.file === expected && found.readOnly),
+      };
+    });
 }
 
 // Every setting of the four services that differs, but those allowed.
@@ -410,6 +538,430 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
       return withSettingsBlock("services: {}\n", "x");
     }).toThrow(/has no block/);
   });
+
+  /*
+   * The full install's mounts, as `docker compose config --no-interpolate`
+   * gives them: from its folder, even before a ${...}.
+   */
+  const ROOT = "/srv/oneuptime";
+  const CA_MOUNT = {
+    type: "bind",
+    source: `${ROOT}/\${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}`,
+    target: "/etc/oneuptime/trusted-ca-certificates.pem",
+    read_only: true,
+  };
+  const CERTS_MOUNT = {
+    type: "bind",
+    source: `${ROOT}/certs`,
+    target: "/etc/oneuptime/certs",
+    read_only: true,
+  };
+  const mountedConfig = (overrides) => {
+    return {
+      services: Object.assign(
+        {
+          app: { volumes: [CA_MOUNT] },
+          ingress: { volumes: [CA_MOUNT, CERTS_MOUNT] },
+          "probe-1": { volumes: [CA_MOUNT] },
+          "global-runner": { volumes: [CA_MOUNT] },
+        },
+        overrides || {},
+      ),
+    };
+  };
+
+  test("mounts the file a setting names from the folder the quickstart is in, with its seccomp profile, always there, standing in for none, and a folder beside it as Docker makes it (#13117)", () => {
+    const [file, folder] = MOUNTS;
+
+    expect(STAND_IN).toBe(`./${QUICKSTART_PROFILE}`);
+    expect(quickstartSourceOf(file, CA_MOUNT.source, ROOT)).toBe(
+      `\${TRUSTED_CA_CERTIFICATES_FILE:-./${QUICKSTART_PROFILE}}`,
+    );
+    expect(quickstartSourceOf(folder, CERTS_MOUNT.source, ROOT)).toBe(
+      "./certs",
+    );
+    // What it cannot mount from beside the file, it refuses.
+    expect(() => {
+      return quickstartSourceOf(file, `${ROOT}/certs/ca.pem`, ROOT);
+    }).toThrow(/a setting names/);
+    expect(() => {
+      return quickstartSourceOf(folder, "/etc/ssl/certs", ROOT);
+    }).toThrow(/a folder beside the compose file/);
+    expect(() => {
+      return quickstartSourceOf(folder, `${ROOT}/\${CERTS:-./certs}`, ROOT);
+    }).toThrow(/a folder beside the compose file/);
+  });
+
+  test("gives each service the mounts the full install's has, and the doctor and init-secrets the file too, in one order", () => {
+    expect(quickstartMounts(mountedConfig(), ROOT)).toEqual({
+      sources: {
+        "trusted-ca-certificates-file": `\${TRUSTED_CA_CERTIFICATES_FILE:-./${QUICKSTART_PROFILE}}`,
+        "certs-folder": "./certs",
+      },
+      services: {
+        app: ["trusted-ca-certificates-file"],
+        ingress: ["trusted-ca-certificates-file", "certs-folder"],
+        "probe-1": ["trusted-ca-certificates-file"],
+        "global-runner": ["trusted-ca-certificates-file"],
+        "init-secrets": ["trusted-ca-certificates-file"],
+        doctor: ["trusted-ca-certificates-file"],
+      },
+    });
+
+    // Named volumes of the full install's are no mount of the server's.
+    expect(
+      quickstartMounts(
+        mountedConfig({
+          app: {
+            volumes: [
+              { type: "volume", source: "data", target: "/data" },
+              CA_MOUNT,
+            ],
+          },
+        }),
+        ROOT,
+      ).services.app,
+    ).toEqual(["trusted-ca-certificates-file"]);
+  });
+
+  test("stops at a mount of the full install's it does not know, one it no longer has, and one that allows writes", () => {
+    expect(() => {
+      return quickstartMounts(
+        mountedConfig({
+          app: {
+            volumes: [
+              CA_MOUNT,
+              {
+                type: "bind",
+                source: `${ROOT}/plugins`,
+                target: "/etc/oneuptime/plugins",
+                read_only: true,
+              },
+            ],
+          },
+        }),
+        ROOT,
+      );
+    }).toThrow(/say in GenerateQuickstart.js's MOUNTS/);
+    expect(() => {
+      return quickstartMounts(
+        mountedConfig({ ingress: { volumes: [CA_MOUNT] } }),
+        ROOT,
+      );
+    }).toThrow(/mounts nothing at \/etc\/oneuptime\/certs any more/);
+    expect(() => {
+      return quickstartMounts(
+        mountedConfig({
+          app: { volumes: [Object.assign({}, CA_MOUNT, { read_only: false })] },
+        }),
+        ROOT,
+      );
+    }).toThrow(/with writes allowed/);
+    expect(() => {
+      return quickstartMounts({ services: {} }, ROOT);
+    }).toThrow(/no app service/);
+  });
+
+  test("writes each mount once, as an anchor: the file a setting names never made by Docker, the folder made when it is not there", () => {
+    const block = mountsBlock(mountedConfig(), ROOT);
+    const parsed = yaml.load(`${block}\nservices: {}\n`);
+
+    expect(block.startsWith(`${MOUNTS_BEGIN_LINE}\n`)).toBe(true);
+    expect(block.endsWith(`\n${MOUNTS_END_LINE}`)).toBe(true);
+    expect(parsed["x-trusted-ca-certificates-file"]).toEqual({
+      type: "bind",
+      source: `\${TRUSTED_CA_CERTIFICATES_FILE:-./${QUICKSTART_PROFILE}}`,
+      target: "/etc/oneuptime/trusted-ca-certificates.pem",
+      read_only: true,
+      bind: { create_host_path: false },
+    });
+    expect(parsed["x-certs-folder"]).toEqual({
+      type: "bind",
+      source: "./certs",
+      target: "/etc/oneuptime/certs",
+      read_only: true,
+      bind: { create_host_path: true },
+    });
+
+    // After the settings in a file from before it; in its own place after.
+    const before = `${BEGIN_LINE}\nx: 1\n${END_LINE}\n\nservices: {}\n`;
+    const once = withMountsBlock(before, block);
+
+    expect(once).toBe(
+      `${BEGIN_LINE}\nx: 1\n${END_LINE}\n\n${block}\n\nservices: {}\n`,
+    );
+    expect(withMountsBlock(once, block)).toBe(once);
+  });
+
+  test("ends each service's volumes with the aliases of its mounts, keeps its own, and is the same when run again", () => {
+    const contents = [
+      "services:",
+      "  app:",
+      "    image: app",
+      "    volumes:",
+      "      - server-secrets:/run/oneuptime-secrets:ro",
+      "      - *certs-folder",
+      "      - *something-else",
+      "    command: run",
+      "",
+      "  doctor:",
+      "    volumes:",
+      "      - server-secrets:/run/oneuptime-secrets:ro",
+      "",
+      "volumes:",
+      "  server-secrets:",
+      "",
+    ].join("\n");
+    const written = withMountAliases(contents, {
+      app: ["trusted-ca-certificates-file"],
+      doctor: ["trusted-ca-certificates-file"],
+    });
+
+    expect(written).toBe(
+      [
+        "services:",
+        "  app:",
+        "    image: app",
+        "    volumes:",
+        "      - server-secrets:/run/oneuptime-secrets:ro",
+        // An alias of its own stays; one of MOUNTS it no longer takes goes.
+        "      - *something-else",
+        "      - *trusted-ca-certificates-file",
+        "    command: run",
+        "",
+        "  doctor:",
+        "    volumes:",
+        "      - server-secrets:/run/oneuptime-secrets:ro",
+        "      - *trusted-ca-certificates-file",
+        "",
+        "volumes:",
+        "  server-secrets:",
+        "",
+      ].join("\n"),
+    );
+    expect(
+      withMountAliases(written, {
+        app: ["trusted-ca-certificates-file"],
+        doctor: ["trusted-ca-certificates-file"],
+      }),
+    ).toBe(written);
+    expect(() => {
+      return withMountAliases(contents, { probe: ["certs-folder"] });
+    }).toThrow(/no list of volumes in a probe service/);
+  });
+
+  test("declares the named volumes the written services keep their data in, once", () => {
+    const contents = "services: {}\nvolumes:\n  postgres:\n\nnetworks: {}\n";
+    const written = withNamedVolumes(contents, [
+      "valkey",
+      "postgres",
+      "clamav",
+    ]);
+
+    expect(written).toBe(
+      "services: {}\nvolumes:\n  postgres:\n  valkey:\n  clamav:\n\nnetworks: {}\n",
+    );
+    expect(withNamedVolumes(written, ["valkey", "clamav"])).toBe(written);
+  });
+
+  // The full install's Valkey and ClamAV, rendered without interpolation.
+  const FULL_VALKEY = {
+    command:
+      'sh -c \'exec valkey-server --requirepass "$$VALKEY_PASSWORD" --save "" --appendonly "$${VALKEY_APPEND_ONLY:-no}" --appendfsync everysec --dir /data --tcp-keepalive 60\'',
+    environment: {
+      VALKEY_APPEND_ONLY: "${VALKEY_APPEND_ONLY:-no}",
+      VALKEY_MAX_MEMORY: "${VALKEY_MAX_MEMORY:-2gb}",
+      VALKEY_PASSWORD: "${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}",
+    },
+    healthcheck: {
+      interval: "10s",
+      retries: 5,
+      start_period: "10s",
+      test: [
+        "CMD-SHELL",
+        'if [ -n "$$VALKEY_PASSWORD" ]; then REDISCLI_AUTH="$$VALKEY_PASSWORD" valkey-cli ping; else valkey-cli ping; fi | grep -qx PONG',
+      ],
+      timeout: "5s",
+    },
+    image: "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}valkey/valkey:9.1-alpine",
+    logging: {
+      driver: "json-file",
+      options: { "max-file": "3", "max-size": "50m" },
+    },
+    networks: { oneuptime: { aliases: ["redis"] } },
+    restart: "always",
+    stop_grace_period: "60s",
+    volumes: [{ source: "valkey", target: "/data", type: "volume" }],
+  };
+  const FULL_CLAMAV = {
+    image: "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clamav/clamav:1.4",
+    logging: FULL_VALKEY.logging,
+    networks: { oneuptime: null },
+    profiles: ["clamav"],
+    restart: "always",
+    stop_grace_period: "30s",
+    volumes: [{ source: "clamav", target: "/var/lib/clamav", type: "volume" }],
+  };
+  const LOGGING_ANCHOR =
+    'x-logging: &default-logging\n  driver: "json-file"\n  options:\n    max-size: "50m"\n    max-file: "3"\n';
+
+  // A written service, as Compose reads it.
+  const parsedService = (name, lines) => {
+    return yaml.load(`${LOGGING_ANCHOR}services:\n${lines.join("\n")}\n`)
+      .services[name];
+  };
+
+  test("writes Valkey as the full install runs it, with its password read from the server-secrets volume, and VALKEY_APPEND_ONLY read from .env (#13060)", () => {
+    const valkey = parsedService(
+      "valkey",
+      writtenServiceLines("valkey", FULL_VALKEY, template),
+    );
+
+    expect(valkey.image).toBe(FULL_VALKEY.image);
+    expect(valkey.command).toBe(
+      `sh -c '${READ_PASSWORD} ${FULL_VALKEY.command.slice("sh -c '".length)}`,
+    );
+    // The password is no setting of the quickstart's.
+    expect(valkey.environment).toEqual({
+      VALKEY_APPEND_ONLY: "${VALKEY_APPEND_ONLY:-no}",
+      VALKEY_MAX_MEMORY: "${VALKEY_MAX_MEMORY:-2gb}",
+    });
+    expect(valkey.volumes).toEqual([
+      "valkey:/data",
+      "server-secrets:/run/oneuptime-secrets:ro",
+    ]);
+    expect(valkey.healthcheck).toEqual({
+      test: [
+        "CMD-SHELL",
+        `${READ_PASSWORD} ${FULL_VALKEY.healthcheck.test[1]}`,
+      ],
+      interval: "10s",
+      timeout: "5s",
+      retries: 5,
+      start_period: "10s",
+    });
+    expect(valkey.networks).toEqual({ oneuptime: { aliases: ["redis"] } });
+    expect(valkey.depends_on).toEqual({
+      "init-secrets": { condition: "service_completed_successfully" },
+    });
+    expect(valkey.logging).toEqual({
+      driver: "json-file",
+      options: { "max-size": "50m", "max-file": "3" },
+    });
+  });
+
+  test("writes ClamAV under its profile, with its volume, waiting for init-secrets as every service does (#13060)", () => {
+    const clamav = parsedService(
+      "clamav",
+      writtenServiceLines("clamav", FULL_CLAMAV, template),
+    );
+
+    expect(clamav).toEqual({
+      image: FULL_CLAMAV.image,
+      profiles: ["clamav"],
+      restart: "always",
+      stop_grace_period: "30s",
+      networks: ["oneuptime"],
+      depends_on: {
+        "init-secrets": { condition: "service_completed_successfully" },
+      },
+      volumes: ["clamav:/var/lib/clamav"],
+      logging: {
+        driver: "json-file",
+        options: { "max-size": "50m", "max-file": "3" },
+      },
+    });
+
+    const written = writtenServices(
+      { services: { valkey: FULL_VALKEY, clamav: FULL_CLAMAV } },
+      template,
+    );
+
+    expect(written.volumes).toEqual(["valkey", "clamav"]);
+    expect(written.block.startsWith(`${SERVICES_BEGIN_LINE}\n`)).toBe(true);
+    expect(written.block.endsWith(`\n${SERVICES_END_LINE}`)).toBe(true);
+  });
+
+  test("stops at what it does not write of a service of the full install's, rather than leave it out", () => {
+    expect(() => {
+      return writtenServiceLines(
+        "valkey",
+        Object.assign({}, FULL_VALKEY, { ulimits: { nofile: 65535 } }),
+        template,
+      );
+    }).toThrow(/has ulimits, which GenerateQuickstart.js does not write/);
+    expect(() => {
+      return writtenServiceLines(
+        "valkey",
+        Object.assign({}, FULL_VALKEY, {
+          environment: { ONEUPTIME_SECRET: "${ONEUPTIME_SECRET}" },
+        }),
+        template,
+      );
+    }).toThrow(/add it to SECRET_FILES/);
+    expect(() => {
+      return writtenServiceLines(
+        "clamav",
+        Object.assign({}, FULL_CLAMAV, {
+          volumes: [
+            {
+              type: "bind",
+              source: "/srv/clamd.conf",
+              target: "/etc/clamav/clamd.conf",
+            },
+          ],
+        }),
+        template,
+      );
+    }).toThrow(/writes only named volumes/);
+    expect(() => {
+      return writtenServiceLines(
+        "clamav",
+        Object.assign({}, FULL_CLAMAV, {
+          logging: { driver: "syslog" },
+        }),
+        template,
+      );
+    }).toThrow(/logs otherwise/);
+  });
+
+  test("puts the written services in the place of a hand-written valkey, then in their own block", () => {
+    const contents = [
+      "services:",
+      "  init-secrets:",
+      "    image: alpine",
+      "",
+      "  valkey:",
+      "    image: valkey",
+      "    command: >-",
+      "      sh -c 'exec valkey-server",
+      "      --appendonly no'",
+      "",
+      "  app:",
+      "    image: app",
+      "",
+    ].join("\n");
+    const block = `${SERVICES_BEGIN_LINE}\n  valkey:\n    image: valkey\n${SERVICES_END_LINE}`;
+    const once = withWrittenServices(contents, block);
+
+    expect(once).toBe(
+      [
+        "services:",
+        "  init-secrets:",
+        "    image: alpine",
+        "",
+        block,
+        "",
+        "  app:",
+        "    image: app",
+        "",
+      ].join("\n"),
+    );
+    expect(withWrittenServices(once, block)).toBe(once);
+    expect(() => {
+      return withWrittenServices("services:\n  app:\n    image: app\n", block);
+    }).toThrow(/nor a valkey service/);
+  });
 });
 
 describe("compose.quickstart.yml", () => {
@@ -618,5 +1170,205 @@ describeWithCompose("the quickstart against the full install", () => {
     expect(
       theirs.environment.PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED,
     ).toBe("true");
+  });
+
+  test("every file of the server the full install mounts in app, ingress, probe-1 and global-runner, the quickstart mounts there too, read-only (#13117)", () => {
+    const theirs = renderFullInstall().config;
+    const ours = renderQuickstart().config;
+    const missing = [];
+
+    for (const service of SERVICE_NAMES) {
+      for (const volume of theirs.services[service].volumes || []) {
+        if (volume.type !== "bind") {
+          continue;
+        }
+
+        const mounted = (ours.services[service].volumes || []).find(
+          (candidate) => {
+            return (
+              candidate.type === "bind" &&
+              candidate.target === volume.target &&
+              candidate.read_only === true
+            );
+          },
+        );
+
+        if (!mounted) {
+          missing.push(`${service} ${volume.target}`);
+        }
+      }
+    }
+
+    expect(missing).toEqual([]);
+  });
+
+  test("every file a setting names is mounted, read-only, where each service that reads it reads it, as in the full install (#13117)", () => {
+    const registry = JSON.parse(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "Scripts", "Install", "SettingRegistry.json"),
+        "utf8",
+      ),
+    );
+    const named = registry.settings
+      .filter((setting) => {
+        return (
+          (setting.readBy || []).includes("compose") &&
+          setting.name.endsWith("_FILE")
+        );
+      })
+      .map((setting) => {
+        return setting.name;
+      })
+      .sort();
+
+    // A new one needs a line in FILES_SETTINGS_NAME: where it is read.
+    expect(named).toEqual(Object.keys(FILES_SETTINGS_NAME).sort());
+
+    for (const name of named) {
+      for (const value of FILES_SETTINGS_NAME[name].values) {
+        // The doctor too, which its profile keeps out of `up`.
+        const quickstart = renderQuickstart(
+          `COMPOSE_PROFILES=doctor\n${name}=${value}\n`,
+        );
+        const fullInstall = renderFullInstall({ [name]: value });
+        const ours = filesRead(
+          quickstart.config,
+          quickstart.folder,
+          name,
+          value,
+        );
+        const theirs = filesRead(fullInstall.config, REPO_ROOT, name, value);
+
+        expect({ name, value, stderr: quickstart.stderr }).toEqual({
+          name,
+          value,
+          stderr: "",
+        });
+        expect({ name, value, ours }).toEqual({
+          name,
+          value,
+          ours: ours.map(({ reader }) => {
+            return { reader, mounted: true };
+          }),
+        });
+        // The same check holds the full install to what its guide says.
+        expect({ name, value, theirs }).toEqual({
+          name,
+          value,
+          theirs: theirs.map(({ reader }) => {
+            return { reader, mounted: true };
+          }),
+        });
+
+        if (name === "TRUSTED_CA_CERTIFICATES_FILE") {
+          expect(
+            ours.map(({ reader }) => {
+              return reader;
+            }),
+          ).toEqual(["app", "doctor", "global-runner", "ingress", "probe-1"]);
+        }
+      }
+    }
+  });
+
+  /*
+   * One download still runs: a file no setting names is the probe's
+   * seccomp profile, which the quickstart needs beside it anyway, and the
+   * certs folder is one Docker makes. A file a setting names Docker never
+   * makes, as a folder in its place: the start stops at init-secrets,
+   * which every other service waits for, before any running container is
+   * replaced.
+   */
+  test("needs no file beside it but the seccomp profile: Docker makes the certs folder, and never a file a setting names", () => {
+    const { config, folder } = renderQuickstart("COMPOSE_PROFILES=doctor\n");
+    const sources = new Set();
+
+    for (const service of Object.values(config.services)) {
+      for (const volume of service.volumes || []) {
+        if (volume.type === "bind") {
+          sources.add(path.posix.relative(folder, volume.source));
+        }
+      }
+    }
+
+    expect([...sources].sort()).toEqual(["certs", QUICKSTART_PROFILE]);
+
+    const raw = yaml.load(fs.readFileSync(QUICKSTART_PATH, "utf8"));
+
+    expect(raw["x-certs-folder"].bind).toEqual({ create_host_path: true });
+    expect(raw["x-trusted-ca-certificates-file"].bind).toEqual({
+      create_host_path: false,
+    });
+    expect(
+      raw.services["init-secrets"].volumes.map((volume) => {
+        return volume.target || volume;
+      }),
+    ).toContain("/etc/oneuptime/trusted-ca-certificates.pem");
+    // The key of HOST's certificate is in the folder: the ingress alone takes it.
+    expect(
+      Object.keys(raw.services).filter((name) => {
+        return (raw.services[name].volumes || []).some((volume) => {
+          return volume.target === "/etc/oneuptime/certs";
+        });
+      }),
+    ).toEqual(["ingress"]);
+  });
+
+  test("its Valkey runs as the full install's, with its password from the server-secrets volume, and VALKEY_APPEND_ONLY in .env turns its append-only file on (#13060)", () => {
+    const theirs = renderFullInstall().config.services.valkey;
+    const ours = renderQuickstart().config.services.valkey;
+    const kept = renderQuickstart("VALKEY_APPEND_ONLY=yes\n").config.services
+      .valkey;
+
+    expect(ours.image).toBe(theirs.image);
+    expect(ours.command.slice(0, 2)).toEqual(theirs.command.slice(0, 2));
+    expect(ours.command[2]).toBe(`${READ_PASSWORD} ${theirs.command[2]}`);
+    expect(theirs.command[2]).toContain(
+      '--appendonly "$${VALKEY_APPEND_ONLY:-no}" --appendfsync everysec --dir /data',
+    );
+
+    const theirSettings = Object.assign({}, theirs.environment);
+
+    delete theirSettings.VALKEY_PASSWORD;
+    expect(ours.environment).toEqual(theirSettings);
+    expect(ours.environment.VALKEY_APPEND_ONLY).toBe("no");
+    expect(kept.environment.VALKEY_APPEND_ONLY).toBe("yes");
+
+    const dataOf = (service) => {
+      return service.volumes
+        .filter((volume) => {
+          return volume.type === "volume" && volume.target === "/data";
+        })
+        .map((volume) => {
+          return volume.source;
+        });
+    };
+
+    expect(dataOf(ours)).toEqual(["valkey"]);
+    expect(dataOf(theirs)).toEqual(["valkey"]);
+  });
+
+  test("COMPOSE_PROFILES=clamav and CLAMAV_HOST=clamav in .env start the bundled ClamAV and point OneUptime at it, as in the full install (#13060)", () => {
+    expect(renderQuickstart().config.services.clamav).toBeUndefined();
+
+    const settings = { COMPOSE_PROFILES: "clamav", CLAMAV_HOST: "clamav" };
+    const ours = renderQuickstart(
+      "COMPOSE_PROFILES=clamav\nCLAMAV_HOST=clamav\n",
+    ).config;
+    const theirs = renderFullInstall(settings).config;
+    const named = (service) => {
+      return service.volumes.map((volume) => {
+        return `${volume.type} ${volume.source}:${volume.target}`;
+      });
+    };
+
+    expect(ours.services.clamav.image).toBe(theirs.services.clamav.image);
+    expect(named(ours.services.clamav)).toEqual(named(theirs.services.clamav));
+    expect(named(ours.services.clamav)).toEqual([
+      "volume clamav:/var/lib/clamav",
+    ]);
+    expect(ours.services.app.environment.CLAMAV_HOST).toBe("clamav");
+    expect(ours.volumes.clamav).toBeDefined();
+    expect(ours.volumes.valkey).toBeDefined();
   });
 });
