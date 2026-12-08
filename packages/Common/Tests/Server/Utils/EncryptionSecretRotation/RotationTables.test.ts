@@ -125,6 +125,19 @@ describe("RotationTables.findEncrypted", () => {
     expect(probeKey.lookupHashColumn).toBeNull();
   });
 
+  test("names the columns a row that does not decrypt is listed by: its name and its project, where it has them (#13026)", () => {
+    const smtp: RotationTable = tableOf("ProjectSMTPConfig")!;
+
+    expect(smtp.nameColumn).toBe("name");
+    expect(smtp.projectIdColumn).toBe("projectId");
+
+    // The server's own settings belong to no project, and have no name.
+    const global: RotationTable = tableOf("GlobalConfig")!;
+
+    expect(global.nameColumn).toBeNull();
+    expect(global.projectIdColumn).toBeNull();
+  });
+
   test("leaves out the key check and the list of credentials not hashed again: neither is encrypted by the services", () => {
     expect(tableOf("InstanceEncryptionKeyCheck")).toBeUndefined();
     expect(tableOf(PENDING_REHASH_TABLE)).toBeUndefined();

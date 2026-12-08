@@ -72,7 +72,29 @@ extraEnv:
 
 Sur le démarrage rapide autonome, définissez `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` dans le `.env` à côté de `compose.quickstart.yml`, puis lancez `docker compose -f compose.quickstart.yml up -d`.
 
-OneUptime démarre alors, indique à chaque démarrage que la clé ne correspond pas, et chiffre ce qu'il écrit à partir de là avec la clé qu'il a. Saisissez de nouveau chaque identifiant stocké, et créez de nouvelles clés d'API, de sonde et d'ingestion. Retirez le paramètre une fois `ENCRYPTION_SECRET` correct : un mélange de valeurs sous deux clés est plus difficile à récupérer que l'une ou l'autre.
+OneUptime démarre alors, indique à chaque démarrage que la clé ne correspond pas, et chiffre ce qu'il écrit à partir de là avec la clé qu'il a. Saisissez de nouveau chaque identifiant stocké, et créez de nouvelles clés d'API, de sonde et d'ingestion. Retirez le paramètre une fois `ENCRYPTION_SECRET` correct : un mélange de valeurs sous deux clés est plus difficile à récupérer que l'une ou l'autre. Quand la clé avec laquelle les données ont été écrites est perdue pour de bon, terminez plutôt par une étape délibérée : faites de la clé qu'a OneUptime celle de la base de données. Elle vous demande de taper `adopt`, écrit la vérification de clé de la base de données avec cette clé, pour que OneUptime la vérifie de nouveau à chaque démarrage, et liste les valeurs stockées qui ne se déchiffrent toujours pas avec elle, par table, colonne et ligne : ce sont les identifiants à saisir de nouveau. Retirez ensuite le paramètre, et le constat **Secret de chiffrement** de **Santé OneUptime** disparaît :
+
+:::tabs
+@tab Docker Compose
+Depuis le dossier dans lequel OneUptime a été installé, voyez d'abord ce qu'elle liste, puis faites de la clé celle de la base de données :
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Retirez ensuite `ALLOW_ENCRYPTION_SECRET_MISMATCH` de `config.env` et exécutez `npm start`.
+@tab Kubernetes
+Appuyez sur **Adopter ENCRYPTION_SECRET** sur ce constat. Sur une grande base de données, sa liste peut s'arrêter après 20 secondes : l'essai à blanc dans un pod de l'application liste chaque valeur, et ne change rien :
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Retirez ensuite `ALLOW_ENCRYPTION_SECRET_MISMATCH` de `extraEnv` et exécutez `helm upgrade`.
+:::
+
+Sur le démarrage rapide autonome, appuyez sur **Adopter ENCRYPTION_SECRET** sur ce constat, puis retirez `ALLOW_ENCRYPTION_SECRET_MISMATCH` du `.env` à côté de `compose.quickstart.yml` et lancez `docker compose -f compose.quickstart.yml up -d`.
 
 ## Renouveler ENCRYPTION_SECRET
 

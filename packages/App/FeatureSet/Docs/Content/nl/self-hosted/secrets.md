@@ -72,7 +72,29 @@ extraEnv:
 
 Bij de zelfstandige snelstart zet u `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` in de `.env` naast `compose.quickstart.yml` en voert u daarna `docker compose -f compose.quickstart.yml up -d` uit.
 
-OneUptime start dan, zegt bij elke start dat de sleutel niet overeenkomt, en versleutelt wat het vanaf dan schrijft met de sleutel die het heeft. Voer alle opgeslagen inloggegevens opnieuw in, en maak nieuwe API-, sonde- en ingestiesleutels. Haal de instelling weg zodra `ENCRYPTION_SECRET` klopt: een mengeling van waarden onder twee sleutels is moeilijker te herstellen dan elk van beide.
+OneUptime start dan, zegt bij elke start dat de sleutel niet overeenkomt, en versleutelt wat het vanaf dan schrijft met de sleutel die het heeft. Voer alle opgeslagen inloggegevens opnieuw in, en maak nieuwe API-, sonde- en ingestiesleutels. Haal de instelling weg zodra `ENCRYPTION_SECRET` klopt: een mengeling van waarden onder twee sleutels is moeilijker te herstellen dan elk van beide. Is de sleutel waarmee de gegevens zijn geschreven voorgoed verloren, sluit dan in plaats daarvan af met één bewuste stap: maak de sleutel die OneUptime heeft die van de database. Die stap vraagt u `adopt` te typen, schrijft de sleutelcontrole van de database met die sleutel, zodat OneUptime hem weer bij elke start controleert, en somt de opgeslagen waarden op die er nog niet mee te ontsleutelen zijn, per tabel, kolom en rij: dat zijn de inloggegevens om opnieuw in te voeren. Haal daarna de instelling weg, en de bevinding **Versleutelingsgeheim** van **OneUptime-gezondheid** verdwijnt:
+
+:::tabs
+@tab Docker Compose
+Bekijk vanuit de map waarin OneUptime is geïnstalleerd eerst wat er wordt opgesomd, en maak de sleutel daarna die van de database:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Haal daarna `ALLOW_ENCRYPTION_SECRET_MISMATCH` uit `config.env` en voer `npm start` uit.
+@tab Kubernetes
+Klik bij die bevinding op **ENCRYPTION_SECRET overnemen**. Bij een grote database kan de lijst na 20 seconden stoppen: de proefrun in een app-pod somt elke waarde op en wijzigt niets:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Haal daarna `ALLOW_ENCRYPTION_SECRET_MISMATCH` uit `extraEnv` en voer `helm upgrade` uit.
+:::
+
+Bij de zelfstandige snelstart klikt u bij die bevinding op **ENCRYPTION_SECRET overnemen**, haalt u daarna `ALLOW_ENCRYPTION_SECRET_MISMATCH` uit de `.env` naast `compose.quickstart.yml` en voert u `docker compose -f compose.quickstart.yml up -d` uit.
 
 ## ENCRYPTION_SECRET roteren
 

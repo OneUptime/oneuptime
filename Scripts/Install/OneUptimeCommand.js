@@ -26,6 +26,7 @@ const COMMAND_ENV = "ONEUPTIME_COMMAND";
  * are not among them.
  */
 const OPERATOR_SCRIPTS = [
+  "adopt-encryption-secret",
   "backup",
   "cleanup",
   "config",

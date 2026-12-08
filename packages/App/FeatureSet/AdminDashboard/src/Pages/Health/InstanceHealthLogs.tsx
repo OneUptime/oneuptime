@@ -165,6 +165,8 @@ const EVENT_TYPE_NAMES: Record<string, string> = {
   PendingMigrationsRun: translationKey("Pending Migrations Run"),
   ClickHouseMutationKilled: translationKey("ClickHouse Mutation Killed"),
   PostgresProcessEnded: translationKey("PostgreSQL Process Ended"),
+  // ENCRYPTION_SECRET made the database's key (#13026).
+  EncryptionSecretAdopted: translationKey("ENCRYPTION_SECRET Adopted"),
 };
 
 const STATUS_NAMES: Record<string, string> = {

@@ -1207,9 +1207,9 @@ BACKUP_OFFSITE_ACCESS_KEY_ID=your-access-key-id
 BACKUP_OFFSITE_SECRET_ACCESS_KEY=your-secret-access-key
 ```
 
-密钥或 SSH 账号需要能在那里写入、读取、列出和删除文件。`npm run doctor` 会用一个测试文件逐一执行这些操作，并指出哪一项失败，这样在当晚备份之前就能发现错误。密钥和口令绝不会显示出来，也不会写入 `Backups/backup.log`。只有 PostgreSQL 备份会被复制：下文介绍的 ClickHouse 备份不会。
+密钥或 SSH 账号需要能在那里写入、读取、列出和删除文件。`npm run doctor` 会用一个测试文件逐一执行这些操作，并指出哪一项失败，这样在当晚备份之前就能发现错误。密钥和口令绝不会显示出来，也不会写入 `Backups/backup.log`。下文介绍的、由 `--with-clickhouse` 写出的 ClickHouse 导出会随转储一起复制：会检查它的每个文件在那里的大小是否与这里相同，并且它会在那里随转储一起删除。写到 `File(...)` 的 ClickHouse 原生备份不会被复制：它留在这台服务器上的 `oneuptime_clickhouse` 卷中。要让它也位于服务器之外，请把它写到 `S3(...)`，或使用 `--with-clickhouse`。
 
-复制失败时，备份会留在 `Backups` 文件夹中，这次运行会说明原因并以错误结束，服务器设置会把备份显示为失败：它会说明上一次备份没有复制到服务器之外。否则，服务器设置会说明上一次备份是已复制到服务器之外，还是只在这台服务器上。
+复制失败时，备份会留在 `Backups` 文件夹中，这次运行会说明原因并以错误结束，服务器设置会把备份显示为失败：它会说明上一次备份没有复制到服务器之外。否则，服务器设置会说明上一次备份是已复制到服务器之外，还是只在这台服务器上。没有完整复制的 ClickHouse 导出同样算作复制失败，其中已复制的部分会在那里删除。当 ClickHouse 部分是写到 `File(...)` 的原生备份时，服务器设置会说明备份已复制到服务器之外，但不包括其 ClickHouse 部分。
 
 要连同恢复所需的 `ENCRYPTION_SECRET` 一起复制 `config.env`，请设置 `BACKUP_OFFSITE_INCLUDE_CONFIG=true`，并在 `BACKUP_OFFSITE_PASSPHRASE` 中设置一个较长的口令。`config.env` 会用该口令加密，以 `config-<date>T<time>Z-v<version>.env.enc` 的名称复制到每个备份旁边。要读取它，请使用 OpenSSL 1.1.1 或更高版本，它会询问口令：
 

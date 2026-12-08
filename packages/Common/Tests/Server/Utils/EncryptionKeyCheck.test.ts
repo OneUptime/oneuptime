@@ -1,4 +1,5 @@
 import EncryptionKeyCheck, {
+  ADOPT_ENCRYPTION_SECRET_STEP,
   ALLOW_ENCRYPTION_SECRET_MISMATCH,
   ENCRYPTION_KEY_CHECK_TEXT,
   ENCRYPTION_SECRET_MISMATCH_FIX,
@@ -168,6 +169,19 @@ describe("EncryptionKeyCheck", () => {
       expect(action.log?.message).toContain("starts anyway");
     });
 
+    test("with ALLOW_ENCRYPTION_SECRET_MISMATCH, names the step that ends it when the old key is lost for good (#13026)", () => {
+      const message: string =
+        actionOf({ verdict: EncryptionKeyCheckVerdict.DoesNotMatch }, true).log
+          ?.message || "";
+
+      expect(message).toContain(
+        "if the key the data was written with is lost for good, once this key is adopted as the database's (npm run adopt-encryption-secret on Docker Compose, or Adopt ENCRYPTION_SECRET on OneUptime Health)",
+      );
+      // Still one line, and the setting named, never written as NAME=value.
+      expect(message).not.toContain("\n");
+      expect(message).not.toMatch(/SECRET\w*\s*[=:]/);
+    });
+
     test("a sample that does not read is said, with how much did not, and the boot goes on", () => {
       const action: EncryptionKeyCheckBootAction = actionOf({
         verdict: EncryptionKeyCheckVerdict.SampleDoesNotMatch,
@@ -311,6 +325,37 @@ describe("EncryptionKeyCheck on the standalone quickstart", () => {
       ).toBe(true);
       expect(message).not.toContain("\n");
       expect(redactLogString(message)).toBe(message);
+      expect(message).not.toMatch(/config\.env|\bnpm\b|\b[Hh]elm\b|kubectl/);
+    }
+
+    /*
+     * The step that ends a start with this key when the old one is lost for
+     * good (#13026): OneUptime Health's button, as the quickstart has no npm
+     * scripts. Every other install reads the step for both.
+     */
+    expect(
+      EncryptionKeyCheck.getBootAction({
+        result: { verdict: EncryptionKeyCheckVerdict.DoesNotMatch },
+        allowMismatch: true,
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+      }).log!.message,
+    ).toContain(
+      "once this key is adopted as the database's (Adopt ENCRYPTION_SECRET on OneUptime Health)",
+    );
+
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      ServerInstallKind.Unknown,
+      undefined,
+    ]) {
+      expect(
+        EncryptionKeyCheck.getBootAction({
+          result: { verdict: EncryptionKeyCheckVerdict.DoesNotMatch },
+          allowMismatch: true,
+          installKind: installKind,
+        }).log!.message,
+      ).toContain(`(${ADOPT_ENCRYPTION_SECRET_STEP})`);
     }
   });
 

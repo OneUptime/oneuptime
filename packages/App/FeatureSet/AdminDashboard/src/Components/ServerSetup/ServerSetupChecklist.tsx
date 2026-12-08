@@ -729,6 +729,16 @@ export const getServerSetupRow: (data: {
             values: {},
           });
         }
+
+        // Copied, but its native ClickHouse backup stays where ClickHouse wrote it (#13028).
+        if (
+          check.backupOffsite === BackupScriptOffsiteOutcome.ClickhouseNotCopied
+        ) {
+          checked.push({
+            template: SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseNotCopied,
+            values: {},
+          });
+        }
       } else if (check.status === ServerSetupStatus.Failing && check.reason) {
         checked.push({ template: check.reason, values: {} });
       }

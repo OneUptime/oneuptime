@@ -2128,6 +2128,8 @@ describe("the server setup checklist, in its own words", () => {
     for (const offsite of [
       BackupScriptOffsiteOutcome.Ok,
       BackupScriptOffsiteOutcome.Skipped,
+      // #13028: Server Setup says the ClickHouse part stays where ClickHouse wrote it; nothing to fix.
+      BackupScriptOffsiteOutcome.ClickhouseNotCopied,
     ]) {
       expect(
         InstallationHealthUtil.evaluate(

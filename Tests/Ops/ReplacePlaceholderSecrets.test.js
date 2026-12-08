@@ -1465,6 +1465,21 @@ describe("a browser push key pair of the install's own (#12843)", () => {
   // A pair made once for the tests, and one more to mix halves from.
   const PAIR = generateVapidKeys();
   const OTHER_PAIR = generateVapidKeys();
+  /*
+   * A pair whose keys hold a "-" or a "_", so that writing them in standard
+   * base64 changes them. About one pair in sixty holds neither, and that pair
+   * written in standard base64 is itself: a true pair the refusal test then
+   * found valid.
+   */
+  const URL_SAFE_PAIR = (() => {
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      const pair = generateVapidKeys();
+      if (/[-_]/.test(`${pair.publicKey}${pair.privateKey}`)) {
+        return pair;
+      }
+    }
+    throw new Error('no key pair of 1000 held a "-" or a "_"');
+  })();
   const BASE64URL = /^[A-Za-z0-9_-]+$/;
   const TEMPLATE_LINES =
     "HOST=localhost\nVAPID_PUBLIC_KEY=\nVAPID_PRIVATE_KEY=\nVAPID_SUBJECT=\n";
@@ -1532,8 +1547,12 @@ describe("a browser push key pair of the install's own (#12843)", () => {
       // Padded, or in standard base64.
       { publicKey: `${PAIR.publicKey}=`, privateKey: PAIR.privateKey },
       {
-        publicKey: PAIR.publicKey.replace(/-/g, "+").replace(/_/g, "/"),
-        privateKey: PAIR.privateKey.replace(/-/g, "+").replace(/_/g, "/"),
+        publicKey: URL_SAFE_PAIR.publicKey
+          .replace(/-/g, "+")
+          .replace(/_/g, "/"),
+        privateKey: URL_SAFE_PAIR.privateKey
+          .replace(/-/g, "+")
+          .replace(/_/g, "/"),
       },
       // Too short, and a scalar of zero.
       { publicKey: PAIR.publicKey.slice(0, 80), privateKey: PAIR.privateKey },

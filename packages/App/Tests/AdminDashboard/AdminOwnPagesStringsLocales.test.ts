@@ -152,9 +152,11 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Shard",
     "Shard {{shard}}",
     "Host",
-    // OneUptime Health (#12743): words the German Dashboard says as
-    // English too (its sameAsEnglish list), and the Versions card's label
-    // for its Community or Enterprise Edition, which it keeps in English.
+    /*
+     * OneUptime Health (#12743): words the German Dashboard says as
+     * English too (its sameAsEnglish list), and the Versions card's label
+     * for its Community or Enterprise Edition, which it keeps in English.
+     */
     "Dashboard",
     "Job",
     "App",
@@ -164,6 +166,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Webhook",
     "SMS",
     "Edition",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   fr: [
     "Question",
@@ -202,6 +206,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Services",
     "Webhook",
     "SMS",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   es: [
     "No",
@@ -223,6 +229,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "OK",
     "Webhook",
     "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   it: [
     // What Give feedback was about (#8893): Italian says "Idea" too.
@@ -248,6 +256,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "OK",
     "Webhook",
     "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   pt: [
     "Feedback",
@@ -265,6 +275,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Ping",
     "OK",
     "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   nl: [
     "Feedback",
@@ -295,6 +307,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "OK",
     "Webhook",
     "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   da: [
     "Feedback",
@@ -326,6 +340,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Reference {{reference}}",
     // Danish's one form, as the Dashboard writes "{{count}} monitors_one".
     "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   no: [
     "Status",
@@ -350,6 +366,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "OK",
     "Webhook",
     "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   sv: [
     "Version",
@@ -370,6 +388,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Webhook",
     "OK",
     "{{count}} monitor",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   ru: [
     "Twilio Account SID",
@@ -377,8 +397,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "OAuth Client ID",
     "Client ID",
     "Enterprise",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
-  ja: ["App ID", "Enterprise", "Webhook"],
+  ja: [
+    "App ID",
+    "Enterprise",
+    "Webhook",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+  ],
   ko: [
     "Enterprise",
     /*
@@ -386,12 +414,16 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
      * Dashboard writes "OneUptime URL" as English in its sentences too.
      */
     "OneUptime URL",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   "zh-CN": [
     "Bot Token",
     "Facebook App Secret",
     // Where outage notifications go: the zh-CN Dashboard writes Webhook too.
     "Webhook",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   "zh-TW": [
     "OAuth Client ID",
@@ -403,6 +435,8 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Webhook",
     "OK",
     "Ping",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
   hi: [
     "Twilio Account SID",
@@ -414,8 +448,13 @@ const SAME_AS_ENGLISH_IN: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Enterprise",
     // The capacity plan's fit (#12743): the Hindi Dashboard says "OK" too.
     "OK",
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
   ],
-  fa: [],
+  fa: [
+    // Adopt ENCRYPTION_SECRET's rows (#13026): its Dashboard writes ID so too.
+    "ID",
+  ],
   ar: [
     // A global probe's check on the Fleet card, as the Arabic Dashboard words it.
     "Ping",

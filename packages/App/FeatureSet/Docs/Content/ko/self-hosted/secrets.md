@@ -72,7 +72,29 @@ extraEnv:
 
 독립 실행 빠른 시작에서는 `compose.quickstart.yml` 옆의 `.env`에 `ALLOW_ENCRYPTION_SECRET_MISMATCH=true`를 설정한 다음 `docker compose -f compose.quickstart.yml up -d`를 실행하세요.
 
-그러면 OneUptime은 시작하고, 시작할 때마다 키가 맞지 않는다고 알리며, 그때부터 쓰는 것은 지금 있는 키로 암호화합니다. 저장된 자격 증명을 하나하나 다시 입력하고, API 키, 프로브 키, 수집 키를 새로 만드세요. `ENCRYPTION_SECRET`이 올바르게 되면 이 설정을 빼세요. 두 키로 암호화된 값이 섞여 있으면 어느 한쪽보다 복구하기 어렵습니다.
+그러면 OneUptime은 시작하고, 시작할 때마다 키가 맞지 않는다고 알리며, 그때부터 쓰는 것은 지금 있는 키로 암호화합니다. 저장된 자격 증명을 하나하나 다시 입력하고, API 키, 프로브 키, 수집 키를 새로 만드세요. `ENCRYPTION_SECRET`이 올바르게 되면 이 설정을 빼세요. 두 키로 암호화된 값이 섞여 있으면 어느 한쪽보다 복구하기 어렵습니다. 데이터를 쓸 때 사용한 키를 완전히 잃어버렸다면, 대신 의도적인 단계 하나로 마무리하세요. OneUptime이 가진 키를 데이터베이스의 키로 만드는 단계입니다. 이 단계는 `adopt`를 입력하라고 요청하고, 그 키로 데이터베이스의 키 검사 값을 써서 OneUptime이 다시 시작할 때마다 그 키를 확인하게 하며, 그 키로 아직 복호화되지 않는 저장된 값을 테이블, 열, 행별로 나열합니다. 이것이 다시 입력해야 할 자격 증명입니다. 그런 다음 이 설정을 빼면 **OneUptime 상태**의 **암호화 시크릿** 발견 사항이 사라집니다:
+
+:::tabs
+@tab Docker Compose
+OneUptime을 설치한 폴더에서 먼저 무엇이 나열되는지 확인한 다음, 키를 데이터베이스의 키로 만드세요:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+그런 다음 `config.env`에서 `ALLOW_ENCRYPTION_SECRET_MISMATCH`를 빼고 `npm start`를 실행하세요.
+@tab Kubernetes
+그 발견 사항에서 **ENCRYPTION_SECRET 채택**을 누르세요. 큰 데이터베이스에서는 목록이 20초 후에 멈출 수 있습니다. 앱 파드에서 시험 실행을 하면 모든 값을 나열하고 아무것도 바꾸지 않습니다:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+그런 다음 `extraEnv`에서 `ALLOW_ENCRYPTION_SECRET_MISMATCH`를 빼고 `helm upgrade`를 실행하세요.
+:::
+
+독립 실행 빠른 시작에서는 그 발견 사항에서 **ENCRYPTION_SECRET 채택**을 누른 다음, `compose.quickstart.yml` 옆의 `.env`에서 `ALLOW_ENCRYPTION_SECRET_MISMATCH`를 빼고 `docker compose -f compose.quickstart.yml up -d`를 실행하세요.
 
 ## ENCRYPTION_SECRET 교체하기
 

@@ -99,6 +99,33 @@ export const getEncryptionSecretMismatchMessage: (
 export const ALLOW_ENCRYPTION_SECRET_MISMATCH: string =
   "ALLOW_ENCRYPTION_SECRET_MISMATCH";
 
+/*
+ * The step that makes ENCRYPTION_SECRET the database's key, when the key the
+ * data was written with is lost for good (#13026, EncryptionSecretAdoption).
+ */
+export const ADOPT_ENCRYPTION_SECRET_STEP: string =
+  "npm run adopt-encryption-secret on Docker Compose, or Adopt ENCRYPTION_SECRET on OneUptime Health";
+
+/*
+ * The step on the standalone quickstart (#13059), which has no npm scripts:
+ * OneUptime Health's button, which works on every install.
+ */
+export const ADOPT_ENCRYPTION_SECRET_STEP_ON: InstallKindWords = {
+  [ServerInstallKind.DockerComposeQuickstart]:
+    "Adopt ENCRYPTION_SECRET on OneUptime Health",
+};
+
+// The step on this install: the one above anywhere else.
+export const getAdoptEncryptionSecretStep: (
+  installKind: ServerInstallKind | null | undefined,
+) => string = (installKind: ServerInstallKind | null | undefined): string => {
+  return getInstallKindWords({
+    installKind: installKind,
+    both: ADOPT_ENCRYPTION_SECRET_STEP,
+    byInstallKind: ADOPT_ENCRYPTION_SECRET_STEP_ON,
+  });
+};
+
 export enum EncryptionKeyCheckVerdict {
   Matches = "matches",
   DoesNotMatch = "does-not-match",
@@ -258,7 +285,8 @@ export default class EncryptionKeyCheck {
             refusesToStart: false,
             log: {
               level: "error",
-              message: `${mismatch} ${ALLOW_ENCRYPTION_SECRET_MISMATCH} is true, so OneUptime starts anyway, and what it encrypts from now on is encrypted with this key. Take ${ALLOW_ENCRYPTION_SECRET_MISMATCH} out once ENCRYPTION_SECRET is right.`,
+              // The deliberate step that ends it, when the old key is lost for good (#13026).
+              message: `${mismatch} ${ALLOW_ENCRYPTION_SECRET_MISMATCH} is true, so OneUptime starts anyway, and what it encrypts from now on is encrypted with this key. Take ${ALLOW_ENCRYPTION_SECRET_MISMATCH} out once ENCRYPTION_SECRET is right - or, if the key the data was written with is lost for good, once this key is adopted as the database's (${getAdoptEncryptionSecretStep(data.installKind)}), which lists the stored values to enter again.`,
             },
           };
         }

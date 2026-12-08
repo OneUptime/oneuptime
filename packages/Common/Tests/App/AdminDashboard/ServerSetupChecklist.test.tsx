@@ -1336,6 +1336,36 @@ describe("backups npm run backup reported", () => {
     expect(hereOnly.actions).toEqual([]);
   });
 
+  // #13028: a native ClickHouse backup to File(...) stays on this server.
+  test("a run copied off the server but for its native ClickHouse backup says so, and where that backup stays", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: 52428800,
+            clickhouse: BackupScriptClickhouseOutcome.Ok,
+            offsite: BackupScriptOffsiteOutcome.ClickhouseNotCopied,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(true);
+    expect(backups.isFailing).toBe(false);
+    expect(words(backups.status)).toBe(
+      "Backed up with npm run backup, and copied off the server, except its ClickHouse part.",
+    );
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      "ClickHouse's native backup is not copied with it: it stays where CLICKHOUSE_BACKUP_DESTINATION put it, and File(...) is ClickHouse's volume, on this server. To have it off the server too, back ClickHouse up to S3(...), or with --with-clickhouse, whose export is copied with each backup.",
+    ]);
+    expect(backups.actions).toEqual([]);
+  });
+
   test("a run whose copy off the server failed: failing, it says the backup is on this server, and the steps", () => {
     const backups: ServerSetupRow = row(
       rowsFor(

@@ -1207,9 +1207,9 @@ BACKUP_OFFSITE_ACCESS_KEY_ID=your-access-key-id
 BACKUP_OFFSITE_SECRET_ACCESS_KEY=your-secret-access-key
 ```
 
-키나 SSH 계정은 그곳에서 파일을 쓰고, 읽고, 나열하고, 삭제할 수 있어야 합니다. `npm run doctor`는 테스트 파일로 이 작업을 하나씩 해 보고 어느 것이 실패했는지 알려 주므로, 실수가 있으면 그날 밤 백업 전에 드러납니다. 키와 암호 문구는 절대 화면에 표시되거나 `Backups/backup.log`에 기록되지 않습니다. 복사되는 것은 PostgreSQL 백업뿐이며, 아래에 설명된 ClickHouse 백업은 복사되지 않습니다.
+키나 SSH 계정은 그곳에서 파일을 쓰고, 읽고, 나열하고, 삭제할 수 있어야 합니다. `npm run doctor`는 테스트 파일로 이 작업을 하나씩 해 보고 어느 것이 실패했는지 알려 주므로, 실수가 있으면 그날 밤 백업 전에 드러납니다. 키와 암호 문구는 절대 화면에 표시되거나 `Backups/backup.log`에 기록되지 않습니다. 아래에 설명된, `--with-clickhouse`가 쓰는 ClickHouse 내보내기는 덤프와 함께 복사됩니다. 각 파일이 그곳에서 여기와 같은 크기인지 확인하며, 그곳에서 덤프와 함께 삭제됩니다. `File(...)`로 가는 ClickHouse 네이티브 백업은 복사되지 않습니다. 이 백업은 이 서버의 `oneuptime_clickhouse` 볼륨에 남습니다. 이 백업도 서버 밖에 두려면 `S3(...)`에 쓰거나 `--with-clickhouse`를 사용하세요.
 
-복사가 실패하면 백업은 `Backups` 폴더에 남고, 실행이 그 이유를 알리고 오류로 끝나며, 서버 설정에 백업이 실패한 것으로 표시됩니다. 마지막 백업이 서버 밖으로 복사되지 않았다고 알려 줍니다. 그렇지 않으면 서버 설정은 마지막 백업이 서버 밖으로 복사되었는지, 아니면 이 서버에만 있는지 알려 줍니다.
+복사가 실패하면 백업은 `Backups` 폴더에 남고, 실행이 그 이유를 알리고 오류로 끝나며, 서버 설정에 백업이 실패한 것으로 표시됩니다. 마지막 백업이 서버 밖으로 복사되지 않았다고 알려 줍니다. 그렇지 않으면 서버 설정은 마지막 백업이 서버 밖으로 복사되었는지, 아니면 이 서버에만 있는지 알려 줍니다. 완전히 복사되지 않은 ClickHouse 내보내기도 복사 실패이며, 그중 복사된 부분은 그곳에서 삭제됩니다. ClickHouse 부분이 `File(...)`로 가는 네이티브 백업이면, 서버 설정은 백업이 ClickHouse 부분을 제외하고 서버 밖으로 복사되었다고 알려 줍니다.
 
 복원에 필요한 `ENCRYPTION_SECRET`이 들어 있는 `config.env`도 복사하려면 `BACKUP_OFFSITE_INCLUDE_CONFIG=true`를 설정하고 `BACKUP_OFFSITE_PASSPHRASE`에 긴 암호 문구를 넣으세요. 그러면 각 백업 옆에 `config.env`가 그 암호 문구로 암호화되어 `config-<date>T<time>Z-v<version>.env.enc`로 복사됩니다. 이를 읽으려면 OpenSSL 1.1.1 이상에서 다음을 실행하세요. 암호 문구를 묻습니다:
 

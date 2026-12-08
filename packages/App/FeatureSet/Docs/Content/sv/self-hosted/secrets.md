@@ -72,7 +72,29 @@ extraEnv:
 
 På den fristående snabbstarten sätter du `ALLOW_ENCRYPTION_SECRET_MISMATCH=true` i `.env` bredvid `compose.quickstart.yml` och kör sedan `docker compose -f compose.quickstart.yml up -d`.
 
-OneUptime startar då, säger vid varje start att nyckeln inte stämmer, och krypterar det den skriver från och med då med den nyckel den har. Ange varje lagrad inloggningsuppgift igen, och skapa nya API-, sond- och intagningsnycklar. Ta bort inställningen när `ENCRYPTION_SECRET` är rätt: en blandning av värden under två nycklar är svårare att återställa än vilken som helst av dem.
+OneUptime startar då, säger vid varje start att nyckeln inte stämmer, och krypterar det den skriver från och med då med den nyckel den har. Ange varje lagrad inloggningsuppgift igen, och skapa nya API-, sond- och intagningsnycklar. Ta bort inställningen när `ENCRYPTION_SECRET` är rätt: en blandning av värden under två nycklar är svårare att återställa än vilken som helst av dem. När nyckeln som data skrevs med är förlorad för gott avslutar du i stället med ett medvetet steg: gör nyckeln som OneUptime har till databasens. Steget ber dig skriva `adopt`, skriver databasens nyckelkontroll med den nyckeln, så att OneUptime kontrollerar den vid varje start igen, och listar de lagrade värden som fortfarande inte går att dekryptera med den, per tabell, kolumn och rad: det är de inloggningsuppgifter som ska anges igen. Ta sedan bort inställningen, så försvinner fyndet **Krypteringshemlighet** på **OneUptime-hälsa**:
+
+:::tabs
+@tab Docker Compose
+Från mappen som OneUptime installerades i ser du först vad den listar, och gör sedan nyckeln till databasens:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Ta sedan bort `ALLOW_ENCRYPTION_SECRET_MISMATCH` från `config.env` och kör `npm start`.
+@tab Kubernetes
+Tryck på **Anta ENCRYPTION_SECRET** vid det fyndet. På en stor databas kan listan stanna efter 20 sekunder: provkörningen i en app-pod listar varje värde och ändrar ingenting:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Ta sedan bort `ALLOW_ENCRYPTION_SECRET_MISMATCH` från `extraEnv` och kör `helm upgrade`.
+:::
+
+På den fristående snabbstarten trycker du på **Anta ENCRYPTION_SECRET** vid det fyndet, tar sedan bort `ALLOW_ENCRYPTION_SECRET_MISMATCH` från `.env` bredvid `compose.quickstart.yml` och kör `docker compose -f compose.quickstart.yml up -d`.
 
 ## Rotera ENCRYPTION_SECRET
 
