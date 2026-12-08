@@ -1,5 +1,8 @@
 import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
-import { EnterpriseLicenseSnapshot } from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
+import {
+  EnterpriseLicenseSnapshot,
+  EnterpriseLicenseTokenSource,
+} from "Common/Server/Enterprise/EnterpriseLicenseSnapshot";
 import Select from "Common/Server/Types/Database/Select";
 import PartialEntity from "Common/Types/Database/PartialEntity";
 import EnterpriseLicenseInstanceSummary from "Common/Types/EnterpriseLicense/EnterpriseLicenseInstanceSummary";
@@ -37,6 +40,16 @@ export interface LicenseInputs {
   // Null for an installation activated offline, which never calls home.
   licenseKey: string | null;
   token: string | null;
+  /*
+   * Where `token` came from: "database" (GlobalConfig), "env"
+   * (ENTERPRISE_LICENSE_TOKEN), or "file" (ENTERPRISE_LICENSE_TOKEN_FILE).
+   */
+  tokenSource?: EnterpriseLicenseTokenSource | undefined;
+  /*
+   * Set when ENTERPRISE_LICENSE_TOKEN_FILE is configured but could not be read
+   * or was empty; causes classification to fail closed with a clear message.
+   */
+  declarativeTokenError?: string | undefined;
   // Read by the classifier: expiry, company, seat limit, evaluation flag, first seen.
   storedColumns: LicenseStoredColumns;
   instanceId: string | null;
@@ -118,6 +131,7 @@ export default class LicenseInputsUtil {
       hasConfigRow: Boolean(config),
       licenseKey: toNonEmptyString(config?.enterpriseLicenseKey),
       token: toNonEmptyString(config?.enterpriseLicenseToken),
+      tokenSource: "database",
       storedColumns: {
         expiresAt: toValidDate(config?.enterpriseLicenseExpiresAt),
         companyName: toNonEmptyString(config?.enterpriseCompanyName),
@@ -169,6 +183,8 @@ export default class LicenseInputsUtil {
       token: has("enterpriseLicenseToken")
         ? toNonEmptyString(value("enterpriseLicenseToken"))
         : inputs.token,
+      tokenSource: inputs.tokenSource || "database",
+      declarativeTokenError: inputs.declarativeTokenError,
       storedColumns: {
         expiresAt: has("enterpriseLicenseExpiresAt")
           ? toValidDate(value("enterpriseLicenseExpiresAt"))
@@ -220,7 +236,25 @@ export default class LicenseInputsUtil {
     inputs: LicenseInputs,
     now: Date,
   ): LicenseTokenClassification {
-    return classifyLicenseToken({
+    const tokenSource: EnterpriseLicenseTokenSource =
+      inputs.tokenSource || "database";
+    const isDeclarative: boolean =
+      tokenSource === "file" || tokenSource === "env";
+
+    if (isDeclarative && inputs.declarativeTokenError) {
+      return {
+        status: "invalid",
+        verification: "none",
+        userLimit: null,
+        isEvaluation: false,
+        features: [],
+        tokenSource,
+        message: inputs.declarativeTokenError,
+        reason: "declarative-read-error",
+      };
+    }
+
+    const classification: LicenseTokenClassification = classifyLicenseToken({
       token: inputs.token,
       storedColumns: inputs.storedColumns,
       now,
@@ -228,8 +262,42 @@ export default class LicenseInputsUtil {
       localInstanceId: inputs.instanceId,
       graceDays: LICENSE_GRACE_PERIOD_IN_DAYS,
       trialDays: LICENSE_TRIAL_PERIOD_IN_DAYS,
-      acceptUnverified: ACCEPT_UNVERIFIED_LEGACY_LICENSES,
+      acceptUnverified: isDeclarative
+        ? false
+        : ACCEPT_UNVERIFIED_LEGACY_LICENSES,
     });
+
+    if (isDeclarative) {
+      if (
+        classification.status !== "invalid" &&
+        classification.verification === "verified" &&
+        !classification.instanceId
+      ) {
+        return {
+          status: "invalid",
+          verification: "verified",
+          userLimit: null,
+          isEvaluation: false,
+          features: [],
+          tokenSource,
+          kid: classification.kid,
+          licenseId: classification.licenseId,
+          reason: "instance-mismatch",
+          message:
+            "The declaratively configured license token is not bound to a OneUptime instance. Ask OneUptime for an offline license token issued for this installation's instance ID.",
+        };
+      }
+
+      return {
+        ...classification,
+        tokenSource,
+      };
+    }
+
+    return {
+      ...classification,
+      tokenSource: "database",
+    };
   }
 
   /*
@@ -293,6 +361,14 @@ export default class LicenseInputsUtil {
 
     if (classification.marketplace) {
       snapshot.marketplace = classification.marketplace;
+    }
+
+    if (classification.environment) {
+      snapshot.environment = classification.environment;
+    }
+
+    if (classification.tokenSource) {
+      snapshot.tokenSource = classification.tokenSource;
     }
 
     return snapshot;

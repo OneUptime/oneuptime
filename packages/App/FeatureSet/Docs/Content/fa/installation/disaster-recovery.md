@@ -158,6 +158,14 @@ Enterprise Edition را روی سرور یا خوشه‌ای دیگر نصب ک�
 - **مقصد پشتیبان‌ها.** در Enterprise Edition، باکت، منطقه یا نقطه پایانی آن، و کلیدی که اجازه خواندنش را دارد. OneUptime این‌ها را در همان پایگاه داده‌ای نگه می‌دارد که پشتیبان‌ها بازیابی می‌کنند، پس یک نصب تازه برای پیدا کردن پشتیبان‌ها آن‌ها را از جای دیگری لازم دارد.
 - **پروانه.** کلید پروانه‌تان را نگه دارید: پایگاه داده بازیابی‌شده پروانه‌اش را برمی‌گرداند، و یک پایگاه داده تازه و خالی برای فعال‌سازی به کلید نیاز دارد. توکن پروانه آفلاین فقط روی نصبی کار می‌کند که برای آن صادر شده است. [پروانه](/docs/self-hosted/enterprise#پروانه) را ببینید.
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## چه وقت VALKEY_APPEND_ONLY را روشن کنید
 
 Valkey صف‌های OneUptime را نگه می‌دارد: کارهایی که در انتظار اجرا هستند و آنچه می‌خوانند، مانند تله‌متری‌ای که از فرستنده‌اش پذیرفته شده، تکه‌های بازپخش نشست و درخواست‌های ورودی‌ای که در انتظار ارزیابی‌اند. Valkey در حالت پیش‌فرض هیچ چیزی روی دیسک نگه نمی‌دارد، پس هر راه‌اندازی دوباره آن، بر اثر ریبوت، به‌روزرسانی ایمیجش یا از کار افتادنش، آن‌ها را از بین می‌برد. کارهای تکرارشونده خودبه‌خود برمی‌گردند.

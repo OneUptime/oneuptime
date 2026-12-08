@@ -208,7 +208,12 @@
       "offlineTokenIssued": "已为实例 {{instanceId}} 下载离线许可证令牌。",
       "offlineTokenModalTitle": "下载离线许可证令牌",
       "offlineTokenModalDescription": "输入客户安装的实例 ID。该令牌仅在该安装上有效。",
-      "offlineTokenSubmitButton": "下载令牌"
+      "offlineTokenSubmitButton": "下载令牌",
+      "offlineTokenEnvironmentTitle": "环境",
+      "offlineTokenEnvironmentDescription": "嵌入在签名令牌中的可选环境标签。保持为标准以保留规范的令牌格式。",
+      "offlineTokenEnvironmentDefault": "标准（省略环境字段）",
+      "offlineTokenEnvironmentProduction": "生产",
+      "offlineTokenEnvironmentNonProduction": "非生产（开发 / 预发）"
     },
     "userView": {
       "title": "用户",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "评估许可证有效",
   "Enterprise features are on for this installation.": "此安装已启用企业功能。",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "许可证已存储，但此安装无法确认它是否有效，因此它不为企业功能提供许可。请刷新许可证，或在 oneuptime.com 上查看。",
+  "Managed via license token file": "通过许可证令牌文件管理",
+  "Managed via environment variable": "通过环境变量管理",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "此许可证通过部署配置进行声明式管理。请更新配置的密钥或环境变量以轮换或替换它。",
+  "Environment": "环境",
+  "Non-production": "非生产",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "版本 {{latest}} 是最新的稳定版本。此安装运行的是 {{current}}，并跟随稳定通道。",
   "{{count}} breaking changes between them: read them before you update.": "两者之间有 {{count}} 个破坏性变更：请在更新之前阅读它们。",
   "{{count}} breaking changes between them: read them before you update._one": "两者之间有 {{count}} 个破坏性变更：请在更新之前阅读它们。",

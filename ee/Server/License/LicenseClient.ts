@@ -15,6 +15,11 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import API from "Common/Utils/API";
 import LicenseInputsUtil, { LicenseInputs } from "./LicenseInputs";
+import {
+  ENTERPRISE_LICENSE_TOKEN_ENV,
+  ENTERPRISE_LICENSE_TOKEN_FILE_ENV,
+  isDeclarativeLicenseTokenConfigured,
+} from "./DeclarativeLicenseToken";
 import licenseProvider from "./LicenseProvider";
 import LicenseRanking, { GuardedLicenseUpdate } from "./LicenseRanking";
 import LicenseStore from "./LicenseStore";
@@ -157,10 +162,19 @@ export default class LicenseClient {
    * only contract worth giving a human here, and it is the one activation
    * already gave for an unusable license.
    */
+  public static assertNotManagedDeclaratively(): void {
+    if (isDeclarativeLicenseTokenConfigured()) {
+      throw new BadDataException(
+        `This installation's Enterprise license is managed declaratively via ${ENTERPRISE_LICENSE_TOKEN_FILE_ENV} or ${ENTERPRISE_LICENSE_TOKEN_ENV}. Update the mounted Secret or environment variable to change or renew it.`,
+      );
+    }
+  }
+
   public static async validateWithLicenseServer(data: {
     licenseKey: string;
     mode: LicenseValidationMode;
   }): Promise<void> {
+    LicenseClient.assertNotManagedDeclaratively();
     const now: Date = new Date();
     const inputs: LicenseInputs = await LicenseStore.loadLicenseInputs(now);
 
@@ -300,6 +314,7 @@ export default class LicenseClient {
    * key replace a working license by accident.
    */
   public static async refreshStoredLicense(): Promise<void> {
+    LicenseClient.assertNotManagedDeclaratively();
     const inputs: LicenseInputs = await LicenseStore.loadLicenseInputs(
       new Date(),
     );
@@ -341,6 +356,7 @@ export default class LicenseClient {
    * report and the boot refresh skip it.
    */
   public static async activateOffline(pastedToken: unknown): Promise<void> {
+    LicenseClient.assertNotManagedDeclaratively();
     const token: string = LicenseClient.normalizePastedToken(pastedToken);
 
     if (!token) {

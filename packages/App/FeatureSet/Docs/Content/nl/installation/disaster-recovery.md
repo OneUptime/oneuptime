@@ -158,6 +158,14 @@ Een kopie op de eigen schijf van de server gaat met die schijf verloren. Bewaar 
 - **De bestemming van de back-ups.** Bij de Enterprise Edition de bucket, de regio of het endpoint ervan, en een sleutel die hem mag lezen. OneUptime bewaart die in de database die de back-ups terugzetten, dus een nieuwe installatie heeft ze van ergens anders nodig om de back-ups te vinden.
 - **De licentie.** Bewaar uw licentiesleutel: een teruggezette database brengt zijn licentie mee terug, en een nieuwe, lege database heeft de sleutel nodig om te activeren. Een offline licentietoken werkt alleen op de installatie waarvoor het is uitgegeven. Zie [Licenties](/docs/self-hosted/enterprise#licenties).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Wanneer u VALKEY_APPEND_ONLY aanzet
 
 Valkey bevat de wachtrijen van OneUptime: de taken die wachten om te draaien, en wat ze lezen, zoals telemetrie die al van de afzender is aangenomen, delen van sessieherhalingen en inkomende verzoeken die nog moeten worden beoordeeld. Zoals Valkey wordt meegeleverd, bewaart het niets op schijf, dus een herstart ervan, door een reboot, een update van het image of een crash, kost ze. Terugkerende taken komen vanzelf terug.

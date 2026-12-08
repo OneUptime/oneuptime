@@ -129,6 +129,42 @@ describe("offline license token helpers", () => {
     expect(call["data"]).toEqual({ instanceId: INSTANCE_ID });
   });
 
+  test("forwards environment when explicitly requested", async () => {
+    postSpy.mockResolvedValue(
+      okResponse({
+        token: TOKEN,
+        kid: "kid-1",
+        licenseId: LICENSE_ID.toString(),
+        instanceId: INSTANCE_ID,
+        expiresAt: "2027-09-18T00:00:00.000Z",
+        environment: "non-production",
+      }) as never,
+    );
+
+    await expect(
+      requestOfflineLicenseToken({
+        licenseId: LICENSE_ID,
+        instanceId: INSTANCE_ID,
+        environment: "non-production",
+      }),
+    ).resolves.toEqual({
+      token: TOKEN,
+      instanceId: INSTANCE_ID,
+      expiresAt: "2027-09-18T00:00:00.000Z",
+      environment: "non-production",
+    });
+
+    const call: Record<string, unknown> = postSpy.mock.calls[0]?.[0] as Record<
+      string,
+      unknown
+    >;
+
+    expect(call["data"]).toEqual({
+      instanceId: INSTANCE_ID,
+      environment: "non-production",
+    });
+  });
+
   test("throws the server's error (a 400 explaining EdDSA is not configured)", async () => {
     postSpy.mockResolvedValue(
       new HTTPErrorResponse(

@@ -346,6 +346,22 @@ enterpriseMarketplace:
     # reporting secret, with consumer-id, entitlement-id and reporting-key).
     reportingSecret: ""
 
+# Declarative offline Enterprise license token for air-gapped and GitOps
+# installations (ArgoCD, Flux, Sealed Secrets, External Secrets Operator).
+# Mounts a signed Ed25519 offline license token from an existing Kubernetes
+# Secret into the runtime pods via ENTERPRISE_LICENSE_TOKEN_FILE, which
+# OneUptime re-reads on its 60-second refresh cycle so Secret updates rotate
+# or renew the license across all replicas with zero pod restarts.
+enterpriseLicense:
+  offlineToken:
+    existingSecret:
+      # Name of an existing Secret in the release namespace holding the signed
+      # offline license token. Leave empty to manage the license from Admin
+      # Dashboard > Settings > License.
+      name: ""
+      # Key inside that Secret holding the signed token text.
+      key: "token"
+
 # `helm test <release> --logs` (templates/tests/test.yaml): checks OneUptime
 # from inside the cluster. It asks an app pod what is wrong - the same checks
 # as diagnose.sh and Admin > OneUptime Health: the databases, the migrations,

@@ -208,7 +208,12 @@
       "offlineTokenIssued": "نُزّل رمز ترخيص دون اتصال للنسخة {{instanceId}}.",
       "offlineTokenModalTitle": "تنزيل رمز الترخيص دون اتصال",
       "offlineTokenModalDescription": "أدخل معرّف النسخة لتثبيت العميل. يعمل الرمز على ذلك التثبيت فقط.",
-      "offlineTokenSubmitButton": "تنزيل الرمز"
+      "offlineTokenSubmitButton": "تنزيل الرمز",
+      "offlineTokenEnvironmentTitle": "البيئة",
+      "offlineTokenEnvironmentDescription": "وسم بيئة اختياري مُضمّن في الرمز الموقّع. اتركه على القياسي للاحتفاظ بالتنسيق القياسي للرمز.",
+      "offlineTokenEnvironmentDefault": "قياسي (بدون حقل البيئة)",
+      "offlineTokenEnvironmentProduction": "إنتاجي",
+      "offlineTokenEnvironmentNonProduction": "غير إنتاجي (تطوير / تجريبي)"
     },
     "userView": {
       "title": "المستخدم",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "ترخيص التقييم نشط",
   "Enterprise features are on for this installation.": "ميزات المؤسسات مفعّلة لهذا التثبيت.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "تم تخزين الترخيص، لكن هذا التثبيت لا يستطيع التأكد من أنه ساري، لذا لا تُرخَّص به ميزات المؤسسات. حدّث الترخيص، أو تحقق منه على oneuptime.com.",
+  "Managed via license token file": "مُدار عبر ملف رمز الترخيص",
+  "Managed via environment variable": "مُدار عبر متغير بيئة",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "تتم إدارة هذا الترخيص بشكل تصريحي عبر إعدادات النشر. قم بتحديث السر المُعدّ أو متغير البيئة لتدويره أو استبداله.",
+  "Environment": "البيئة",
+  "Non-production": "غير إنتاجي",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "الإصدار {{latest}} هو أحدث إصدار مستقر. يعمل هذا التثبيت بالإصدار {{current}}، ويتبع القناة المستقرة.",
   "{{count}} breaking changes between them: read them before you update.": "التغييرات غير المتوافقة بينهما: {{count}}. اقرأها قبل أن تحدّث.",
   "{{count}} breaking changes between them: read them before you update._one": "{{count}} تغيير غير متوافق بينهما: اقرأه قبل أن تحدّث.",

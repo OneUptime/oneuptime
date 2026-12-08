@@ -158,6 +158,14 @@ Una copia en el propio disco del servidor se pierde con ese disco. Guarda esto e
 - **El destino de las copias.** En la Edición Enterprise, el bucket, su región o endpoint, y una clave que pueda leerlo. OneUptime los guarda en la base de datos que restauran las copias, así que una instalación nueva los necesita de otro lugar para encontrar las copias.
 - **La licencia.** Guarda tu clave de licencia: una base de datos restaurada recupera su licencia, y una nueva y vacía necesita la clave para activarse. Un token de licencia sin conexión solo funciona en la instalación para la que se emitió. Consulta [Licencias](/docs/self-hosted/enterprise#licencias).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Cuándo activar VALKEY_APPEND_ONLY
 
 Valkey guarda las colas de OneUptime: los trabajos que esperan para ejecutarse y lo que leen, como la telemetría ya aceptada de quien la envía, los fragmentos de la reproducción de sesiones y las solicitudes entrantes que esperan a evaluarse. Tal como se distribuye, Valkey no guarda nada en disco, así que cualquier reinicio suyo, ya sea por un reinicio de la máquina, una actualización de su imagen o un fallo, los pierde. Los trabajos periódicos vuelven por sí solos.

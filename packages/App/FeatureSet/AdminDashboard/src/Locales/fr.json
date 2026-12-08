@@ -208,7 +208,12 @@
       "offlineTokenIssued": "Un jeton de licence hors ligne a été téléchargé pour l'instance {{instanceId}}.",
       "offlineTokenModalTitle": "Télécharger le jeton de licence hors ligne",
       "offlineTokenModalDescription": "Saisissez l'identifiant d'instance de l'installation du client. Le jeton ne fonctionne que sur cette installation.",
-      "offlineTokenSubmitButton": "Télécharger le jeton"
+      "offlineTokenSubmitButton": "Télécharger le jeton",
+      "offlineTokenEnvironmentTitle": "Environnement",
+      "offlineTokenEnvironmentDescription": "Étiquette d’environnement facultative intégrée au jeton signé. Laissez sur Standard pour conserver le format canonique du jeton.",
+      "offlineTokenEnvironmentDefault": "Standard (omettre le champ d’environnement)",
+      "offlineTokenEnvironmentProduction": "Production",
+      "offlineTokenEnvironmentNonProduction": "Hors production (Dev / Préproduction)"
     },
     "userView": {
       "title": "Utilisateur",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "Licence d'évaluation active",
   "Enterprise features are on for this installation.": "Les fonctionnalités enterprise sont activées pour cette installation.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "La licence a été enregistrée, mais cette installation ne peut pas confirmer qu'elle est à jour : les fonctionnalités enterprise ne sont donc pas couvertes par cette licence. Actualisez la licence, ou vérifiez-la sur oneuptime.com.",
+  "Managed via license token file": "Gérée via un fichier de jeton de licence",
+  "Managed via environment variable": "Gérée via une variable d’environnement",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "Cette licence est gérée de manière déclarative via la configuration de déploiement. Mettez à jour le secret configuré ou la variable d’environnement pour la renouveler ou la remplacer.",
+  "Environment": "Environnement",
+  "Non-production": "Hors production",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "La version {{latest}} est la version stable la plus récente. Cette installation exécute la version {{current}} et suit le canal stable.",
   "{{count}} breaking changes between them: read them before you update.": "{{count}} changements incompatibles entre elles : lisez-les avant de mettre à jour.",
   "{{count}} breaking changes between them: read them before you update._one": "{{count}} changement incompatible entre elles : lisez-le avant de mettre à jour.",

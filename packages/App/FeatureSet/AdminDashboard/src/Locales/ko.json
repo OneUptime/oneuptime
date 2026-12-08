@@ -208,7 +208,12 @@
       "offlineTokenIssued": "인스턴스 {{instanceId}}의 오프라인 라이선스 토큰을 다운로드했습니다.",
       "offlineTokenModalTitle": "오프라인 라이선스 토큰 다운로드",
       "offlineTokenModalDescription": "고객 설치의 인스턴스 ID를 입력하세요. 토큰은 해당 설치에서만 작동합니다.",
-      "offlineTokenSubmitButton": "토큰 다운로드"
+      "offlineTokenSubmitButton": "토큰 다운로드",
+      "offlineTokenEnvironmentTitle": "환경",
+      "offlineTokenEnvironmentDescription": "서명된 토큰에 포함되는 선택적 환경 태그입니다. 기본 토큰 형식을 유지하려면 표준으로 두세요.",
+      "offlineTokenEnvironmentDefault": "표준(환경 클레임 생략)",
+      "offlineTokenEnvironmentProduction": "프로덕션",
+      "offlineTokenEnvironmentNonProduction": "비프로덕션(개발 / 스테이징)"
     },
     "userView": {
       "title": "사용자",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "평가용 라이선스 활성",
   "Enterprise features are on for this installation.": "이 설치에서 엔터프라이즈 기능이 켜져 있습니다.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "라이선스가 저장되었지만 이 설치가 그 라이선스가 유효한지 확인할 수 없어, 그 라이선스로는 엔터프라이즈 기능이 허가되지 않습니다. 라이선스를 새로 고치거나 oneuptime.com에서 확인하세요.",
+  "Managed via license token file": "라이선스 토큰 파일로 관리됨",
+  "Managed via environment variable": "환경 변수로 관리됨",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "이 라이선스는 배포 구성을 통해 선언적으로 관리됩니다. 교체하거나 갱신하려면 구성된 시크릿 또는 환경 변수를 업데이트하세요.",
+  "Environment": "환경",
+  "Non-production": "비프로덕션",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "{{latest}} 버전이 최신 안정 릴리스입니다. 이 설치는 {{current}} 버전을 실행 중이며 안정 채널을 따릅니다.",
   "{{count}} breaking changes between them: read them before you update.": "그 사이에 호환되지 않는 변경 사항이 {{count}}개 있습니다. 업데이트하기 전에 읽어 보세요.",
   "{{count}} breaking changes between them: read them before you update._one": "그 사이에 호환되지 않는 변경 사항이 {{count}}개 있습니다. 업데이트하기 전에 읽어 보세요.",

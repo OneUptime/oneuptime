@@ -208,7 +208,12 @@
       "offlineTokenIssued": "En offline-licenstoken laddades ned för instansen {{instanceId}}.",
       "offlineTokenModalTitle": "Ladda ned offline-licenstoken",
       "offlineTokenModalDescription": "Ange instans-ID:t för kundens installation. Token fungerar bara på den installationen.",
-      "offlineTokenSubmitButton": "Ladda ned token"
+      "offlineTokenSubmitButton": "Ladda ned token",
+      "offlineTokenEnvironmentTitle": "Miljö",
+      "offlineTokenEnvironmentDescription": "Valfri miljötagg i den signerade token. Lämna på Standard för att behålla kanoniskt tokenformat.",
+      "offlineTokenEnvironmentDefault": "Standard (utelämna miljöfält)",
+      "offlineTokenEnvironmentProduction": "Produktion",
+      "offlineTokenEnvironmentNonProduction": "Icke-produktion (Dev / Staging)"
     },
     "userView": {
       "title": "Användare",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "Utvärderingslicens aktiv",
   "Enterprise features are on for this installation.": "Enterprise-funktioner är aktiverade för den här installationen.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "Licensen sparades, men den här installationen kan inte bekräfta att den gäller, så den licensierar inte enterprise-funktioner. Uppdatera licensen eller kontrollera den på oneuptime.com.",
+  "Managed via license token file": "Hanteras via licenstokenfil",
+  "Managed via environment variable": "Hanteras via miljövariabel",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "Denna licens hanteras deklarativt via driftsättningskonfigurationen. Uppdatera den konfigurerade hemligheten eller miljövariabeln för att rotera eller byta ut den.",
+  "Environment": "Miljö",
+  "Non-production": "Icke-produktion",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "Version {{latest}} är den senaste stabila versionen. Den här installationen kör {{current}} och följer den stabila kanalen.",
   "{{count}} breaking changes between them: read them before you update.": "{{count}} inkompatibla ändringar mellan dem: läs dem innan du uppdaterar.",
   "{{count}} breaking changes between them: read them before you update._one": "{{count}} inkompatibel ändring mellan dem: läs den innan du uppdaterar.",

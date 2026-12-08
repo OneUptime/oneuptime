@@ -7,6 +7,11 @@ import LicenseInputsUtil, {
   LICENSE_INPUTS_SELECT,
   LicenseInputs,
 } from "./LicenseInputs";
+import {
+  DeclarativeLicenseTokenRead,
+  readDeclarativeLicenseToken,
+  ReadLicenseTokenFile,
+} from "./DeclarativeLicenseToken";
 import { LICENSE_TRIAL_PERIOD_IN_DAYS } from "./LicenseSettings";
 
 /*
@@ -75,7 +80,13 @@ export default class LicenseStore {
    * is missing. A failed stamp does not fail the read: the license is still
    * readable, and the stamp is retried on the next load.
    */
-  public static async loadLicenseInputs(now: Date): Promise<LicenseInputs> {
+  public static async loadLicenseInputs(
+    now: Date,
+    options?: {
+      env?: NodeJS.ProcessEnv | undefined;
+      readFile?: ReadLicenseTokenFile | undefined;
+    },
+  ): Promise<LicenseInputs> {
     const config: GlobalConfig | null = await LicenseStore.readLicenseConfig();
 
     if (config && !config.enterpriseEditionFirstSeenAt) {
@@ -94,7 +105,35 @@ export default class LicenseStore {
       }
     }
 
-    return LicenseInputsUtil.fromGlobalConfig(config);
+    const inputs: LicenseInputs = LicenseInputsUtil.fromGlobalConfig(config);
+    const declarative: DeclarativeLicenseTokenRead | null =
+      readDeclarativeLicenseToken(options?.env, options?.readFile);
+
+    if (!declarative) {
+      return inputs;
+    }
+
+    if (declarative.readError) {
+      logger.error(
+        `OneUptime Enterprise Edition: ${declarative.readError}`,
+      );
+
+      return {
+        ...inputs,
+        licenseKey: null,
+        token: null,
+        tokenSource: declarative.source,
+        declarativeTokenError: declarative.readError,
+      };
+    }
+
+    return {
+      ...inputs,
+      licenseKey: null,
+      token: declarative.token,
+      tokenSource: declarative.source,
+      declarativeTokenError: undefined,
+    };
   }
 
   /*

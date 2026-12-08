@@ -208,7 +208,12 @@
       "offlineTokenIssued": "Se descargó un token de licencia sin conexión para la instancia {{instanceId}}.",
       "offlineTokenModalTitle": "Descargar token de licencia sin conexión",
       "offlineTokenModalDescription": "Introduzca el ID de instancia de la instalación del cliente. El token solo funciona en esa instalación.",
-      "offlineTokenSubmitButton": "Descargar token"
+      "offlineTokenSubmitButton": "Descargar token",
+      "offlineTokenEnvironmentTitle": "Entorno",
+      "offlineTokenEnvironmentDescription": "Etiqueta de entorno opcional incluida en el token firmado. Déjala en Estándar para mantener el formato canónico del token.",
+      "offlineTokenEnvironmentDefault": "Estándar (omitir campo de entorno)",
+      "offlineTokenEnvironmentProduction": "Producción",
+      "offlineTokenEnvironmentNonProduction": "No producción (Dev / Staging)"
     },
     "userView": {
       "title": "Usuario",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "Licencia de evaluación activa",
   "Enterprise features are on for this installation.": "Las funciones empresariales están activadas en esta instalación.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "La licencia se guardó, pero esta instalación no puede confirmar que esté vigente, así que no habilita las funciones empresariales. Actualiza la licencia o compruébala en oneuptime.com.",
+  "Managed via license token file": "Gestionada mediante archivo de token de licencia",
+  "Managed via environment variable": "Gestionada mediante variable de entorno",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "Esta licencia se gestiona de forma declarativa mediante la configuración de despliegue. Actualiza el secreto configurado o la variable de entorno para rotarla o reemplazarla.",
+  "Environment": "Entorno",
+  "Non-production": "No producción",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "La versión {{latest}} es la versión estable más reciente. Esta instalación ejecuta la {{current}} y sigue el canal estable.",
   "{{count}} breaking changes between them: read them before you update.": "{{count}} cambios incompatibles entre ellas: léelos antes de actualizar.",
   "{{count}} breaking changes between them: read them before you update._one": "{{count}} cambio incompatible entre ellas: léelo antes de actualizar.",

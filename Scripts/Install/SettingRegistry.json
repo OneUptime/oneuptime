@@ -93,6 +93,8 @@
     {"name":"IS_ENTERPRISE_EDITION","group":"version","type":"boolean","default":"false","isExact":true,"restart":"process","readBy":["app"],"helm":"image.type","owner":"oneuptime","template":"start","templateValue":"false"},
     {"name":"IMAGE_REGISTRY","group":"version","type":"string","restart":"process","readBy":["compose","scripts"],"helm":"global.imageRegistry","owner":"oneuptime","template":"start","templateValue":""},
     {"name":"ENTERPRISE_LICENSE_SERVER_URL","group":"version","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"ENTERPRISE_LICENSE_TOKEN","group":"version","type":"string","secret":true,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"ENTERPRISE_LICENSE_TOKEN_FILE","group":"version","type":"string","secret":true,"restart":"process","readBy":["app"],"helm":"enterpriseLicense.offlineToken.existingSecret.name","owner":"oneuptime"},
     {"name":"ONEUPTIME_ALLOW_MAJOR_SKIP","group":"version","type":"string","restart":"process","readBy":["app","scripts"],"owner":"oneuptime","forOneRunOf":"npm run update"},
     {"name":"SKIP_PRE_UPGRADE_BACKUP","group":"version","type":"boolean","default":"false","restart":"process","readBy":["app","scripts"],"helm":"migrate.preUpgradeBackup.skip","owner":"oneuptime"},
     {"name":"DATABASE_PUBLISHED_PORT","group":"backups","type":"integer","default":"5400","restart":"process","readBy":["compose","scripts"],"owner":"oneuptime","template":"start","templateValue":"5400"},

@@ -208,7 +208,12 @@
       "offlineTokenIssued": "Um token de licença offline foi baixado para a instância {{instanceId}}.",
       "offlineTokenModalTitle": "Baixar token de licença offline",
       "offlineTokenModalDescription": "Informe o ID de instância da instalação do cliente. O token funciona apenas nessa instalação.",
-      "offlineTokenSubmitButton": "Baixar token"
+      "offlineTokenSubmitButton": "Baixar token",
+      "offlineTokenEnvironmentTitle": "Ambiente",
+      "offlineTokenEnvironmentDescription": "Tag de ambiente opcional incluída no token assinado. Deixe em Padrão para manter o formato canônico do token.",
+      "offlineTokenEnvironmentDefault": "Padrão (omitir campo de ambiente)",
+      "offlineTokenEnvironmentProduction": "Produção",
+      "offlineTokenEnvironmentNonProduction": "Não produção (Dev / Homologação)"
     },
     "userView": {
       "title": "Usuário",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "Licença de avaliação ativa",
   "Enterprise features are on for this installation.": "Os recursos enterprise estão ativados nesta instalação.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "A licença foi armazenada, mas esta instalação não consegue confirmar que ela está em vigor, então os recursos enterprise não estão sendo licenciados por ela. Atualize a licença ou verifique-a em oneuptime.com.",
+  "Managed via license token file": "Gerenciada via arquivo de token de licença",
+  "Managed via environment variable": "Gerenciada via variável de ambiente",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "Esta licença é gerenciada de forma declarativa pela configuração de implantação. Atualize o segredo configurado ou a variável de ambiente para rotacioná-la ou substituí-la.",
+  "Environment": "Ambiente",
+  "Non-production": "Não produção",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "A versão {{latest}} é a versão estável mais recente. Esta instalação roda {{current}} e segue o canal estável.",
   "{{count}} breaking changes between them: read them before you update.": "{{count}} mudanças incompatíveis entre elas: leia-as antes de atualizar.",
   "{{count}} breaking changes between them: read them before you update._one": "{{count}} mudança incompatível entre elas: leia-a antes de atualizar.",

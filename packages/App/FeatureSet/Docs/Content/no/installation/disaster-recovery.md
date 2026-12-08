@@ -158,6 +158,14 @@ En kopi på serverens egen disk går tapt sammen med den disken. Oppbevar disse 
 - **Målet for sikkerhetskopiene.** På Enterprise Edition bøtta, regionen eller endepunktet dens, og en nøkkel som har lov til å lese den. OneUptime lagrer dem i databasen sikkerhetskopiene gjenoppretter, så en ny installasjon må få dem fra et annet sted for å finne sikkerhetskopiene.
 - **Lisensen.** Ta vare på lisensnøkkelen din: En gjenopprettet database tar med seg lisensen sin tilbake, og en ny, tom database trenger nøkkelen for å aktiveres. Et offline lisenstoken virker bare på installasjonen det ble utstedt for. Se [Lisensiering](/docs/self-hosted/enterprise#lisensiering).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Når du bør slå på VALKEY_APPEND_ONLY
 
 Valkey inneholder OneUptimes køer: jobbene som venter på å kjøre, og det de leser, som telemetri som allerede er mottatt fra avsenderen, biter av øktavspillinger og innkommende forespørsler som venter på å bli evaluert. Slik Valkey leveres, lagrer den ingenting på disk, så en omstart av den, ved en omstart av serveren, en oppdatering av imaget eller et krasj, mister dem. Gjentakende jobber kommer tilbake av seg selv.

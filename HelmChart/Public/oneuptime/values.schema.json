@@ -12057,6 +12057,41 @@
             },
             "additionalProperties": false
         },
+        "enterpriseLicense": {
+            "type": "object",
+            "description": "Declarative offline Enterprise license token configuration for air-gapped and GitOps deployments.",
+            "properties": {
+                "offlineToken": {
+                    "type": "object",
+                    "description": "Signed Ed25519 offline Enterprise license token mounted from a Kubernetes Secret.",
+                    "properties": {
+                        "existingSecret": {
+                            "type": "object",
+                            "description": "Existing Secret holding the signed offline license token.",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "Name of an existing Secret in the release namespace. Leave empty to manage the license in Admin Dashboard."
+                                },
+                                "key": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "description": "Key inside the Secret holding the signed offline token (default: token)."
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "testHook": {
             "type": "object",
             "description": "The helm test hook pod: `helm test <release> --logs` checks OneUptime from inside the cluster.",

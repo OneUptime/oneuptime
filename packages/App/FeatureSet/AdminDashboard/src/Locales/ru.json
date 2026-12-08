@@ -208,7 +208,12 @@
       "offlineTokenIssued": "Офлайн-токен лицензии скачан для экземпляра {{instanceId}}.",
       "offlineTokenModalTitle": "Скачать офлайн-токен лицензии",
       "offlineTokenModalDescription": "Введите идентификатор экземпляра установки клиента. Токен работает только на этой установке.",
-      "offlineTokenSubmitButton": "Скачать токен"
+      "offlineTokenSubmitButton": "Скачать токен",
+      "offlineTokenEnvironmentTitle": "Среда",
+      "offlineTokenEnvironmentDescription": "Необязательная метка среды в подписанном токене. Оставьте значение «Стандартная», чтобы сохранить канонический формат токена.",
+      "offlineTokenEnvironmentDefault": "Стандартная (без поля среды)",
+      "offlineTokenEnvironmentProduction": "Продакшен",
+      "offlineTokenEnvironmentNonProduction": "Не для продакшена (Dev / Staging)"
     },
     "userView": {
       "title": "Пользователь",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "Ознакомительная лицензия активна",
   "Enterprise features are on for this installation.": "Корпоративные функции включены для этой установки.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "Лицензия сохранена, но эта установка не может подтвердить, что она действует, поэтому корпоративные функции по ней не лицензируются. Обновите лицензию или проверьте её на oneuptime.com.",
+  "Managed via license token file": "Управляется через файл токена лицензии",
+  "Managed via environment variable": "Управляется через переменную окружения",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "Эта лицензия управляется декларативно через конфигурацию развёртывания. Обновите настроенный секрет или переменную окружения, чтобы обновить или заменить её.",
+  "Environment": "Среда",
+  "Non-production": "Не для продакшена",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "Версия {{latest}} — новейший стабильный выпуск. Эта установка работает на {{current}} и следует стабильному каналу.",
   "{{count}} breaking changes between them: read them before you update.": "Несовместимых изменений между ними: {{count}}. Прочитайте о них перед обновлением.",
   "{{count}} breaking changes between them: read them before you update._one": "Между ними {{count}} несовместимое изменение: прочитайте о нём перед обновлением.",
