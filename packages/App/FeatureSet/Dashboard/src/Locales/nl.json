@@ -46517,7 +46517,6 @@
   "Slack webhook URL": "Slack-webhook-URL",
   "Slack workspace": "Slack-werkruimte",
   "Slack workspaces": "Slack-werkruimtes",
-  "Slack, Microsoft Teams and Mattermost": "Slack, Microsoft Teams en Mattermost",
   "Slack, Microsoft Teams and Mattermost messages sent for this project.": "Slack-, Microsoft Teams- en Mattermost-berichten voor dit project.",
   "Slack, Microsoft Teams and Mattermost messages sent for this {{itemName}}.": "Slack-, Microsoft Teams- en Mattermost-berichten voor dit item ({{itemName}}).",
   "Slack, Microsoft Teams, Mattermost, Git repositories, and tool imports.": "Slack, Microsoft Teams, Mattermost, Git-repositories en toolimports.",
@@ -69903,7 +69902,6 @@
   "Matrix was not connected": "Matrix is niet verbonden",
   "You do not have permission to connect this project to Matrix.": "Je hebt geen toestemming om dit project met Matrix te verbinden.",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Dit project is niet meer verbonden met de Matrix-homeserver waarvan de link is verstuurd. Stuur jezelf een nieuwe link en probeer het opnieuw.",
-  "Matrix Notification Rules": "Matrix-meldingsregels",
   "Send link again": "Link opnieuw versturen",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Voer de URL van je Matrix-homeserver en het toegangstoken van je toegewijde OneUptime-bot in. Optionele Appservice- en webclientinstellingen staan onder Meer velden."
 }

@@ -46517,7 +46517,6 @@
   "Slack webhook URL": "Slack Webhook URL",
   "Slack workspace": "Slack 工作区",
   "Slack workspaces": "Slack 工作区列表",
-  "Slack, Microsoft Teams and Mattermost": "Slack、Microsoft Teams 和 Mattermost",
   "Slack, Microsoft Teams and Mattermost messages sent for this project.": "为此项目发送的 Slack、Microsoft Teams 和 Mattermost 消息。",
   "Slack, Microsoft Teams and Mattermost messages sent for this {{itemName}}.": "为此 {{itemName}} 发送的 Slack、Microsoft Teams 和 Mattermost 消息。",
   "Slack, Microsoft Teams, Mattermost, Git repositories, and tool imports.": "Slack、Microsoft Teams、Mattermost、Git 仓库和工具导入。",
@@ -69903,7 +69902,6 @@
   "Matrix was not connected": "未能连接 Matrix",
   "You do not have permission to connect this project to Matrix.": "您没有权限将此项目连接到 Matrix。",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "此项目已不再连接到发送该链接的 Matrix 主服务器。请向自己发送新链接后重试。",
-  "Matrix Notification Rules": "Matrix 通知规则",
   "Send link again": "重新发送链接",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "请输入您的 Matrix 主服务器 URL 和专用 OneUptime 机器人访问令牌。可选的 Appservice 和网页客户端设置折叠在“更多字段”下。"
 }
