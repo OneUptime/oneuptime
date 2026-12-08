@@ -94,7 +94,7 @@ Når du har åpnet en statusside, er den egne venstremenyen delt inn i syv seksj
 | --- | --- |
 | **Oversikt** | **Oversikt**, **Kunngjøringer**, **Eiere**. |
 | **Ressurser** | Én skjerm **Ressurser** (gruppene til venstre, monitorene i den valgte gruppen til høyre). |
-| **Regler** | **Monitorregler**: regler som legger til hver monitor som samsvarer på siden, nå og senere. |
+| **Regler** | **Monitorregler**: regler som legger til hver monitor som samsvarer på siden, nå og senere. **Monitorgrupperegler**: det samme for monitorgrupper, hver lagt til som én rad, der prosjektet har monitorgrupper slått på. |
 | **Abonnenter** | **Abonnenter** (én side, med en fane for hver kanal: E-post, SMS, Slack, Microsoft Teams og Webhook), **Abonnentsinnstillinger**, **Varslingslogger**: hva som er sendt til abonnentene. |
 | **Merkevare** | **Utseende** (logo, tittel, favicon, lenker, bunntekst, farger, språk samt egendefinert HTML, CSS og JavaScript med forhåndsvisning i sanntid), **Egendefinerte domener**. |
 | **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter**: siden som kode. |

@@ -313,7 +313,10 @@ describe("the pages are reachable, and the old list addresses forward", () => {
   ])(
     "App.tsx imports %s from %s and routes PageMap.%s to it",
     (component: string, modulePath: string, pageKey: string) => {
-      expect(appSource).toContain(`import ${component} from "${modulePath}";`);
+      // Each page loads when it is first opened (App.tsx's lazy pages).
+      expect(appSource).toContain(
+        `const ${component}: LazyPage = lazy(() => {\n  return import("${modulePath}");\n});`,
+      );
       expect(routesAt(appRoutes, routeMapPath(pageKey))).toEqual([
         { path: routeMapPath(pageKey), element: `<${component} />` },
       ]);

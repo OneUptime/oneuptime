@@ -94,7 +94,7 @@ Zodra u een statuspagina hebt geopend, is haar eigen linkermenu in zeven secties
 | --- | --- |
 | **Overzicht** | **Overzicht**, **Aankondigingen**, **Eigenaren**. |
 | **Middelen** | Eén scherm **Middelen** (de groepen links, de monitoren van de geselecteerde groep rechts). |
-| **Regels** | **Monitorregels**: regels die elke overeenkomende monitor aan de pagina toevoegen, nu en later. |
+| **Regels** | **Monitorregels**: regels die elke overeenkomende monitor aan de pagina toevoegen, nu en later. **Monitorgroepregels**: hetzelfde voor monitorgroepen, elk als één rij toegevoegd, waar het project monitorgroepen heeft ingeschakeld. |
 | **Abonnees** | **Abonnees** (één pagina, met een tabblad voor elk kanaal: E-mail, SMS, Slack, Microsoft Teams en Webhook), **Abonneeinstellingen**, **Meldingslogboeken**: wat er naar abonnees is verzonden. |
 | **Huisstijl** | **Weergave** (logo, titel, favicon, links, voettekst, kleuren, talen en aangepaste HTML, CSS en JavaScript met live voorbeeld), **Aangepaste domeinen**. |
 | **Ontwikkelaars** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenten**: de pagina als code. |

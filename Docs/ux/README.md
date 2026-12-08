@@ -689,6 +689,13 @@ work out, starts from a default for everything else, and folds what most people 
 - **A bulk action shows its progress and can be stopped.** It runs through `runBulkAction`. Enforced
   by
   [BulkActionsRunThroughRunnerGuard](../../packages/Common/Tests/UI/BulkActionsRunThroughRunnerGuard.test.ts).
+- **A list's View opens a page that exists.** View, and a click on a row, open the list's view route
+  with the record's id after it. Where no page is routed there, the Dashboard draws its header and
+  side menu around nothing, with no error to say why. A list drawn as a tab of another page builds
+  View from its own route, never from the route it is shown on (`props.pageRoute`,
+  `Navigation.getCurrentRoute()`): Incidents > Settings > Templates & Notes sent View on a note or
+  postmortem template to `settings/templates-and-notes/<id>`, a blank page (#13271). Enforced by
+  [ViewPageRoutesResolveGuard](../../packages/Common/Tests/App/Dashboard/ViewPageRoutesResolveGuard.test.ts).
 - **The colours of the shared table hold in both themes.** Enforced by
   [TableSourceGuard](../../packages/Common/Tests/UI/Components/Table/TableSourceGuard.test.ts).
 - **An empty value is the quiet dash, never a hyphen a page writes.** An empty cell or detail field

@@ -94,7 +94,7 @@ Sobald eine Statusseite geöffnet ist, ist ihr eigenes Seitenmenü links in sieb
 | --- | --- |
 | **Übersicht** | **Übersicht**, **Ankündigungen**, **Eigentümer**. |
 | **Ressourcen** | Ein einziger Bildschirm **Ressourcen** – links die Gruppen, rechts die Monitore der gewählten Gruppe. |
-| **Regeln** | **Monitor-Regeln** – Regeln, die jeden passenden Monitor der Seite hinzufügen, jetzt und später. |
+| **Regeln** | **Monitor-Regeln** – Regeln, die jeden passenden Monitor der Seite hinzufügen, jetzt und später. **Monitor-Gruppen-Regeln** – dasselbe für Monitor-Gruppen, jede als eine Zeile hinzugefügt, wenn im Projekt Monitor-Gruppen aktiviert sind. |
 | **Abonnenten** | **Abonnenten** (eine Seite mit einem Tab für jeden Kanal: E-Mail, SMS, Slack, Microsoft Teams und Webhook), **Abonnenten-Einstellungen**, **Benachrichtigungsprotokolle** – was an Abonnenten gesendet wurde. |
 | **Branding** | **Darstellung** (Logo, Titel, Favicon, Links, Fußzeile, Farben, Sprachen sowie benutzerdefiniertes HTML, CSS und JavaScript mit Live-Vorschau), **Benutzerdefinierte Domains**. |
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** – die Seite als Code. |
