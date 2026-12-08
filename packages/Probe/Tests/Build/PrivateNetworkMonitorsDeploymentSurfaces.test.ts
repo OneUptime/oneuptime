@@ -53,6 +53,8 @@ const COMPOSE_EXTENDING_FILES: ReadonlyArray<string> = [
   path.join("Scripts", "Dev", "docker-compose.dev.yml"),
 ];
 const CONFIG_EXAMPLE_ENV_FILE: string = "config.example.env";
+// OneUptime Cloud's settings, BILLING_ENABLED among them, since #12851.
+const CLOUD_CONFIG_EXAMPLE_ENV_FILE: string = "config.cloud.example.env";
 const HELM_CHART_DIR: string = path.join("HelmChart", "Public", "oneuptime");
 const HELM_VALUES_FILE: string = path.join(HELM_CHART_DIR, "values.yaml");
 const HELM_SCHEMA_FILE: string = path.join(
@@ -810,27 +812,46 @@ describe("private network monitors across deployment surfaces (issue #3879)", ()
       },
     );
 
+    /*
+     * A new config.env has no line for BILLING_ENABLED since #12851, which
+     * moved OneUptime Cloud's settings to config.cloud.example.env: Compose
+     * gives the probes the value a new install ran with, off.
+     */
     test.each(BUNDLED_PROBE_SERVICES)(
-      "%s is given BILLING_ENABLED from config.env, as the Helm chart's probes are",
+      "%s is given BILLING_ENABLED from config.env, as the Helm chart's probes are, off when config.env has no line for it",
       (serviceName: string) => {
         expect(
           composeService(serviceName).environment?.[BILLING_ENABLED_ENV_VAR],
-        ).toBe(`\${${BILLING_ENABLED_ENV_VAR}}`);
+        ).toBe(`\${${BILLING_ENABLED_ENV_VAR}:-false}`);
       },
     );
 
     test.each(BUNDLED_PROBE_SERVICES)(
-      "%s keeps the stock config.example.env's BILLING_ENABLED=false, so the opt-in is honored on a self-hosted install",
+      "%s honors the opt-in on a self-hosted install: with the stock config.example.env, which leaves BILLING_ENABLED to Compose, and with an older config.env's BILLING_ENABLED=false",
       (serviceName: string) => {
-        const policy: ResolvedPrivateNetworkMonitorPolicy =
-          resolveComposeProbePolicy(
-            serviceName,
-            withConfigEnv({ [PRIVATE_NETWORK_MONITORS_ENV_VAR]: "true" }),
-          );
+        // A Cloud setting: its template holds it, off.
+        expect(configExampleEnv[BILLING_ENABLED_ENV_VAR]).toBeUndefined();
+        expect(
+          parseEnvFile(readRepoFile(CLOUD_CONFIG_EXAMPLE_ENV_FILE))[
+            BILLING_ENABLED_ENV_VAR
+          ],
+        ).toBe("false");
 
-        expect(configExampleEnv[BILLING_ENABLED_ENV_VAR]).toBe("false");
-        expect(policy.isBillingEnabled).toBe(false);
-        expect(policy.allowed).toBe(true);
+        const configEnvs: Array<Record<string, string>> = [
+          withConfigEnv({ [PRIVATE_NETWORK_MONITORS_ENV_VAR]: "true" }),
+          withConfigEnv({
+            [PRIVATE_NETWORK_MONITORS_ENV_VAR]: "true",
+            [BILLING_ENABLED_ENV_VAR]: "false",
+          }),
+        ];
+
+        for (const configEnv of configEnvs) {
+          const policy: ResolvedPrivateNetworkMonitorPolicy =
+            resolveComposeProbePolicy(serviceName, configEnv);
+
+          expect(policy.isBillingEnabled).toBe(false);
+          expect(policy.allowed).toBe(true);
+        }
       },
     );
 
