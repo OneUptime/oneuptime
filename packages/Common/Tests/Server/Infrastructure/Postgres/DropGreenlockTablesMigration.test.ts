@@ -266,8 +266,9 @@ describe("DropGreenlockTables1809182470000", () => {
       "utf8",
     );
 
+    // The sweep stops where its run's time runs out (#13247).
     expect(statusPageCerts).toContain(
-      "StatusPageDomainService.checkOrderStatus()",
+      "StatusPageDomainService.checkOrderStatus({ deadline })",
     );
   });
 });
