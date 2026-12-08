@@ -1,7 +1,7 @@
 import JobDictionary, {
   ScheduledJobRegistration,
 } from "../FeatureSet/Workers/Utils/JobDictionary";
-import { scrubSecretsFromText } from "./AdminHealthProbes";
+import { scrubSecretsFromMessage } from "./AdminHealthProbes";
 import ScheduledJobRuns, {
   ScheduledJobRunsReading,
 } from "Common/Server/Utils/InstanceHealth/ScheduledJobRuns";
@@ -48,7 +48,7 @@ function scrubRecord(
     return record;
   }
 
-  return { ...record, error: scrubSecretsFromText(record.error) };
+  return { ...record, error: scrubSecretsFromMessage(record.error) };
 }
 
 export type ScheduledJobsReading =

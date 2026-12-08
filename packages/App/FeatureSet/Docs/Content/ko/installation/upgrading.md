@@ -57,7 +57,7 @@ PostgreSQL을 백업하고, ClickHouse의 텔레메트리가 필요하면 ClickH
 git checkout release
 npm run update
 ```
-`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 OneUptime을 다시 시작합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다.
+`npm run update` 는 기존 설정은 바꾸지 않고 새 설정을 `config.env` 에 추가합니다. 각 설정은 그것을 설명하는 `config.example.env` 의 주석 아래에 넣고, 그 이름을 출력합니다. 그런 다음 새 이미지를 가져오고 OneUptime을 다시 시작합니다. 실행 중인 버전을 확인한 뒤에는 이 폴더의 파일도 업데이트합니다. 업데이트가 메이저 버전을 건너뛰게 되면, 아무것도 바꾸기 전에 멈추고 메이저 버전마다 차례로 실행할 명령을 출력합니다. 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -281,7 +281,7 @@ OneUptime은 자주 릴리스되며, 마이너 릴리스에도 호환되지 않�
 npm run rollback
 ```
 
-`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다.
+`npm run rollback`은 `npm start`와 `npm run update`가 기록해 둔, 이번 릴리스 전에 실행된 릴리스로 되돌아갑니다. 다른 릴리스로 되돌아가려면 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`처럼 그 릴리스를 지정하십시오. 릴리스의 태그를 체크아웃하고 `config.env`의 `APP_TAG`를 그 릴리스로 설정한 다음(Enterprise Edition에서는 `enterprise-` 접두사를 붙입니다), 릴리스의 이미지를 받아 릴리스 자체의 compose 파일로 시작합니다. 무엇이든 바꾸기 전에 그 릴리스 이후의 스키마 마이그레이션을 읽으며, 그중 하나가 그 릴리스가 쓰는 것을 삭제하거나 바꾸면 아무것도 바꾸지 않고 그 릴리스가 만든 가장 새로운 백업을 알려 줍니다. `npm run update`처럼 무엇이든 바꾸기 전에 이미지를 받는 데 필요한 것을 확인하며, `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback`은 이 확인을 건너뜁니다. 이전 릴리스의 이미지를 받지 못하면 Docker의 오류 아래에 그렇다고 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 이전 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run rollback`을 다시 실행하고, 이전 릴리스에 `npm run rollback`이 없으면 `npm start`를 실행하십시오.
 
 이전 릴리스가 만든 백업으로 되돌아가려면 백업을 지정하십시오:
 
@@ -289,7 +289,7 @@ npm run rollback
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-백업 이름은 그 백업을 만든 릴리스로 끝나며, `npm run restore`는 복원하기 전에 그 릴리스를 보여 줍니다. `npm run rollback`은 `restore.sh --rollback`으로 백업을 데이터베이스 자리에 넣는데, 이 명령은 대체하는 데이터베이스를 먼저 저장하고 백업의 스키마를 그대로 유지합니다. 그런 다음 백업을 만든 릴리스를 그 위에서 시작합니다. 백업 이후 쓰인 것은 잃게 됩니다.
+백업 이름은 그 백업을 만든 릴리스로 끝나며, `npm run restore`는 복원하기 전에 그 릴리스를 보여 줍니다. `npm run rollback`은 `restore.sh --rollback`으로 백업을 데이터베이스 자리에 넣는데, 이 명령은 대체하는 데이터베이스를 먼저 저장하고 백업의 스키마를 그대로 유지합니다. 그런 다음 백업을 만든 릴리스를 그 위에서 시작합니다. 백업 이후 쓰인 것은 잃게 됩니다. 그때 그 릴리스의 이미지를 받지 못하면, `npm run rollback`이 알려 주듯이 OneUptime은 백업 위에서 멈춘 채로 남습니다. Docker가 이미지를 받을 수 있게 되면 `npm start`가 그 위에서 릴리스를 시작합니다.
 
 `npm run rollback`은 14.0.94까지 되돌아갈 수 있습니다. 그보다 이전 릴리스로 되돌아가려면 그 태그를 체크아웃하고 `APP_TAG`를 그 릴리스로 설정한 다음 `npm run pull`과 `npm start`를 실행하십시오.
 

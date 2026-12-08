@@ -557,6 +557,8 @@ Valkey-instansen som holder OneUptimes køer, startet på nytt det siste døgnet
 
 Funnet sier når Valkey startet på nytt, i et døgn etterpå. Når Valkey har en append-only-fil, sier det at jobbene i køen ble beholdt. Når Valkey mister det den holdt mens OneUptime kjører, registrerer OneUptime også hvilke køer som hadde jobber, og hvor mange, og funnet om tapt telemetri og kortet **Nedetid og tapt telemetri** nevner dem.
 
+Med køene på en egen Valkey (`VALKEY_QUEUE_HOST`, eller `valkey.queue.enabled` på Kubernetes) sjekkes hver Valkey under sitt eget funn: `valkey-restarted` for hoved-Valkey og `valkey-restarted-queue` for kø-Valkey. Hoved-Valkey holder da ingen jobber i kø, så når den kommer tilbake tom, sier funnet i stedet hva som gikk tapt: push-varslinger der OneUptime ennå ikke hadde sjekket leveringen, låsene som hindrer to servere i å gjøre det samme arbeidet samtidig, tellere som den for feil tofaktorkoder, og hurtigbuffere. OneUptime lager dem på nytt etter hvert, så løsningen er å finne ut hvorfor den startet på nytt. Kø-Valkey beholder jobbene sine bare med en egen append-only-fil, som nedenfor.
+
 Å beholde jobbene har en kostnad: Valkey skriver hver endring til disk, i en append-only-fil som synkroniseres hvert sekund, noe som tar diskplass og gir litt forsinkelse på en treg disk. På Kubernetes settes også minnegrensen lavere, for å gi plass til å skrive filen på nytt.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 For å beholde jobbene i køen gjennom en omstart setter du `VALKEY_APPEND_ONLY=yes` i `config.env`, og kjører deretter `npm start`. Valkey starter på nytt én gang for å slå det på, og den omstarten beholder ikke det den holdt.
+
+For en egen kø-Valkey (`VALKEY_QUEUE_HOST`) setter du i stedet `appendonly yes` i konfigurasjonen dens: `VALKEY_APPEND_ONLY` gjelder bare den Valkey som Docker Compose kjører.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 For å beholde jobbene i køen gjennom en omstart kjører du køene på en egen Valkey som lagres på disk (`valkey.queue.enabled: true`), eller setter `valkey.master.persistence.enabled: true`, på en rask disk, og kjører deretter `helm upgrade`. Kubernetes lar ikke en oppgradering legge til et volum i StatefulSetet til Valkey, så slett StatefulSetet før det, og la poden kjøre videre: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+Kø-Valkey (`valkey.queue.enabled`) har en append-only-fil med mindre `valkey.queue.master.persistence.enabled` er `false`: sett den til `true` og kjør `helm upgrade`, etter at du har slettet StatefulSet-en dens på samme måte (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). For en egen kø-Valkey (`externalValkey.queue`) setter du `appendonly yes` i konfigurasjonen dens.
 :::
 
 ## Tilstanden til ClickHouse
@@ -1114,7 +1122,7 @@ Rett verdien i Helm-verdiene dine og kjør `helm upgrade`, eller, når ingen ver
 
 ### Tofaktorautentisering for hovedadministratorer
 
-En hovedadministrator kan endre alle innstillingene på denne serveren og administrere alle prosjekter og brukere, så et stjålet passord ville være nok til å ta over serveren. Funnet nevner hver hovedadministrator som logger på med bare et passord. Hver av dem slår på tofaktorautentisering på sin egen profil i dashbordet, slik [Slå på tofaktorautentisering](/docs/introduction/your-account#slå-på-tofaktorautentisering) viser. Hovedadministratorer med kontoer som single sign-on har opprettet, utelates: Identitetsleverandøren deres ber om den andre faktoren.
+En hovedadministrator kan endre alle innstillingene på denne serveren og administrere alle prosjekter og brukere, så et stjålet passord ville være nok til å ta over serveren. Funnet nevner hver hovedadministrator som logger på med bare et passord. Hver av dem slår på tofaktorautentisering på sin egen profil i dashbordet, slik [Slå på tofaktorautentisering](/docs/introduction/your-account#slå-på-tofaktorautentisering) viser. Eller slå på **Krev tofaktorautentisering av alle hovedadministratorer** under **Admin Dashboard > Innstillinger > Autentisering**: da setter hver av dem opp en autentiseringsapp eller en sikkerhetsnøkkel neste gang de logger på. Til alle har gjort det, nevner funnet ingen ved navn: det sier hvor mange som gjenstår, og du trenger ikke gjøre noe. Hovedadministratorer med kontoer som single sign-on har opprettet, utelates: Identitetsleverandøren deres ber om den andre faktoren.
 
 :::tabs
 @tab Docker Compose

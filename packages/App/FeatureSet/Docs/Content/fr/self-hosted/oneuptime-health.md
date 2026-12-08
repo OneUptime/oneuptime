@@ -557,6 +557,8 @@ Le Valkey qui contient les files d'attente de OneUptime a redémarré au cours d
 
 Le constat indique quand Valkey a redémarré, pendant une journée. Quand Valkey garde un fichier append-only, il indique que les tâches en file d'attente ont été conservées. Quand Valkey perd ce qu'il contenait pendant que OneUptime tourne, OneUptime enregistre aussi quelles files d'attente contenaient des tâches, et combien, et le constat de télémétrie perdue et la carte Interruptions et télémétrie perdue les nomment.
 
+Quand les files d'attente ont leur propre Valkey (`VALKEY_QUEUE_HOST`, ou `valkey.queue.enabled` sur Kubernetes), chaque Valkey est vérifié sous son propre constat : `valkey-restarted` pour le Valkey principal, et `valkey-restarted-queue` pour le Valkey des files d'attente. Le Valkey principal ne contient alors aucune tâche en file d'attente ; quand il revient vide, son constat indique plutôt ce qui a été perdu : les notifications push dont OneUptime n'avait pas encore vérifié la remise, les verrous qui empêchent deux serveurs de faire le même travail en même temps, des compteurs comme celui des codes à deux facteurs erronés, et des caches. OneUptime les recrée au fil de l'eau ; la correction consiste donc à trouver pourquoi il a redémarré. Le Valkey des files d'attente ne garde ses tâches qu'avec son propre fichier append-only, comme ci-dessous.
+
 Garder les tâches a un coût : Valkey écrit chaque changement sur disque, dans un fichier append-only synchronisé chaque seconde, ce qui prend de la place sur le disque et ajoute un peu de latence sur un disque lent. Sur Kubernetes, sa limite de mémoire est aussi réglée plus bas, pour laisser de la place à la réécriture du fichier.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 Pour garder les tâches en file d'attente à travers un redémarrage, définissez `VALKEY_APPEND_ONLY=yes` dans `config.env`, puis exécutez `npm start`. Valkey redémarre une fois pour l'activer, et ce redémarrage-là ne garde pas ce qu'il contenait.
+
+Pour votre propre Valkey des files d'attente (`VALKEY_QUEUE_HOST`), définissez plutôt `appendonly yes` dans sa configuration : `VALKEY_APPEND_ONLY` ne concerne que le Valkey que Docker Compose exécute.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 Pour garder les tâches en file d'attente à travers un redémarrage, faites tourner les files d'attente sur un Valkey à elles, gardé sur disque (`valkey.queue.enabled: true`), ou définissez `valkey.master.persistence.enabled: true`, sur un disque rapide, puis exécutez `helm upgrade`. Kubernetes ne laisse pas une mise à niveau ajouter un volume au StatefulSet de Valkey : avant cela, supprimez donc le StatefulSet en laissant tourner son pod : `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+Le Valkey des files d'attente (`valkey.queue.enabled`) garde un fichier append-only, sauf si `valkey.queue.master.persistence.enabled` vaut `false` : réglez-le sur `true` et exécutez `helm upgrade`, après avoir supprimé son StatefulSet de la même façon (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Pour votre propre Valkey des files d'attente (`externalValkey.queue`), définissez `appendonly yes` dans sa configuration.
 :::
 
 ## Santé de ClickHouse
@@ -1114,7 +1122,7 @@ Corrigez la valeur dans vos valeurs Helm et exécutez `helm upgrade`, ou, quand 
 
 ### Authentification à deux facteurs pour les administrateurs principaux
 
-Un administrateur principal peut changer chaque paramètre de ce serveur et gérer chaque projet et chaque utilisateur : un mot de passe volé suffirait donc pour en prendre le contrôle. Le constat nomme chaque administrateur principal qui se connecte avec un simple mot de passe. Chacun d'eux active l'authentification à deux facteurs sur son propre profil dans le tableau de bord, comme le montre [Activer l'authentification à deux facteurs](/docs/introduction/your-account#activer-lauthentification-à-deux-facteurs). Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur.
+Un administrateur principal peut changer chaque paramètre de ce serveur et gérer chaque projet et chaque utilisateur : un mot de passe volé suffirait donc pour en prendre le contrôle. Le constat nomme chaque administrateur principal qui se connecte avec un simple mot de passe. Chacun d'eux active l'authentification à deux facteurs sur son propre profil dans le tableau de bord, comme le montre [Activer l'authentification à deux facteurs](/docs/introduction/your-account#activer-lauthentification-à-deux-facteurs). Ou activez **Exiger l'authentification à deux facteurs de chaque administrateur principal** dans **Admin Dashboard > Paramètres > Authentification** : chacun d'eux configure alors une application d'authentification ou une clé de sécurité à sa prochaine connexion. Tant qu'ils ne l'ont pas tous fait, le constat ne nomme personne : il indique combien il en reste, et vous n'avez rien à faire. Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur.
 
 :::tabs
 @tab Docker Compose

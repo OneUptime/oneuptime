@@ -19,6 +19,10 @@ import {
 import { FleetRole } from "Common/Types/Fleet/FleetRole";
 import { JSONObject } from "Common/Types/JSON";
 import type { SpyInstance } from "jest-mock";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 /*
  * EVERY RUNNING ONEUPTIME PROCESS, AND VALKEY'S RELEASE (#12796): what
@@ -154,5 +158,17 @@ describe("getFleetProcesses", () => {
       .mockResolvedValue(valkeyAt(undefined));
 
     expect((await getFleetProcesses())["valkey"]).toBeNull();
+  });
+
+  test("says why the processes cannot be listed in words, the word after a keyword too, with the secret out (#13393)", async () => {
+    read.mockResolvedValue({
+      ...answer,
+      source: FleetProcessSource.ThisProcess,
+      unavailableReason: MESSAGE_WITH_A_SECRET,
+    });
+
+    expect((await getFleetProcesses())["unavailableReason"]).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
+    );
   });
 });

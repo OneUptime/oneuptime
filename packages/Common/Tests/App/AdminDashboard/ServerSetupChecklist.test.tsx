@@ -508,8 +508,11 @@ describe("the rows of a server that has just started", () => {
     ]);
   });
 
-  // #12782: who signs in with a password alone, and where each turns it on.
-  test("two-factor authentication for master admins: who has it off, and their own profile's page", () => {
+  /*
+   * #12782: who signs in with a password alone, and where each turns it on;
+   * or where the server requires it of every master admin (#13125).
+   */
+  test("two-factor authentication for master admins: who has it off, their own profile's page, and where to require it of all", () => {
     const twoFactor: ServerSetupRow = row(
       rows,
       ServerSetupCheckId.MasterAdminTwoFactor,
@@ -525,6 +528,7 @@ describe("the rows of a server that has just started", () => {
     ]);
     expect(actionsOf(twoFactor)).toEqual([
       `guide | Turn it on in your profile | ${MASTER_ADMIN_TWO_FACTOR_PROFILE_PATH}`,
+      "route | Require it of every master admin | /admin/settings/authentication",
     ]);
   });
 
@@ -839,6 +843,30 @@ describe("what done was checked against", () => {
     expect(twoFactor.isFinished).toBe(true);
     expect(words(twoFactor.status)).toBe(
       "Every master admin signs in with a second factor.",
+    );
+    expect(twoFactor.checked).toEqual([]);
+    expect(twoFactor.actions).toEqual([]);
+  });
+
+  /*
+   * Required of every master admin (#13125): done, saying so and naming
+   * nobody, with nothing to do, though some have yet to set it up.
+   */
+  test("two-factor authentication required of every master admin: done, said so, naming nobody", () => {
+    const twoFactor: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          masterAdminsWithoutTwoFactor: ["ada@example.com"],
+          isTwoFactorAuthRequiredOfMasterAdmins: true,
+        }),
+      ),
+      ServerSetupCheckId.MasterAdminTwoFactor,
+    );
+
+    expect(twoFactor.isFinished).toBe(true);
+    expect(twoFactor.isFailing).toBe(false);
+    expect(words(twoFactor.status)).toBe(
+      "Required of every master admin: they sign in with a second factor, and one without sets it up at their next sign-in.",
     );
     expect(twoFactor.checked).toEqual([]);
     expect(twoFactor.actions).toEqual([]);
@@ -1334,6 +1362,36 @@ describe("backups npm run backup reported", () => {
       "A backup on the same disk as the database does not survive the loss of that disk. Set BACKUP_OFFSITE_DESTINATION in config.env to copy each backup off the server.",
     ]);
     expect(hereOnly.actions).toEqual([]);
+  });
+
+  // #13028: a native ClickHouse backup to File(...) stays on this server.
+  test("a run copied off the server but for its native ClickHouse backup says so, and where that backup stays", () => {
+    const backups: ServerSetupRow = row(
+      rowsFor(
+        answerFor({
+          installKind: ServerInstallKind.DockerCompose,
+          lastScriptBackup: {
+            at: HOURS_AGO,
+            succeeded: true,
+            sizeInBytes: 52428800,
+            clickhouse: BackupScriptClickhouseOutcome.Ok,
+            offsite: BackupScriptOffsiteOutcome.ClickhouseNotCopied,
+          },
+        }),
+      ),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(backups.isFinished).toBe(true);
+    expect(backups.isFailing).toBe(false);
+    expect(words(backups.status)).toBe(
+      "Backed up with npm run backup, and copied off the server, except its ClickHouse part.",
+    );
+    expect(backups.checked.map(words)).toEqual([
+      `The last backup finished on [${HOURS_AGO}].`,
+      "ClickHouse's native backup is not copied with it: it stays where CLICKHOUSE_BACKUP_DESTINATION put it, and File(...) is ClickHouse's volume, on this server. To have it off the server too, back ClickHouse up to S3(...), or with --with-clickhouse, whose export is copied with each backup.",
+    ]);
+    expect(backups.actions).toEqual([]);
   });
 
   test("a run whose copy off the server failed: failing, it says the backup is on this server, and the steps", () => {

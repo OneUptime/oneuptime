@@ -557,6 +557,8 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 该发现会在 Valkey 重启后的一天内说明它何时重启。如果 Valkey 保存了仅追加文件，它会说明排队的任务已被保留。如果 Valkey 在 OneUptime 运行期间丢失了其中的内容，OneUptime 还会记录哪些队列中有任务以及各有多少，关于丢失遥测数据的发现和“停机和丢失的遥测数据”卡片都会列出它们。
 
+当队列运行在自己的 Valkey 上时（`VALKEY_QUEUE_HOST`，或 Kubernetes 上的 `valkey.queue.enabled`），每个 Valkey 都在自己的发现下检查：主 Valkey 为 `valkey-restarted`，队列 Valkey 为 `valkey-restarted-queue`。此时主 Valkey 不保存排队的任务，因此它重启后为空时，它的发现会改为说明丢失了什么：OneUptime 尚未确认送达的推送通知、防止两台服务器同时做同一项工作的锁、诸如错误的双因素验证码次数之类的计数，以及缓存。OneUptime 会在运行中重新建立这些内容，因此修复方法是查明它重启的原因。队列 Valkey 只有在有自己的仅追加文件时才会保留它的任务，见下文。
+
 保留任务是有代价的：Valkey 会把每次更改写入磁盘上的仅追加文件，并每秒同步一次，这会占用磁盘空间，在慢速磁盘上还会增加一点延迟。在 Kubernetes 上，它的内存上限也会设得更低，以便为重写该文件留出空间。
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 要在重启后保留排队的任务，请在 `config.env` 中设置 `VALKEY_APPEND_ONLY=yes`，然后运行 `npm start`。Valkey 会为开启它重启一次，而这次重启不会保留其中的内容。
+
+对于自有的队列 Valkey（`VALKEY_QUEUE_HOST`），请改为在它的配置中设置 `appendonly yes`：`VALKEY_APPEND_ONLY` 只作用于 Docker Compose 运行的 Valkey。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 要在重启后保留排队的任务，请让队列运行在一个保存在磁盘上的独立 Valkey 上（`valkey.queue.enabled: true`），或在快速磁盘上设置 `valkey.master.persistence.enabled: true`，然后运行 `helm upgrade`。Kubernetes 不允许升级为 Valkey 的 StatefulSet 添加卷，因此在此之前，请删除该 StatefulSet 并让它的 Pod 继续运行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
+
+队列 Valkey（`valkey.queue.enabled`）会保留仅追加文件，除非 `valkey.queue.master.persistence.enabled` 为 `false`：将它设为 `true`，并以同样的方式先删除它的 StatefulSet（`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`），然后运行 `helm upgrade`。对于自有的队列 Valkey（`externalValkey.queue`），请在它的配置中设置 `appendonly yes`。
 :::
 
 ## ClickHouse 健康状况
@@ -1114,7 +1122,7 @@ kubectl rollout restart deployment/my-oneuptime-app
 
 ### 主管理员的双因素身份验证
 
-主管理员可以更改这台服务器的所有设置，并管理所有项目和用户，因此一个被盗的密码就足以接管这台服务器。该发现会列出仅凭密码即可登录的每个主管理员。他们每个人都要在仪表板中自己的个人资料里开启双因素身份验证，如[开启双因素身份验证](/docs/introduction/your-account#开启双因素身份验证)所示。账户由单点登录创建的主管理员不在此列：他们的身份提供商会要求第二重验证。
+主管理员可以更改这台服务器的所有设置，并管理所有项目和用户，因此一个被盗的密码就足以接管这台服务器。该发现会列出仅凭密码即可登录的每个主管理员。他们每个人都要在仪表板中自己的个人资料里开启双因素身份验证，如[开启双因素身份验证](/docs/introduction/your-account#开启双因素身份验证)所示。或者在 **Admin Dashboard > 设置 > 认证** 中开启 **要求每位主管理员使用双因素身份验证**：之后他们每个人都会在下次登录时设置一个身份验证器应用或安全密钥。在所有人都设置好之前，该发现不会列出任何人的名字，只会说明还有多少人没有设置，你无需做任何事。账户由单点登录创建的主管理员不在此列：他们的身份提供商会要求第二重验证。
 
 :::tabs
 @tab Docker Compose

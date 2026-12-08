@@ -57,7 +57,7 @@ Auch Minor-Releases bringen inkompatible Änderungen mit: [Inkompatible Änderun
 git checkout release
 npm run update
 ```
-`npm run update` ergänzt Ihre `config.env` um neue Einstellungen, ohne Ihre zu ändern, jede unter dem Kommentar aus `config.example.env`, der sie erklärt, und gibt ihre Namen aus. Es zieht die neuen Images und startet OneUptime neu. Auch die Dateien dieses Ordners aktualisiert es, sobald es die laufende Version geprüft hat: Würde das Update eine Hauptversion überspringen, hält es an, bevor es etwas ändert, und gibt den Befehl für jede Hauptversion der Reihe nach aus.
+`npm run update` ergänzt Ihre `config.env` um neue Einstellungen, ohne Ihre zu ändern, jede unter dem Kommentar aus `config.example.env`, der sie erklärt, und gibt ihre Namen aus. Es zieht die neuen Images und startet OneUptime neu. Auch die Dateien dieses Ordners aktualisiert es, sobald es die laufende Version geprüft hat: Würde das Update eine Hauptversion überspringen, hält es an, bevor es etwas ändert, und gibt den Befehl für jede Hauptversion der Reihe nach aus. Schlägt das Laden der Images fehl, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum neuen Release. Sobald Docker die Images laden kann, führen Sie `npm run update` erneut aus.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -281,7 +281,7 @@ Das Zurückgehen auf das Release, das Sie vor einem Upgrade betrieben haben, set
 npm run rollback
 ```
 
-`npm run rollback` geht auf das Release zurück, das vor diesem lief und das `npm start` und `npm run update` festhalten. Um auf ein anderes Release zurückzugehen, nennen Sie es, wie in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Es checkt das Tag des Releases aus und setzt `APP_TAG` in `config.env` darauf, in der Enterprise Edition mit dem Präfix `enterprise-`, zieht dann die Images des Releases und startet sie mit den eigenen Compose-Dateien des Releases. Bevor es etwas ändert, liest es die Schemamigrationen seit diesem Release: Entfernt oder ändert eine davon etwas, das das Release verwendet, ändert es nichts und nennt das neueste Backup, das das Release erstellt hat.
+`npm run rollback` geht auf das Release zurück, das vor diesem lief und das `npm start` und `npm run update` festhalten. Um auf ein anderes Release zurückzugehen, nennen Sie es, wie in `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Es checkt das Tag des Releases aus und setzt `APP_TAG` in `config.env` darauf, in der Enterprise Edition mit dem Präfix `enterprise-`, zieht dann die Images des Releases und startet sie mit den eigenen Compose-Dateien des Releases. Bevor es etwas ändert, liest es die Schemamigrationen seit diesem Release: Entfernt oder ändert eine davon etwas, das das Release verwendet, ändert es nichts und nennt das neueste Backup, das das Release erstellt hat. Wie `npm run update` prüft es, bevor es etwas ändert, was das Laden der Images braucht; `ONEUPTIME_SKIP_PREFLIGHT=true npm run rollback` überspringt diese Prüfungen. Lassen sich die Images des älteren Releases nicht laden, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum älteren Release. Sobald Docker die Images laden kann, führen Sie `npm run rollback` erneut aus, oder `npm start`, wenn das ältere Release kein `npm run rollback` hat.
 
 Um mit einem Backup zurückzugehen, das das ältere Release erstellt hat, nennen Sie das Backup:
 
@@ -289,7 +289,7 @@ Um mit einem Backup zurückzugehen, das das ältere Release erstellt hat, nennen
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-Der Name eines Backups endet mit dem Release, das es erstellt hat, und `npm run restore` zeigt dieses Release, bevor es wiederherstellt. `npm run rollback` setzt das Backup mit `restore.sh --rollback` an die Stelle der Datenbank, das die ersetzte Datenbank zuerst sichert und das Schema des Backups unverändert lässt, und startet dann das Release, das das Backup erstellt hat, darauf. Was seit dem Backup geschrieben wurde, geht verloren.
+Der Name eines Backups endet mit dem Release, das es erstellt hat, und `npm run restore` zeigt dieses Release, bevor es wiederherstellt. `npm run rollback` setzt das Backup mit `restore.sh --rollback` an die Stelle der Datenbank, das die ersetzte Datenbank zuerst sichert und das Schema des Backups unverändert lässt, und startet dann das Release, das das Backup erstellt hat, darauf. Was seit dem Backup geschrieben wurde, geht verloren. Lassen sich die Images dieses Releases dann nicht laden, bleibt OneUptime auf dem Backup angehalten, wie `npm run rollback` sagt: Sobald Docker die Images laden kann, startet `npm start` das Release darauf.
 
 `npm run rollback` geht bis 14.0.94 zurück. Um auf ein älteres Release zurückzugehen, checken Sie sein Tag aus, setzen `APP_TAG` darauf und führen `npm run pull` und `npm start` aus.
 

@@ -27,6 +27,10 @@ import {
   INSTALLATION_HEALTH_PING_DEADLINE_IN_MS,
   INSTALLATION_HEALTH_READ_DEADLINE_IN_MS,
 } from "../../API/AdminHealthReads";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 import { MaxPostgresConnections } from "Common/Server/EnvironmentConfig";
 import {
   PostgresDoctorConnection,
@@ -3306,6 +3310,117 @@ describe("over HTTP", () => {
     expect(body).toHaveProperty("doctorHistory", null);
   });
 
+  test("GET /support-bundle: the messages it holds keep their words, the word after a keyword too, with the secret out (#13393)", async () => {
+    signInAs(session(true));
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest.spyOn(Queue, "getQueueStats").mockResolvedValue({
+      waiting: 0,
+      active: 0,
+      completed: 0,
+      failed: 0,
+      delayed: 0,
+      scheduled: 0,
+      repeatable: 0,
+      total: 0,
+    });
+    jest.spyOn(Queue, "getFailedJobsWithDetails").mockResolvedValue([]);
+    // The certificates are read only while PostgreSQL is connected: one that refuses every query.
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+      query: async (): Promise<never> => {
+        throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+      },
+    } as unknown as ReturnType<typeof PostgresAppInstance.getDataSource>);
+    jest.spyOn(PostgresAppInstance, "getSessionDiagnostics").mockReturnValue({
+      checkedAt: "2026-12-04T12:00:00.000Z",
+      lockTimeout: null,
+      lockTimeoutMs: null,
+      expectedLockTimeoutMs: null,
+      lockTimeoutStripped: false,
+      jit: null,
+      expectedJitOff: false,
+      jitStripped: false,
+      statementTimeout: null,
+      statementTimeoutMs: null,
+      expectedStatementTimeoutMs: null,
+      statementTimeoutStripped: false,
+      startupParametersStripped: false,
+      warnings: [MESSAGE_WITH_A_SECRET],
+      error: MESSAGE_WITH_A_SECRET,
+    });
+    jest
+      .spyOn(PostgresAppInstance, "checkReadReplicaStatus")
+      .mockResolvedValue({
+        configured: true,
+        connected: false,
+        error: MESSAGE_WITH_A_SECRET,
+        checkedAt: "2026-12-04T12:00:00.000Z",
+      });
+    jest
+      .spyOn(PostgresAppInstance, "getReadReplicaFallbackStats")
+      .mockReturnValue({
+        fallbackCount: 1,
+        lastError: MESSAGE_WITH_A_SECRET,
+        lastFallbackAt: "2026-12-04T12:00:00.000Z",
+      });
+    const host: Awaited<
+      ReturnType<typeof GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic>
+    > = {
+      domain: "oneuptime.example.com",
+      isPrimaryHost: true,
+      expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+      daysUntilExpiry: -3,
+      status: "expired",
+      recentOrderFailures: 4,
+      lastOrderError: MESSAGE_WITH_A_SECRET,
+    };
+    jest
+      .spyOn(GreenlockUtil, "getTlsCertificateExpirySummary")
+      .mockResolvedValue({
+        checkedAt: new Date("2026-12-04T12:00:00.000Z"),
+        warningThresholdDays: 14,
+        repeatedFailureThreshold: 3,
+        totalCertificates: 1,
+        healthyCount: 0,
+        expiringSoonCount: 0,
+        expiredCount: 1,
+        repeatedFailureCount: 1,
+        primaryHostDomain: "oneuptime.example.com",
+        primaryHostCertificate: host!,
+        primaryHostNotIssued: {
+          domain: "oneuptime.example.com",
+          recentOrderFailures: 2,
+          lastOrderError: MESSAGE_WITH_A_SECRET,
+        },
+        expired: [host!],
+        expiringSoon: [],
+        repeatedFailures: [host!],
+      });
+
+    const response: globalThis.Response = await fetch(
+      `${baseUrl}/api/admin/health/support-bundle`,
+      { method: "GET" },
+    );
+    const body: JSONObject = (await response.json()) as JSONObject;
+
+    expect(response.status).toBe(200);
+    expect(body["postgresSessionDiagnostics"]).toMatchObject({
+      warnings: [MESSAGE_WITH_A_SECRET_SCRUBBED],
+      error: MESSAGE_WITH_A_SECRET_SCRUBBED,
+    });
+    expect(body["postgresReadReplica"]).toMatchObject({
+      error: MESSAGE_WITH_A_SECRET_SCRUBBED,
+      fallbacks: { lastError: MESSAGE_WITH_A_SECRET_SCRUBBED },
+    });
+    expect(body["tlsCertificates"]).toMatchObject({
+      primaryHostCertificate: {
+        lastOrderError: MESSAGE_WITH_A_SECRET_SCRUBBED,
+      },
+      primaryHostNotIssued: { lastOrderError: MESSAGE_WITH_A_SECRET_SCRUBBED },
+      expired: [{ lastOrderError: MESSAGE_WITH_A_SECRET_SCRUBBED }],
+    });
+    expect(JSON.stringify(body)).not.toContain("hunter2");
+  });
+
   /*
    * THE ANSWER THE WORKERS KEPT, AND THE RECORD OF WHAT NEEDED ATTENTION
    * (#12786). A GET is served the answer the Workers checked in the last 5
@@ -4251,6 +4366,108 @@ describe("Day 2 readers & secret scrubbing (#12025)", () => {
     expect(notIssuedSpy).toHaveBeenCalledTimes(1);
   });
 
+  test("a setting's warning and HOST's certificate's last failed order keep their words, the word after a keyword too, with the secret out (#13393)", async () => {
+    expect(
+      getRedactedConfigWarnings([
+        {
+          envVar: "DATABASE_PORT",
+          rawValue: "5432x",
+          fallbackValue: 5432,
+          reason: "not_a_number",
+          message: MESSAGE_WITH_A_SECRET,
+        },
+      ]),
+    ).toEqual([
+      expect.objectContaining({ message: MESSAGE_WITH_A_SECRET_SCRUBBED }),
+    ]);
+
+    try {
+      jest
+        .spyOn(PostgresAppInstance, "getDataSource")
+        .mockReturnValue({} as never);
+      const primarySpy: SpyInstance<
+        typeof GreenlockUtil.getPrimaryHostTlsCertificateDiagnostic
+      > = jest
+        .spyOn(GreenlockUtil, "getPrimaryHostTlsCertificateDiagnostic")
+        .mockResolvedValueOnce(null);
+      jest
+        .spyOn(GreenlockUtil, "getPrimaryHostTlsCertificateNotIssued")
+        .mockResolvedValueOnce({
+          domain: "oneuptime.example.com",
+          recentOrderFailures: 2,
+          lastOrderError: MESSAGE_WITH_A_SECRET,
+        });
+
+      expect((await readPrimaryHostTlsCertificateIssues())![0]).toMatchObject({
+        status: "not_issued",
+        lastOrderError: MESSAGE_WITH_A_SECRET_SCRUBBED,
+      });
+
+      primarySpy.mockResolvedValueOnce({
+        domain: "oneuptime.example.com",
+        isPrimaryHost: true,
+        expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+        daysUntilExpiry: -3,
+        status: "expired",
+        recentOrderFailures: 4,
+        lastOrderError: MESSAGE_WITH_A_SECRET,
+      });
+
+      expect((await readPrimaryHostTlsCertificateIssues())![0]).toMatchObject({
+        status: "expired",
+        lastOrderError: MESSAGE_WITH_A_SECRET_SCRUBBED,
+      });
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  test("why PostgreSQL's reads failed, and its read replica's error, keep their words, the word after a keyword too, with the secret out (#13393)", async () => {
+    try {
+      jest.spyOn(logger, "debug").mockImplementation((): void => {
+        return undefined;
+      });
+      jest
+        .spyOn(PostgresAppInstance, "getSessionDiagnostics")
+        .mockReturnValue(null);
+      jest
+        .spyOn(PostgresAppInstance, "getReadReplicaFallbackStats")
+        .mockReturnValue({
+          fallbackCount: 0,
+          lastError: null,
+          lastFallbackAt: null,
+        });
+      jest
+        .spyOn(PostgresAppInstance, "checkReadReplicaStatus")
+        .mockResolvedValue({
+          configured: true,
+          connected: false,
+          error: MESSAGE_WITH_A_SECRET,
+        });
+
+      // The doctor's own connection, whose every query fails.
+      const postgres: InstallationHealthPostgresSnapshot | null =
+        await DEFAULT_INSTALLATION_HEALTH_READERS.postgresHealth!(
+          async (): Promise<never> => {
+            throw new Error(MESSAGE_WITH_A_SECRET);
+          },
+        );
+
+      expect(postgres?.readReplica?.error).toBe(MESSAGE_WITH_A_SECRET_SCRUBBED);
+      expect(postgres?.unread).toContain(
+        `the connections: ${MESSAGE_WITH_A_SECRET_SCRUBBED}`,
+      );
+
+      for (const unread of postgres?.unread || []) {
+        expect(unread.endsWith(`: ${MESSAGE_WITH_A_SECRET_SCRUBBED}`)).toBe(
+          true,
+        );
+      }
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
   test("readProbeFleetDiagnostics queries only connected global probes so project custom probes never leak into master admin health (#13012)", async () => {
     const fakeDataSource: unknown = {};
     jest
@@ -4353,12 +4570,75 @@ describe("what each provider said, where the doctor reads it (#12942)", () => {
     expect(answer.checks[0]!.status).toBe(ServerSetupStatus.Failing);
     expect(answer.openRequired).toEqual([ServerSetupCheckId.Email]);
   });
+
+  test("the setup checklist's reasons keep their words, the word after a keyword too, with the secret out (#13393)", async () => {
+    jest.spyOn(ServerSetupChecklist, "getAnswer").mockResolvedValue({
+      checks: [
+        {
+          id: ServerSetupCheckId.Email,
+          tier: ServerSetupCheckTier.Required,
+          status: ServerSetupStatus.Failing,
+          isFinished: false,
+          time: "2026-11-10T09:30:00.000Z",
+          sentThrough: "smtp.example.com",
+          reason: MESSAGE_WITH_A_SECRET,
+          channels: [
+            {
+              channel: ServerSendingChannel.Email,
+              state: ServerSendingState.Failing,
+              hasWorked: true,
+              lastWorkedAt: null,
+              failingSince: "2026-11-10T09:30:00.000Z",
+              lastFailure: MESSAGE_WITH_A_SECRET,
+              setUpProblem: null,
+              sentThrough: "smtp.example.com",
+            },
+          ],
+          choice: null,
+          canChoose: null,
+          tests: [ServerSendingChannel.Email],
+        },
+      ],
+      openRequired: [ServerSetupCheckId.Email],
+      isHiddenForReader: false,
+    });
+
+    const answer: ServerSetupChecklistAnswer =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.serverSetup();
+
+    expect(answer.checks[0]!.reason).toBe(MESSAGE_WITH_A_SECRET_SCRUBBED);
+    expect(answer.checks[0]!.channels[0]!.lastFailure).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
+    );
+  });
 });
 
 // Since when a messaging channel fails, as the doctor reads it (#12951).
 describe("a messaging channel's since when, where the doctor reads it (#12951)", () => {
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  test("why it failed keeps its words, the word after a keyword too, with the secret out (#13393)", async () => {
+    jest
+      .spyOn(ServerSendingStatus, "getExtendedChannelStatuses")
+      .mockResolvedValue([
+        {
+          channel: ServerExtendedSendingChannel.Telegram,
+          state: ServerSendingState.Failing,
+          hasWorked: true,
+          lastWorkedAt: "2026-11-09T09:30:00.000Z",
+          failingSince: "2026-11-10T09:30:00.000Z",
+          lastFailure: MESSAGE_WITH_A_SECRET,
+          setUpProblem: null,
+        },
+      ]);
+
+    expect(
+      (
+        await DEFAULT_INSTALLATION_HEALTH_READERS.extendedSendingChannels!()
+      )?.[0]?.lastFailure,
+    ).toBe(MESSAGE_WITH_A_SECRET_SCRUBBED);
   });
 
   test("is read beside what it answered", async () => {
@@ -4564,5 +4844,32 @@ describe("Twilio's callbacks, where the doctor reads them (#12940)", () => {
       newestUnansweredAt: null,
       newestAnsweredAt: null,
     });
+  });
+
+  test("the server's reader keeps the words of why each kind was refused, the word after a keyword too, with the secret out (#13393)", async () => {
+    jest.spyOn(TwilioCallbackHealth, "read").mockResolvedValue([
+      {
+        kind: TwilioCallbackKey.SmsStatus,
+        refused: 1,
+        lastRefusedAt: "2026-12-04T11:00:00.000Z",
+        lastRefusalReason: MESSAGE_WITH_A_SECRET,
+        lastAcceptedAt: null,
+      },
+    ]);
+    jest
+      .spyOn(SmsLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(CallLogService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue(null);
+    jest.spyOn(CallLogService, "findOneBy").mockResolvedValue(null);
+
+    const callbacks: InstallationHealthTwilioCallbacks | null =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.twilioCallbacks!();
+
+    expect(callbacks?.kinds?.[0]?.lastRefusalReason).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
+    );
   });
 });

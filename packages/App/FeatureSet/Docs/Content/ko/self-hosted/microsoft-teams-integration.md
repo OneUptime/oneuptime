@@ -409,6 +409,8 @@ WHERE "workspaceType" = 'MicrosoftTeams';
 
 Bot Framework가 Microsoft Teams 봇을 거부했다고 OneUptime 상태에 표시되면, Entra는 봇을 로그인시켰지만 Bot Framework가 봇의 게시를 `401` 또는 `BotNotRegistered`로 거부한 것입니다. Azure Bot이 이 설정이 가리키는 앱을 받아들이지 않습니다. Azure Portal에서 Azure Bot을 여세요. **Configuration**에는 **Microsoft App ID**로 `MICROSOFT_TEAMS_APP_CLIENT_ID`가, **App Tenant ID**로 `MICROSOFT_TEAMS_APP_TENANT_ID`가 표시되어야 하고, 앱 유형은 [4단계](#4단계-bot-service-만들기)처럼 **Single Tenant**여야 하며, [5단계](#5단계-봇에-microsoft-teams-채널-추가)처럼 **Channels**에 **Microsoft Teams**가 있어야 합니다. 모든 프로젝트가 이 하나의 봇으로 게시하므로, 이 때문에 프로젝트의 Microsoft Teams 카드가 표시되지는 않습니다. 다시 연결해도 도움이 되지 않습니다. 다음 게시가 전송되면 이 발견 사항은 사라집니다.
 
+Microsoft Teams가 이 서버에 다른 앱 ID용 메시지나 다른 Azure 클라우드의 Bot Framework에서 온 메시지를 보냈다고 OneUptime 상태에 표시되면, 봇은 Teams가 보내는 모든 것(카드의 버튼 누르기, 봇에게 보낸 메시지, 채팅에 봇 추가)을 `401`로 거부합니다. Entra는 여전히 봇을 로그인시키므로 앱 확인만으로는 이 문제가 보이지 않습니다. OneUptime은 Bot Framework가 서명했고 여기의 프로젝트가 연결된 Microsoft 365 조직에서 온 메시지만 세며, 세 개가 거부되고 그 뒤로 하나도 받아들여지지 않으면 이를 알립니다. 다른 앱 ID인 경우 **Messaging endpoint**가 이 서버인 Azure Bot을 여세요. **Configuration**에 메시지가 향하는 **Microsoft App ID**가 표시되며, 발견 사항에 나오는 것도 이 ID입니다. `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET`, `MICROSOFT_TEAMS_APP_TENANT_ID`를 그 앱의 등록 값으로 설정하고 [6단계](#6단계-oneuptime-환경-변수-구성)처럼 구성을 적용하세요. 다른 클라우드인 경우 [미국 정부 클라우드](#미국-정부-클라우드)처럼 `MICROSOFT_TEAMS_CLOUD`를 Azure Bot이 있는 클라우드로 설정하세요. 봇이 Teams에서 오는 다음 메시지를 받아들이면 이 발견 사항은 사라집니다. 봇에게 메시지를 하나 보내세요.
+
 서버 설정에 OneUptime이 Microsoft Teams 앱을 확인할 수 없었다고 표시되면 Entra에서 응답이 오지 않은 것입니다. 아웃바운드 프록시나 네트워크가 요청을 거부했거나 Entra를 사용할 수 없었던 경우입니다. 이것은 자격 증명에 대해서는 아무것도 알려 주지 않습니다. 서버가 `login.microsoftonline.com`(US Government 클라우드에서는 `login.microsoftonline.us`)에 연결할 수 있는지, 아웃바운드 프록시가 있다면 프록시를 거쳐 연결할 수 있는지 확인하세요. 봇은 프록시 경로로 토큰을 요청합니다.
 
 ### 연결이 완료되지 않음

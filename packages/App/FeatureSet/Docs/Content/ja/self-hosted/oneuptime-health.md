@@ -557,6 +557,8 @@ OneUptime のキューを保持する Valkey が、直近一日以内に再起�
 
 検出結果は、Valkey がいつ再起動したかを、その後一日のあいだ示します。Valkey が append-only ファイルを保持している場合は、キューのジョブが保たれたと示します。OneUptime の実行中に Valkey が保持していたものを失うと、OneUptime はどのキューがジョブを保持していたかとその数も記録し、失われたテレメトリの検出結果と「ダウンタイムと失われたテレメトリ」カードがそれらを示します。
 
+キューを専用の Valkey で動かしている場合 (`VALKEY_QUEUE_HOST`、または Kubernetes の `valkey.queue.enabled`)、Valkey ごとに別の検出結果で確認します: メインの Valkey は `valkey-restarted`、キュー用 Valkey は `valkey-restarted-queue` です。このときメインの Valkey はキューのジョブを保持していないため、空の状態で戻ったときの検出結果は、代わりに失われたものを示します: OneUptime がまだ配信を確認していないプッシュ通知、2 台のサーバーが同じ処理を同時に行わないためのロック、間違った 2 要素認証コードの回数などのカウント、そしてキャッシュです。OneUptime はこれらを動作しながら作り直すため、対処は再起動した理由を調べることです。キュー用 Valkey がジョブを保つのは、専用の append-only ファイルがある場合だけです (下記参照)。
+
 ジョブを保つにはコストがかかります: Valkey はすべての変更を、毎秒同期される append-only ファイルとしてディスクに書き込むため、ディスク容量を使い、遅いディスクではわずかに遅延が増えます。Kubernetes では、ファイルを書き直す余地を残すため、メモリの上限も低めに設定されます。
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 再起動をまたいでキューのジョブを保つには、`config.env` で `VALKEY_APPEND_ONLY=yes` を設定してから、`npm start` を実行します。これをオンにするために Valkey は一度再起動し、その再起動では保持していたものは保たれません。
+
+独自のキュー用 Valkey (`VALKEY_QUEUE_HOST`) では、代わりにその設定で `appendonly yes` を設定します: `VALKEY_APPEND_ONLY` は Docker Compose が実行する Valkey にのみ適用されます。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 再起動をまたいでキューのジョブを保つには、ディスクに保存されるキュー専用の Valkey でキューを動かす (`valkey.queue.enabled: true`) か、`valkey.master.persistence.enabled: true` を設定し、どちらも速いディスクで使ってから、`helm upgrade` を実行します。Kubernetes ではアップグレードで Valkey の StatefulSet にボリュームを追加できないため、その前に、ポッドを動かしたまま StatefulSet を削除します: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
+
+キュー用 Valkey (`valkey.queue.enabled`) は、`valkey.queue.master.persistence.enabled` が `false` でない限り append-only ファイルを保持します: これを `true` に設定し、同じ方法でその StatefulSet を先に削除してから (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`)、`helm upgrade` を実行します。独自のキュー用 Valkey (`externalValkey.queue`) では、その設定で `appendonly yes` を設定します。
 :::
 
 ## ClickHouse のヘルス
@@ -1114,7 +1122,7 @@ Helm の values の値を直して `helm upgrade` を実行するか、値を変
 
 ### マスター管理者の二要素認証
 
-マスター管理者はこのサーバーのすべての設定を変更し、すべてのプロジェクトとユーザーを管理できるため、盗まれたパスワードだけでサーバーを乗っ取れてしまいます。検出結果は、パスワードだけでサインインできる各マスター管理者を示します。[二要素認証をオンにする](/docs/introduction/your-account#2-要素認証をオンにする) のとおり、それぞれがダッシュボードの自分のプロフィールで二要素認証をオンにします。シングルサインオンでアカウントが作られたマスター管理者は除外されます: その ID プロバイダーが二つ目の要素を求めるためです。
+マスター管理者はこのサーバーのすべての設定を変更し、すべてのプロジェクトとユーザーを管理できるため、盗まれたパスワードだけでサーバーを乗っ取れてしまいます。検出結果は、パスワードだけでサインインできる各マスター管理者を示します。[二要素認証をオンにする](/docs/introduction/your-account#2-要素認証をオンにする) のとおり、それぞれがダッシュボードの自分のプロフィールで二要素認証をオンにします。または、**Admin Dashboard > 設定 > 認証** で **すべてのマスター管理者に2要素認証を必須にする** をオンにします。すると各自が次回のサインイン時に認証アプリかセキュリティキーを設定します。全員が設定し終えるまで、検出結果は名前を挙げず、まだ設定していない人数だけを示します。対応は不要です。シングルサインオンでアカウントが作られたマスター管理者は除外されます: その ID プロバイダーが二つ目の要素を求めるためです。
 
 :::tabs
 @tab Docker Compose

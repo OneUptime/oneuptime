@@ -5,8 +5,8 @@ import {
 import { ReceivingHistory, ReceivingHistoryLoss } from "./ReceivingHistory";
 
 /*
- * WHEN THE VALKEY THAT HOLDS THE QUEUES RESTARTED, AND WHETHER IT KEPT THEM
- * (#12773).
+ * WHEN A VALKEY RESTARTED, AND WHETHER IT KEPT WHAT IT HELD (#12773,
+ * #13097).
  *
  * By default Valkey keeps nothing on disk: Docker Compose runs it without
  * an append-only file unless VALKEY_APPEND_ONLY=yes, and the Helm chart
@@ -33,6 +33,14 @@ import { ReceivingHistory, ReceivingHistoryLoss } from "./ReceivingHistory";
  * not told; nor one when the record could not be read, or Valkey did not
  * say how long it has run.
  *
+ * With the queues on a Valkey of their own (VALKEY_QUEUE_HOST,
+ * valkey.queue.enabled), the main Valkey holds no queued job, but it is
+ * read for a restart too (#13097): it holds the push notifications whose
+ * delivery is not checked yet, the locks that keep two servers from doing
+ * the same work, counts such as wrong two-factor codes, and caches. What
+ * the queues lost says nothing of it: it kept what it held when it keeps an
+ * append-only file (`holdsQueues: false`).
+ *
  * Pure, with no Node or browser APIs.
  */
 
@@ -51,22 +59,25 @@ export interface ValkeyRestart {
   // On the database's clock.
   restartedAt: Date;
   /*
-   * It keeps an append-only file, and no process saw the queues lose what
-   * they held since.
+   * It keeps an append-only file, and - for the Valkey that holds the
+   * queues - no process saw the queues lose what they held since.
    */
   isKept: boolean;
 }
 
 export default class ValkeyRestartUtil {
   /*
-   * When the Valkey that holds the queues restarted, in the last day, and
-   * whether it kept what it held; null when it has run for longer, or it
-   * cannot be told.
+   * When a Valkey restarted, in the last day, and whether it kept what it
+   * held; null when it has run for longer, or it cannot be told. Of the
+   * Valkey that holds the queues unless `holdsQueues` is false: a main
+   * Valkey whose queues have one of their own, which the queues' losses
+   * say nothing of.
    */
   public static getRestart(data: {
     uptimeInSeconds: number | null | undefined;
     isAofEnabled: boolean | null | undefined;
     history: ReceivingHistory | null | undefined;
+    holdsQueues?: boolean | undefined;
   }): ValkeyRestart | null {
     const uptime: number | null | undefined = data.uptimeInSeconds;
     const history: ReceivingHistory | null | undefined = data.history;
@@ -107,7 +118,8 @@ export default class ValkeyRestartUtil {
       restartedAt: new Date(restartedAtMs),
       isKept:
         data.isAofEnabled === true &&
-        !ValkeyRestartUtil.isQueueLostSince(history, restartedAtMs),
+        (data.holdsQueues === false ||
+          !ValkeyRestartUtil.isQueueLostSince(history, restartedAtMs)),
     };
   }
 

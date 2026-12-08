@@ -518,7 +518,9 @@ export async function getQueueStats(): Promise<JSONArray> {
       recentFailures: failed
         ? {
             ...failed,
-            reason: failed.reason ? scrubSecretsFromText(failed.reason) : null,
+            reason: failed.reason
+              ? scrubSecretsFromMessage(failed.reason)
+              : null,
           }
         : null,
     };
@@ -549,7 +551,7 @@ export async function getQueueStats(): Promise<JSONArray> {
         ...failures,
         error: true,
         // Why, for OneUptime Health's doctor (#12759).
-        errorMessage: scrubSecretsFromText(
+        errorMessage: scrubSecretsFromMessage(
           err instanceof Error ? err.message : String(err),
         ),
       });
@@ -598,11 +600,13 @@ const MAX_REDACT_OBJECT_KEYS: number = 200;
 const MAX_JOB_VALUE_BYTES: number = 32768;
 
 /*
- * Mask credentials in free-form text we now surface (job bodies, log lines, DB
- * error messages). Reuses the DDL credential scrubber (keyword='value' + AWS
- * keys) and additionally masks the password in `scheme://user:pass@host`
- * connection strings. Best-effort — it is the second line of defence behind the
- * key-name redaction in deepRedactValue, not a guarantee that all data is safe.
+ * Mask credentials in free-form text we now surface: job bodies, log lines
+ * and SQL (scrubSecretsFromText), and the messages a person reads, such as
+ * DB error messages (scrubSecretsFromMessage). Reuses the DDL credential
+ * scrubber (keyword='value' + AWS keys), or its rule for a message, and
+ * additionally masks the password in `scheme://user:pass@host` connection
+ * strings. Best-effort — it is the second line of defence behind the key-name
+ * redaction in deepRedactValue, not a guarantee that all data is safe.
  */
 /*
  * Mask the password in `scheme://user:pass@host`. The password class allows `@`
@@ -636,12 +640,74 @@ const BEARER_TOKEN_PATTERN: RegExp = getSecretTextPattern("bearerToken");
  */
 const JWT_PATTERN: RegExp = getSecretTextPattern("jwt");
 
-export function scrubSecretsFromText(text: string): string {
-  if (!text) {
-    return text;
-  }
+/*
+ * ---------------------------------------------------------------------------
+ * A MESSAGE KEEPS ITS WORDS (#13393).
+ *
+ * credentialSetting hides what follows one of its keywords - "password",
+ * "secret", "token", "credential" and the like - and a space, as SQL writes
+ * a value: PASSWORD 'x'. In a sentence that is the next word:
+ * "ENCRYPTION_SECRET is not set" read "ENCRYPTION_SECRET '***REDACTED***'
+ * not set". So a message a person reads - a failure reason, an error, a
+ * Let's Encrypt order's error, the reason an action records to the Health
+ * log - goes through scrubSecretsFromMessage, which hides a value after the
+ * same keywords when it:
+ *
+ *   - follows "=", whatever it is (password=hunter2), as credentialSetting
+ *     reads it;
+ *   - is quoted (password 'hunter2', "password": "hunter2");
+ *   - follows ":" or a space and looks like a secret: it holds a digit or
+ *     a symbol (token: abc123, password hunter2).
+ *
+ * A word of the sentence is no value: letters of any script, with a
+ * hyphen, an underscore, a dot or an apostrophe between them (self-signed,
+ * invalid_grant, isn't), an opening bracket before them and punctuation
+ * after them; or punctuation alone, as a dash. After ":" too, which in a
+ * message opens the cause as often as a value: "did not accept the bot
+ * token: HTTP 401", "could not refresh the token: socket hang up".
+ *
+ * Text that may hold SQL, a command or data keeps credentialSetting as it
+ * is (scrubSecretsFromText, redactDdlSecrets): a query's text, a table's
+ * DDL, a server's log, a job's data.
+ * ---------------------------------------------------------------------------
+ */
 
-  return redactDdlSecrets(text)
+// credentialSetting's keywords: AdminHealthMessageScrub.test.ts holds them to SecretPatterns.json's.
+const CREDENTIAL_KEYWORDS: string =
+  "password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential";
+
+// A value in quotes, as credentialSetting reads one: 'it''s', "two words", `x`.
+const QUOTED_VALUE: string = "'(?:[^']|'')*'|\"[^\"]*\"|`[^`]*`";
+
+// Any other value, as credentialSetting reads one: up to a space, a comma or a ")".
+const UNQUOTED_VALUE: string = "[^\\s,)]+";
+
+/*
+ * A word of a sentence, up to where a value would end. A hyphen,
+ * underscore, dot or apostrophe inside it has a letter after it, so where
+ * its letters end is plain, and a value that is no word is read once: in
+ * time in line with its length (AdminHealthScrubLinearTime.test.ts).
+ */
+const WORD_OF_A_SENTENCE: string =
+  "(?:[(\\[{]?[\\p{L}\\p{M}]+(?:['._-]+[\\p{L}\\p{M}]+)*[.,;:!?'\")\\]}-]*|[^\\p{L}\\p{M}\\p{N}\\s]+)(?![^\\s,)])";
+
+/*
+ * The keyword, then "=" and any value (group 2, the "="), or ":" - after
+ * the quote that closed the keyword's name, if any (group 3, "" when there
+ * is none) - or a space, and a value in quotes or no word of a sentence.
+ */
+const MESSAGE_CREDENTIAL_PATTERN: RegExp = new RegExp(
+  `(${CREDENTIAL_KEYWORDS})(?:(\\s*=\\s*)(?:${QUOTED_VALUE}|${UNQUOTED_VALUE})|(?:(["'\`]?)\\s*:\\s*|\\s+)(?:${QUOTED_VALUE}|(?!${WORD_OF_A_SENTENCE})${UNQUOTED_VALUE}))`,
+  "giu",
+);
+
+/*
+ * What both scrubs hide besides a credential setting and an AWS access
+ * key: a connection string's password, an auth header's value, a bearer
+ * token and a JWT.
+ */
+function scrubSecretsBesidesSettings(text: string): string {
+  return text
     .replace(
       CONNECTION_STRING_SECRET_PATTERN,
       (_match: string, prefix: string): string => {
@@ -663,6 +729,58 @@ export function scrubSecretsFromText(text: string): string {
       return `${scheme} ***REDACTED***`;
     })
     .replace(JWT_PATTERN, "$1***REDACTED-JWT***");
+}
+
+/*
+ * Text that may hold SQL, a command or data - a query, a server's log, a
+ * job's data and logs - with every secret SecretPatterns.json's
+ * secretsInText finds hidden, as the command-line support bundles hide
+ * them: the word after a keyword and a space too. A message a person reads
+ * goes through scrubSecretsFromMessage.
+ */
+export function scrubSecretsFromText(text: string): string {
+  if (!text) {
+    return text;
+  }
+
+  return scrubSecretsBesidesSettings(redactDdlSecrets(text));
+}
+
+/*
+ * A message a person reads - a failure reason, an error, a Let's Encrypt
+ * order's error, what an action records to the Health log - with its
+ * secrets hidden as scrubSecretsFromText hides them, but for the words of
+ * its sentences (MESSAGE_CREDENTIAL_PATTERN): "the token is invalid" reads
+ * as it was written, "token: abc123" does not.
+ */
+export function scrubSecretsFromMessage(text: string): string {
+  if (!text) {
+    return text;
+  }
+
+  return scrubSecretsBesidesSettings(
+    text
+      .replace(
+        MESSAGE_CREDENTIAL_PATTERN,
+        (
+          _match: string,
+          keyword: string,
+          equals: string | undefined,
+          quote: string | undefined,
+        ): string => {
+          let joiner: string = " ";
+
+          if (equals !== undefined) {
+            joiner = " = ";
+          } else if (quote !== undefined) {
+            joiner = `${quote}: `;
+          }
+
+          return `${keyword}${joiner}'***REDACTED***'`;
+        },
+      )
+      .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***"),
+  );
 }
 
 /*
@@ -827,11 +945,11 @@ function redactFullFailedJob(job: {
         : scrubbed;
     });
 
-  const stackTrace: string = scrubSecretsFromText(
+  const stackTrace: string = scrubSecretsFromMessage(
     (job.stackTrace || []).join("\n"),
   ).substring(0, MAX_STACK_TRACE_LENGTH);
 
-  const failedReason: string = scrubSecretsFromText(
+  const failedReason: string = scrubSecretsFromMessage(
     job.failedReason || "",
   ).substring(0, MAX_FAILED_REASON_LENGTH);
 
@@ -1632,7 +1750,7 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
             createTime: toIsoOrNull(row["create_time"]),
             latestFailTime: toIsoOrNull(row["latest_fail_time"]),
             latestFailReason: row["latest_fail_reason"]
-              ? scrubSecretsFromText(
+              ? scrubSecretsFromMessage(
                   String(row["latest_fail_reason"]),
                 ).substring(0, 500)
               : null,
@@ -1839,10 +1957,9 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
               status: String(row["status"]),
               exceptionCode: toNumberOrNull(row["exception_code"]),
               exceptionText: row["exception_text"]
-                ? scrubSecretsFromText(String(row["exception_text"])).substring(
-                    0,
-                    500,
-                  )
+                ? scrubSecretsFromMessage(
+                    String(row["exception_text"]),
+                  ).substring(0, 500)
                 : null,
               queryDurationMs: toNumberOrNull(row["query_duration_ms"]),
             };
@@ -1896,10 +2013,9 @@ export async function getClickhouseDiagnostics(): Promise<JSONObject> {
               isBlocked: toNumberOrNull(row["is_blocked"]),
               errorCount: toNumberOrNull(row["error_count"]),
               lastException: row["last_exception"]
-                ? scrubSecretsFromText(String(row["last_exception"])).substring(
-                    0,
-                    500,
-                  )
+                ? scrubSecretsFromMessage(
+                    String(row["last_exception"]),
+                  ).substring(0, 500)
                 : null,
               lastExceptionTime: toIsoOrNull(row["last_exception_time"]),
               dataFiles: toNumberOrNull(row["data_files"]),
@@ -2080,7 +2196,7 @@ export async function getPostgresDoctorHealth(
     logger.debug(`AdminHealth: postgres doctor could not read ${what}`);
     logger.debug(err);
     snapshot.failures.push(
-      `${what}: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+      `${what}: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
     );
   };
 
@@ -2227,7 +2343,7 @@ export async function getClickhouseDoctorHealth(options?: {
     logger.debug("AdminHealth: clickhouse doctor mutations probe failed");
     logger.debug(err);
     snapshot.failures.push(
-      `the failed mutations: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+      `the failed mutations: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
     );
   }
 
@@ -2268,7 +2384,7 @@ export async function getClickhouseDoctorHealth(options?: {
     logger.debug("AdminHealth: clickhouse doctor partition parts probe failed");
     logger.debug(err);
     snapshot.failures.push(
-      `the active parts: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+      `the active parts: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
     );
   }
 
@@ -2284,7 +2400,7 @@ export async function getClickhouseDoctorHealth(options?: {
     readClickhouseReplicationHealth(client, {
       onFailure: (what: string, err: unknown): void => {
         snapshot.failures.push(
-          `${what}: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+          `${what}: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
         );
       },
       abortSignal: options?.abortSignal,
@@ -2296,7 +2412,7 @@ export async function getClickhouseDoctorHealth(options?: {
       logger.debug("AdminHealth: clickhouse doctor retention probe failed");
       logger.debug(err);
       snapshot.failures.push(
-        `the telemetry past its retention: ${scrubSecretsFromText(err instanceof Error ? err.message : String(err))}`,
+        `the telemetry past its retention: ${scrubSecretsFromMessage(err instanceof Error ? err.message : String(err))}`,
       );
       return null;
     }),
@@ -2338,7 +2454,12 @@ export async function getClickhouseTelemetryIngestion(): Promise<JSONObject> {
  *   - Redis: server log files are NOT reachable over the protocol; we surface
  *     SLOWLOG + INFO errorstats/stats as the closest equivalent.
  * Every log surface below contains potentially sensitive data, so all text is
- * run through scrubSecretsFromText before it leaves the process.
+ * run through scrubSecretsFromText before it leaves the process - but for
+ * the messages a person reads, which keep their words
+ * (scrubSecretsFromMessage, #13393): OneUptime's own warnings and errors,
+ * already redacted when they were logged, and ClickHouse's errors and failed
+ * queries' exceptions. A server log line, which can quote a statement whole,
+ * a stack of native frames and a command are scrubbed as text.
  * ---------------------------------------------------------------------------
  */
 
@@ -2466,7 +2587,7 @@ async function getClickhouseLogs(): Promise<JSONObject> {
             count: toNumberOrNull(row["count"]),
             lastErrorTime: toIsoOrNull(row["last_error_time"]),
             lastErrorMessage: row["last_error_message"]
-              ? scrubSecretsFromText(String(row["last_error_message"]))
+              ? scrubSecretsFromMessage(String(row["last_error_message"]))
               : null,
           };
         },
@@ -2520,7 +2641,7 @@ async function getClickhouseLogs(): Promise<JSONObject> {
             queryId: String(row["query_id"]),
             type: String(row["type"]),
             exceptionCode: toNumberOrNull(row["exception_code"]),
-            exception: scrubSecretsFromText(String(row["exception"])),
+            exception: scrubSecretsFromMessage(String(row["exception"])),
           };
         },
       );
@@ -2724,14 +2845,14 @@ export async function getApplicationLogs(
         role: record.role,
         replica: record.replica,
         reference: record.reference,
-        message: scrubSecretsFromText(record.message),
-        stack: record.stack ? scrubSecretsFromText(record.stack) : null,
+        message: scrubSecretsFromMessage(record.message),
+        stack: record.stack ? scrubSecretsFromMessage(record.stack) : null,
       };
     },
   );
   // Valkey's own error, scrubbed as a line is: a client error can quote its URL.
   const unavailableReason: string | null = answer.unavailableReason
-    ? scrubSecretsFromText(answer.unavailableReason)
+    ? scrubSecretsFromMessage(answer.unavailableReason)
     : null;
 
   return {

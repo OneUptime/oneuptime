@@ -2424,6 +2424,59 @@ describe("backups npm run backup made", () => {
     );
   });
 
+  /*
+   * #13028: the dump's ClickHouse export goes off the server with it, and a
+   * copy of it that failed is a failed copy; a native ClickHouse backup
+   * stays where ClickHouse wrote it, which the backup says, done all the same.
+   */
+  test("a backup copied off the server but for its native ClickHouse backup says so, and is done", () => {
+    const result: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Ok,
+          offsite: BackupScriptOffsiteOutcome.ClickhouseNotCopied,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(result.status).toBe(ServerSetupStatus.Done);
+    expect(result.isFinished).toBe(true);
+    expect(result.reason).toBeNull();
+    expect(result.backupOffsite).toBe(
+      BackupScriptOffsiteOutcome.ClickhouseNotCopied,
+    );
+    expect(ServerSetupChecklistUtil.getStatusWords(result)).toBe(
+      "Backed up with npm run backup, and copied off the server, except its ClickHouse part.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseNotCopied).toBe(
+      "ClickHouse's native backup is not copied with it: it stays where CLICKHOUSE_BACKUP_DESTINATION put it, and File(...) is ClickHouse's volume, on this server. To have it off the server too, back ClickHouse up to S3(...), or with --with-clickhouse, whose export is copied with each backup.",
+    );
+
+    // A ClickHouse export whose copy failed is a failed copy, said as one.
+    const failed: ServerSetupCheckResult = check(
+      freshFacts({
+        lastScriptBackup: {
+          at: daysBeforeNow(1),
+          succeeded: true,
+          sizeInBytes: 2048,
+          clickhouse: BackupScriptClickhouseOutcome.Ok,
+          offsite: BackupScriptOffsiteOutcome.Failed,
+        },
+      }),
+      ServerSetupCheckId.Backups,
+    );
+
+    expect(failed.status).toBe(ServerSetupStatus.Failing);
+    expect(failed.reason).toBe(SERVER_SETUP_BACKUP_SCRIPT_WORDS.copyFailed);
+    expect(ServerSetupChecklistUtil.getStatusWords(failed)).toBe(
+      SERVER_SETUP_BACKUP_SCRIPT_WORDS.failedCopy,
+    );
+  });
+
   test("a copy off the server that failed is failing, says the backup is on the server, and is read back so in a browser", () => {
     const failed: ServerSetupCheckResult = check(
       freshFacts({

@@ -179,7 +179,10 @@ import {
   InstallationHealthChartFinding,
   judgeChartFindings,
 } from "./ChartFindings";
-import { INSTALLATION_HEALTH_MASTER_ADMINS } from "../ServerSetup/MasterAdminTwoFactor";
+import {
+  INSTALLATION_HEALTH_MASTER_ADMINS,
+  MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS,
+} from "../ServerSetup/MasterAdminTwoFactor";
 import {
   INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
   INSTALLATION_HEALTH_MIGRATIONS,
@@ -2664,7 +2667,7 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "A password alone signs in {{admins}}: {{emails}}. A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over.",
     ),
     fix: translationKey(
-      "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
+      "Each of them turns on two-factor authentication on their own profile in the Dashboard, under Two-factor authentication. Or require it of every master admin in the Admin Dashboard, under Settings > Authentication, and each of them sets it up at their next sign-in. Master admins whose accounts single sign-on made, with a password OneUptime generated, are left out: their identity provider asks for the second factor.",
     ),
   },
   [InstallationHealthFindingId.InboundEmailSecretMissing]: {
@@ -5162,55 +5165,125 @@ export default class InstallationHealthUtil {
   }
 
   /*
-   * The Valkey that holds the queues - a separate queue Valkey's, else the
-   * one - restarted in the last day (ValkeyRestart, #12773): when, and
-   * whether it kept the jobs queued in it. Worth a look either way: a
-   * restart no one made has a reason, such as running out of memory.
+   * A Valkey restarted in the last day (ValkeyRestart, #12773): when, and
+   * whether it kept what it held. Worth a look either way: a restart no
+   * one made has a reason, such as running out of memory.
+   *
+   * Each Valkey under its own id (#13097): valkey-restarted for the main
+   * one, and valkey-restarted-queue for a queue Valkey of its own. The one
+   * that holds the queues says whether the jobs queued in it were kept.
+   * With a queue Valkey of its own, the main one holds no queued job: it
+   * says what it lost instead - push notifications whose delivery is not
+   * checked yet, locks, counts and caches - and to read its log, with no
+   * append-only advice, which keeps queued jobs.
    */
   private static valkeyRestartFindings(
     facts: InstallationHealthFacts,
   ): Array<InstallationHealthFinding> {
     const isSeparate: boolean = Boolean(facts.isQueueValkeySeparate);
+    const findings: Array<InstallationHealthFinding> = [];
+
+    const main: InstallationHealthFinding | null =
+      InstallationHealthUtil.valkeyRestartFinding({
+        facts: facts,
+        snapshot: facts.valkeyHealth,
+        id: InstallationHealthFindingId.ValkeyRestarted,
+        instance: "Valkey",
+        holds: isSeparate ? "cache" : "queues",
+      });
+
+    if (main) {
+      findings.push(main);
+    }
+
+    if (isSeparate) {
+      const queue: InstallationHealthFinding | null =
+        InstallationHealthUtil.valkeyRestartFinding({
+          facts: facts,
+          snapshot: facts.queueValkeyHealth,
+          id: `${InstallationHealthFindingId.ValkeyRestarted}-queue`,
+          instance: "Queue Valkey",
+          holds: "queues-of-its-own",
+        });
+
+      if (queue) {
+        findings.push(queue);
+      }
+    }
+
+    return findings;
+  }
+
+  /*
+   * One Valkey's restart, in the words of what it holds: the queues
+   * ("queues"), the queues on a Valkey of their own ("queues-of-its-own",
+   * whose append-only file is its own configuration's, not
+   * VALKEY_APPEND_ONLY's), or no queued job ("cache"). Null when it did not
+   * restart in the last day, or that cannot be told.
+   */
+  private static valkeyRestartFinding(data: {
+    facts: InstallationHealthFacts;
+    snapshot: InstallationHealthValkeySnapshot | null | undefined;
+    id: string;
+    instance: string;
+    holds: "queues" | "queues-of-its-own" | "cache";
+  }): InstallationHealthFinding | null {
     const snapshot: InstallationHealthValkeySnapshot | null | undefined =
-      isSeparate ? facts.queueValkeyHealth : facts.valkeyHealth;
+      data.snapshot;
     const restart: ValkeyRestart | null = ValkeyRestartUtil.getRestart({
       uptimeInSeconds: snapshot?.uptimeInSeconds,
       isAofEnabled: snapshot?.isAofEnabled,
-      history: facts.receivingHistory,
+      history: data.facts.receivingHistory,
+      holdsQueues: data.holds !== "cache",
     });
 
     if (!restart) {
-      return [];
+      return null;
     }
 
-    const id: string = isSeparate
-      ? `${InstallationHealthFindingId.ValkeyRestarted}-queue`
-      : InstallationHealthFindingId.ValkeyRestarted;
     const words: { title: string; words: string; fix: string } =
       INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted];
+    let sentence: string = words.words;
+    let fix: string = INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix;
 
-    return [
-      InstallationHealthUtil.finding({
-        id: id,
-        level: InstallationHealthLevel.Warn,
-        title: words.title,
-        words: restart.isKept
-          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.kept
-          : words.words,
-        fix: restart.isKept
-          ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
-          : snapshot?.isAofEnabled
-            ? INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix
-            : InstallationHealthUtil.getFix(
-                InstallationHealthFindingId.ValkeyRestarted,
-                facts.installKind,
-              ),
-        values: { instance: isSeparate ? "Queue Valkey" : "Valkey" },
-        times: { restartedAt: restart.restartedAt.toISOString() },
-        adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
-        guidePath: InstallationHealthUtil.getGuide(id, facts.installKind),
-      }),
-    ];
+    if (data.holds === "cache") {
+      sentence = restart.isKept
+        ? INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheKept
+        : INSTALLATION_HEALTH_VALKEY_RESTARTED.cache;
+      fix = restart.isKept
+        ? INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix
+        : INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheFix;
+    } else if (restart.isKept) {
+      sentence = INSTALLATION_HEALTH_VALKEY_RESTARTED.kept;
+    } else if (snapshot?.isAofEnabled) {
+      fix = INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix;
+    } else if (data.holds === "queues-of-its-own") {
+      fix = getInstallKindWords({
+        installKind: data.facts.installKind,
+        both: INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFix,
+        byInstallKind: INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn,
+      });
+    } else {
+      fix = InstallationHealthUtil.getFix(
+        InstallationHealthFindingId.ValkeyRestarted,
+        data.facts.installKind,
+      );
+    }
+
+    return InstallationHealthUtil.finding({
+      id: data.id,
+      level: InstallationHealthLevel.Warn,
+      title: words.title,
+      words: sentence,
+      fix: fix,
+      values: { instance: data.instance },
+      times: { restartedAt: restart.restartedAt.toISOString() },
+      adminPath: INSTALLATION_HEALTH_ADMIN_PATHS.redis,
+      guidePath: InstallationHealthUtil.getGuide(
+        data.id,
+        data.facts.installKind,
+      ),
+    });
   }
 
   /*
@@ -9767,6 +9840,44 @@ export default class InstallationHealthUtil {
     const findings: Array<InstallationHealthFinding> = [];
 
     for (const check of facts.serverSetup.checks) {
+      /*
+       * Two-factor authentication required of every master admin (#13125):
+       * said so, naming nobody, and only worth knowing, while some master
+       * admin has yet to set it up - OneUptime asks them at their next
+       * sign-in, and nobody has anything to do.
+       */
+      if (
+        check.id === ServerSetupCheckId.MasterAdminTwoFactor &&
+        check.isRequiredOfMasterAdmins
+      ) {
+        if (
+          check.masterAdminsYetToSetUpCount &&
+          check.masterAdminsYetToSetUpCount > 0
+        ) {
+          findings.push(
+            InstallationHealthUtil.finding({
+              id: InstallationHealthFindingId.MasterAdminWithoutTwoFactor,
+              level: InstallationHealthLevel.Info,
+              title:
+                INSTALLATION_HEALTH_WORDS[
+                  InstallationHealthFindingId.MasterAdminWithoutTwoFactor
+                ].title,
+              words: MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.health,
+              fix: MASTER_ADMIN_TWO_FACTOR_REQUIRED_WORDS.healthFix,
+              plurals: {
+                admins: {
+                  count: check.masterAdminsYetToSetUpCount,
+                  ...INSTALLATION_HEALTH_MASTER_ADMINS,
+                },
+              },
+              adminPath: SERVER_SETUP_ADMIN_PATHS.authentication,
+            }),
+          );
+        }
+
+        continue;
+      }
+
       if (check.isFinished) {
         continue;
       }

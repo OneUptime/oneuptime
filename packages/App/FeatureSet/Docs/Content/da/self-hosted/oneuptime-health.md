@@ -557,6 +557,8 @@ Den Valkey, der holder OneUptimes køer, genstartede inden for det sidste døgn:
 
 Fundet siger, hvornår Valkey genstartede, i et døgn derefter. Når Valkey holder en append-only-fil, siger det, at jobbene i køen blev bevaret. Når Valkey mister det, den holdt, mens OneUptime kører, registrerer OneUptime også, hvilke køer der havde job, og hvor mange, og fundet om mistet telemetri og kortet Nedetid og mistet telemetri nævner dem.
 
+Med køerne på deres egen Valkey (`VALKEY_QUEUE_HOST`, eller `valkey.queue.enabled` på Kubernetes) tjekkes hver Valkey under sit eget fund: `valkey-restarted` for hoved-Valkey og `valkey-restarted-queue` for kø-Valkey. Hoved-Valkey har så ingen job i kø, så når den kommer tilbage tom, siger dens fund i stedet, hvad der gik tabt: push-notifikationer, hvis levering OneUptime endnu ikke havde tjekket, de låse, der forhindrer to servere i at udføre det samme arbejde på samme tid, tællere som den for forkerte tofaktorkoder, og caches. OneUptime opretter dem igen efterhånden, så løsningen er at finde ud af, hvorfor den genstartede. Kø-Valkey beholder kun sine job med sin egen append-only-fil, som nedenfor.
+
 At bevare jobbene har en pris: Valkey skriver hver ændring til disken i en append-only-fil, der synkroniseres hvert sekund, hvilket fylder på disken og tilføjer lidt forsinkelse på en langsom disk. På Kubernetes sættes dens hukommelsesgrænse også lavere for at give plads til at omskrive filen.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 For at bevare jobbene i køen gennem en genstart sætter du `VALKEY_APPEND_ONLY=yes` i `config.env` og kører derefter `npm start`. Valkey genstarter én gang for at slå det til, og den genstart bevarer ikke det, den holdt.
+
+For en kø-Valkey, du selv driver (`VALKEY_QUEUE_HOST`), sætter du i stedet `appendonly yes` i dens konfiguration: `VALKEY_APPEND_ONLY` gælder kun den Valkey, som Docker Compose kører.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 For at bevare jobbene i køen gennem en genstart kører du køerne på deres egen Valkey, der gemmes på disk (`valkey.queue.enabled: true`), eller sætter `valkey.master.persistence.enabled: true`, på en hurtig disk, og kører derefter `helm upgrade`. Kubernetes lader ikke en opgradering tilføje et volume til Valkeys StatefulSet, så slet først StatefulSet'et, og lad dens pod køre: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+Kø-Valkey (`valkey.queue.enabled`) har en append-only-fil, medmindre `valkey.queue.master.persistence.enabled` er `false`: sæt den til `true` og kør `helm upgrade`, efter at du har slettet dens StatefulSet på samme måde (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). For en kø-Valkey, du selv driver (`externalValkey.queue`), sætter du `appendonly yes` i dens konfiguration.
 :::
 
 ## ClickHouse-tilstand
@@ -1114,7 +1122,7 @@ Ret værdien i dine Helm-værdier, og kør `helm upgrade`, eller genstart app-po
 
 ### Tofaktorgodkendelse for hovedadministratorer
 
-En masteradministrator kan ændre alle indstillinger på denne server og administrere alle projekter og brugere, så en stjålet adgangskode ville være nok til at overtage den. Fundet nævner hver masteradministrator, der kan logge ind med en adgangskode alene. Hver af dem aktiverer selv tofaktorgodkendelse på sin egen profil i dashboardet, som [Slå tofaktorgodkendelse til](/docs/introduction/your-account#slå-tofaktorgodkendelse-til) viser. Masteradministratorer, hvis konti blev oprettet med single sign-on, er udeladt: deres identitetsudbyder beder om den anden faktor.
+En masteradministrator kan ændre alle indstillinger på denne server og administrere alle projekter og brugere, så en stjålet adgangskode ville være nok til at overtage den. Fundet nævner hver masteradministrator, der kan logge ind med en adgangskode alene. Hver af dem aktiverer selv tofaktorgodkendelse på sin egen profil i dashboardet, som [Slå tofaktorgodkendelse til](/docs/introduction/your-account#slå-tofaktorgodkendelse-til) viser. Eller slå **Kræv tofaktorgodkendelse af alle masteradministratorer** til under **Admin Dashboard > Indstillinger > Godkendelse**: så opsætter hver af dem en godkendelsesapp eller en sikkerhedsnøgle, næste gang de logger ind. Indtil alle har gjort det, nævner fundet ingen ved navn: det siger, hvor mange der mangler, og du skal ikke gøre noget. Masteradministratorer, hvis konti blev oprettet med single sign-on, er udeladt: deres identitetsudbyder beder om den anden faktor.
 
 :::tabs
 @tab Docker Compose

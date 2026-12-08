@@ -9,11 +9,11 @@ import WorkspaceType, {
 } from "../../../Types/Workspace/WorkspaceType";
 
 /*
- * WHAT A PROJECT'S OWNERS AND ADMINS ARE TOLD WHEN ITS SLACK OR MICROSOFT
- * TEAMS CONNECTION STOPS TAKING POSTS (#12939): once each time it breaks
- * (WorkspaceBrokenState claims the notice), with since when, what the
- * workspace said, what stops - the rules' posts - and the page where it is
- * connected again.
+ * WHAT A PROJECT'S OWNERS AND ADMINS ARE TOLD WHEN ITS SLACK, MICROSOFT
+ * TEAMS OR MATTERMOST CONNECTION STOPS TAKING POSTS (#12939, #13055): once
+ * each time it breaks (WorkspaceBrokenState claims the notice), with since
+ * when, what the workspace said, what stops - the rules' posts - and the
+ * page where it is connected again.
  */
 
 // The project's settings page of each workspace, where it is connected.
@@ -66,13 +66,23 @@ export default class WorkspaceBrokenNotice {
       workspaceType: data.workspaceType,
     });
 
+    /*
+     * What usually happened, and what to do first: a project connects
+     * Mattermost with its own bot's access token (#13055), Slack and
+     * Microsoft Teams by installing the app.
+     */
+    const cause: string =
+      data.workspaceType === WorkspaceType.Mattermost
+        ? `This usually means the access token of ${productName}'s bot was revoked in ${workspace}, or the bot account was deactivated. Create a new access token for the bot, then connect ${workspace} again in Project Settings > Workspace > ${workspace}`
+        : `This usually means the ${productName} app was removed from ${workspace}, or its access was revoked. Connect ${workspace} again in Project Settings > Workspace > ${workspace}`;
+
     const parts: Array<string> = [
       SafeHtml.escape(
         `${workspace} has refused every post ${productName} makes for ${data.projectName} since ${formatEnglishTime(data.brokenSince.toISOString())}, so the incidents, alerts and other updates your notification rules post there don't arrive. Pages by SMS, phone call, push and email still go out.`,
       ),
       `${SafeHtml.escape(workspace)} said: ${SafeHtml.escape(data.reason)}`,
       SafeHtml.escape(
-        `This usually means the ${productName} app was removed from ${workspace}, or its access was revoked. Connect ${workspace} again in Project Settings > Workspace > ${workspace}: the notification rules are kept, and post again once it is connected. ${productName} emails you once each time the connection stops working.`,
+        `${cause}: the notification rules are kept, and post again once it is connected. ${productName} emails you once each time the connection stops working.`,
       ),
     ];
 

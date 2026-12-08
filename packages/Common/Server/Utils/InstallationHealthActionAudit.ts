@@ -52,6 +52,8 @@ const EVENT_TYPES: Record<
     InstanceHealthLogEventType.ClickHouseMutationKilled,
   [InstallationHealthActionKind.TerminatePostgresBackend]:
     InstanceHealthLogEventType.PostgresProcessEnded,
+  [InstallationHealthActionKind.AdoptEncryptionSecret]:
+    InstanceHealthLogEventType.EncryptionSecretAdopted,
 };
 
 export interface InstallationHealthActionAuditEntry {

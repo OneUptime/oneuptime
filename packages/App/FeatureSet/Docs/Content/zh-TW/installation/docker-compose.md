@@ -1208,9 +1208,9 @@ BACKUP_OFFSITE_ACCESS_KEY_ID=your-access-key-id
 BACKUP_OFFSITE_SECRET_ACCESS_KEY=your-secret-access-key
 ```
 
-金鑰或 SSH 帳號需要能在那裡寫入、讀取、列出和刪除檔案。`npm run doctor` 會用一個測試檔案逐一執行這些動作，並指出哪一項失敗，讓錯誤在當晚的備份之前就顯現出來。金鑰和密語絕不會顯示，也不會寫入 `Backups/backup.log`。只會複製 PostgreSQL 的備份：下面說明的 ClickHouse 備份不會複製。
+金鑰或 SSH 帳號需要能在那裡寫入、讀取、列出和刪除檔案。`npm run doctor` 會用一個測試檔案逐一執行這些動作，並指出哪一項失敗，讓錯誤在當晚的備份之前就顯現出來。金鑰和密語絕不會顯示，也不會寫入 `Backups/backup.log`。下面說明的、由 `--with-clickhouse` 寫出的 ClickHouse 匯出會隨傾印一起複製：會檢查它的每個檔案在那裡的大小是否與這裡相同，而且它會在那裡隨傾印一起刪除。寫到 `File(...)` 的 ClickHouse 原生備份不會複製：它會留在這台伺服器上的 `oneuptime_clickhouse` 磁碟區中。若要讓它也位於伺服器之外，請把它寫到 `S3(...)`，或使用 `--with-clickhouse`。
 
-複製失敗時，備份會留在 `Backups` 資料夾中，這次執行會說明原因並以錯誤結束，伺服器初始設定會把備份顯示為失敗：它會說明上一次備份沒有複製到伺服器以外。否則，伺服器初始設定會說明上一次備份是否已複製到伺服器以外，還是只在這台伺服器上。
+複製失敗時，備份會留在 `Backups` 資料夾中，這次執行會說明原因並以錯誤結束，伺服器初始設定會把備份顯示為失敗：它會說明上一次備份沒有複製到伺服器以外。否則，伺服器初始設定會說明上一次備份是否已複製到伺服器以外，還是只在這台伺服器上。沒有完整複製的 ClickHouse 匯出同樣算是複製失敗，其中已複製的部分會在那裡刪除。當 ClickHouse 部分是寫到 `File(...)` 的原生備份時，伺服器初始設定會說明備份已複製到伺服器以外，但不包括其 ClickHouse 部分。
 
 若要連同還原所需的 `ENCRYPTION_SECRET` 一起複製 `config.env`，請設定 `BACKUP_OFFSITE_INCLUDE_CONFIG=true`，並在 `BACKUP_OFFSITE_PASSPHRASE` 中設定一個長密語。`config.env` 會以該密語加密，以 `config-<date>T<time>Z-v<version>.env.enc` 的名稱複製到每個備份旁邊。若要讀取它，請使用 OpenSSL 1.1.1 或更新版本，它會詢問密語：
 
@@ -1564,6 +1564,8 @@ npm run update
 新版本的資料庫遷移會在應用程式啟動時、開始回應之前執行。大多數只需幾秒。在大型資料表上建立索引，或等待鎖定的遷移，可能需要好幾分鐘。Docker 會給應用程式 20 分鐘的時間就緒，就緒後才啟動 `ingress`、`probe-1` 和 `global-runner`。在此期間，`npm run doctor` 會指出正在執行的遷移，並附上應用程式日誌的最後幾行，而應用程式的 `/status/ready` 會以 `503` 回應，並附上遷移的名稱及開始時間。請讓它執行完畢：重新啟動應用程式會讓遷移回復，下次啟動時會再執行一次。如果遷移超過 20 分鐘，`npm run update` 會以 `dependency failed to start` 停止，而 doctor 會說明哪一個遷移仍在執行。完成之後，請執行 `npm start` 啟動其餘的服務。
 
 下載之前，`npm run update` 會檢查 Docker 存放映像檔的磁碟是否有足夠空間容納新映像檔：大約是現在執行的 OneUptime 映像檔所佔的空間，再加上供資料庫使用的 2 GB。空間不足時，它會在做出任何變更之前停止，並說明需要釋放多少空間；`ONEUPTIME_SKIP_DISK_CHECK=true npm run update` 則無論如何都會更新。新版本執行起來之後，它會刪除沒有任何容器使用的舊版本映像檔，免得它們隨著一次次更新占滿磁碟。它只刪除已沒有標籤的 OneUptime 映像檔和此安裝執行過的映像檔，絕不刪除容器正在使用的映像檔，也絕不刪除磁碟區。帶標籤的映像檔只要伺服器上的另一個安裝（例如已停止的預備環境副本）可能還需要它，就會保留：它會被列出，並附上在不再需要它時將其刪除的 `docker image rm`。要保留它們，請執行 `npm run update -- --keep-old-images`，或在 `config.env` 中設定 `ONEUPTIME_KEEP_OLD_IMAGES=true`。`npm run cleanup` 在你每次執行時都會刪除它們。
+
+與 `npm start` 一樣，`npm run update` 在做出任何變更之前，也會檢查拉取映像檔所需的條件：當這台伺服器透過代理伺服器連外，而 Docker 常駐程式沒有設定代理伺服器時，它會發出警告；當 `IMAGE_REGISTRY` 是 Docker Compose 拒絕的值時，它會停止。`ONEUPTIME_SKIP_PREFLIGHT=true npm run update` 會跳過這些檢查。拉取失敗時，Docker 會說明原因，`npm run update` 會說明目前的狀況：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取後，再次執行 `npm run update`。
 
 在做出任何變更之前，`npm run update` 會詢問是否要執行 `npm run backup`。當 Enterprise Edition 的備份已設定且排程備份已開啟時，如果新版本有要執行的資料庫遷移，它會改由執行中的應用程式備份 PostgreSQL，並等待該備份完成：備份失敗時，更新會以其錯誤停止，且不做任何變更。當 `npm run backup` 已排程在每晚執行，而終端機前沒有人回答時（例如在 cron 工作中），它會先執行 `npm run backup`，除非新版本沒有要執行的遷移。`ONEUPTIME_SKIP_BACKUP=true npm run update` 完全不進行備份，而 `SKIP_PRE_UPGRADE_BACKUP=true npm run update` 則不進行 Enterprise Edition 的任何備份。
 

@@ -557,6 +557,8 @@ O Valkey que guarda as filas do OneUptime reiniciou no último dia: o contêiner
 
 A descoberta diz quando o Valkey reiniciou, durante um dia depois disso. Quando o Valkey mantém um arquivo append-only, ela diz que as tarefas na fila foram mantidas. Quando o Valkey perde o que guardava enquanto o OneUptime roda, o OneUptime também registra quais filas tinham tarefas e quantas, e a descoberta de telemetria perdida e o cartão Indisponibilidade e telemetria perdida as nomeiam.
 
+Com as filas num Valkey próprio (`VALKEY_QUEUE_HOST`, ou `valkey.queue.enabled` no Kubernetes), cada Valkey é verificado com a sua própria descoberta: `valkey-restarted` para o Valkey principal e `valkey-restarted-queue` para o Valkey de filas. O Valkey principal então não guarda nenhuma tarefa na fila, por isso, quando volta vazio, a descoberta dele diz o que se perdeu: notificações push cuja entrega o OneUptime ainda não tinha verificado, os bloqueios que impedem dois servidores de fazer o mesmo trabalho ao mesmo tempo, contagens como a de códigos de dois fatores errados, e caches. O OneUptime recria tudo isso à medida que trabalha, então a correção é descobrir por que ele reiniciou. O Valkey de filas só mantém as tarefas dele com um arquivo append-only próprio, como abaixo.
+
 Manter as tarefas tem um custo: o Valkey grava cada mudança no disco, num arquivo append-only sincronizado a cada segundo, o que ocupa espaço em disco e acrescenta um pouco de latência num disco lento. No Kubernetes, o limite de memória dele também é definido mais baixo, para deixar espaço para reescrever o arquivo.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 Para manter as tarefas na fila depois de um reinício, defina `VALKEY_APPEND_ONLY=yes` no `config.env` e depois execute `npm start`. O Valkey reinicia uma vez para ativá-lo, e esse reinício não mantém o que ele guardava.
+
+Para um Valkey de filas próprio (`VALKEY_QUEUE_HOST`), defina em vez disso `appendonly yes` na configuração dele: `VALKEY_APPEND_ONLY` vale só para o Valkey que o Docker Compose executa.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 Para manter as tarefas na fila depois de um reinício, rode as filas num Valkey próprio mantido em disco (`valkey.queue.enabled: true`), ou defina `valkey.master.persistence.enabled: true`, num disco rápido, e depois execute `helm upgrade`. O Kubernetes não deixa uma atualização adicionar um volume ao StatefulSet do Valkey, então antes disso exclua o StatefulSet e deixe o pod dele rodando: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+O Valkey de filas (`valkey.queue.enabled`) mantém um arquivo append-only, a não ser que `valkey.queue.master.persistence.enabled` seja `false`: defina-o como `true` e execute `helm upgrade`, depois de excluir o StatefulSet dele da mesma forma (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Para um Valkey de filas próprio (`externalValkey.queue`), defina `appendonly yes` na configuração dele.
 :::
 
 ## Integridade do ClickHouse
@@ -1114,7 +1122,7 @@ Corrija o valor nos seus values do Helm e execute `helm upgrade`, ou, quando nen
 
 ### Autenticação de dois fatores para administradores principais
 
-Um administrador mestre pode mudar todas as configurações deste servidor e gerenciar todos os projetos e usuários, então uma senha roubada bastaria para tomar o servidor. A descoberta indica cada administrador mestre que entra só com a senha. Cada um deles ativa a autenticação de dois fatores no próprio perfil, no Dashboard, como mostra [Ativar a autenticação de dois fatores](/docs/introduction/your-account#ativar-a-autenticação-de-dois-fatores). Ficam de fora os administradores mestres cujas contas foram criadas pelo login único: o provedor de identidade deles pede o segundo fator.
+Um administrador mestre pode mudar todas as configurações deste servidor e gerenciar todos os projetos e usuários, então uma senha roubada bastaria para tomar o servidor. A descoberta indica cada administrador mestre que entra só com a senha. Cada um deles ativa a autenticação de dois fatores no próprio perfil, no Dashboard, como mostra [Ativar a autenticação de dois fatores](/docs/introduction/your-account#ativar-a-autenticação-de-dois-fatores). Ou ative **Exigir autenticação de dois fatores de todos os administradores mestres** em **Admin Dashboard > Configurações > Autenticação**: cada um deles configura então um app autenticador ou uma chave de segurança no próximo login. Até que todos o tenham feito, a descoberta não nomeia ninguém: diz quantos ainda faltam, e você não precisa fazer nada. Ficam de fora os administradores mestres cujas contas foram criadas pelo login único: o provedor de identidade deles pede o segundo fator.
 
 :::tabs
 @tab Docker Compose

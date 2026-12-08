@@ -11,6 +11,8 @@ import {
   ExpressResponse,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import { SIGN_UP_TWO_FACTOR_REQUIRED_FIELD } from "Common/Types/Accounts/MasterAdminTwoFactorRequirement";
+import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
@@ -78,6 +80,26 @@ jest.mock("Common/Server/Utils/SsoManagedSignIn", () => {
       "./SsoManagedSignInStandIn",
     ) as typeof import("./SsoManagedSignInStandIn")
   ).ssoManagesNobody();
+});
+
+/*
+ * Whether the server requires two-factor authentication of every master
+ * admin (#13125), as GlobalConfig holds it. A sign-up that makes a master
+ * admin reads it, through the real MasterAdminTwoFactorRequirement.
+ */
+const getRequireTwoFactorAuthForMasterAdmins: jest.Mock = jest.fn();
+
+jest.mock("Common/Server/Services/GlobalConfigService", () => {
+  return {
+    __esModule: true,
+    default: {
+      getRequireTwoFactorAuthForMasterAdmins: (
+        ...args: Array<unknown>
+      ): unknown => {
+        return getRequireTwoFactorAuthForMasterAdmins(...args);
+      },
+    },
+  };
 });
 
 /*
@@ -459,6 +481,11 @@ const createdUser: CreatedUserFunction = (): Record<string, any> => {
   return call["user"] as Record<string, any>;
 };
 
+// Off, as on a new server, unless a test turns it on.
+beforeEach(() => {
+  getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(false);
+});
+
 describe("Identity /signup -- Master Admin is never decided by the route", () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -790,6 +817,192 @@ describe("Identity /signup -- Master Admin is never decided by the route", () =>
         expect(sendErrorResponse).toHaveBeenCalled();
         expect(userCreateUserOnSignup).not.toHaveBeenCalled();
       });
+    });
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * THE FIRST ADMIN OF A SERVER THAT REQUIRES TWO-FACTOR AUTHENTICATION OF EVERY
+ * MASTER ADMIN (#13125).
+ *
+ * A sign-up asks for no second step, so an account required to use one is
+ * made and not signed in: the answer carries the account and no session,
+ * says why (SIGN_UP_TWO_FACTOR_REQUIRED_FIELD), and the sign-up page sends
+ * its person to sign in with their new password, which has them set up an
+ * authenticator app or a security key. The first admin of a server whose
+ * switch is on, and an invited account required to use it before it was
+ * claimed. Everyone else is signed in as before, and nobody else's sign-up
+ * reads the switch.
+ * ---------------------------------------------------------------------------
+ */
+describe("Identity /signup -- an account that must use two-factor authentication", () => {
+  // The answer's miscData.
+  const answer: () => JSONObject = (): JSONObject => {
+    const call: Array<unknown> | undefined = sendEntityResponse.mock
+      .calls[0] as Array<unknown> | undefined;
+
+    return ((call?.[4] as JSONObject | undefined)?.["miscData"] ||
+      {}) as JSONObject;
+  };
+
+  const expectNoSession: () => void = (): void => {
+    expect(createSession).not.toHaveBeenCalled();
+    expect(signUserLoginToken).not.toHaveBeenCalled();
+    expect(setUserCookie).not.toHaveBeenCalled();
+    expect(refreshUserAllPermissions).not.toHaveBeenCalled();
+  };
+
+  // The election this caller won: the first account, the server's first admin.
+  const electedFirstAdmin: () => void = (): void => {
+    userCreateUserOnSignup.mockImplementation(
+      async (data: Record<string, any>): Promise<unknown> => {
+        const user: Record<string, any> = data["user"] as Record<string, any>;
+        user["_id"] = "22222222-2222-4222-8222-222222222222";
+        user["isMasterAdmin"] = true;
+        return user;
+      },
+    );
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+
+    mockBillingEnabled = false;
+    mockSignupDisabled = false;
+    userIsAwaitingFirstAccount.mockResolvedValue(false);
+    userFindOneBy.mockResolvedValue(null);
+    createEmailVerificationToken.mockResolvedValue(null);
+    refreshUserAllPermissions.mockResolvedValue(null);
+    createSession.mockResolvedValue({
+      session: { id: new ObjectID("11111111-1111-4111-8111-111111111111") },
+      refreshToken: "refresh-token",
+      refreshTokenExpiresAt: new Date(),
+    });
+    userCreateUserOnSignup.mockImplementation(
+      async (data: Record<string, any>): Promise<unknown> => {
+        const user: Record<string, any> = data["user"] as Record<string, any>;
+        user["_id"] = "22222222-2222-4222-8222-222222222222";
+        return user;
+      },
+    );
+  });
+
+  it("the first admin, while the server requires it: made, and not signed in - the answer says why", async () => {
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+    electedFirstAdmin();
+
+    const result: InvokeResult = await signup(signupBody());
+
+    expect(result.nextError).toBeNull();
+    expect(sendErrorResponse).not.toHaveBeenCalled();
+    expect(userCreateUserOnSignup).toHaveBeenCalledTimes(1);
+    expect(sendEntityResponse).toHaveBeenCalledTimes(1);
+    expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBe(true);
+    expectNoSession();
+  });
+
+  it("the first admin, while the server does not: signed in, as before", async () => {
+    electedFirstAdmin();
+
+    await signup(signupBody());
+
+    expect(getRequireTwoFactorAuthForMasterAdmins).toHaveBeenCalledTimes(1);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(signUserLoginToken).toHaveBeenCalledTimes(1);
+    expect(setUserCookie).toHaveBeenCalledTimes(1);
+    expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBeUndefined();
+  });
+
+  it("an account that is no master admin is signed in, and the switch is never read", async () => {
+    getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+
+    await signup(signupBody());
+
+    expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBeUndefined();
+  });
+
+  it("a switch that cannot be read signs the first admin in nowhere: the account is made, and its person signs in with the second step it may need", async () => {
+    getRequireTwoFactorAuthForMasterAdmins.mockRejectedValue(
+      new Error("connection refused"),
+    );
+    electedFirstAdmin();
+
+    const result: InvokeResult = await signup(signupBody());
+
+    expect(result.nextError).toBeNull();
+    expect(userCreateUserOnSignup).toHaveBeenCalledTimes(1);
+    expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBe(true);
+    expectNoSession();
+  });
+
+  describe("an invited account, claimed", () => {
+    const INVITED_ID: string = "33333333-3333-4333-8333-333333333333";
+
+    const claimed: (row: Record<string, unknown>) => void = (
+      row: Record<string, unknown>,
+    ): void => {
+      userFindOneBy.mockResolvedValue({
+        _id: INVITED_ID,
+        id: new ObjectID(INVITED_ID),
+        password: undefined,
+      });
+
+      userUpdateOneByIdAndFetch.mockResolvedValue({
+        _id: INVITED_ID,
+        id: new ObjectID(INVITED_ID),
+        email: {
+          toString: (): string => {
+            return "invited@example.com";
+          },
+        },
+        isMasterAdmin: false,
+        enableTwoFactorAuth: false,
+        ...row,
+      });
+    };
+
+    it("made a master admin before it was claimed, while the server requires it: not signed in", async () => {
+      getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+      claimed({ isMasterAdmin: true });
+
+      await signup(invitedSignupBody({ email: "invited@example.com" }));
+
+      expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBe(true);
+      expectNoSession();
+    });
+
+    it("required to use it by a master admin (Require Two Factor Auth): not signed in, and the switch is never read", async () => {
+      claimed({ enableTwoFactorAuth: true });
+
+      await signup(invitedSignupBody({ email: "invited@example.com" }));
+
+      expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+      expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBe(true);
+      expectNoSession();
+    });
+
+    it("a master admin whose account single sign-on made is left out: signed in", async () => {
+      getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+      claimed({ isMasterAdmin: true, isPasswordGenerated: true });
+
+      await signup(invitedSignupBody({ email: "invited@example.com" }));
+
+      expect(getRequireTwoFactorAuthForMasterAdmins).not.toHaveBeenCalled();
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBeUndefined();
+    });
+
+    it("anyone else is signed in, as before", async () => {
+      getRequireTwoFactorAuthForMasterAdmins.mockResolvedValue(true);
+      claimed({});
+
+      await signup(invitedSignupBody({ email: "invited@example.com" }));
+
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(answer()[SIGN_UP_TWO_FACTOR_REQUIRED_FIELD]).toBeUndefined();
     });
   });
 });

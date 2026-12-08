@@ -30,6 +30,11 @@ import { ReceivingPeriod } from "../../../Utils/Telemetry/ReceivingGaps";
  * says, for a day, that the Valkey holding the queues restarted and when,
  * and whether it kept them (an append-only file). Valkey's first start, on a
  * new install, is no restart.
+ *
+ * #13097: with the queues on a Valkey of their own, the main Valkey was no
+ * longer watched, though a restart empties it of push notifications whose
+ * delivery is not checked yet, locks, counts and caches. Each Valkey's
+ * restart is now told under its own id, in its own words.
  */
 
 const SECOND: number = 1000;
@@ -220,6 +225,36 @@ describe("ValkeyRestartUtil: when the Valkey that holds the queues restarted", (
     ).toEqual(at(-20 * MINUTE));
   });
 
+  test("a Valkey that holds no queues kept what it held when it keeps an append-only file, whatever the queues lost (#13097)", () => {
+    // The queues' losses are of the queue Valkey, not of this one.
+    expect(
+      ValkeyRestartUtil.getRestart({
+        uptimeInSeconds: 600,
+        isAofEnabled: true,
+        history: history({ losses: [queueLost(-9 * MINUTE)] }),
+        holdsQueues: false,
+      }),
+    ).toEqual({ restartedAt: at(-10 * MINUTE), isKept: true });
+
+    expect(
+      ValkeyRestartUtil.getRestart({
+        uptimeInSeconds: 600,
+        isAofEnabled: false,
+        history: history(),
+        holdsQueues: false,
+      })?.isKept,
+    ).toBe(false);
+
+    // Left out, it is the Valkey that holds the queues, as before.
+    expect(
+      ValkeyRestartUtil.getRestart({
+        uptimeInSeconds: 600,
+        isAofEnabled: true,
+        history: history({ losses: [queueLost(-9 * MINUTE)] }),
+      })?.isKept,
+    ).toBe(false);
+  });
+
   test("nothing is told when it cannot be: no record, no uptime, or an uptime of 0 (INFO without it)", () => {
     for (const uptimeInSeconds of [undefined, null, 0, -5, Number.NaN]) {
       expect(
@@ -331,21 +366,193 @@ describe("the valkey-restarted finding", () => {
     expect(finding!.fix).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix);
   });
 
-  test("with a queue Valkey of its own, it is that one's restart that is told", () => {
-    const [finding, ...others] = restartFindings({
+  test("with a queue Valkey of its own, each Valkey's restart is told under its own id, in its own words (#13097)", () => {
+    const findings: Array<InstallationHealthFinding> = restartFindings({
       isQueueValkeySeparate: true,
-      // The cache Valkey restarting loses no queued job.
       valkeyHealth: valkey({ uptimeInSeconds: 600 }),
       queueValkeyHealth: valkey({ uptimeInSeconds: 2 * 60 * 60 }),
       receivingHistory: history(),
+      installKind: ServerInstallKind.DockerCompose,
     });
 
-    expect(others).toEqual([]);
-    expect(finding!.id).toBe(
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.id;
+      }),
+    ).toEqual([
+      InstallationHealthFindingId.ValkeyRestarted,
+      `${InstallationHealthFindingId.ValkeyRestarted}-queue`,
+    ]);
+
+    const [main, queue] = findings;
+
+    // The main Valkey: what it lost, and no queued job.
+    expect(main!.level).toBe(InstallationHealthLevel.Warn);
+    expect(main!.title).toBe("Valkey restarted");
+    expect(main!.words).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.cache);
+    expect(main!.sentence).toBe(
+      `Valkey restarted at ${InstallationHealthUtil.formatTime(at(-10 * MINUTE).toISOString())} and came back empty. The queues have a Valkey of their own, so no queued job was lost, but what OneUptime kept in this one was: push notifications whose delivery it had not checked yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.`,
+    );
+    expect(main!.fix).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheFix);
+    expect(main!.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
+    expect(main!.guidePath).toBe(ONEUPTIME_HEALTH_GUIDES.valkeyRestarted);
+
+    // The queue Valkey: the jobs queued in it, as with one Valkey.
+    expect(queue!.words).toBe(
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted]
+        .words,
+    );
+    expect(queue!.sentence).toBe(
+      `Queue Valkey restarted at ${InstallationHealthUtil.formatTime(at(-2 * HOUR).toISOString())} and came back empty, so the jobs queued in it then were lost, such as notifications not yet sent, workflow runs and retries. Scheduled jobs came back by themselves.`,
+    );
+    expect(queue!.guidePath).toBe(ONEUPTIME_HEALTH_GUIDES.valkeyRestarted);
+  });
+
+  test("the main Valkey's restart, with the queues on their own, gives no append-only advice: it kept no queued job", () => {
+    const findings: Array<InstallationHealthFinding> = restartFindings({
+      isQueueValkeySeparate: true,
+      valkeyHealth: valkey({ uptimeInSeconds: 600 }),
+      // The queue Valkey has run for days.
+      queueValkeyHealth: valkey({ uptimeInSeconds: 9 * 24 * 60 * 60 }),
+      receivingHistory: history(),
+    });
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.id).toBe(InstallationHealthFindingId.ValkeyRestarted);
+    expect(findings[0]!.fixSentence).toBe(
+      "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
+    );
+
+    for (const installKind of [
+      ServerInstallKind.DockerCompose,
+      ServerInstallKind.Kubernetes,
+      undefined,
+    ]) {
+      const [finding] = restartFindings({
+        isQueueValkeySeparate: true,
+        valkeyHealth: valkey({ uptimeInSeconds: 600 }),
+        receivingHistory: history(),
+        installKind: installKind,
+      });
+
+      expect(finding!.fixSentence).not.toMatch(
+        /append-only|VALKEY_APPEND_ONLY|persistence|appendonly/,
+      );
+      expect(finding!.sentence).not.toContain("the jobs queued in it");
+    }
+  });
+
+  test("the main Valkey with an append-only file kept what it held, whatever the queue Valkey lost", () => {
+    const [finding] = restartFindings({
+      isQueueValkeySeparate: true,
+      valkeyHealth: valkey({ uptimeInSeconds: 600, isAofEnabled: true }),
+      receivingHistory: history({ losses: [queueLost(-9 * MINUTE)] }),
+    });
+
+    expect(finding!.id).toBe(InstallationHealthFindingId.ValkeyRestarted);
+    expect(finding!.words).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.cacheKept);
+    expect(finding!.sentence).toContain("so it kept what it held");
+    expect(finding!.fix).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix);
+  });
+
+  test("a queue Valkey of its own that came back empty: its own append-only file is the fix, never VALKEY_APPEND_ONLY or valkey.queue.enabled", () => {
+    const queueFinding: (
+      installKind: ServerInstallKind | undefined,
+    ) => InstallationHealthFinding = (
+      installKind: ServerInstallKind | undefined,
+    ): InstallationHealthFinding => {
+      return restartFindings({
+        isQueueValkeySeparate: true,
+        valkeyHealth: valkey({ uptimeInSeconds: 9 * 24 * 60 * 60 }),
+        queueValkeyHealth: valkey({ uptimeInSeconds: 600 }),
+        receivingHistory: history(),
+        installKind: installKind,
+      }).find((finding: InstallationHealthFinding): boolean => {
+        return finding.id.endsWith("-queue");
+      })!;
+    };
+
+    const compose: InstallationHealthFinding = queueFinding(
+      ServerInstallKind.DockerCompose,
+    );
+
+    expect(compose.fixSentence).toBe(
+      INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn[
+        ServerInstallKind.DockerCompose
+      ],
+    );
+    expect(compose.fixSentence).toContain("VALKEY_QUEUE_HOST");
+    expect(compose.fixSentence).toContain("appendonly yes");
+    expect(compose.fixSentence).not.toContain("VALKEY_APPEND_ONLY=yes");
+    expect(compose.fixSentence).not.toMatch(/helm|valkey\.queue/);
+
+    const kubernetes: InstallationHealthFinding = queueFinding(
+      ServerInstallKind.Kubernetes,
+    );
+
+    expect(kubernetes.fixSentence).toBe(
+      INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFixOn[
+        ServerInstallKind.Kubernetes
+      ],
+    );
+    expect(kubernetes.fixSentence).toContain(
+      "valkey.queue.master.persistence.enabled: true",
+    );
+    expect(kubernetes.fixSentence).not.toContain("valkey.queue.enabled");
+    expect(kubernetes.fixSentence).not.toContain(
+      "valkey.master.persistence.enabled",
+    );
+    expect(kubernetes.fixSentence).not.toMatch(/config\.env|npm /);
+
+    // A server that cannot tell how it was installed names both.
+    expect(queueFinding(undefined).fixSentence).toBe(
+      INSTALLATION_HEALTH_VALKEY_RESTARTED.queueFix,
+    );
+  });
+
+  test("a queue Valkey of its own that keeps an append-only file kept its queued jobs, or says the file is on now", () => {
+    const kept: InstallationHealthFinding = restartFindings({
+      isQueueValkeySeparate: true,
+      queueValkeyHealth: valkey({ uptimeInSeconds: 600, isAofEnabled: true }),
+      receivingHistory: history(),
+    })[0]!;
+
+    expect(kept.id).toBe(
       `${InstallationHealthFindingId.ValkeyRestarted}-queue`,
     );
-    expect(finding!.sentence).toMatch(/^Queue Valkey restarted at /);
-    expect(finding!.guidePath).toBe(ONEUPTIME_HEALTH_GUIDES.valkeyRestarted);
+    expect(kept.words).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.kept);
+    expect(kept.fix).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.keptFix);
+
+    // The queues lost what they held after it: the file did not keep them.
+    const lost: InstallationHealthFinding = restartFindings({
+      isQueueValkeySeparate: true,
+      queueValkeyHealth: valkey({ uptimeInSeconds: 600, isAofEnabled: true }),
+      receivingHistory: history({ losses: [queueLost(-9 * MINUTE)] }),
+    })[0]!;
+
+    expect(lost.words).toBe(
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted]
+        .words,
+    );
+    expect(lost.fix).toBe(INSTALLATION_HEALTH_VALKEY_RESTARTED.withFileFix);
+  });
+
+  test("with one Valkey, a queue Valkey's reading is never told", () => {
+    const findings: Array<InstallationHealthFinding> = restartFindings({
+      valkeyHealth: valkey({ uptimeInSeconds: 600 }),
+      queueValkeyHealth: valkey({ uptimeInSeconds: 600 }),
+      receivingHistory: history(),
+    });
+
+    expect(
+      findings.map((finding: InstallationHealthFinding): string => {
+        return finding.id;
+      }),
+    ).toEqual([InstallationHealthFindingId.ValkeyRestarted]);
+    expect(findings[0]!.words).toBe(
+      INSTALLATION_HEALTH_WORDS[InstallationHealthFindingId.ValkeyRestarted]
+        .words,
+    );
   });
 
   test("nothing after a day, on a new install, or while the record cannot be read", () => {

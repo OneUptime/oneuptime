@@ -26,8 +26,8 @@ import WorkspaceMessagePayload, {
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 
 /*
- * A SLACK OR MICROSOFT TEAMS CONNECTION, OR A RULE'S CHANNEL, THAT STOPPED
- * TAKING POSTS, WRITTEN DOWN (#12939).
+ * A SLACK, MICROSOFT TEAMS OR MATTERMOST CONNECTION, OR A RULE'S CHANNEL,
+ * THAT STOPPED TAKING POSTS, WRITTEN DOWN (#12939; Mattermost's, #13055).
  *
  * A connection counted as connected for as long as its row existed: an
  * uninstalled app, a revoked token, an archived channel made every post

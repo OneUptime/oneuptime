@@ -20,6 +20,10 @@ Before you change a database model or write a migration, read the migration guid
 
 When you add a model, run `packages/Common/Tests/Types/Database/TimeOrderedIds.test.ts` (a feed, a timeline or a log is marked `@TimeOrderedIds()`, and no other model is) and `packages/Common/Tests/Server/Infrastructure/Postgres/RecordCreatedByAndLastModifiedColumnsMigration.test.ts` (a new table goes in `MADE_WITH_THE_COLUMNS`).
 
+### Sign-in
+
+The server can require two-factor authentication of every master admin, so an account's own `enableTwoFactorAuth` no longer says whether its sign-in needs a second step. A new way to sign in or to start a session (a sign-in route, a second step, a sign-up that signs its account in) asks `MasterAdminTwoFactorRequirement.isRequiredOf(user)` (`packages/Common/Server/Utils/MasterAdminTwoFactorRequirement.ts`), never `enableTwoFactorAuth` alone. A route test that signs in a master admin without a database stands that class in with `packages/App/Tests/FeatureSet/Identity/MasterAdminTwoFactorNotRequiredStandIn.ts`.
+
 ## After you make a change
 
 - Lint only the files you changed with `npm run fix-lint:changed` from the repository root (it lints and fixes every file that differs from `origin/main`, one ESLint process per TypeScript project; for specific paths, run `node Scripts/Lint/LintByProject.js --fix -- <paths>`). Never run `npm run lint`, `npm run fix-lint` or `npm run fix`: they lint the whole project.

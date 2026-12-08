@@ -139,6 +139,7 @@ const SOURCES: Record<string, string> = {
   endpointStatus: "Tests/Scripts/endpoint-status.sh",
   preflight: "Scripts/Install/Preflight.js",
   update: "Scripts/Install/Update.js",
+  pullImages: "Scripts/Install/PullImages.js",
   homeInstaller: "packages/Home/Scripts/Install.sh",
   homeRoutes: "packages/Home/Routes.ts",
   homeConfig: "packages/Home/Utils/Config.ts",
@@ -2811,7 +2812,7 @@ describe("Docker Compose, against the compose files and scripts", () => {
       'if [ "$BACKUP_DUMPED" = "true" ] && [ -n "${BACKUP_OFFSITE_DESTINATION:-}" ]; then',
     );
     expect(backup).toContain(
-      'if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS"; then',
+      'if backup_offsite_copy "$BACKUP_FOLDER" "$BACKUP_FILE_NAME" "$BACKUP_KEEP_DAYS" "$OFFSITE_CLICKHOUSE"; then',
     );
     expect(blockFrom(backup, 'OFFSITE_OUTCOME="failed"', "fi")).toContain(
       "BACKUP_EXIT=1",
@@ -2884,6 +2885,54 @@ describe("Docker Compose, against the compose files and scripts", () => {
     );
     expect(page).toContain(
       `${decrypt} -in config-<date>T<time>Z-v<version>.env.enc -out config.env`,
+    );
+  });
+
+  /*
+   * #13028: the ClickHouse export goes off the server with its dump, each
+   * file checked and the folder deleted there with the dump; a copy of it
+   * that is not whole is a failed copy; and a native backup to File(...),
+   * which stays on this server, is said to, by the run, Server Setup and
+   * the page.
+   */
+  it("the ClickHouse export is copied off the server with its dump, and a native backup to File(...) is said to stay on this server, as the page says", () => {
+    const offsite: string = readSource("backupOffsite");
+    const backup: string = readSource("backup");
+    const copy: string = blockFrom(offsite, "backup_offsite_copy() {", "\n}\n");
+
+    // With its dump, file by file; a copy of it that failed fails the copy, and nothing there is aged then.
+    expect(backup).toContain(
+      'OFFSITE_CLICKHOUSE="$(backup_dump_clickhouse_folder "$BACKUP_FILE_NAME")"',
+    );
+    expect(copy).toContain(
+      'if [ -n "$clickhouse" ] && ! backup_offsite_copy_clickhouse "$folder" "$clickhouse"; then',
+    );
+    expect(copy).toContain('is_clickhouse_copied="false"');
+    expect(copy).toContain(
+      'backup_offsite_prune_clickhouse "$name" "$((10#$days))"',
+    );
+    expect(
+      blockFrom(offsite, "backup_offsite_copy_clickhouse() {", "\n}\n"),
+    ).toContain("backup_offsite_forget_clickhouse");
+
+    // A native backup to File(...) stays on this server, and the run tells OneUptime so.
+    expect(
+      blockFrom(offsite, "backup_offsite_native_stays() {", "\n}\n"),
+    ).toContain("File\\(*)");
+    expect(backup).toContain('OFFSITE_OUTCOME="clickhouse-not-copied"');
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneCopiedClickhouseNotCopied).toBe(
+      "Backed up with npm run backup, and copied off the server, except its ClickHouse part.",
+    );
+    expect(SERVER_SETUP_BACKUP_SCRIPT_WORDS.clickhouseNotCopied).toContain(
+      "File(...) is ClickHouse's volume, on this server.",
+    );
+
+    expect(page).not.toContain("Only the PostgreSQL backup is copied");
+    expect(page).toContain(
+      "The ClickHouse export that `--with-clickhouse` writes, described below, is copied with its dump: each of its files is checked to be its size here, and it is deleted there with the dump. A native ClickHouse backup to `File(...)` is not copied: it stays in the `oneuptime_clickhouse` volume, on this server.",
+    );
+    expect(page).toContain(
+      "A ClickHouse export not copied whole is a failed copy too, and what of it was copied is deleted there. When the ClickHouse part is a native backup to `File(...)`, Server Setup says the backup was copied off the server, except its ClickHouse part.",
     );
   });
 
@@ -3004,13 +3053,17 @@ describe("Docker Compose, against the compose files and scripts", () => {
       true,
     );
     expect(readSource("update")).toContain("mergeEnvTemplate(");
-    expect(update).toContain("docker compose pull");
+    // Update.js pulls the images itself, last, and says where things stand when the pull fails (#13109).
+    expect(update).not.toContain("docker compose pull");
+    expect(readSource("update").indexOf("!pullImages({")).toBeGreaterThan(
+      readSource("update").indexOf("!moveCheckout(plan, {"),
+    );
+    expect(readSource("pullImages")).toContain(
+      '"docker",\n  "compose",\n  "pull",',
+    );
     // npm start, then the images of the release it left go (#12845).
     expect(update).toMatch(
       /&& npm run start && node \.\/Scripts\/Install\/OldImages\.js --after-update$/,
-    );
-    expect(update.indexOf("Update.js")).toBeLessThan(
-      update.indexOf("docker compose pull"),
     );
     // configure.sh, which asks for sudo and installs developer tools, is npm run dev's alone.
     expect(update).not.toContain("prerun");
@@ -3024,6 +3077,32 @@ describe("Docker Compose, against the compose files and scripts", () => {
       "`npm run update` adds any new settings from `config.example.env` to your `config.env` (your own values stay), pulls the new images and restarts OneUptime.",
     );
     expect(sectionOf(page, "## Update OneUptime")).not.toContain("sudo");
+
+    /*
+     * What the pull needs, checked with npm start's own code before the
+     * backup or anything else, and what a pull that fails leaves (#13109).
+     */
+    expect(sectionOf(page, "## Update OneUptime")).toContain(
+      "`npm run update` also checks what the pull needs before it changes anything, as `npm start` does: it warns when this server sends through a proxy and the Docker daemon has none, and stops at an `IMAGE_REGISTRY` that Docker Compose refuses. `ONEUPTIME_SKIP_PREFLIGHT=true npm run update` skips these checks. When the pull fails, Docker says why, and `npm run update` says where that leaves you: the release that ran still runs, and this folder's files and `config.env` are the new release's. Once Docker can pull, run `npm run update` again.",
+    );
+    expect(readSource("update").indexOf("!checkBeforePull({")).toBeGreaterThan(
+      -1,
+    );
+    expect(readSource("update").indexOf("!checkBeforePull({")).toBeLessThan(
+      readSource("update").indexOf("await backUpBeforeUpdate("),
+    );
+    expect(readSource("pullImages")).toContain(
+      '} = require("./OutboundProxyPreflight");',
+    );
+    expect(readSource("pullImages")).toContain(
+      "}).concat(imageRegistryFindings(settings));",
+    );
+    expect(readSource("pullImages")).toContain(
+      "if (isTruthy(env[SKIP_SETTING]) || isTruthy(settings.get(SKIP_SETTING))) {",
+    );
+    expect(readSource("pullImages")).toContain(
+      'still runs as it was`\n      : "nothing was started or restarted";',
+    );
 
     // npm run update fetches and moves the checkout itself, after its guard (#12882).
     expect(sectionOf(page, "## Update OneUptime")).toContain(

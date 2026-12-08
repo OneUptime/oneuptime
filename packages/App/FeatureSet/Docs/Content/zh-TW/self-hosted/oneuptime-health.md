@@ -557,6 +557,8 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 該發現會在一天內說明 Valkey 重新啟動的時間。當 Valkey 保存了 append-only 檔案時，它會說明排入佇列的工作已保留。當 Valkey 在 OneUptime 執行時遺失了它所保存的內容，OneUptime 也會記錄哪些佇列有工作以及數量，而遺失遙測資料的發現和「停機和遺失的遙測資料」卡片會列出它們。
 
+當佇列在自己的 Valkey 上執行時（`VALKEY_QUEUE_HOST`，或 Kubernetes 上的 `valkey.queue.enabled`），每個 Valkey 都在自己的發現下檢查：主 Valkey 為 `valkey-restarted`，佇列 Valkey 為 `valkey-restarted-queue`。此時主 Valkey 不保存佇列中的工作，因此它重新啟動後為空時，它的發現會改為說明遺失了什麼：OneUptime 尚未確認送達的推播通知、防止兩台伺服器同時做同一項工作的鎖定、例如錯誤雙重驗證碼次數之類的計數，以及快取。OneUptime 會在運作中重新建立這些內容，因此修正方法是查明它重新啟動的原因。佇列 Valkey 只有在有自己的 append-only 檔案時才會保留它的工作，見下文。
+
 保留工作是有代價的：Valkey 會把每個變更寫入磁碟，寫入每秒同步一次的 append-only 檔案，這會佔用磁碟空間，並在慢速磁碟上增加一點延遲。在 Kubernetes 上，它的記憶體上限也會設得較低，以便為重寫檔案留出空間。
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 若要在重新啟動後保留排入佇列的工作，請在 `config.env` 中設定 `VALKEY_APPEND_ONLY=yes`，然後執行 `npm start`。Valkey 會重新啟動一次以開啟此功能，而這次重新啟動不會保留它所保存的內容。
+
+對於自有的佇列 Valkey（`VALKEY_QUEUE_HOST`），請改為在它的設定中設定 `appendonly yes`：`VALKEY_APPEND_ONLY` 只作用於 Docker Compose 執行的 Valkey。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 若要在重新啟動後保留排入佇列的工作，請讓佇列在一個獨立、保存在磁碟上的 Valkey 上執行（`valkey.queue.enabled: true`），或在快速的磁碟上設定 `valkey.master.persistence.enabled: true`，然後執行 `helm upgrade`。Kubernetes 不允許升級為 Valkey StatefulSet 新增磁碟區，因此在那之前，請刪除 StatefulSet 並讓它的 Pod 繼續執行：`kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`。
+
+佇列 Valkey（`valkey.queue.enabled`）會保有 append-only 檔案，除非 `valkey.queue.master.persistence.enabled` 為 `false`：將它設為 `true`，並以同樣的方式先刪除它的 StatefulSet（`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`），然後執行 `helm upgrade`。對於自有的佇列 Valkey（`externalValkey.queue`），請在它的設定中設定 `appendonly yes`。
 :::
 
 ## ClickHouse 健康狀態
@@ -1114,7 +1122,7 @@ kubectl rollout restart deployment/my-oneuptime-app
 
 ### 主要管理員的雙重驗證
 
-主要管理員可以變更這台伺服器的每個設定，並管理每個專案和使用者，因此一組被竊取的密碼就足以接管它。發現會指出每個只憑密碼就能登入的主要管理員。他們每個人都要在 Dashboard 中自己的個人資料上開啟雙重驗證，如 [開啟雙重驗證](/docs/introduction/your-account#開啟雙重驗證) 所示。帳戶由單一登入建立的主要管理員不列入：他們的身分識別提供者會要求第二個驗證因素。
+主要管理員可以變更這台伺服器的每個設定，並管理每個專案和使用者，因此一組被竊取的密碼就足以接管它。發現會指出每個只憑密碼就能登入的主要管理員。他們每個人都要在 Dashboard 中自己的個人資料上開啟雙重驗證，如 [開啟雙重驗證](/docs/introduction/your-account#開啟雙重驗證) 所示。或者在 **Admin Dashboard > 設定 > 驗證** 中開啟 **要求每位主管理員使用雙重驗證**：之後他們每個人都會在下次登入時設定一個驗證器應用程式或安全金鑰。在所有人都設定好之前，發現不會列出任何人的名字，只會說明還有多少人尚未設定，你不需要做任何事。帳戶由單一登入建立的主要管理員不列入：他們的身分識別提供者會要求第二個驗證因素。
 
 :::tabs
 @tab Docker Compose

@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime startet dann, meldet bei jedem Start, dass der Schlüssel nicht passt, und verschlüsselt alles, was es von da an schreibt, mit dem Schlüssel, den es hat. Geben Sie alle gespeicherten Anmeldedaten erneut ein, und erstellen Sie neue API-, Sonden- und Ingestion-Schlüssel. Entfernen Sie die Einstellung wieder, sobald `ENCRYPTION_SECRET` stimmt: Eine Mischung von Werten unter zwei Schlüsseln lässt sich schwerer retten als Werte unter nur einem davon.
+OneUptime startet dann, meldet bei jedem Start, dass der Schlüssel nicht passt, und verschlüsselt alles, was es von da an schreibt, mit dem Schlüssel, den es hat. Geben Sie alle gespeicherten Anmeldedaten erneut ein, und erstellen Sie neue API-, Sonden- und Ingestion-Schlüssel. Entfernen Sie die Einstellung wieder, sobald `ENCRYPTION_SECRET` stimmt: Eine Mischung von Werten unter zwei Schlüsseln lässt sich schwerer retten als Werte unter nur einem davon. Ist der Schlüssel, mit dem die Daten geschrieben wurden, endgültig verloren, schließen Sie stattdessen mit einem bewussten Schritt ab: Machen Sie den Schlüssel, den OneUptime hat, zu dem der Datenbank. Der Schritt bittet Sie, `adopt` einzugeben, schreibt die Schlüsselprüfung der Datenbank mit diesem Schlüssel, sodass OneUptime ihn wieder bei jedem Start prüft, und listet die gespeicherten Werte, die sich damit noch nicht entschlüsseln lassen, nach Tabelle, Spalte und Zeile auf: Das sind die Anmeldedaten, die Sie erneut eingeben. Entfernen Sie dann die Einstellung, und der Befund **Verschlüsselungsgeheimnis** auf **OneUptime-Zustand** verschwindet:
+
+:::tabs
+@tab Docker Compose
+Sehen Sie sich im Ordner, in dem OneUptime installiert wurde, zuerst an, was aufgelistet wird, und machen Sie den Schlüssel dann zu dem der Datenbank:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Entfernen Sie dann `ALLOW_ENCRYPTION_SECRET_MISMATCH` aus `config.env` und führen Sie `npm start` aus.
+@tab Kubernetes
+Klicken Sie bei diesem Befund auf **ENCRYPTION_SECRET übernehmen**. Bei einer großen Datenbank kann seine Liste nach 20 Sekunden abbrechen: Der Probelauf in einem App-Pod listet jeden Wert auf und ändert nichts:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Entfernen Sie dann `ALLOW_ENCRYPTION_SECRET_MISMATCH` aus `extraEnv` und führen Sie `helm upgrade` aus.
+:::
 
 ## ENCRYPTION_SECRET rotieren
 

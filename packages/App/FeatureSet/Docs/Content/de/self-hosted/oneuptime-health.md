@@ -557,6 +557,8 @@ Das Valkey, das die Warteschlangen von OneUptime enthält, wurde innerhalb des l
 
 Der Befund sagt einen Tag lang, wann Valkey neu gestartet ist. Wenn Valkey eine Append-only-Datei führt, sagt er, dass die Jobs in den Warteschlangen erhalten blieben. Verliert Valkey, was es enthielt, während OneUptime läuft, hält OneUptime außerdem fest, welche Warteschlangen Jobs enthielten und wie viele, und der Befund „Verlorene Telemetrie“ und die Karte „Ausfallzeiten und verlorene Telemetrie“ nennen sie.
 
+Laufen die Warteschlangen auf einem eigenen Valkey (`VALKEY_QUEUE_HOST` oder auf Kubernetes `valkey.queue.enabled`), wird jedes Valkey unter seinem eigenen Befund geprüft: `valkey-restarted` für das Haupt-Valkey und `valkey-restarted-queue` für das Warteschlangen-Valkey. Das Haupt-Valkey enthält dann keine eingereihten Jobs; kommt es leer zurück, sagt sein Befund stattdessen, was verloren ging: Push-Benachrichtigungen, deren Zustellung OneUptime noch nicht geprüft hatte, die Sperren, die verhindern, dass zwei Server gleichzeitig dieselbe Arbeit erledigen, Zähler, etwa für falsche Zwei-Faktor-Codes, und Caches. OneUptime legt diese nach und nach neu an, daher besteht die Abhilfe darin, herauszufinden, warum es neu gestartet ist. Das Warteschlangen-Valkey behält seine Jobs nur mit einer eigenen Append-only-Datei, wie unten beschrieben.
+
 Die Jobs zu behalten hat seinen Preis: Valkey schreibt jede Änderung auf den Datenträger, in eine Append-only-Datei, die jede Sekunde synchronisiert wird. Das belegt Speicherplatz und fügt auf einem langsamen Datenträger etwas Latenz hinzu. Auf Kubernetes wird außerdem sein Speicherlimit niedriger gesetzt, um Platz für das Neuschreiben der Datei zu lassen.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 Um die Jobs in den Warteschlangen über einen Neustart hinweg zu behalten, setzen Sie `VALKEY_APPEND_ONLY=yes` in `config.env` und führen Sie dann `npm start` aus. Valkey startet einmal neu, um es einzuschalten, und dieser Neustart behält nicht, was es enthielt.
+
+Für ein eigenes Warteschlangen-Valkey (`VALKEY_QUEUE_HOST`) setzen Sie stattdessen `appendonly yes` in seiner Konfiguration: `VALKEY_APPEND_ONLY` gilt nur für das Valkey, das Docker Compose ausführt.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 Um die Jobs in den Warteschlangen über einen Neustart hinweg zu behalten, betreiben Sie die Warteschlangen auf einem eigenen Valkey, das auf dem Datenträger gespeichert wird (`valkey.queue.enabled: true`), oder setzen Sie `valkey.master.persistence.enabled: true`, auf einem schnellen Datenträger, und führen Sie dann `helm upgrade` aus. Kubernetes lässt ein Upgrade dem Valkey-StatefulSet kein Volume hinzufügen, löschen Sie daher vorher das StatefulSet und lassen Sie seinen Pod laufen: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+Das Warteschlangen-Valkey (`valkey.queue.enabled`) führt eine Append-only-Datei, außer wenn `valkey.queue.master.persistence.enabled` auf `false` steht: Setzen Sie es auf `true` und führen Sie `helm upgrade` aus, nachdem Sie sein StatefulSet auf dieselbe Weise gelöscht haben (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Für ein eigenes Warteschlangen-Valkey (`externalValkey.queue`) setzen Sie `appendonly yes` in seiner Konfiguration.
 :::
 
 ## Zustand von ClickHouse
@@ -1114,7 +1122,7 @@ Korrigieren Sie den Wert in Ihren Helm-Werten und führen Sie `helm upgrade` aus
 
 ### Zwei-Faktor-Authentifizierung für Master-Admins
 
-Ein Master-Admin kann jede Einstellung dieses Servers ändern und jedes Projekt und jeden Benutzer verwalten, daher würde ein gestohlenes Passwort genügen, um den Server zu übernehmen. Der Befund nennt jeden Master-Admin, der sich allein mit einem Passwort anmeldet. Jeder von ihnen schaltet die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard ein, wie [Die Zwei-Faktor-Authentifizierung einschalten](/docs/introduction/your-account#die-zwei-faktor-authentifizierung-einschalten) zeigt. Master-Admins, deren Konten über Single Sign-On angelegt wurden, sind ausgenommen: Deren Identitätsanbieter verlangt den zweiten Faktor.
+Ein Master-Admin kann jede Einstellung dieses Servers ändern und jedes Projekt und jeden Benutzer verwalten, daher würde ein gestohlenes Passwort genügen, um den Server zu übernehmen. Der Befund nennt jeden Master-Admin, der sich allein mit einem Passwort anmeldet. Jeder von ihnen schaltet die Zwei-Faktor-Authentifizierung in seinem eigenen Profil im Dashboard ein, wie [Die Zwei-Faktor-Authentifizierung einschalten](/docs/introduction/your-account#die-zwei-faktor-authentifizierung-einschalten) zeigt. Oder schalten Sie **Zwei-Faktor-Authentifizierung für jeden Master-Administrator vorschreiben** unter **Admin Dashboard > Einstellungen > Authentifizierung** ein: Dann richtet jeder von ihnen bei der nächsten Anmeldung eine Authenticator-App oder einen Sicherheitsschlüssel ein. Bis alle das getan haben, nennt der Befund niemanden: Er sagt, wie viele es noch nicht getan haben, und Sie müssen nichts tun. Master-Admins, deren Konten über Single Sign-On angelegt wurden, sind ausgenommen: Deren Identitätsanbieter verlangt den zweiten Faktor.
 
 :::tabs
 @tab Docker Compose

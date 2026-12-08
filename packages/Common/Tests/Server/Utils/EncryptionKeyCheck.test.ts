@@ -158,6 +158,19 @@ describe("EncryptionKeyCheck", () => {
       expect(action.log?.message).toContain("starts anyway");
     });
 
+    test("with ALLOW_ENCRYPTION_SECRET_MISMATCH, names the step that ends it when the old key is lost for good (#13026)", () => {
+      const message: string =
+        actionOf({ verdict: EncryptionKeyCheckVerdict.DoesNotMatch }, true).log
+          ?.message || "";
+
+      expect(message).toContain(
+        "if the key the data was written with is lost for good, once this key is adopted as the database's (npm run adopt-encryption-secret on Docker Compose, or Adopt ENCRYPTION_SECRET on OneUptime Health)",
+      );
+      // Still one line, and the setting named, never written as NAME=value.
+      expect(message).not.toContain("\n");
+      expect(message).not.toMatch(/SECRET\w*\s*[=:]/);
+    });
+
     test("a sample that does not read is said, with how much did not, and the boot goes on", () => {
       const action: EncryptionKeyCheckBootAction = actionOf({
         verdict: EncryptionKeyCheckVerdict.SampleDoesNotMatch,

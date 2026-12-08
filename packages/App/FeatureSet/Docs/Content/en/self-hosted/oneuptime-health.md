@@ -557,6 +557,8 @@ The Valkey that holds OneUptime's queues restarted in the last day: its containe
 
 The finding says when Valkey restarted, for a day after. When Valkey keeps an append-only file, it says the queued jobs were kept. When Valkey loses what it held while OneUptime runs, OneUptime also records which queues held jobs and how many, and the telemetry lost finding and the Downtime and lost telemetry card name them.
 
+With the queues on a Valkey of their own (`VALKEY_QUEUE_HOST`, or `valkey.queue.enabled` on Kubernetes), each Valkey is checked under its own finding: `valkey-restarted` for the main Valkey, and `valkey-restarted-queue` for the queue Valkey. The main Valkey then holds no queued job, so when it comes back empty its finding says what was lost instead: push notifications whose delivery OneUptime had not checked yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches. OneUptime makes these again as it goes, so its fix is to find why it restarted. The queue Valkey keeps its jobs only with an append-only file of its own, as below.
+
 Keeping the jobs has a cost: Valkey writes every change to disk, in an append-only file synced every second, which takes disk space and adds a little latency on a slow disk. On Kubernetes its memory limit is also set lower, to leave room for rewriting the file.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 To keep the queued jobs across a restart, set `VALKEY_APPEND_ONLY=yes` in `config.env`, then run `npm start`. Valkey restarts once to turn it on, and that restart does not keep what it held.
+
+For a queue Valkey of your own (`VALKEY_QUEUE_HOST`), set `appendonly yes` in its configuration instead: `VALKEY_APPEND_ONLY` is for the Valkey Docker Compose runs only.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 To keep the queued jobs across a restart, run the queues on a Valkey of their own kept on disk (`valkey.queue.enabled: true`), or set `valkey.master.persistence.enabled: true`, on a fast disk, then run `helm upgrade`. Kubernetes does not let an upgrade add a volume to the Valkey StatefulSet, so before that delete the StatefulSet and leave its pod running: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+The queue Valkey (`valkey.queue.enabled`) keeps an append-only file unless `valkey.queue.master.persistence.enabled` is `false`: set it to `true` and run `helm upgrade`, deleting its StatefulSet first in the same way (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). For a queue Valkey of your own (`externalValkey.queue`), set `appendonly yes` in its configuration.
 :::
 
 ## ClickHouse health
@@ -1114,7 +1122,7 @@ Fix the value in your Helm values and run `helm upgrade`, or, when no value chan
 
 ### Two-factor authentication for master admins
 
-A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over. The finding names each master admin a password alone signs in. Each of them turns on two-factor authentication on their own profile in the Dashboard, as [Turn on two-factor authentication](/docs/introduction/your-account#turn-on-two-factor-authentication) shows. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor.
+A master admin can change every setting of this server and manage every project and user, so a stolen password would be enough to take it over. The finding names each master admin a password alone signs in. Each of them turns on two-factor authentication on their own profile in the Dashboard, as [Turn on two-factor authentication](/docs/introduction/your-account#turn-on-two-factor-authentication) shows. Or turn on **Require two-factor authentication of every master admin** in **Admin Dashboard > Settings > Authentication**: each of them then sets up an authenticator app or a security key at their next sign-in. Until they all have, the finding names nobody: it says how many have yet to, and there is nothing for you to do. Master admins whose accounts single sign-on made are left out: their identity provider asks for the second factor.
 
 :::tabs
 @tab Docker Compose

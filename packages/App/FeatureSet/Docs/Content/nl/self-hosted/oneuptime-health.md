@@ -557,6 +557,8 @@ De Valkey die de wachtrijen van OneUptime bevat, is in de afgelopen dag opnieuw 
 
 De bevinding zegt tot een dag erna wanneer Valkey opnieuw startte. Houdt Valkey een append-only-bestand bij, dan zegt ze dat de taken in de wachtrij bewaard zijn gebleven. Verliest Valkey wat het vasthield terwijl OneUptime draait, dan legt OneUptime ook vast welke wachtrijen taken bevatten en hoeveel, en noemen de bevinding Verloren telemetrie en de kaart Uitval en verloren telemetrie ze.
 
+Met de wachtrijen op een eigen Valkey (`VALKEY_QUEUE_HOST`, of `valkey.queue.enabled` op Kubernetes) wordt elke Valkey onder een eigen bevinding gecontroleerd: `valkey-restarted` voor de hoofd-Valkey en `valkey-restarted-queue` voor de wachtrij-Valkey. De hoofd-Valkey bevat dan geen taken in de wachtrij, dus als die leeg terugkomt, zegt de bevinding in plaats daarvan wat verloren ging: pushmeldingen waarvan OneUptime de bezorging nog niet had gecontroleerd, de vergrendelingen die voorkomen dat twee servers tegelijk hetzelfde werk doen, tellingen zoals die van verkeerde tweefactorcodes, en caches. OneUptime maakt die gaandeweg opnieuw aan, dus de oplossing is uitzoeken waarom die opnieuw is gestart. De wachtrij-Valkey bewaart zijn taken alleen met een eigen append-only-bestand, zoals hieronder.
+
 Het bewaren van de taken heeft een prijs: Valkey schrijft elke wijziging naar schijf, in een append-only-bestand dat elke seconde wordt gesynchroniseerd, wat schijfruimte kost en op een trage schijf wat vertraging toevoegt. Op Kubernetes wordt de geheugenlimiet ervan ook lager ingesteld, om ruimte te laten voor het herschrijven van het bestand.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 Om de taken in de wachtrij over een herstart heen te bewaren, stelt u `VALKEY_APPEND_ONLY=yes` in `config.env` in en voert u daarna `npm start` uit. Valkey herstart één keer om het aan te zetten, en die herstart bewaart niet wat het vasthield.
+
+Stel voor een eigen wachtrij-Valkey (`VALKEY_QUEUE_HOST`) in plaats daarvan `appendonly yes` in de configuratie ervan in: `VALKEY_APPEND_ONLY` geldt alleen voor de Valkey die Docker Compose draait.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 Om de taken in de wachtrij over een herstart heen te bewaren, draait u de wachtrijen op een eigen Valkey die op schijf wordt bewaard (`valkey.queue.enabled: true`), of stelt u `valkey.master.persistence.enabled: true` in, op een snelle schijf, en voert u daarna `helm upgrade` uit. Kubernetes laat een upgrade geen volume toevoegen aan de StatefulSet van Valkey, dus verwijder daarvoor eerst de StatefulSet en laat de pod ervan draaien: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+De wachtrij-Valkey (`valkey.queue.enabled`) houdt een append-only-bestand bij, tenzij `valkey.queue.master.persistence.enabled` `false` is: zet het op `true` en voer `helm upgrade` uit, nadat u de StatefulSet ervan op dezelfde manier hebt verwijderd (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Stel voor een eigen wachtrij-Valkey (`externalValkey.queue`) `appendonly yes` in de configuratie ervan in.
 :::
 
 ## ClickHouse-status
@@ -1114,7 +1122,7 @@ Corrigeer de waarde in uw Helm-waarden en voer `helm upgrade` uit, of start de a
 
 ### Tweefactorauthenticatie voor hoofdbeheerders
 
-Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen schakelt tweefactorauthenticatie in op het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen) laat zien. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
+Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen schakelt tweefactorauthenticatie in op het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen) laat zien. Of zet **Tweefactorauthenticatie verplichten voor elke hoofdbeheerder** aan in **Admin Dashboard > Instellingen > Authenticatie**: elk van hen stelt dan bij de volgende aanmelding een authenticator-app of een beveiligingssleutel in. Tot ze dat allemaal hebben gedaan, noemt de bevinding niemand: ze zegt hoeveel er nog over zijn, en u hoeft niets te doen. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
 
 :::tabs
 @tab Docker Compose

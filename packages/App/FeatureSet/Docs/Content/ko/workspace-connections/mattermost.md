@@ -169,6 +169,8 @@ OneUptime 이 게시하는 모든 버튼에는 게시된 Mattermost 팀에 대�
 | 보이는 내용 | 해야 할 일 |
 | --- | --- |
 | **Mattermost did not accept the access token** | 봇의 토큰을 다시 복사하세요. Mattermost 는 토큰을 한 번만 보여 주므로, 필요하면 **Integrations** > **Bot Accounts** 에서 새 토큰을 만드세요. |
+| 프로젝트의 Mattermost 카드에 **작동 안 함** 이 표시됨 | Mattermost 가 OneUptime 이 프로젝트를 위해 하는 모든 게시를 거부합니다. 봇의 액세스 토큰이 취소되었거나 봇 계정이 비활성화된 경우입니다(`401`). 카드에는 언제부터인지와 Mattermost 의 응답이 표시되고, 그런 일이 생길 때마다 프로젝트 소유자와 프로젝트 관리자에게 이메일이 한 번 가며, **설정 상태** 에도 나열됩니다. **Integrations** > **Bot Accounts** 에서 봇의 새 액세스 토큰을 만든 다음, 카드에서 **다시 연결** 을 누르고 토큰을 붙여 넣으세요. 알림 규칙은 유지되며, Mattermost 가 연결되면 다시 게시합니다. |
+| 규칙에 **작동 안 함** 이 표시됨 | Mattermost 가 규칙의 채널에 대한 게시를 거부합니다. 채널이 보관되었거나 삭제되었거나, 비공개 채널인데 봇이 그 채널에 없거나, 봇이 그 팀에서 제거된 경우입니다. 규칙의 카드와 **알림 규칙** 에 Mattermost 의 응답과 함께 표시됩니다. 채널 보관을 해제하거나, 봇을 채널이나 그 팀에 추가하거나, 규칙에서 다른 채널을 선택하세요. 그 채널로 다음 게시가 나가면 표시가 사라지며, 규칙을 편집해도 사라집니다. Mattermost 가 바쁜 경우(`429`, `503`)에는 아무것도 표시하지 않습니다. |
 | **The bot account is not a member of any team** | Mattermost 에서 봇을 팀에 추가한 다음 다시 연결하세요. |
 | 봇을 추가한 팀이 **Mattermost 팀 목록** 카드에 없음 | 카드에서 **새로고침** 을 클릭하세요. |
 | **OneUptime's bot is not a member of this Mattermost team** | 봇이 나간 팀을 선택했습니다. Mattermost 에서 봇을 그 팀에 추가한 다음 **새로고침** 을 클릭하세요. |

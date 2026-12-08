@@ -5,7 +5,7 @@ import {
   InstallationHealthUncheckedFact,
   InstallationHealthUncheckedReason,
 } from "Common/Types/InstallationHealth/InstallationHealth";
-import { scrubSecretsFromText } from "./AdminHealthProbes";
+import { scrubSecretsFromMessage } from "./AdminHealthProbes";
 
 /*
  * HOW /api/admin/health/doctor READS ITS FACTS (#12759).
@@ -124,7 +124,7 @@ export const reasonOf: (error: unknown) => string = (
       .find((part: string): boolean => {
         return part.length > 0;
       }) || "";
-  const scrubbed: string = scrubSecretsFromText(line);
+  const scrubbed: string = scrubSecretsFromMessage(line);
 
   if (!scrubbed) {
     return "no reason was given";

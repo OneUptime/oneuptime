@@ -2,7 +2,7 @@ import { getSupportQueue, runFailedJobsAction } from "./AdminHealthFailedJobs";
 import {
   CH_DIAG_QUERY_SETTINGS,
   ClickhouseJsonResult,
-  scrubSecretsFromText,
+  scrubSecretsFromMessage,
 } from "./AdminHealthProbes";
 import { ClickhouseAppInstance } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
@@ -14,6 +14,12 @@ import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthor
 import { readMasterAdminUserId } from "Common/Server/Middleware/MasterAdminUser";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import UserService from "Common/Server/Services/UserService";
+import Encryption from "Common/Server/Utils/Encryption";
+import EncryptionSecretAdoption, {
+  ADOPTION_REFUSED_WHILE_ROTATING,
+  AdoptionOutcome,
+  AdoptionResult,
+} from "Common/Server/Utils/EncryptionSecretRotation/EncryptionSecretAdoption";
 import { ExpressRequest } from "Common/Server/Utils/Express";
 import InstallationHealthActionAudit, {
   AuditedInstallationHealthActionKind,
@@ -31,6 +37,7 @@ import User from "Common/Models/DatabaseModels/User";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import NotAuthenticatedException from "Common/Types/Exception/NotAuthenticatedException";
 import { quoteClickhouseString } from "Common/Types/InstallationHealth/ClickhouseMutations";
+import { ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS } from "Common/Types/InstallationHealth/EncryptionSecretAdoption";
 import { InstallationHealthAnswer } from "Common/Types/InstallationHealth/InstallationHealth";
 import {
   INSTALLATION_HEALTH_ACTION_DONE_WORDS,
@@ -86,6 +93,8 @@ export interface InstallationHealthActionReaders {
   isEmailSetUp: () => Promise<boolean>;
   countFailedJobs: (queue: QueueName) => Promise<number>;
   appliesMigrations: () => boolean;
+  // Whether ENCRYPTION_SECRET_PREVIOUS is set: a rotation is under way (#13026).
+  isEncryptionSecretRotating: () => boolean;
 }
 
 export const INSTALLATION_HEALTH_ACTION_READERS: InstallationHealthActionReaders =
@@ -114,6 +123,9 @@ export const INSTALLATION_HEALTH_ACTION_READERS: InstallationHealthActionReaders
     },
     appliesMigrations: (): boolean => {
       return RunDatabaseMigrationsOnBoot;
+    },
+    isEncryptionSecretRotating: (): boolean => {
+      return Encryption.getPreviousSecret() !== null;
     },
   };
 
@@ -190,6 +202,7 @@ export async function withInstallationHealthActions(
       isEmailSetUp: isEmailSetUp,
       failedJobsKept: Object.fromEntries(failedJobs),
       appliesMigrations: readers.appliesMigrations(),
+      isEncryptionSecretRotating: readers.isEncryptionSecretRotating(),
     };
 
     return InstallationHealthFindingActions.withActions(answer, context);
@@ -210,6 +223,7 @@ export type InstallationHealthActionRequest =
   | { kind: InstallationHealthActionKind.SendTestEmail }
   | { kind: InstallationHealthActionKind.RetryFailedJobs; queue: QueueName }
   | { kind: InstallationHealthActionKind.RerunPendingMigrations }
+  | { kind: InstallationHealthActionKind.AdoptEncryptionSecret }
   | {
       kind: InstallationHealthActionKind.KillClickhouseMutation;
       database: string;
@@ -332,16 +346,27 @@ export function readInstallationHealthActionRequest(
       return { kind };
     case InstallationHealthActionKind.RerunPendingMigrations:
       return { kind };
+    case InstallationHealthActionKind.AdoptEncryptionSecret:
+      return { kind };
   }
 }
 
 /*
  * Refuses what this server cannot run, before anyone is asked for a
- * password: the migrations, where a migrate Job applies them.
+ * password: the migrations, where a migrate Job applies them; and adopting
+ * ENCRYPTION_SECRET while a rotation is under way, which marks the
+ * database as the new key's itself (#13026).
  */
 export function assertInstallationHealthActionRunsHere(
   kind: InstallationHealthActionKind,
 ): void {
+  if (
+    kind === InstallationHealthActionKind.AdoptEncryptionSecret &&
+    INSTALLATION_HEALTH_ACTION_READERS.isEncryptionSecretRotating()
+  ) {
+    throw new BadDataException(ADOPTION_REFUSED_WHILE_ROTATING);
+  }
+
   if (
     kind === InstallationHealthActionKind.RerunPendingMigrations &&
     !INSTALLATION_HEALTH_ACTION_READERS.appliesMigrations()
@@ -746,6 +771,76 @@ const terminatePostgresBackend: (data: {
   };
 };
 
+/*
+ * Makes the ENCRYPTION_SECRET this server runs with the database's key
+ * (#13026, EncryptionSecretAdoption): the database's key check written with
+ * it, and what still does not decrypt with it read - for
+ * ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS at most, so the page gets
+ * its answer - and listed in the answer. Recorded once it wrote the check;
+ * a key that already was the database's changes nothing.
+ */
+// Recorded as written when it fails: no setting name with a word after it.
+export const ADOPTION_REFUSED_UNCONNECTED: string =
+  "PostgreSQL is not connected: the database's key was not changed.";
+
+const adoptEncryptionSecret: (data: {
+  userId: string | null;
+}) => Promise<InstallationHealthActionAnswer> = async (data: {
+  userId: string | null;
+}): Promise<InstallationHealthActionAnswer> => {
+  const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+    PostgresAppInstance.getDataSource();
+
+  if (!dataSource) {
+    throw new BadDataException(ADOPTION_REFUSED_UNCONNECTED);
+  }
+
+  const result: AdoptionResult = await EncryptionSecretAdoption.runOn(
+    dataSource,
+    {
+      apply: true,
+      readForMs: ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS * 1000,
+    },
+  );
+
+  if (result.outcome === AdoptionOutcome.Refused) {
+    throw new BadDataException(
+      result.refusal || ADOPTION_REFUSED_WHILE_ROTATING,
+    );
+  }
+
+  if (result.isWritten) {
+    await record({
+      kind: InstallationHealthActionKind.AdoptEncryptionSecret,
+      isSucceeded: true,
+      words: INSTALLATION_HEALTH_ACTION_AUDIT_WORDS.encryptionSecretAdopted,
+      values: {
+        undecryptable: result.undecryptable.reduce(
+          (count: number, column: { count: number }): number => {
+            return count + column.count;
+          },
+          0,
+        ),
+      },
+      userId: data.userId,
+    });
+  }
+
+  return {
+    kind: InstallationHealthActionKind.AdoptEncryptionSecret,
+    isDone: result.isWritten,
+    words: result.isWritten
+      ? INSTALLATION_HEALTH_ACTION_DONE_WORDS.encryptionSecretAdopted
+      : INSTALLATION_HEALTH_ACTION_DONE_WORDS.encryptionSecretAlreadyTheKey,
+    values: { seconds: String(ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS) },
+    adoption: {
+      isWritten: result.isWritten,
+      undecryptable: result.undecryptable,
+      isComplete: result.isComplete,
+    },
+  };
+};
+
 // Runs what the request asks, as the master admin `userId`.
 export async function runInstallationHealthAction(
   request: InstallationHealthActionRequest,
@@ -764,6 +859,8 @@ export async function runInstallationHealthAction(
       return retryFailedJobs({ queue: request.queue, userId: userId });
     case InstallationHealthActionKind.RerunPendingMigrations:
       return rerunPendingMigrations({ userId: userId });
+    case InstallationHealthActionKind.AdoptEncryptionSecret:
+      return adoptEncryptionSecret({ userId: userId });
     case InstallationHealthActionKind.KillClickhouseMutation:
       return killClickhouseMutation({
         database: request.database,
@@ -819,7 +916,7 @@ export async function answerInstallationHealthAction(
           action: getInstanceHealthLogTerm(
             INSTALLATION_HEALTH_ACTION_WORDS[kind].label,
           ),
-          reason: scrubSecretsFromText(
+          reason: scrubSecretsFromMessage(
             err instanceof Error ? err.message : String(err),
           ),
         },

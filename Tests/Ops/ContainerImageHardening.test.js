@@ -1882,6 +1882,7 @@ describe("App", () => {
         "--entry /usr/src/app/Index.ts",
         "--entry /usr/src/app/Migrate.ts",
         "--entry /usr/src/app/RotateEncryptionSecret.ts",
+        "--entry /usr/src/app/AdoptEncryptionSecret.ts",
         `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
         `--entry ${MODEL}/NameAddressModelWorker.cjs`,
         `--entry ${COMPATIBLE}/CompatibleTranslationWorker.cjs`,
@@ -2006,7 +2007,8 @@ describe("App", () => {
         return match[1];
       });
 
-      expect(files).toHaveLength(16);
+      // Adopting ENCRYPTION_SECRET's command is one of them (#13026).
+      expect(files).toHaveLength(17);
       for (const file of files) {
         const [prefix, repository] = inImage.find(([candidate]) => {
           return file.startsWith(candidate);

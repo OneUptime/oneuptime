@@ -557,6 +557,8 @@ El Valkey que guarda las colas de OneUptime se reinició en el último día: su 
 
 El hallazgo dice cuándo se reinició Valkey, durante el día siguiente. Cuando Valkey mantiene un archivo append-only, dice que los trabajos en cola se conservaron. Cuando Valkey pierde lo que tenía mientras OneUptime está en marcha, OneUptime también registra qué colas tenían trabajos y cuántos, y el hallazgo de telemetría perdida y la tarjeta Tiempo de inactividad y telemetría perdida los nombran.
 
+Con las colas en un Valkey propio (`VALKEY_QUEUE_HOST`, o `valkey.queue.enabled` en Kubernetes), cada Valkey se comprueba con su propio hallazgo: `valkey-restarted` para el Valkey principal y `valkey-restarted-queue` para el Valkey de colas. El Valkey principal no guarda entonces ningún trabajo en cola, así que cuando vuelve vacío su hallazgo dice en cambio qué se perdió: las notificaciones push cuya entrega OneUptime aún no había comprobado, los bloqueos que impiden que dos servidores hagan el mismo trabajo a la vez, contadores como el de códigos de dos factores erróneos, y cachés. OneUptime los vuelve a crear sobre la marcha, así que la solución es averiguar por qué se reinició. El Valkey de colas solo conserva sus trabajos con un archivo append-only propio, como se indica abajo.
+
 Conservar los trabajos tiene un coste: Valkey escribe cada cambio en disco, en un archivo append-only sincronizado cada segundo, lo que ocupa espacio en disco y añade algo de latencia en un disco lento. En Kubernetes, su límite de memoria también se define más bajo, para dejar sitio para reescribir el archivo.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 Para conservar los trabajos en cola tras un reinicio, define `VALKEY_APPEND_ONLY=yes` en `config.env` y luego ejecuta `npm start`. Valkey se reinicia una vez para activarlo, y ese reinicio no conserva lo que tenía.
+
+Para un Valkey de colas propio (`VALKEY_QUEUE_HOST`), define en su lugar `appendonly yes` en su configuración: `VALKEY_APPEND_ONLY` es solo para el Valkey que ejecuta Docker Compose.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 Para conservar los trabajos en cola tras un reinicio, ejecuta las colas en un Valkey propio guardado en disco (`valkey.queue.enabled: true`), o define `valkey.master.persistence.enabled: true`, en un disco rápido, y luego ejecuta `helm upgrade`. Kubernetes no deja que una actualización añada un volumen al StatefulSet de Valkey, así que antes elimina el StatefulSet y deja su pod en marcha: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+El Valkey de colas (`valkey.queue.enabled`) guarda un archivo append-only salvo que `valkey.queue.master.persistence.enabled` sea `false`: ponlo en `true` y ejecuta `helm upgrade`, después de eliminar su StatefulSet del mismo modo (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Para un Valkey de colas propio (`externalValkey.queue`), define `appendonly yes` en su configuración.
 :::
 
 ## Salud de ClickHouse
@@ -1114,7 +1122,7 @@ Corrige el valor en tus valores de Helm y ejecuta `helm upgrade` o, cuando no ca
 
 ### Autenticación de dos factores para los administradores maestros
 
-Un administrador maestro puede cambiar todos los ajustes de este servidor y gestionar todos los proyectos y usuarios, así que bastaría una contraseña robada para hacerse con el servidor. El hallazgo nombra a cada administrador maestro que inicia sesión solo con una contraseña. Cada uno activa la autenticación de dos factores en su propio perfil del Dashboard, como muestra [Activar la autenticación de dos factores](/docs/introduction/your-account#activar-la-autenticación-de-dos-factores). Quedan fuera los administradores maestros cuyas cuentas creó el inicio de sesión único: su proveedor de identidad pide el segundo factor.
+Un administrador maestro puede cambiar todos los ajustes de este servidor y gestionar todos los proyectos y usuarios, así que bastaría una contraseña robada para hacerse con el servidor. El hallazgo nombra a cada administrador maestro que inicia sesión solo con una contraseña. Cada uno activa la autenticación de dos factores en su propio perfil del Dashboard, como muestra [Activar la autenticación de dos factores](/docs/introduction/your-account#activar-la-autenticación-de-dos-factores). O activa **Exigir la autenticación de dos factores a todos los administradores maestros** en **Admin Dashboard > Ajustes > Autenticación**: cada uno configura entonces una aplicación de autenticación o una llave de seguridad en su siguiente inicio de sesión. Hasta que todos lo hayan hecho, el hallazgo no nombra a nadie: dice cuántos faltan, y no tienes que hacer nada. Quedan fuera los administradores maestros cuyas cuentas creó el inicio de sesión único: su proveedor de identidad pide el segundo factor.
 
 :::tabs
 @tab Docker Compose

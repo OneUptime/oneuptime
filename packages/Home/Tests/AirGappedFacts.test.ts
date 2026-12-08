@@ -1829,10 +1829,16 @@ describe("the questions buyers ask", () => {
       repoFile("package.json"),
     ).scripts;
 
+    // npm run update's Update.js pulls them, once the checkout has moved (#13109).
     expectTextToSay(
       "npm run update",
       scripts["update"]!,
-      "docker compose pull",
+      "node ./Scripts/Install/Update.js",
+    );
+    expectFileToSay("Scripts/Install/Update.js", "!pullImages({");
+    expectFileToSay(
+      "Scripts/Install/PullImages.js",
+      '"docker",\n  "compose",\n  "pull",',
     );
     expect(scripts["start"]).not.toContain("docker compose pull");
     expect(faqAnswer("Can we run it with Docker Compose?")).toContain(

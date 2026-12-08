@@ -35,6 +35,7 @@ export const SUPPORT_BUNDLE_SETTING_SWITCHES: ReadonlyArray<SettingName> = [
   "disableSignup",
   "requireSsoForLogin",
   "disableMagicLinkLogin",
+  "requireTwoFactorAuthForMasterAdmins",
   "disableUserProjectCreation",
   "suggestServerAccountsWhenInviting",
   "useSeparateSsoSessionLengths",

@@ -557,6 +557,8 @@ Il Valkey che contiene le code di OneUptime si è riavviato nell'ultimo giorno: 
 
 La rilevazione dice quando Valkey si è riavviato, per un giorno dopo. Quando Valkey conserva un file append-only, dice che i job in coda sono stati conservati. Quando Valkey perde ciò che conteneva mentre OneUptime è in esecuzione, OneUptime registra anche quali code contenevano job e quanti, e li nominano la rilevazione della telemetria persa e la scheda Interruzioni e telemetria persa.
 
+Con le code su un Valkey tutto loro (`VALKEY_QUEUE_HOST`, oppure `valkey.queue.enabled` su Kubernetes), ogni Valkey viene controllato con una propria rilevazione: `valkey-restarted` per il Valkey principale e `valkey-restarted-queue` per il Valkey delle code. Il Valkey principale allora non contiene job in coda, quindi quando torna vuoto la sua rilevazione dice invece cosa è andato perso: le notifiche push di cui OneUptime non aveva ancora verificato la consegna, i lock che impediscono a due server di fare lo stesso lavoro nello stesso momento, contatori come quello dei codici a due fattori errati, e le cache. OneUptime li ricrea man mano, quindi la correzione è scoprire perché si è riavviato. Il Valkey delle code conserva i suoi job solo con un proprio file append-only, come sotto.
+
 Conservare i job ha un costo: Valkey scrive ogni modifica su disco, in un file append-only sincronizzato ogni secondo, che occupa spazio su disco e aggiunge un po' di latenza su un disco lento. Su Kubernetes anche il suo limite di memoria viene impostato più basso, per lasciare spazio alla riscrittura del file.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 Per conservare i job in coda attraverso un riavvio, imposta `VALKEY_APPEND_ONLY=yes` in `config.env`, poi esegui `npm start`. Valkey si riavvia una volta per attivarlo, e quel riavvio non conserva ciò che conteneva.
+
+Per un Valkey delle code tuo (`VALKEY_QUEUE_HOST`), imposta invece `appendonly yes` nella sua configurazione: `VALKEY_APPEND_ONLY` vale solo per il Valkey eseguito da Docker Compose.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 Per conservare i job in coda attraverso un riavvio, esegui le code su un Valkey dedicato conservato su disco (`valkey.queue.enabled: true`), oppure imposta `valkey.master.persistence.enabled: true`, su un disco veloce, poi esegui `helm upgrade`. Kubernetes non permette a un aggiornamento di aggiungere un volume allo StatefulSet di Valkey, quindi prima elimina lo StatefulSet lasciando in esecuzione il suo pod: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+Il Valkey delle code (`valkey.queue.enabled`) mantiene un file append-only a meno che `valkey.queue.master.persistence.enabled` sia `false`: impostalo a `true` ed esegui `helm upgrade`, dopo aver eliminato il suo StatefulSet allo stesso modo (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). Per un Valkey delle code tuo (`externalValkey.queue`), imposta `appendonly yes` nella sua configurazione.
 :::
 
 ## Stato di ClickHouse
@@ -1114,7 +1122,7 @@ Correggi il valore nei tuoi valori Helm ed esegui `helm upgrade`, oppure, quando
 
 ### Autenticazione a due fattori per gli amministratori principali
 
-Un amministratore principale può cambiare ogni impostazione di questo server e gestire ogni progetto e utente, quindi una password rubata basterebbe per prenderne il controllo. Il risultato indica ogni amministratore principale che accede con la sola password. Ognuno di loro attiva l'autenticazione a due fattori nel proprio profilo nella Dashboard, come mostra [Attivare l'autenticazione a due fattori](/docs/introduction/your-account#attivare-lautenticazione-a-due-fattori). Gli amministratori principali i cui account sono stati creati dal single sign-on sono esclusi: il loro provider di identità chiede il secondo fattore.
+Un amministratore principale può cambiare ogni impostazione di questo server e gestire ogni progetto e utente, quindi una password rubata basterebbe per prenderne il controllo. Il risultato indica ogni amministratore principale che accede con la sola password. Ognuno di loro attiva l'autenticazione a due fattori nel proprio profilo nella Dashboard, come mostra [Attivare l'autenticazione a due fattori](/docs/introduction/your-account#attivare-lautenticazione-a-due-fattori). Oppure attiva **Richiedi l'autenticazione a due fattori a ogni amministratore master** in **Admin Dashboard > Impostazioni > Autenticazione**: ognuno di loro configura allora un'app di autenticazione o una chiave di sicurezza al prossimo accesso. Finché non l'hanno fatto tutti, il risultato non nomina nessuno: dice quanti mancano ancora, e non devi fare nulla. Gli amministratori principali i cui account sono stati creati dal single sign-on sono esclusi: il loro provider di identità chiede il secondo fattore.
 
 :::tabs
 @tab Docker Compose

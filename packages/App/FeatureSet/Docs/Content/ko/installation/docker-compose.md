@@ -1208,9 +1208,9 @@ BACKUP_OFFSITE_ACCESS_KEY_ID=your-access-key-id
 BACKUP_OFFSITE_SECRET_ACCESS_KEY=your-secret-access-key
 ```
 
-키나 SSH 계정은 그곳에서 파일을 쓰고, 읽고, 나열하고, 삭제할 수 있어야 합니다. `npm run doctor`는 테스트 파일로 이 작업을 하나씩 해 보고 어느 것이 실패했는지 알려 주므로, 실수가 있으면 그날 밤 백업 전에 드러납니다. 키와 암호 문구는 절대 화면에 표시되거나 `Backups/backup.log`에 기록되지 않습니다. 복사되는 것은 PostgreSQL 백업뿐이며, 아래에 설명된 ClickHouse 백업은 복사되지 않습니다.
+키나 SSH 계정은 그곳에서 파일을 쓰고, 읽고, 나열하고, 삭제할 수 있어야 합니다. `npm run doctor`는 테스트 파일로 이 작업을 하나씩 해 보고 어느 것이 실패했는지 알려 주므로, 실수가 있으면 그날 밤 백업 전에 드러납니다. 키와 암호 문구는 절대 화면에 표시되거나 `Backups/backup.log`에 기록되지 않습니다. 아래에 설명된, `--with-clickhouse`가 쓰는 ClickHouse 내보내기는 덤프와 함께 복사됩니다. 각 파일이 그곳에서 여기와 같은 크기인지 확인하며, 그곳에서 덤프와 함께 삭제됩니다. `File(...)`로 가는 ClickHouse 네이티브 백업은 복사되지 않습니다. 이 백업은 이 서버의 `oneuptime_clickhouse` 볼륨에 남습니다. 이 백업도 서버 밖에 두려면 `S3(...)`에 쓰거나 `--with-clickhouse`를 사용하세요.
 
-복사가 실패하면 백업은 `Backups` 폴더에 남고, 실행이 그 이유를 알리고 오류로 끝나며, 서버 설정에 백업이 실패한 것으로 표시됩니다. 마지막 백업이 서버 밖으로 복사되지 않았다고 알려 줍니다. 그렇지 않으면 서버 설정은 마지막 백업이 서버 밖으로 복사되었는지, 아니면 이 서버에만 있는지 알려 줍니다.
+복사가 실패하면 백업은 `Backups` 폴더에 남고, 실행이 그 이유를 알리고 오류로 끝나며, 서버 설정에 백업이 실패한 것으로 표시됩니다. 마지막 백업이 서버 밖으로 복사되지 않았다고 알려 줍니다. 그렇지 않으면 서버 설정은 마지막 백업이 서버 밖으로 복사되었는지, 아니면 이 서버에만 있는지 알려 줍니다. 완전히 복사되지 않은 ClickHouse 내보내기도 복사 실패이며, 그중 복사된 부분은 그곳에서 삭제됩니다. ClickHouse 부분이 `File(...)`로 가는 네이티브 백업이면, 서버 설정은 백업이 ClickHouse 부분을 제외하고 서버 밖으로 복사되었다고 알려 줍니다.
 
 복원에 필요한 `ENCRYPTION_SECRET`이 들어 있는 `config.env`도 복사하려면 `BACKUP_OFFSITE_INCLUDE_CONFIG=true`를 설정하고 `BACKUP_OFFSITE_PASSPHRASE`에 긴 암호 문구를 넣으세요. 그러면 각 백업 옆에 `config.env`가 그 암호 문구로 암호화되어 `config-<date>T<time>Z-v<version>.env.enc`로 복사됩니다. 이를 읽으려면 OpenSSL 1.1.1 이상에서 다음을 실행하세요. 암호 문구를 묻습니다:
 
@@ -1564,6 +1564,8 @@ npm run update
 새 릴리스의 데이터베이스 마이그레이션은 앱이 시작할 때, 응답하기 전에 실행됩니다. 대부분은 몇 초면 끝나지만, 큰 테이블에 인덱스를 만들거나 잠금을 기다리는 마이그레이션은 수십 분이 걸릴 수도 있습니다. Docker는 앱이 준비되기까지 20분을 주며, 준비되면 `ingress`, `probe-1`, `global-runner`를 시작합니다. 그동안 `npm run doctor`는 실행 중인 마이그레이션의 이름을 앱의 마지막 로그 줄과 함께 보여 주며, 앱의 `/status/ready`는 그 이름과 시작 시각을 담아 `503`으로 응답합니다. 끝날 때까지 기다리세요. 앱을 다시 시작하면 마이그레이션이 롤백되고, 다음 시작 때 다시 실행됩니다. 마이그레이션이 20분보다 오래 걸리면 `npm run update`가 `dependency failed to start`로 멈추며, doctor가 아직 실행 중인 마이그레이션을 알려 줍니다. 끝나면 `npm start`를 실행해 나머지를 시작하세요.
 
 `npm run update`는 이미지를 받기 전에 Docker가 이미지를 두는 디스크에 새 이미지를 위한 공간이 있는지 확인합니다. 지금 실행 중인 OneUptime 이미지가 차지하는 만큼에 데이터베이스를 위한 2 GB를 더한 정도입니다. 공간이 부족하면 아무것도 바꾸기 전에 멈추고 얼마나 비워야 하는지 알려 줍니다. `ONEUPTIME_SKIP_DISK_CHECK=true npm run update`는 그래도 업데이트합니다. 새 릴리스가 실행되면 어떤 컨테이너도 쓰지 않는 이전 릴리스의 이미지를 삭제하므로, 업데이트할 때마다 디스크가 차 가지 않습니다. 삭제하는 것은 태그가 없어진 OneUptime의 이미지와 이 설치가 실행했던 이미지뿐이며, 컨테이너가 쓰는 이미지나 볼륨은 절대 삭제하지 않습니다. 태그가 있는 이미지는 멈춰 둔 스테이징 사본처럼 서버의 다른 설치가 아직 필요로 할 수 있는 동안 남겨 두고, 더 이상 필요하지 않을 때 그것을 삭제하는 `docker image rm`과 함께 그 이름을 알려 줍니다. 이미지를 남겨 두려면 `npm run update -- --keep-old-images`를 실행하거나 `config.env`에 `ONEUPTIME_KEEP_OLD_IMAGES=true`를 설정하세요. `npm run cleanup`은 실행할 때마다 그 이미지를 삭제합니다.
+
+`npm run update`는 `npm start`처럼 무엇이든 바꾸기 전에 이미지를 받는 데 필요한 것도 확인합니다. 이 서버가 프록시를 거쳐 밖으로 나가는데 Docker 데몬에는 프록시가 없으면 경고하고, Docker Compose가 거부하는 `IMAGE_REGISTRY`에서는 멈춥니다. `ONEUPTIME_SKIP_PREFLIGHT=true npm run update`는 이 확인을 건너뜁니다. 이미지를 받지 못하면 Docker가 그 이유를 알려 주고, `npm run update`는 지금 어떤 상태인지 알려 줍니다. 실행되던 릴리스는 그대로 실행되고, 이 폴더의 파일과 `config.env`는 이미 새 릴리스의 것입니다. Docker가 이미지를 받을 수 있게 되면 `npm run update`를 다시 실행하십시오.
 
 `npm run update`는 무엇이든 바꾸기 전에 `npm run backup`을 실행할지 묻습니다. Enterprise Edition의 백업이 설정되어 있고 예약된 백업이 켜져 있으면, 새 릴리스에 실행할 데이터베이스 마이그레이션이 있을 때 대신 실행 중인 앱이 PostgreSQL을 백업하게 하고 그 백업을 기다립니다. 백업이 실패하면 업데이트는 그 오류와 함께 멈추고 아무것도 바꾸지 않습니다. `npm run backup`이 매일 밤 예약되어 있고 cron 작업처럼 터미널에서 답할 사람이 없으면, 새 릴리스에 실행할 마이그레이션이 없는 경우를 빼고 먼저 `npm run backup`을 실행합니다. `ONEUPTIME_SKIP_BACKUP=true npm run update`는 백업을 전혀 하지 않으며, `SKIP_PRE_UPGRADE_BACKUP=true npm run update`는 Enterprise Edition의 백업을 하지 않습니다.
 
