@@ -7,7 +7,7 @@ import {
 import {
   SECRET_PATTERNS,
   SecretTextRule,
-} from "Common/Server/Utils/SecretPatterns";
+} from "Common/Server/Utils/SecretPatternRules";
 
 /*
  * ---------------------------------------------------------------------------

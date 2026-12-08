@@ -6,7 +6,7 @@ import {
   SecretTextRule,
   getSecretTextPattern,
   getStatementSecretPatterns,
-} from "../../../Server/Utils/SecretPatterns";
+} from "../../../Server/Utils/SecretPatternRules";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

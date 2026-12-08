@@ -138,7 +138,7 @@ const LISTED: ReadonlyArray<ListedFile> = [
     builtFrom: "the address prefixes its callers name: monitor, workflow",
   },
   {
-    file: "packages/Common/Server/Utils/SecretPatterns.ts",
+    file: "packages/Common/Server/Utils/SecretPatternRules.ts",
     count: 2,
     builtFrom:
       "the patterns of SecretPatterns.json, the repository's own list of the setting names that hold secrets and the secrets found in text, which the support bundles share (#12797): written by OneUptime, never by a project's people, and held by SecretPatterns.test.ts and TokenPatternsGuard",
