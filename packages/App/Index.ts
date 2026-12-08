@@ -255,15 +255,6 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     await InstanceEncryptionKeyCheckService.checkAtBoot();
 
     /*
-     * Before anything signs or checks a token: an installation whose
-     * ENCRYPTION_SECRET is unset or a placeholder the repository ships signs
-     * with a key of its own, kept in Postgres and shared by every app and
-     * worker process (TokenSigningKey). It never signs with the public value,
-     * and it refuses a token signed with it.
-     */
-    await InstanceTokenSigningKeyService.loadTokenSigningKey();
-
-    /*
      * Before anything pushes to a browser or serves env.js: an installation
      * whose environment sets neither VAPID key pushes to browsers with a key
      * pair of its own, kept in Postgres and shared by every app and worker
@@ -271,6 +262,15 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * browser push is off and the setup checklist says so.
      */
     await InstanceVapidKeyService.loadVapidKeys();
+
+    /*
+     * Before anything signs or checks a token: an installation whose
+     * ENCRYPTION_SECRET is unset or a placeholder the repository ships signs
+     * with a key of its own, kept in Postgres and shared by every app and
+     * worker process (TokenSigningKey). It never signs with the public value,
+     * and it refuses a token signed with it.
+     */
+    await InstanceTokenSigningKeyService.loadTokenSigningKey();
 
     /*
      * An installation whose ONEUPTIME_SECRET is unset or a value the

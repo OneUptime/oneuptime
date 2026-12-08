@@ -101,8 +101,8 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | 属性 | 值 |
 | --- | --- |
 | `notification.channel` | `email`、`sms`、`call`、`whatsapp`、`telegram`、`push`、`webhook`、`slack`、`microsoft_teams`、`mattermost`、`custom_channel` |
-| `notification.provider` | `twilio`、`sms_and_call_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`webhook`、`custom_channel`，或在什么都没有交出时为 `none` |
-| `notification.provider.config` | 安装自己的账户和设置为 `global`；项目自己的 Twilio 账户、SMTP 服务器、Webhook 或工作区连接为 `project`，其故障由项目自行修复 |
+| `notification.provider` | `twilio`、`sms_and_call_gateway`、`http_template`、`smpp`、`snpp`、`aws_end_user_messaging`、`amazon_sns`、`telnyx`、`vonage`、`plivo`、`azure_communication_services`、`sinch`、`sip_voice_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`webhook`、`custom_channel`，或在什么都没有交出时为 `none` |
+| `notification.provider.config` | 安装自己的账户和设置为 `global`；项目自己的短信和电话提供商、SMTP 服务器、Webhook 或工作区连接为 `project`，其故障由项目自行修复 |
 | `notification.on_call_page` | 值班呼叫的通知为 `true`，否则为 `false` |
 | `outcome` | `success`、`failure` 或 `not_sent`，见下文 |
 | `notification.destination` | Slack、Microsoft Teams 和 Mattermost：发给某个人的为 `direct_message`，发到频道或 Teams 群聊的为 `channel`，发到传入 Webhook（例如状态页订阅者的）的为 `incoming_webhook`。Webhook：发到状态页订阅者自己的 Webhook 的为 `status_page_subscriber`。个人的 Webhook 和其他所有渠道都不带此属性 |
@@ -121,7 +121,22 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | 渠道 | 提供商 | `outcome` | 耗时 |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`、`undelivered`、`failed` | 直到 Twilio 报告状态 |
+| `sms` | `sms_and_call_gateway` | `delivered`、`undelivered`、`failed` | 直到网关报告状态 |
+| `sms` | `smpp` | `delivered`、`undelivered`、`failed` | 直到 SMPP 服务器报告状态 |
+| `sms` | `aws_end_user_messaging` | `delivered`、`undelivered`、`failed` | 直到 AWS 报告状态 |
+| `sms` | `telnyx` | `delivered`、`undelivered`、`failed` | 直到 Telnyx 报告状态 |
+| `sms` | `vonage` | `delivered`、`undelivered`、`failed` | 直到 Vonage 报告状态 |
+| `sms` | `plivo` | `delivered`、`undelivered`、`failed` | 直到 Plivo 报告状态 |
+| `sms` | `azure_communication_services` | `delivered`、`undelivered`、`failed` | 直到 Azure 报告状态 |
+| `sms` | `sinch` | `delivered`、`undelivered`、`failed` | 直到 Sinch 报告状态 |
 | `call` | `twilio` | `answered`、`not_answered`、`failed` | 直到电话被接听，否则直到通话结束 |
+| `call` | `sms_and_call_gateway` | `answered`、`not_answered`、`failed` | 直到网关报告状态 |
+| `call` | `telnyx` | `answered`、`not_answered`、`failed` | 直到 Telnyx 报告状态 |
+| `call` | `vonage` | `answered`、`not_answered`、`failed` | 直到 Vonage 报告状态 |
+| `call` | `plivo` | `answered`、`not_answered`、`failed` | 直到 Plivo 报告状态 |
+| `call` | `azure_communication_services` | `not_answered`、`failed` | 直到 Azure 报告状态 |
+| `call` | `sinch` | `answered`、`not_answered`、`failed` | 直到 Sinch 报告状态 |
+| `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | 直到 SIP 语音网关报告状态 |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 不计时：回执只说明 Apple 或 Google 是否接收了推送，不说明何时 |
 | `whatsapp` | `meta_whatsapp` | `delivered`、`failed` | 直到 Meta 报告状态 |
 | `email` | `amazon_ses`、`mailgun`、`postmark`、`resend`、`sendgrid` | `delivered`、`undelivered` | 直到邮件服务报告状态 |
@@ -130,7 +145,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 只有在提供商能够报告的地方才会收到状态：
 
-- 短信和电话：通过 Twilio，前提是 Twilio 能通过 `HOST` 访问您的服务器（参见 [Twilio 集成](/docs/self-hosted/twilio-integration#3-配置网络访问)）。短信和电话网关不报告任何状态。
+- 短信和电话：来自提供商，前提是提供商能通过 `HOST` 访问您的服务器（Twilio 参见 [Twilio 集成](/docs/self-hosted/twilio-integration#3-配置网络访问)）；SMPP 则由 SMPP 服务器通过其自身连接报告。HTTP 模板、SNPP 和 Amazon SNS 提供商不报告任何状态，短信和电话网关只有在其配置将 `enableStatusCallback` 设为 `true` 时才报告。
 - WhatsApp：当 Meta 的 Webhook 已为您的安装设置好时。
 - 推送：来自 Expo 的回执，OneUptime 会在推送约 15 分钟后读取，经推送中继发送的也一样。由发送该推送的安装对其计数。
 - 电子邮件：对于通过服务器自身设置发送的电子邮件，前提是服务器读取其邮件服务的事件（参见[读取退信和垃圾邮件投诉](/docs/emails/email-providers#读取退信和垃圾邮件投诉)）。

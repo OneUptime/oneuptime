@@ -79,6 +79,8 @@ Em **Permissions & events**, defina estas **Repository permissions**:
 | Pull requests | Read and write | Abrir e atualizar pull requests, e publicar revisões |
 | Issues | Read and write | Publicar os comentários do app — **inclusive em pull requests**, cuja conversa o GitHub encaminha pela API de issues |
 | Checks | Read and write | Opcional. Ler o resultado de CI das pull requests de correção, e adicionar um check a cada revisão de produção. Com Read-only, o resultado de CI é lido, mas nenhum check é adicionado; sem ela, o status de CI das pull requests de correção fica sem verificação |
+| Actions | Read-only | Opcional. Ler os logs dos jobs do GitHub Actions que falharam em uma pull request de correção, para reparar sua CI. Sem ela, uma reparação lê apenas o que os checks que falharam informam |
+| Deployments | Read-only | Opcional. Receber o status final de cada deployment do GitHub, para registrá-lo como deploy |
 | Metadata | Read-only | Metadados básicos do repositório (exigidos pelo GitHub) |
 
 **É Issues: Read and write que torna o app interativo.** Sem ela, as menções são recebidas e depois falham em silêncio quando o app tenta responder — o GitHub entrega os comentários das conversas de pull requests pela API de issues, então essa única permissão controla cada resposta que o app escreve. Veja [Trabalhar com o OneUptime pelo GitHub](/docs/ai/github-app).
@@ -91,20 +93,24 @@ O OneUptime usa dois conjuntos de eventos, e eles têm funções diferentes.
 
 **Sincronização de repositórios** — `installation` e `installation_repositories`. Os GitHub Apps os recebem automaticamente; eles mantêm o conjunto de repositórios conectados alinhado com onde o app está instalado.
 
-**O app interativo** — estes precisam ser assinados explicitamente, e cada um habilita uma forma específica de passar trabalho para o app:
+**O app interativo** — estes precisam ser assinados explicitamente, e cada um habilita algo específico:
 
 | Evento | O que habilita |
 | --- | --- |
+| **Check run** | reparar uma pull request de correção cuja CI falha: o OneUptime lê o que o check que falhou informa e envia uma correção para o branch da pull request, no máximo duas vezes. O GitHub só oferece este evento a um app com a permissão **Checks** |
 | **Check suite** | ler o resultado de CI de uma pull request de correção assim que sua CI termina. O GitHub só oferece este evento a um app com a permissão **Checks** |
+| **Deployment status** | registrar em [Deploys e alterações](/docs/telemetry/change-events) cada deployment do GitHub que termina (`success`, `failure`, `error` ou `inactive`). O GitHub só oferece este evento a um app com a permissão **Deployments** |
 | **Issue comment** | comandos `@mention` em issues **e** em pull requests |
 | **Issues** | atribuir uma issue ao app, e a label de acionamento do repositório |
 | **Pull request** | pedir uma revisão ao app, e as revisões de produção dos pull requests quando abrem e mudam |
 | **Pull request review** | uma menção escrita no corpo de uma revisão enviada |
 | **Pull request review comment** | uma menção em um comentário inline no diff |
+| **Release** | registrar em [Deploys e alterações](/docs/telemetry/change-events) cada release publicada, com sua tag, seu commit e as pull requests que ela cita |
+| **Workflow run** | reparar uma pull request de correção cujo workflow do GitHub Actions falha, a partir dos logs de seus jobs que falharam. O GitHub só oferece este evento a um app com a permissão **Actions** |
 
 Se nenhum deles estiver assinado, o GitHub App ainda conecta repositórios e ainda abre pull requests de correção pelo OneUptime — ele simplesmente nunca responde a nada escrito no GitHub. Essa é a causa mais comum de "o bot me ignora". Veja [Trabalhar com o OneUptime pelo GitHub](/docs/ai/github-app) para saber quais são os comandos e quem pode usá-los.
 
-Outros eventos (**Push**, **Workflow run**) são confirmados e ignorados; assiná-los não habilita notificações nem automação de CI/CD.
+Outros eventos, como **Push**, são confirmados e ignorados; assiná-los não habilita nada.
 
 ### Escolha onde o app pode ser instalado
 

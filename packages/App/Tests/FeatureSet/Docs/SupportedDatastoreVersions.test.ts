@@ -9,6 +9,7 @@ import SupportedVersionsUtil, {
 import { DATASTORE_VERSIONS_GUIDE } from "Common/Types/InstallationHealth/DatastoreVersionHealth";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
+import os from "os";
 import path from "path";
 
 /*
@@ -168,7 +169,16 @@ describe("what Docker Compose runs", () => {
   });
 
   it("PostgreSQL: npm start gives a new install the version a new install runs, before PostgreSQL first starts", () => {
-    let written: string = "";
+    /*
+     * A config.env of its own, as npm start writes one: whole or not at
+     * all, through a temporary file it renames (#13029).
+     */
+    const folder: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "postgres-new-install-"),
+    );
+    const configPath: string = path.join(folder, "config.env");
+
+    fs.writeFileSync(configPath, "HOST=oneuptime.example.com\n");
 
     const findings: Array<{ level: string; message: string }> =
       postgresDataScript.postgresDataFindings({
@@ -196,16 +206,12 @@ describe("what Docker Compose runs", () => {
           volumes: { postgres: { name: "oneuptime_postgres" } },
         },
         settings: new Map([["DATABASE_HOST", "postgres"]]),
-        fileSystem: {
-          readFileSync: (): string => {
-            return "HOST=oneuptime.example.com\n";
-          },
-          writeFileSync: (_file: string, contents: string): void => {
-            written = contents;
-          },
-        },
-        configPath: "config.env",
+        fileSystem: fs,
+        configPath: configPath,
       });
+    const written: string = fs.readFileSync(configPath, "utf8");
+
+    fs.rmSync(folder, { recursive: true, force: true });
 
     expect(
       findings.map((finding: { level: string }): string => {
@@ -215,6 +221,7 @@ describe("what Docker Compose runs", () => {
     expect(settingsScript.readSettings(written).get("POSTGRES_VERSION")).toBe(
       support(Datastore.PostgreSQL).recommended,
     );
+    expect(written).toContain("HOST=oneuptime.example.com\n");
   });
 
   it("npm run upgrade-postgres moves PostgreSQL to the version a new install runs, on a volume the compose file declares", () => {

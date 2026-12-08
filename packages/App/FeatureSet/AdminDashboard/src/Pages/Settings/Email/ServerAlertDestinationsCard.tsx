@@ -187,7 +187,7 @@ export const SERVER_ALERT_DESTINATIONS_COPY: {
   ),
   apiKeyTitle: translationKey("Project API Key"),
   apiKeyDescription: translationKey(
-    "An API key of the project to open alerts in, from its Settings > API Keys.",
+    "An API key of the project to open alerts in, from its Project Settings > Advanced > API Keys.",
   ),
   projectTitle: translationKey("Project"),
   projectDescription: translationKey(

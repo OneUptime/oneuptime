@@ -1724,9 +1724,9 @@ describe("Incident Linked Alerts docs", () => {
     it("describes the link dialogs' options the way the dialogs build them", () => {
       const helpers: string = readSource(LINK_HELPERS_FILE);
 
-      // Recent records first, each labelled "<number>: <title>".
+      // Recent records first, each labelled "<number>: <title>", both trimmed (#13156).
       expect(helpers).toMatch(/createdAt:\s*SortOrder\.Descending/);
-      expect(helpers).toMatch(/`\$\{number\}: \$\{title\}`/);
+      expect(helpers).toMatch(/`\$\{trimmedNumber\}: \$\{trimmedTitle\}`/);
 
       // Typing searches every record by its title on the server.
       expect(readSource(LINK_DIALOG_FILE)).toMatch(/labelField:\s*"title"/);

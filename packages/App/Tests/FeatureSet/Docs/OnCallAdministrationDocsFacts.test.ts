@@ -983,7 +983,10 @@ describe("a policy's pages", () => {
       );
     }
 
-    // A phone call and a push notification, by keys of their own (#11418).
+    /*
+     * A phone call and a push notification, by keys of their own (#11418),
+     * each marked a key so npm run i18n:extract finds it in the map.
+     */
     for (const [channel, name] of Object.entries({
       Email: "Email",
       SMS: "SMS",
@@ -991,7 +994,7 @@ describe("a policy's pages", () => {
       Push: "Push (push notification)",
     })) {
       expect(tabQuery).toContain(
-        `[NotificationLogsTab.${channel}]: "${name}",`,
+        `[NotificationLogsTab.${channel}]: translationKey("${name}"),`,
       );
     }
 

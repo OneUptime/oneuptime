@@ -58,6 +58,10 @@ import StateMoveUtil, { StateMoveRecord } from "Common/Utils/StateMove";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import { STATE_LISTS, StateListType } from "Common/Utils/StateOrder";
 import Alert from "Common/Models/DatabaseModels/Alert";
+import {
+  NOTIFICATION_SETTINGS_TAB_NAMES,
+  NotificationSettingsTab,
+} from "Common/Types/NotificationSetting/NotificationSettingsTab";
 import BaseModelComponent from "Common/Types/Workflow/Components/BaseModel";
 import ComponentMetadata from "Common/Types/Workflow/Component";
 import { describe, expect, it } from "@jest/globals";
@@ -1848,7 +1852,13 @@ describe("who hears about an alert", () => {
   });
 
   it("finds the Alerts tab on both of a person's pages", () => {
-    expect(settingsPage).toContain('name: "Alerts",');
+    // The tab takes its name from the list links into the page share (#13163).
+    expect(settingsPage.replace(/\s+/g, "")).toContain(
+      "name:NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Alerts],children:renderSections(alerts),",
+    );
+    expect(
+      NOTIFICATION_SETTINGS_TAB_NAMES[NotificationSettingsTab.Alerts],
+    ).toBe("Alerts");
     expect(
       readDashboardSource("Components/NotificationRule/OnCallRuleKinds.ts"),
     ).toContain('tabName: "Alerts",');

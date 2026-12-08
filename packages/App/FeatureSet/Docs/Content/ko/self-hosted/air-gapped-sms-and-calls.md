@@ -1,6 +1,6 @@
 # 에어갭 환경 SMS 및 통화
 
-아웃바운드 인터넷 연결이 전혀 없는 에어갭, 기밀 또는 제한된 프라이빗 네트워크 안에서 온콜 SMS, 호출기, 대화형 음성 통화 알림을 운영하세요. OneUptime에는 온프레미스 셀룰러 모뎀, 통신사 SMSC, 병원 호출기, 로컬 SIP PBX를 위한 네이티브 프로토콜이 내장되어 있습니다.
+아웃바운드 인터넷 연결이 전혀 없는 에어갭, 기밀 또는 제한된 프라이빗 네트워크 안에서 온콜 SMS, 호출기, 대화형 음성 통화로 경고를 보내세요. OneUptime에는 온프레미스 셀룰러 모뎀, 통신사 SMSC, 병원 호출기, 로컬 SIP PBX를 위한 네이티브 프로토콜이 내장되어 있습니다.
 
 :::cards
 - [아키텍처](#아키텍처): 클라우드 API 없이 오프라인 SMS와 음성 통화가 온콜 담당자에게 전달되는 방식.
@@ -14,7 +14,7 @@
 
 에어갭 네트워크에서 OneUptime은 오프라인 SMS 또는 호출기 전송 방식과 독립형 **SIP Voice Gateway** 컨테이너(`oneuptime/sip-voice-gateway`)를 결합합니다. 모든 네트워크 홉은 프라이빗 LAN 또는 VPC 내부에 머물며, 모든 음성 합성은 Piper ONNX 또는 eSpeak-NG로 로컬에서 실행됩니다.
 
-```mermaid title="에어갭 환경 SMS 및 음성 알림"
+```mermaid title="에어갭 환경 SMS 및 음성 경고"
 flowchart TB
     App["OneUptime 앱"]
     Smpp["SMPP SMSC 또는<br/>SMSEagle 모뎀"]
@@ -43,7 +43,7 @@ flowchart TB
 OneUptime의 순수 Node SMPP v3.4 트랜시버 클라이언트를 사용해 내부 엔터프라이즈 SMSC, 프라이빗 LTE/5G 코어 또는 통신사 MPLS 바인드에 직접 연결하세요.
 
 - 사용자 지정 내부 CA PEM 검증을 포함한 TCP(기본 포트 `2775`) 및 TLS(기본 포트 `2776`)를 지원합니다.
-- GSM-7 및 UCS-2 유니코드 인코딩을 자동으로 협상하고 긴 알림을 멀티파트 UDH 연결 세그먼트로 분할합니다.
+- GSM-7 및 UCS-2 유니코드 인코딩을 자동으로 협상하고 긴 경고 메시지를 멀티파트 UDH 연결 세그먼트로 분할합니다.
 - `enquire_link` 킵얼라이브로 지속적인 풀링 바인드를 유지하고 실시간 `deliver_sm` 전달 영수증(DLR)을 파싱해 `SmsLog`와 온콜 타임라인을 업데이트합니다.
 
 **Admin Dashboard > 설정 > 통화 및 SMS**에서 **SMPP**를 선택하고 `host`, `port`, `useTls`, `systemId`, `password`, `fromNumber`, 그리고 선택 사항인 `customCaPem`을 입력해 구성하세요.

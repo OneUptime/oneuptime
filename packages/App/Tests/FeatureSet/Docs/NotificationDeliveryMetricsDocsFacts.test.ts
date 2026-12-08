@@ -59,6 +59,10 @@ import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import MetricQueryConfigData from "Common/Types/Metrics/MetricQueryConfigData";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
 import MonitorType from "Common/Types/Monitor/MonitorType";
+import {
+  CALL_AND_SMS_PROVIDER_TYPES,
+  CallAndSmsProviderType,
+} from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import SmsStatus from "Common/Types/SmsStatus";
 import WhatsAppStatus from "Common/Types/WhatsAppStatus";
 import MetricFormulaEvaluator from "Common/Utils/Metrics/MetricFormulaEvaluator";
@@ -1050,7 +1054,7 @@ describe("what reached the phone", () => {
     return row as Array<string>;
   };
 
-  it("finds the five places a final status is recorded", () => {
+  it("finds every place a final status is recorded", () => {
     expect(
       calls
         .map((call: DeliveryCall): string => {
@@ -1065,6 +1069,23 @@ describe("what reached the phone", () => {
         // What the server's mail service says of its emails later (#12950).
         "App/FeatureSet/Notification/Services/EmailEvents/EmailEventRecorder.ts",
         "Common/Server/Services/ExpoPushReceiptService.ts",
+        // What the SMS and call gateway says of an SMS and of a call (#13346).
+        "App/FeatureSet/Notification/API/CallAndSmsGateway.ts",
+        "App/FeatureSet/Notification/API/CallAndSmsGateway.ts",
+        // What each provider of the multi-provider engine says (#13311).
+        "App/FeatureSet/Notification/Providers/Aws/AwsDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback.ts",
+        "App/FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback.ts",
+        "App/FeatureSet/Notification/Providers/Plivo/PlivoDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Plivo/PlivoDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Sinch/SinchDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Sinch/SinchDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/SipVoiceGateway/SipVoiceGatewayCallback.ts",
+        "App/FeatureSet/Notification/Providers/Smpp/SmppDlrParser.ts",
+        "App/FeatureSet/Notification/Providers/Telnyx/TelnyxDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Telnyx/TelnyxDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Vonage/VonageDeliveryCallback.ts",
+        "App/FeatureSet/Notification/Providers/Vonage/VonageDeliveryCallback.ts",
       ].sort(),
     );
   });
@@ -1113,12 +1134,48 @@ describe("what reached the phone", () => {
     expect(section(heading)).toContain(
       "- Telegram, webhooks, chat and custom channels report no final status.",
     );
-    // The gateway has no status callback: it is never a provider of one.
-    expect(
-      calls.flatMap((call: DeliveryCall): Array<string> => {
+    // The SMS and call providers no final status comes from, as the page names them.
+    const reporting: Array<string> = calls.flatMap(
+      (call: DeliveryCall): Array<string> => {
         return call.providers;
-      }),
-    ).not.toContain(NotificationDeliveryProvider.SmsAndCallGateway);
+      },
+    );
+
+    expect(
+      CALL_AND_SMS_PROVIDER_TYPES.map(
+        (providerType: CallAndSmsProviderType): string => {
+          return NotificationDeliveryMetrics.getCallAndSmsProvider(
+            providerType,
+          );
+        },
+      )
+        .filter((provider: string): boolean => {
+          return !reporting.includes(provider);
+        })
+        .sort(),
+    ).toEqual(["amazon_sns", "http_template", "snpp"]);
+    expect(section(heading)).toContain(
+      "The HTTP template, SNPP and Amazon SNS providers report none, and the SMS and call gateway reports them only when its configuration sets `enableStatusCallback` to `true`.",
+    );
+
+    // The gateway is handed a status callback only when its configuration asks for one (#13346).
+    for (const [service, condition] of [
+      [
+        "SmsService",
+        "Host && (!gateway || gateway.enableStatusCallback === true)",
+      ],
+      [
+        "CallService",
+        "options.projectId && Host && gateway.enableStatusCallback === true",
+      ],
+    ] as Array<[string, string]>) {
+      expect({
+        service,
+        source: readAppSource(
+          `FeatureSet/Notification/Services/${service}.ts`,
+        ).replace(WHITESPACE_RUN, " "),
+      }).toEqual({ service, source: expect.stringContaining(condition) });
+    }
   });
 
   it("times every channel but push, as the Duration column says", () => {
@@ -2330,24 +2387,28 @@ describe("the objectives", () => {
         service,
         dispatchStart: expect.not.stringContaining("providerConfig"),
       });
-      // The gateway only where no project's own Twilio account is used...
+      /*
+       * The installation's gateway only where no other provider is used and
+       * no project's own config was handed over (#13311)...
+       */
       expect({ service, source }).toEqual({
         service,
         source: expect.stringContaining(
-          "const gateway: CallAndSmsGateway | null = customTwilioConfig ? null : await getCallAndSmsGateway();",
+          "const gateway: CallAndSmsGateway | null = activeNonTwilioProvider ? null : customNonTwilioProvider?.providerType === CallAndSmsProviderType.Gateway && customNonTwilioProvider.gateway ? customNonTwilioProvider.gateway : hasProjectConfig ? null : globalNonTwilioProvider?.providerType === CallAndSmsProviderType.Gateway && globalNonTwilioProvider.gateway ? globalNonTwilioProvider.gateway : await getCallAndSmsGateway();",
         ),
       });
-      // ...picked with no account of its own, and Twilio not used beside it.
+      // ...picked as the installation's own account unless a project's own gateway...
       expect({ service, source }).toEqual({
         service,
         source: expect.stringContaining(
-          "if (gateway) { dispatch.setProvider(NotificationDeliveryProvider.SmsAndCallGateway); }",
+          "dispatch.setProvider( NotificationDeliveryProvider.SmsAndCallGateway, customNonTwilioProvider ? NotificationProviderConfig.Project : NotificationProviderConfig.Global, );",
         ),
       });
+      // ...and Twilio not used beside it.
       expect({ service, source }).toEqual({
         service,
         source: expect.stringContaining(
-          "const twilioConfig: TwilioConfig | null = gateway ? null :",
+          "const twilioConfig: TwilioConfig | null = activeNonTwilioProvider || gateway ? null :",
         ),
       });
     }

@@ -21,6 +21,7 @@ import {
   TRANSCEIVER_RX_DROP_ALERT_DB,
 } from "Common/Utils/NetworkDevice/TransceiverHealthUtil";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
+import { drawnDashboardLabel } from "./DocsDashboardLabels";
 import { NETWORK_DEVICE_PAGE, anchorInLanguage } from "./NetworkDocsLabels";
 
 /*
@@ -70,11 +71,26 @@ describe.each([...SUPPORTED_DOCS_LANGUAGE_CODES])(
   (language: string) => {
     const guide: string = readGuide(language);
 
+    /*
+     * Each by its name as this language's Dashboard draws it, as the
+     * Traditional Chinese guide names the Filter Type options (#12743), or
+     * by its English name on a guide that keeps them in English.
+     */
     test("lists every transceiver criteria in the filter table", () => {
       expect(TRANSCEIVER_CHECK_ONS).toHaveLength(5);
 
       for (const checkOn of TRANSCEIVER_CHECK_ONS) {
-        expect(guide).toContain(`| ${checkOn}`);
+        const named: Array<string> = [
+          checkOn,
+          drawnDashboardLabel(language, checkOn),
+        ].filter((name: string): boolean => {
+          return guide.includes(`| ${name} |`);
+        });
+
+        expect({ checkOn, named: named.length > 0 }).toEqual({
+          checkOn,
+          named: true,
+        });
       }
     });
 

@@ -6,6 +6,7 @@ import Dictionary from "../../../../Types/Dictionary";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import Permission from "../../../../Types/Permission";
+import { translationKey } from "../../../../Types/Translator";
 import {
   FeatureFlagCohortComparison,
   FeatureFlagComparisonVerdict,
@@ -332,12 +333,32 @@ export const QueryFeatureFlagImpactTool: ObservabilityTool = {
               title: `Feature flag impact (${sliced.length})`,
               description: `${startTime.toISOString()} – ${endTime.toISOString()}`,
               columns: [
-                { key: "flagKey", title: "Flag", type: "text" },
-                { key: "service", title: "Service", type: "text" },
-                { key: "verdict", title: "Status", type: "text" },
-                { key: "baseline", title: "Baseline", type: "text" },
-                { key: "suspect", title: "Suspect", type: "text" },
-                { key: "summary", title: "Impact", type: "text" },
+                { key: "flagKey", title: translationKey("Flag"), type: "text" },
+                {
+                  key: "service",
+                  title: translationKey("Service"),
+                  type: "text",
+                },
+                {
+                  key: "verdict",
+                  title: translationKey("Status"),
+                  type: "text",
+                },
+                {
+                  key: "baseline",
+                  title: translationKey("Baseline"),
+                  type: "text",
+                },
+                {
+                  key: "suspect",
+                  title: translationKey("Suspect"),
+                  type: "text",
+                },
+                {
+                  key: "summary",
+                  title: translationKey("Impact"),
+                  type: "text",
+                },
               ],
               rows: tableRows,
               link: { type: AIChatCitationTargetType.Traces },

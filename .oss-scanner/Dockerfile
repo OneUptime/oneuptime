@@ -144,6 +144,7 @@ packages/Home npm ci
 packages/Nginx npm ci
 packages/Probe npm ci
 packages/Runner npm ci
+packages/SipVoiceGateway npm ci
 agents/KubernetesAIAgent npm ci
 agents/KubernetesCostAgent npm ci
 agents/KubernetesLogTailer npm ci
@@ -184,6 +185,7 @@ packages/Home npm run compile
 packages/Nginx npm run compile
 packages/Probe npm run compile
 packages/Runner npm run compile
+packages/SipVoiceGateway npm run compile
 ee npm run compile
 agents/KubernetesAIAgent npm run compile
 agents/KubernetesCostAgent npm run compile

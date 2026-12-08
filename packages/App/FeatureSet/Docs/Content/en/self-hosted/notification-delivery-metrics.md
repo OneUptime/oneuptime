@@ -101,8 +101,8 @@ Every attribute holds one of a few fixed values, never a project, a person, a ph
 | Attribute | Values |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, or `none` when nothing was handed to one |
-| `notification.provider.config` | `global` for the installation's own account and settings; `project` for a project's own Twilio account, SMTP server, webhook or workspace connection, whose failures are the project's to fix |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, or `none` when nothing was handed to one |
+| `notification.provider.config` | `global` for the installation's own account and settings; `project` for a project's own SMS and call provider, SMTP server, webhook or workspace connection, whose failures are the project's to fix |
 | `notification.on_call_page` | `true` for a notification of an on-call page, otherwise `false` |
 | `outcome` | `success`, `failure` or `not_sent`, as below |
 | `notification.destination` | Slack, Microsoft Teams and Mattermost: `direct_message` to one person, `channel` for a post into a channel or a Teams group chat, `incoming_webhook` for an incoming webhook, such as a status page subscriber's. Webhooks: `status_page_subscriber` for a status page subscriber's own webhook. Left out on a person's webhook and on every other channel |
@@ -121,7 +121,22 @@ A message to a status page subscriber's own webhook counts once, however many ti
 | Channel | Provider | `outcome` | Duration |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Until Twilio reports the status |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Until the gateway reports the status |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Until the SMPP server reports the status |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Until AWS reports the status |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Until Telnyx reports the status |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Until Vonage reports the status |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Until Plivo reports the status |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Until Azure reports the status |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Until Sinch reports the status |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Until the call was picked up, or else ended |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Until the gateway reports the status |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Until Telnyx reports the status |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Until Vonage reports the status |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Until Plivo reports the status |
+| `call` | `azure_communication_services` | `not_answered`, `failed` | Until Azure reports the status |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Until Sinch reports the status |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Until the SIP Voice Gateway reports the status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Not timed: a receipt says whether Apple or Google took the push, not when |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Until Meta reports the status |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Until the mail service reports it |
@@ -130,7 +145,7 @@ A call that rang out, was busy or was declined is `not_answered`. A push to an a
 
 Statuses arrive only where the provider can report them:
 
-- SMS and calls: through Twilio, when Twilio can reach your server at its `HOST` (see [Twilio Integration](/docs/self-hosted/twilio-integration#3-configure-network-access)). The SMS and call gateway reports none.
+- SMS and calls: from the provider, when it can reach your server at its `HOST` (for Twilio, see [Twilio Integration](/docs/self-hosted/twilio-integration#3-configure-network-access)), and from the SMPP server over its own connection. The HTTP template, SNPP and Amazon SNS providers report none, and the SMS and call gateway reports them only when its configuration sets `enableStatusCallback` to `true`.
 - WhatsApp: when Meta's webhook is set up for your installation.
 - Push: from Expo's receipts, which OneUptime reads about 15 minutes after the push, through the push relay too. The installation that sent the push counts it.
 - Email: for an email sent through the server's own settings, when the server reads its mail service's events (see [Read bounces and spam complaints](/docs/emails/email-providers#read-bounces-and-spam-complaints)).

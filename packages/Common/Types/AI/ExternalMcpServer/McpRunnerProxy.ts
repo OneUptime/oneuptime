@@ -671,7 +671,12 @@ export function validateMcpStdioSpec(
     workingDirectory = dir;
   }
 
-  let env: Record<string, string> | undefined = undefined;
+  /*
+   * The environment the configuration gives the command. Not named env:
+   * in the server's code, env[name] reads OneUptime's own environment
+   * (Tests/Ops/ComposeSettingsByName.test.js).
+   */
+  let stdioEnv: Record<string, string> | undefined = undefined;
 
   if (raw["env"] !== undefined) {
     if (!isPlainObject(raw["env"])) {
@@ -690,7 +695,7 @@ export function validateMcpStdioSpec(
       };
     }
 
-    env = {};
+    stdioEnv = {};
 
     for (const [rawKey, rawVal] of entries) {
       const key: string = rawKey.trim();
@@ -734,7 +739,7 @@ export function validateMcpStdioSpec(
         };
       }
 
-      env[key] = rawVal;
+      stdioEnv[key] = rawVal;
     }
   }
 
@@ -744,7 +749,7 @@ export function validateMcpStdioSpec(
       command: commandResult.value,
       ...(args !== undefined ? { args } : {}),
       ...(workingDirectory !== undefined ? { workingDirectory } : {}),
-      ...(env !== undefined ? { env } : {}),
+      ...(stdioEnv !== undefined ? { env: stdioEnv } : {}),
     },
   };
 }
