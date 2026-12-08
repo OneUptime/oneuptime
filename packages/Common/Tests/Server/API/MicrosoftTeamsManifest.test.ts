@@ -21,15 +21,18 @@ interface MockEnvironmentState {
 /*
  * AppVersion decides the manifest's version and has to differ per test, so
  * it is exposed as a getter over mutable state rather than a frozen value.
+ *
+ * The state lives in the mock itself. The imports above, which jest runs
+ * after this mock is set, load modules that read AppVersion as they load
+ * (MigrationRunRecorder, through DatabaseService): a const of this file
+ * would not be initialized yet when they do.
  */
-const mockEnvironmentState: MockEnvironmentState = {
-  appVersion: null,
-};
-
 jest.mock("../../../Server/EnvironmentConfig", () => {
   const actualConfig: Record<string, unknown> = jest.requireActual(
     "../../../Server/EnvironmentConfig",
   ) as Record<string, unknown>;
+
+  const state: MockEnvironmentState = { appVersion: null };
 
   const mockedConfig: Record<string, unknown> = {
     ...actualConfig,
@@ -46,14 +49,25 @@ jest.mock("../../../Server/EnvironmentConfig", () => {
     configurable: true,
     enumerable: true,
     get: (): unknown => {
-      return mockEnvironmentState.appVersion === null
+      return state.appVersion === null
         ? actualConfig["AppVersion"]
-        : mockEnvironmentState.appVersion;
+        : state.appVersion;
     },
+  });
+
+  // Not enumerable, so no spread of the config carries it.
+  Object.defineProperty(mockedConfig, "mockEnvironmentState", {
+    value: state,
   });
 
   return mockedConfig;
 });
+
+const mockEnvironmentState: MockEnvironmentState = (
+  jest.requireMock("../../../Server/EnvironmentConfig") as {
+    mockEnvironmentState: MockEnvironmentState;
+  }
+).mockEnvironmentState;
 
 const PACKAGES_ROOT: string = path.resolve(__dirname, "../../../..");
 

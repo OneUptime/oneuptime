@@ -509,7 +509,8 @@ describe("the incident's card as Microsoft Teams draws it: the buttons, then the
     ]);
   });
 
-  test("Slack, Microsoft Teams and Mattermost get the same blocks: one menu, one set of action ids", async () => {
+  // Matrix too, since #13453: every workspace type is sent the record's message.
+  test("Slack, Microsoft Teams, Mattermost and Matrix get the same blocks: one menu, one set of action ids", async () => {
     const byType: Array<MessageBlocksByWorkspaceType> =
       await IncidentWorkspaceMessages.getIncidentCreateMessageBlocks({
         incidentId,
@@ -524,9 +525,11 @@ describe("the incident's card as Microsoft Teams draws it: the buttons, then the
       WorkspaceType.Slack,
       WorkspaceType.MicrosoftTeams,
       WorkspaceType.Mattermost,
+      WorkspaceType.Matrix,
     ]);
     expect(byType[0]!.messageBlocks).toEqual(byType[1]!.messageBlocks);
     expect(byType[2]!.messageBlocks).toEqual(byType[0]!.messageBlocks);
+    expect(byType[3]!.messageBlocks).toEqual(byType[0]!.messageBlocks);
   });
 
   test("promotes Resolve to primary once acknowledged and hides both Acknowledge and Resolve once resolved", async () => {
