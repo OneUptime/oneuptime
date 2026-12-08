@@ -1,6 +1,6 @@
 # Santé OneUptime
 
-OneUptime se vérifie lui-même toutes les 5 minutes : ses bases de données, ses tâches en arrière-plan, ses sondes, son adresse et ses réglages. Ce qui demande votre attention est listé en haut de **Santé OneUptime** dans l'Admin Dashboard, du plus grave au moins grave. Sur le serveur, `npm run doctor` avec Docker Compose, et `helm test` et `diagnose.sh` sur Kubernetes, affichent les mêmes constats. Chaque constat renvoie à sa section sur cette page, ou au guide qui le traite en entier.
+OneUptime se vérifie lui-même toutes les 5 minutes : ses bases de données, ses tâches en arrière-plan, ses sondes, son adresse et ses réglages. Ce qui demande votre attention est listé en haut de **Santé OneUptime** dans l'Admin Dashboard, du plus grave au moins grave. Sur le serveur, `npm run doctor` avec Docker Compose, `docker compose -f compose.quickstart.yml run --rm doctor` sur le démarrage rapide autonome, et `helm test` et `diagnose.sh` sur Kubernetes, affichent les mêmes constats. Chaque constat renvoie à sa section sur cette page, ou au guide qui le traite en entier.
 
 :::cards
 - [Avant de commencer](#avant-de-commencer): Où les constats sont listés, et les commandes qu'utilise cette page.
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab Démarrage rapide autonome
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+Lancez-les à côté de `compose.quickstart.yml`. Le doctor tourne sur l'image de OneUptime lui-même, il n'a donc besoin ni du dépôt ni de Node.js : voir [Démarrage rapide autonome](/docs/installation/docker-compose#démarrage-rapide-autonome-sans-clonage-sans-nodejs).
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix

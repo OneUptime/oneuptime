@@ -21,6 +21,10 @@ import InstallationHealthUtil, {
 } from "../../../Types/InstallationHealth/InstallationHealth";
 import { INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT } from "../../../Types/InstallationHealth/ValkeyFindings";
 import { DATASTORE_VERSION_WORDS } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
+import {
+  ENCRYPTION_SECRET_ADOPTION_WORDS,
+  getEncryptionSecretAdoptionWords,
+} from "../../../Types/InstallationHealth/EncryptionSecretAdoption";
 import { INSTALLATION_HEALTH_NO_QUEUE_WORKERS_FIX } from "../../../Types/InstallationHealth/QueueWorkersHealth";
 import {
   PROCESS_MIXED_VERSIONS_FIXES,
@@ -1165,7 +1169,7 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
       });
     }
 
-    expect(sentences).toHaveLength(11 + 4 + 7);
+    expect(sentences).toHaveLength(11 + 4 + 10);
 
     for (const sentence of sentences) {
       expectQuickstartWords(sentence);
@@ -1608,6 +1612,58 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
         WORKSPACE_APP_PROBLEM_WORDS[WorkspaceAppProblem.SigningSecretRefused]
           .fix,
       ]);
+    }
+  });
+
+  /*
+   * #13405: a Microsoft Teams app's fix that sets its settings and restarts
+   * OneUptime - an app Entra ID cannot find, a sign-in it refuses, Teams'
+   * messages for another app ID - names the quickstart's .env and up -d
+   * there. No Slack or Teams app's fix tells the quickstart to restart
+   * OneUptime without saying how; every other install reads the fix it
+   * read before.
+   */
+  test("on the quickstart, no Slack or Teams app's fix restarts OneUptime without its .env and up -d", () => {
+    const fixOn: (
+      problem: WorkspaceAppProblem,
+      installKind: ServerInstallKind | undefined,
+    ) => string = (
+      problem: WorkspaceAppProblem,
+      installKind: ServerInstallKind | undefined,
+    ): string => {
+      return getInstallKindWords({
+        installKind: installKind,
+        both: WORKSPACE_APP_PROBLEM_WORDS[problem].fix,
+        byInstallKind: INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem],
+      });
+    };
+
+    const restartsOneUptime: RegExp = /restart OneUptime/i;
+
+    for (const problem of Object.values(WorkspaceAppProblem)) {
+      const fix: string = fixOn(problem, QUICKSTART);
+
+      expect({ problem, restarts: restartsOneUptime.test(fix) }).toEqual({
+        problem,
+        restarts: false,
+      });
+
+      if (INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON[problem]) {
+        expect(fix).toContain(".env beside compose.quickstart.yml");
+        expect(fix).toContain("docker compose -f compose.quickstart.yml up -d");
+      }
+    }
+
+    for (const problem of [
+      WorkspaceAppProblem.AppNotFound,
+      WorkspaceAppProblem.SignInRefused,
+      WorkspaceAppProblem.BotAppIdMismatch,
+    ]) {
+      for (const installKind of NOT_QUICKSTART) {
+        expect(fixOn(problem, installKind)).toBe(
+          WORKSPACE_APP_PROBLEM_WORDS[problem].fix,
+        );
+      }
     }
   });
 
@@ -2068,4 +2124,95 @@ describe("the Capacity page's and its emails' settings", () => {
       }
     }
   });
+
+  /*
+   * The standalone quickstart (#13405): the .env beside
+   * compose.quickstart.yml and docker compose -f compose.quickstart.yml up
+   * -d, never config.env, npm or a Helm value. Every other install reads
+   * the sentence it read before.
+   */
+  test("on the quickstart, each setting a check says is the quickstart's own; every other install reads its own as before", () => {
+    const quickstart: Array<InstanceCapacityResult> =
+      InstanceCapacityUtil.evaluate({ facts: capacityFacts(QUICKSTART) });
+
+    expect(quickstart).toHaveLength(6);
+
+    for (const result of quickstart) {
+      expect(result.installKind).toBe(QUICKSTART);
+      expect({
+        setting: result.setting,
+        forbidden: NOT_ON_THE_QUICKSTART.exec(said(result))?.[0],
+      }).toEqual({ setting: result.setting, forbidden: undefined });
+    }
+
+    expect(
+      said(
+        quickstart.find((result: InstanceCapacityResult): boolean => {
+          return result.setting === InstanceCapacitySetting.ValkeyMemory;
+        })!,
+      ),
+    ).toBe(
+      "Give Valkey more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. On an external Valkey, raise its maxmemory.",
+    );
+
+    for (const setting of SETTINGS) {
+      const on: (typeof INSTANCE_CAPACITY_SETTINGS)[InstanceCapacitySetting]["on"] =
+        INSTANCE_CAPACITY_SETTINGS[setting].on;
+
+      expect(InstanceCapacityUtil.getSettingSentence(setting, QUICKSTART)).toBe(
+        on[ServerInstallKind.DockerComposeQuickstart],
+      );
+      expect(
+        InstanceCapacityUtil.getSettingSentence(
+          setting,
+          ServerInstallKind.DockerCompose,
+        ),
+      ).toBe(on[ServerInstallKind.DockerCompose]);
+      expect(
+        InstanceCapacityUtil.getSettingSentence(
+          setting,
+          ServerInstallKind.Kubernetes,
+        ),
+      ).toBe(on[ServerInstallKind.Kubernetes]);
+
+      for (const installKind of [ServerInstallKind.Unknown, undefined]) {
+        expect(
+          InstanceCapacityUtil.getSettingSentence(setting, installKind),
+        ).toEqual({
+          template: INSTANCE_CAPACITY_SETTINGS[setting].template,
+          slots: INSTANCE_CAPACITY_SETTINGS[setting].slots,
+        });
+      }
+    }
+  });
+});
+
+/*
+ * WHAT ADOPT ENCRYPTION_SECRET SAYS NEXT (#13405): on the standalone
+ * quickstart, the .env beside compose.quickstart.yml and its own docker
+ * compose commands; every other install reads the words for both.
+ */
+describe("Adopt ENCRYPTION_SECRET's words, by install", () => {
+  test.each(["adopted", "incomplete"] as const)(
+    "%s: the quickstart reads its own words, every other install the words for both",
+    (words: "adopted" | "incomplete") => {
+      expectQuickstartWords({
+        name: words,
+        quickstart: getEncryptionSecretAdoptionWords({
+          words: words,
+          installKind: QUICKSTART,
+        }),
+        both: ENCRYPTION_SECRET_ADOPTION_WORDS[words],
+      });
+
+      for (const installKind of NOT_QUICKSTART) {
+        expect(
+          getEncryptionSecretAdoptionWords({
+            words: words,
+            installKind: installKind,
+          }),
+        ).toBe(ENCRYPTION_SECRET_ADOPTION_WORDS[words]);
+      }
+    },
+  );
 });

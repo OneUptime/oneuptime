@@ -708,6 +708,45 @@ describe("Docker Compose", () => {
       { kind: CapacityPlanChangeKind.Quickstart, code: null },
     ]);
   });
+
+  // The standalone quickstart has no config.env, npm script or Helm chart (#13405).
+  test("the quickstart's change names the installs that run more, never config.env, npm or Helm", () => {
+    const words: CapacityPlanWords = wordsOf(
+      CapacityPlanUtil.plan(
+        factsOf({
+          telemetry: telemetryAt(40),
+          install: {
+            kind: ServerInstallKind.DockerComposeQuickstart,
+            helm: null,
+            compose: null,
+          },
+        }),
+      ),
+    );
+
+    expect(words.changes).toEqual([
+      {
+        lead: "The quickstart runs one size. For more, install OneUptime with the Docker Compose installer, which runs up to medium, or on Kubernetes, which runs every profile.",
+        code: null,
+        then: null,
+        thenCode: null,
+      },
+    ]);
+
+    for (const sentence of [
+      words.next,
+      ...words.changes.map(
+        (change: CapacityPlanWords["changes"][number]): string => {
+          return change.lead;
+        },
+      ),
+      ...words.measured,
+    ]) {
+      expect(sentence).not.toMatch(
+        /config\.env|\bnpm\b|\bHelm\b|\bhelm\b|kubectl/,
+      );
+    }
+  });
 });
 
 describe("a server whose install could not be told", () => {
