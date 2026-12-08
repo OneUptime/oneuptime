@@ -102,8 +102,18 @@ const CUSTOM_CHANNELS_FILES: ReadonlyArray<string> = [
   "ee/AdminDashboard/CustomChannels/CustomChannelsPaths.ts",
 ];
 
-// The page's words a translation keeps as written: a name and a URL.
-const CUSTOM_CHANNELS_AS_WRITTEN: ReadonlyArray<string> = ["CorpoApp"];
+/*
+ * The page's words a translation keeps as written: its placeholders' example
+ * values - an app's name, an MQTT client identifier's prefix (#13445) - and
+ * the PEM headers a certificate or a key starts with, which no language
+ * translates.
+ */
+const CUSTOM_CHANNELS_AS_WRITTEN: ReadonlyArray<string> = [
+  "CorpoApp",
+  "oneuptime-notifier",
+  "-----BEGIN CERTIFICATE-----",
+  "-----BEGIN PRIVATE KEY-----",
+];
 
 type Locale = Record<string, unknown>;
 

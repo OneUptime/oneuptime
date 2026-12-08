@@ -7481,7 +7481,7 @@
   "Webhook Public Key": "Webhook 公钥",
   "authentication refused": "身份验证被拒绝",
   "broker refused delivery": "代理拒绝投递",
-  "HTTP Webhook": "HTTP Webhook",
+  "HTTP Webhook": "Webhook（HTTP）",
   "MQTT Broker": "MQTT 代理",
   "0 — At most once": "0 — 最多一次",
   "1 — At least once (Recommended)": "1 — 至少一次（推荐）",
