@@ -982,6 +982,14 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/Runbook/RunbookCredentialsRemoval.ts": {
     "(module) KubernetesCluster": Why.Migration,
   },
+  /*
+   * A run whose queue job was lost too often or too long, failed by a
+   * compare-and-set (#12934): recorded as OneUptime's, as a run timed out
+   * is.
+   */
+  "packages/Common/Server/Utils/Runbook/RunbookLostRuns.ts": {
+    "RunbookLostRuns.requeueOrFailRun RunbookExecution": Why.Recorded,
+  },
   "packages/Common/Server/Utils/Runbook/RunbookVariablesMove.ts": {
     "(module) Runbook": Why.Migration,
   },
