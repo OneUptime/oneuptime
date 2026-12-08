@@ -56,6 +56,7 @@ import runEpisodeInactivityResolve, {
   getInactiveEpisodesSql,
 } from "../../../FeatureSet/Workers/Utils/EpisodeInactivityResolve";
 import CronRunReport from "../../../FeatureSet/Workers/Utils/CronRunReport";
+import InMemoryEpisodeLocks from "./InMemoryEpisodeLocks";
 
 const NOW: Date = new Date("2026-12-03T10:00:00.000Z");
 const TIMEOUT_MINUTES: number = 30;
@@ -127,6 +128,10 @@ class FakeDatabase {
   public afterPageRead: ((call: QueryCall) => void) | null = null;
   // Runs as a resolve starts.
   public onResolve: ((episodeId: string) => void) | null = null;
+  // The episodes' membership locks (EpisodeMembershipLock), in memory.
+  public locks: InMemoryEpisodeLocks = new InMemoryEpisodeLocks();
+  // Each re-read and resolve, and whether its episode's lock was held for it.
+  public stepsUnderLock: Array<{ what: string; locked: boolean }> = [];
 
   public addRule(ruleId: ObjectID, rule: Partial<FakeRule> = {}): ObjectID {
     this.rules.set(ruleId.toString(), {
@@ -248,6 +253,10 @@ class FakeDatabase {
 
         if (read === "one-episode") {
           this.events.push(`read ${idParam}`);
+          this.stepsUnderLock.push({
+            what: `read ${idParam}`,
+            locked: this.locks.isHeld(idParam!),
+          });
         } else if (this.afterPageRead) {
           this.afterPageRead(call);
         }
@@ -265,6 +274,10 @@ class FakeDatabase {
       },
       resolveEpisode: async (episodeId: ObjectID): Promise<void> => {
         this.events.push(`resolve ${episodeId.toString()}`);
+        this.stepsUnderLock.push({
+          what: `resolve ${episodeId.toString()}`,
+          locked: this.locks.isHeld(episodeId),
+        });
         this.onResolve?.(episodeId.toString());
         this.resolvesInFlight++;
         this.mostResolvesInFlight = Math.max(
@@ -286,6 +299,12 @@ class FakeDatabase {
         } finally {
           this.resolvesInFlight--;
         }
+      },
+      withEpisodeLock: <T>(
+        episodeId: ObjectID,
+        work: () => Promise<T>,
+      ): Promise<T> => {
+        return this.locks.withLock(episodeId, work);
       },
     };
   }
@@ -858,5 +877,96 @@ describe("getInactiveEpisodesSql", () => {
     expect(oneEpisode.replace(` AND "episode"."_id" = $3::uuid`, "")).toBe(
       firstPage,
     );
+  });
+});
+
+/*
+ * #13294: a new alert (incident) joining an episode as the job resolves it
+ * was resolved with it - the episode's resolve moves every member in it.
+ * Now the episode is read again, and resolved, holding its membership lock,
+ * the one the grouping engine holds while it adds a member to it.
+ */
+describe("read again, and resolved, holding the episode's membership lock (#13294)", () => {
+  test("the re-read and the resolve both run holding the episode's lock, given back after", async () => {
+    const rule: ObjectID = db.addRule(id("rrrrrrrr", 1));
+    db.addEpisode({
+      id: id("eeeeeeee", 1),
+      ruleId: rule,
+      lastMemberAddedAt: minutesBeforeNow(TIMEOUT_MINUTES + 1),
+    });
+
+    await runEpisodeInactivityResolve({ kind: db.kind(), report });
+
+    expect(db.stepsUnderLock).toEqual([
+      { what: `read ${id("eeeeeeee", 1).toString()}`, locked: true },
+      { what: `resolve ${id("eeeeeeee", 1).toString()}`, locked: true },
+    ]);
+    expect(db.locks.events).toEqual([
+      `lock ${id("eeeeeeee", 1).toString()}`,
+      `unlock ${id("eeeeeeee", 1).toString()}`,
+    ]);
+  });
+
+  test("a job that reaches an episode an alert is joining waits, then finds it no longer quiet and leaves it open", async () => {
+    const rule: ObjectID = db.addRule(id("rrrrrrrr", 1));
+    const episodeId: ObjectID = id("eeeeeeee", 1);
+    db.addEpisode({
+      id: episodeId,
+      ruleId: rule,
+      lastMemberAddedAt: minutesBeforeNow(TIMEOUT_MINUTES + 1),
+    });
+
+    // The grouping engine holds the episode's lock, adding an alert to it.
+    let engineMayAdd: () => void = (): void => {};
+    const engineGate: Promise<void> = new Promise<void>(
+      (resolve: () => void) => {
+        engineMayAdd = resolve;
+      },
+    );
+    const engine: Promise<void> = db.locks.withLock(
+      episodeId,
+      async (): Promise<void> => {
+        await engineGate;
+        db.episode(episodeId).lastMemberAddedAt = new Date(NOW);
+      },
+    );
+
+    const job: Promise<EpisodeInactivityResolveResult> =
+      runEpisodeInactivityResolve({ kind: db.kind(), report });
+
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 20);
+    });
+    // The page found it due; the job waits for the engine.
+    expect(db.stepsUnderLock).toEqual([]);
+
+    engineMayAdd();
+    await engine;
+    const result: EpisodeInactivityResolveResult = await job;
+
+    expect(result.episodesResolved).toBe(0);
+    expect(result.episodesNoLongerDue).toBe(1);
+    expect(db.resolved).toEqual([]);
+    expect(db.episode(episodeId).resolvedAt).toBeNull();
+  });
+
+  test("an episode whose resolve fails gives its lock back", async () => {
+    const rule: ObjectID = db.addRule(id("rrrrrrrr", 1));
+    db.addEpisode({
+      id: id("eeeeeeee", 1),
+      ruleId: rule,
+      lastMemberAddedAt: minutesBeforeNow(TIMEOUT_MINUTES + 1),
+    });
+    db.failResolveOf.add(id("eeeeeeee", 1).toString());
+
+    const result: EpisodeInactivityResolveResult =
+      await runEpisodeInactivityResolve({ kind: db.kind(), report });
+
+    expect(result.episodesFailed).toBe(1);
+    expect(db.locks.isHeld(id("eeeeeeee", 1))).toBe(false);
+    expect(db.locks.events).toEqual([
+      `lock ${id("eeeeeeee", 1).toString()}`,
+      `unlock ${id("eeeeeeee", 1).toString()}`,
+    ]);
   });
 });
