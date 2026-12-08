@@ -1,6 +1,6 @@
 # Matrix
 
-Forbind OneUptime til enhver Matrix-homeserver (Synapse, Dendrite, Conduit) og suveræne Matrix-miljøer som Element, Tchap og BwMessenger. Send hændelser, alarmer, episoder, planlagt vedligeholdelse, monitorer, SLO'er og vagtopdateringer til Matrix-rum, opret automatisk private hændelsesrum og reager med botkommandoer eller reaktioner.
+Forbind OneUptime til enhver Matrix-homeserver (Synapse, Dendrite, Conduit) og suveræne Matrix-miljøer som Element, Tchap og BwMessenger. Send hændelser, advarsler, episoder, planlagt vedligeholdelse, monitorer, SLO'er og vagtopdateringer til Matrix-rum, opret automatisk private hændelsesrum og reager med botkommandoer eller reaktioner.
 
 :::cards
 - [Forbind Matrix](#forbind-matrix): Opret en botkonto på din homeserver og forbind projektet.
@@ -58,7 +58,7 @@ Indtil et workspace er forbundet, indeholder sektionen **Arbejdsområde** i menu
 
 ### Tilføj en notifikationsregel
 
-Gå til **Hændelser** > **Arbejdsområde** > **Matrix** (eller Alarmer, Monitorer, Vagtplan, Vedligeholdelse, Sikkerhedshændelser eller SLO'er) og opret en regel. Sektionen **Arbejdsområde** viser kun de chat-workspaces, dit projekt har forbundet, så **Matrix** vises der, så snart det er forbundet. Se [Notifikationsregler](#notifikationsregler).
+Gå til **Hændelser** > **Arbejdsområde** > **Matrix** (eller Advarsler, Monitorer, Vagtplan, Vedligeholdelse, Sikkerhedshændelser eller SLO'er) og opret en regel. Sektionen **Arbejdsområde** viser kun de chat-workspaces, dit projekt har forbundet, så **Matrix** vises der, så snart det er forbundet. Se [Notifikationsregler](#notifikationsregler).
 :::
 
 Bottens adgangstoken og Appservice-`hs_token` gemmes kun krypteret på OneUptime-serveren og sendes aldrig tilbage til browseren.
@@ -84,7 +84,7 @@ Hvert link kan kun bruges én gang, er bundet til browsersessionen og udløber e
 Matrix-regler virker i alle syv produkter under **Arbejdsområde** > **Matrix**: **Hændelser**, **Alarmer**, **Planlagt vedligeholdelse**, **Monitorer**, **Vagtplan**, **Sikkerhedshændelser** og **SLO'er**. Se [Notifikationsregler](/docs/workspace-connections/slack#notifikationsregler).
 
 - **Eksisterende rum**: angiv rumnavne, aliaser (`#ops:matrix.internal.gov`) eller kanoniske rum-id'er (`!roomid:matrix.internal.gov`) adskilt med komma.
-- **Automatiske hændelsesrum**: OneUptime opretter et rum pr. hændelse, alarm, episode eller vedligeholdelseshændelse, inviterer tilknyttede deltagere og viser **Åbn i Matrix** samt kortet **Matrix-rum**.
+- **Automatiske hændelsesrum**: OneUptime opretter et rum pr. hændelse, advarsel, episode eller vedligeholdelseshændelse, inviterer tilknyttede deltagere og viser **Åbn i Matrix** samt kortet **Matrix-rum**.
 - **Formaterede beskeder**: OneUptime sender både ren tekst (`body`) og renset `org.matrix.custom.html` (`formatted_body`) og neutraliserer `@room` i citerede tekster.
 
 ## Botkommandoer og Appservice
@@ -93,16 +93,16 @@ Registrer OneUptime som Matrix Application Service (Appservice) i Synapse eller 
 
 ### Understøttede kommandoer og reaktioner
 
-I ethvert Matrix-rum tilknyttet en hændelse, alarm eller episode:
+I ethvert Matrix-rum tilknyttet en hændelse, advarsel eller episode:
 
 | Handling i Matrix | Virkning i OneUptime |
 | --- | --- |
-| `!ack` / `!acknowledge` | Anerkender den tilknyttede hændelse, alarm eller episode som afsenderen. |
-| `!resolve` | Løser den tilknyttede hændelse, alarm eller episode som afsenderen. |
+| `!ack` / `!acknowledge` | Anerkender den tilknyttede hændelse, advarsel eller episode som afsenderen. |
+| `!resolve` | Løser den tilknyttede hændelse, advarsel eller episode som afsenderen. |
 | `!note <message>` | Tilføjer en privat intern note til det tilknyttede element. |
 | `!help` | Sender listen over understøttede kommandoer til rummet. |
-| 👀 / 👍 | Anerkender den tilknyttede hændelse, alarm eller episode. |
-| ✅ | Løser den tilknyttede hændelse, alarm eller episode. |
+| 👀 / 👍 | Anerkender den tilknyttede hændelse, advarsel eller episode. |
+| ✅ | Løser den tilknyttede hændelse, advarsel eller episode. |
 
 ### Synapse Appservice-registrering
 
