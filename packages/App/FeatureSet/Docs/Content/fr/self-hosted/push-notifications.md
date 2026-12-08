@@ -260,6 +260,19 @@ Si rien de tout cela n'aide, écrivez-nous à [hello@oneuptime.com](mailto:hello
 
 L'Admin Dashboard indique que le push échoue quand les notifications push du serveur ne partent plus : le relais push, Expo Push ou Web Push les a refusées, ou n'a pas pu être joint. Il l'indique aussi quand un accusé de livraison dit qu'Apple ou Google a refusé les identifiants push, bien qu'Expo continue d'accepter les push. Il indique depuis quand, et ce qui a été répondu ou ce qu'il faut faire. Un push refusé par un seul appareil, par exemple vers une app désinstallée, ne compte pas. Dès qu'un push repart, le push est indiqué comme fonctionnant ; après des identifiants refusés, seulement quand un accusé dit qu'un push vers ce type de téléphone, iPhone ou Android, a été livré, environ 15 minutes après son envoi. Envoyez une notification push de test pour le vérifier.
 
+## Air-Gapped Push with UnifiedPush
+
+Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+
+For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+
+1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
+2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
+3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
+4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+
+For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+
 ## Étapes suivantes
 
 :::cards

@@ -101,7 +101,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | 属性 | 値 |
 | --- | --- |
 | `notification.channel` | `email`、`sms`、`call`、`whatsapp`、`telegram`、`push`、`webhook`、`slack`、`microsoft_teams`、`mattermost`、`custom_channel` |
-| `notification.provider` | `twilio`、`sms_and_call_gateway`、`http_template`、`smpp`、`snpp`、`aws_end_user_messaging`、`amazon_sns`、`telnyx`、`vonage`、`plivo`、`azure_communication_services`、`sinch`、`sip_voice_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`webhook`、`custom_channel`、または何も渡されなかった場合は `none` |
+| `notification.provider` | `twilio`、`sms_and_call_gateway`、`http_template`、`smpp`、`snpp`、`aws_end_user_messaging`、`amazon_sns`、`telnyx`、`vonage`、`plivo`、`azure_communication_services`、`sinch`、`sip_voice_gateway`、`smtp`、`sendgrid`、`amazon_ses`、`mailgun`、`postmark`、`resend`、`microsoft_graph`、`expo`、`push_relay`、`web_push`、`unified_push`、`meta_whatsapp`、`telegram_bot_api`、`slack`、`microsoft_teams`、`mattermost`、`webhook`、`custom_channel`、または何も渡されなかった場合は `none` |
 | `notification.provider.config` | インストール自身のアカウントと設定には `global`。プロジェクト独自の SMS と通話のプロバイダー、SMTP サーバー、Webhook、ワークスペース接続には `project` で、その失敗はプロジェクトが直すものです |
 | `notification.on_call_page` | オンコール呼び出しの通知なら `true`、それ以外は `false` |
 | `outcome` | 次のとおり、`success`、`failure`、`not_sent` |

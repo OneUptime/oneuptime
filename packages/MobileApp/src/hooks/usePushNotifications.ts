@@ -34,6 +34,13 @@ import {
 } from "../storage/preferences";
 import type { CriticalAlertSoundIdValue } from "../notifications/criticalAlertSounds";
 import { refreshForPush } from "../notifications/pushRefresh";
+import {
+  getPushTransportPreference,
+  obtainUnifiedPushToken,
+  subscribeUnifiedPushMessages,
+  type PushTransportPreference,
+  type UnifiedPushEnvelope,
+} from "../notifications/unifiedPush";
 import { queryClient } from "../api/queryClient";
 import logger from "../utils/logger";
 
@@ -234,23 +241,54 @@ export function usePushNotifications(navigationRef: unknown): void {
       lastRegistrationStartedAtRef.current = Date.now();
 
       let token: string | null = null;
-      let attempt: number = 0;
+      let resolvedDeviceType: "unifiedpush" | undefined = undefined;
+      const transportPreference: PushTransportPreference =
+        Platform.OS === "android" ? await getPushTransportPreference() : "expo";
 
-      // Retry obtaining the push token
-      while (!token && attempt < maxAttempts && !cancelled) {
-        token = await requestPermissionsAndGetToken({
-          askForPermission: askForPermission,
-        });
-        if (!token && !cancelled) {
-          attempt++;
-          if (attempt < maxAttempts) {
-            logger.warn(
-              `[PushNotifications] Push token not available, retrying in ${RETRY_DELAY_MS}ms (attempt ${attempt}/${maxAttempts})`,
-            );
-            await new Promise<void>((resolve: () => void): void => {
-              setTimeout(resolve, RETRY_DELAY_MS);
-            });
+      if (Platform.OS === "android" && transportPreference === "unifiedpush") {
+        token = await obtainUnifiedPushToken();
+        if (token) {
+          resolvedDeviceType = "unifiedpush";
+        }
+      }
+
+      if (!token && transportPreference !== "unifiedpush") {
+        let attempt: number = 0;
+
+        // Retry obtaining the push token
+        while (!token && attempt < maxAttempts && !cancelled) {
+          token = await requestPermissionsAndGetToken({
+            askForPermission: askForPermission,
+          });
+          if (!token && !cancelled) {
+            attempt++;
+            if (attempt < maxAttempts) {
+              logger.warn(
+                `[PushNotifications] Push token not available, retrying in ${RETRY_DELAY_MS}ms (attempt ${attempt}/${maxAttempts})`,
+              );
+              await new Promise<void>((resolve: () => void): void => {
+                setTimeout(resolve, RETRY_DELAY_MS);
+              });
+            }
           }
+        }
+      }
+
+      /*
+       * On de-Googled Android handsets without Google Play Services / FCM,
+       * Expo cannot issue a token. Automatically fall back to an installed
+       * UnifiedPush distributor (for example self-hosted ntfy or NextPush).
+       */
+      if (
+        !token &&
+        !cancelled &&
+        Platform.OS === "android" &&
+        transportPreference === "auto"
+      ) {
+        const unifiedPushToken: string | null = await obtainUnifiedPushToken();
+        if (unifiedPushToken) {
+          token = unifiedPushToken;
+          resolvedDeviceType = "unifiedpush";
         }
       }
 
@@ -332,6 +370,7 @@ export function usePushNotifications(navigationRef: unknown): void {
             await registerPushDevice({
               deviceToken: token,
               projectId: project._id,
+              ...(resolvedDeviceType ? { deviceType: resolvedDeviceType } : {}),
               ...(isCriticalAlertEnabled !== undefined
                 ? { isCriticalAlertEnabled: isCriticalAlertEnabled }
                 : {}),
@@ -431,12 +470,24 @@ export function usePushNotifications(navigationRef: unknown): void {
       },
     );
 
+    const unifiedPushSub: { remove: () => void } | null =
+      Platform.OS === "android"
+        ? subscribeUnifiedPushMessages(
+            (envelope: UnifiedPushEnvelope): void => {
+              refreshForPush(queryClient, envelope.data);
+            },
+          )
+        : null;
+
     return (): void => {
       if (receivedListenerRef.current) {
         receivedListenerRef.current.remove();
       }
       if (responseListenerRef.current) {
         responseListenerRef.current.remove();
+      }
+      if (unifiedPushSub) {
+        unifiedPushSub.remove();
       }
     };
   }, []);

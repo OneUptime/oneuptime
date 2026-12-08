@@ -101,7 +101,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | ویژگی | مقادیر |
 | --- | --- |
 | `notification.channel` | `email`، `sms`، `call`، `whatsapp`، `telegram`، `push`، `webhook`، `slack`، `microsoft_teams`، `mattermost`، `custom_channel` |
-| `notification.provider` | `twilio`، `sms_and_call_gateway`، `http_template`، `smpp`، `snpp`، `aws_end_user_messaging`، `amazon_sns`، `telnyx`، `vonage`، `plivo`، `azure_communication_services`، `sinch`، `sip_voice_gateway`، `smtp`، `sendgrid`، `amazon_ses`، `mailgun`، `postmark`، `resend`، `microsoft_graph`، `expo`، `push_relay`، `web_push`، `meta_whatsapp`، `telegram_bot_api`، `slack`، `microsoft_teams`، `mattermost`، `webhook`، `custom_channel`، یا `none` وقتی هیچ چیزی به هیچ‌کدام سپرده نشده است |
+| `notification.provider` | `twilio`، `sms_and_call_gateway`، `http_template`، `smpp`، `snpp`، `aws_end_user_messaging`، `amazon_sns`، `telnyx`، `vonage`، `plivo`، `azure_communication_services`، `sinch`، `sip_voice_gateway`، `smtp`، `sendgrid`، `amazon_ses`، `mailgun`، `postmark`، `resend`، `microsoft_graph`، `expo`، `push_relay`، `web_push`، `unified_push`، `meta_whatsapp`، `telegram_bot_api`، `slack`، `microsoft_teams`، `mattermost`، `webhook`، `custom_channel`، یا `none` وقتی هیچ چیزی به هیچ‌کدام سپرده نشده است |
 | `notification.provider.config` | `global` برای حساب و تنظیمات خود نصب؛ `project` برای ارائه‌دهندهٔ پیامک و تماس، سرور SMTP، وب‌هوک یا اتصال فضای کاری خود یک پروژه، که رفع خطاهایشان با خود پروژه است |
 | `notification.on_call_page` | `true` برای اعلان یک فراخوان آنکال، در غیر این صورت `false` |
 | `outcome` | `success`، `failure` یا `not_sent`، مانند زیر |

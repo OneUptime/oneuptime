@@ -40,7 +40,7 @@ import {
   readPagingLadderDefault,
 } from "Common/Types/NotificationRule/PagingLadderDefault";
 import ObjectID from "Common/Types/ObjectID";
-import { isExpoPushDeviceType } from "Common/Types/PushNotification/ExpoPushDeviceType";
+import { isMobilePushDeviceType } from "Common/Types/PushNotification/ExpoPushDeviceType";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -403,7 +403,7 @@ export const loadOwnPagingMethods: (
         column: "userPushId",
         model: model,
         isVerified: true,
-        hasPushLevel: isExpoPushDeviceType(model.deviceType),
+        hasPushLevel: isMobilePushDeviceType(model.deviceType),
       });
     }),
     ...emails.map((model: UserEmail) => {

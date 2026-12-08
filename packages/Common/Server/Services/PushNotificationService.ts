@@ -2,7 +2,16 @@ import { PUSH_NOTIFICATION_SENT_MESSAGE } from "../../Types/OnCallDutyPolicy/OnC
 import PushNotificationRequest from "../../Types/PushNotification/PushNotificationRequest";
 import PushNotificationMessage from "../../Types/PushNotification/PushNotificationMessage";
 import PushDeviceType from "../../Types/PushNotification/PushDeviceType";
-import { isExpoPushDeviceType } from "../../Types/PushNotification/ExpoPushDeviceType";
+import {
+  isExpoPushDeviceType,
+  isMobilePushDeviceType,
+} from "../../Types/PushNotification/ExpoPushDeviceType";
+import UnifiedPushCrypto, {
+  UnifiedPushSubscription,
+} from "../Utils/PushNotification/UnifiedPushCrypto";
+import UnifiedPushSender, {
+  UnifiedPushHttpError,
+} from "../Utils/PushNotification/UnifiedPushSender";
 import {
   PUSH_NOT_SENT_TO_APP_THAT_NO_LONGER_RECEIVES_MESSAGE,
   PUSH_NOT_SENT_TO_BROWSER_THAT_NO_LONGER_RECEIVES_MESSAGE,
@@ -426,7 +435,7 @@ export default class PushNotificationService {
   public static getNotSentToUnverifiedDeviceMessage(
     deviceType: PushDeviceType | string | undefined,
   ): string {
-    if (isExpoPushDeviceType(deviceType)) {
+    if (isMobilePushDeviceType(deviceType)) {
       return PUSH_NOT_SENT_TO_APP_THAT_NO_LONGER_RECEIVES_MESSAGE;
     }
 
@@ -885,6 +894,22 @@ export default class PushNotificationService {
               },
               (): Promise<void> => {
                 return this.sendWebPushNotification(
+                  device.token,
+                  request.message,
+                  options,
+                );
+              },
+            ),
+          );
+        } else if (request.deviceType === PushDeviceType.UnifiedPush) {
+          promises.push(
+            this.measureDeviceSend(
+              {
+                provider: NotificationDeliveryProvider.UnifiedPush,
+                options: options,
+              },
+              (): Promise<void> => {
+                return this.sendUnifiedPushNotification(
                   device.token,
                   request.message,
                   options,
@@ -1548,6 +1573,122 @@ export default class PushNotificationService {
     } catch (markError) {
       logger.error(
         `Could not mark the devices of a gone ${data.whatIsGone}: ${markError}`,
+      );
+    }
+  }
+
+  private static async stopSendingToGoneUnifiedPushSubscription(
+    deviceToken: string,
+  ): Promise<void> {
+    await PushNotificationService.stopSendingToGoneDevices({
+      whatIsGone: "UnifiedPush subscription",
+      markAsGone: (): Promise<number> => {
+        return UserPushService.markUnifiedPushSubscriptionAsGone({
+          deviceToken: deviceToken,
+        });
+      },
+    });
+  }
+
+  private static async sendUnifiedPushNotification(
+    deviceToken: string,
+    message: PushNotificationMessage,
+    _options: PushNotificationOptions,
+  ): Promise<void> {
+    let subscription: UnifiedPushSubscription;
+
+    try {
+      subscription = UnifiedPushCrypto.parseSubscription(deviceToken);
+    } catch (parseError) {
+      throw new PushSendFailure(
+        (parseError as Error).message ||
+          "Invalid UnifiedPush subscription format.",
+        PushFailureOwner.Device,
+      );
+    }
+
+    const delivery: ExpoDeliveryOptions = this.getExpoDeliveryOptions(
+      message,
+      PushDeviceType.Android,
+    );
+    const dataPayload: { [key: string]: string } =
+      this.buildExpoDataPayload(message);
+
+    const envelope: JSONObject = {
+      version: 1,
+      title: message.title || "",
+      body: message.body || "",
+      data: dataPayload,
+      channelId: delivery.channelId,
+      isCriticalAlert: Boolean(message.isCriticalAlert),
+      ...(message.criticalAlertSound
+        ? { criticalAlertSound: message.criticalAlertSound }
+        : {}),
+      ...(delivery.categoryId ? { categoryId: delivery.categoryId } : {}),
+      ...(message.url || message.clickAction
+        ? { url: message.url || message.clickAction }
+        : {}),
+    };
+
+    try {
+      await UnifiedPushSender.send({
+        subscription: subscription,
+        payload: envelope,
+        isCriticalAlert: Boolean(message.isCriticalAlert),
+      });
+
+      logger.info("UnifiedPush notification sent successfully");
+    } catch (error: unknown) {
+      if (error instanceof PushSendFailure) {
+        throw error;
+      }
+
+      if (error instanceof UnifiedPushHttpError) {
+        if (error.statusCode === 404 || error.statusCode === 410) {
+          await PushNotificationService.stopSendingToGoneUnifiedPushSubscription(
+            deviceToken,
+          );
+
+          throw new PushSendFailure(
+            `The UnifiedPush distributor no longer accepts this device's endpoint (HTTP ${error.statusCode}). The device is marked as not receiving notifications; open the mobile app on it to register it again.`,
+            PushFailureOwner.Device,
+          );
+        }
+
+        const owner: PushFailureOwner =
+          error.statusCode === 429
+            ? PushFailureOwner.Throttled
+            : error.statusCode === 413
+              ? PushFailureOwner.Message
+              : error.statusCode >= 500 || error.statusCode === 401
+                ? PushFailureOwner.Server
+                : PushFailureOwner.Device;
+
+        throw new PushSendFailure(
+          UnifiedPushSender.scrubEndpoint(error.message, subscription.endpoint),
+          owner,
+        );
+      }
+
+      const rawMessage: string =
+        ProxyTunnelRefusal.describe(error) ||
+        (error instanceof Error ? error.message : String(error)) ||
+        "Failed to send UnifiedPush notification.";
+
+      const scrubbedMessage: string = UnifiedPushSender.scrubEndpoint(
+        rawMessage,
+        subscription.endpoint,
+      );
+
+      logger.error(
+        `Failed to send UnifiedPush notification: ${scrubbedMessage}`,
+      );
+
+      throw new PushSendFailure(
+        scrubbedMessage,
+        error instanceof BadDataException
+          ? PushFailureOwner.Device
+          : PushFailureOwner.Server,
       );
     }
   }

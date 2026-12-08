@@ -121,6 +121,8 @@ export enum NotificationDeliveryProvider {
   PushRelay = "push_relay",
   // A browser's push service (VAPID).
   WebPush = "web_push",
+  // A self-hosted or third-party UnifiedPush distributor (RFC 8291).
+  UnifiedPush = "unified_push",
   MetaWhatsApp = "meta_whatsapp",
   TelegramBotApi = "telegram_bot_api",
   Slack = "slack",

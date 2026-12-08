@@ -54,7 +54,7 @@ import { getPagingLadderCellKey } from "Common/Types/NotificationRule/PagingLadd
 import NotificationRuleType from "Common/Types/NotificationRule/NotificationRuleType";
 import PushNotificationLevel from "Common/Types/NotificationRule/PushNotificationLevel";
 import ObjectID from "Common/Types/ObjectID";
-import { isExpoPushDeviceType } from "Common/Types/PushNotification/ExpoPushDeviceType";
+import { isMobilePushDeviceType } from "Common/Types/PushNotification/ExpoPushDeviceType";
 import { isArchivedValue } from "Common/Utils/ArchivableValues";
 import ActionButtonSchema from "Common/UI/Components/ActionButton/ActionButtonSchema";
 import ArchivedTag from "Common/UI/Components/ArchivedTag/ArchivedTag";
@@ -1040,7 +1040,7 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
       return userPush.some((device: UserPush): boolean => {
         return (
           device.id?.toString() === selectedId &&
-          isExpoPushDeviceType(device.deviceType)
+          isMobilePushDeviceType(device.deviceType)
         );
       });
     }
@@ -1158,7 +1158,7 @@ const OnCallRulesTable: FunctionComponent<ComponentProps> = (
         },
       );
 
-      if (device && !isExpoPushDeviceType(device.deviceType)) {
+      if (device && !isMobilePushDeviceType(device.deviceType)) {
         hasLevel = false;
       }
 
