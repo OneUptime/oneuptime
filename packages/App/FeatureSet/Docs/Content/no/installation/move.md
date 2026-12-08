@@ -42,7 +42,7 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-Ikke kjør `npm start` ennå: Den første starten oppretter databasene, med passordene i `config.env`. La `HOST` være som den er: Lenker i e-poster, statussider, sonder og agenter bruker den alle. En nøkkel OneUptime leser fra en fil (se [Les hemmeligheter fra filer](/docs/self-hosted/hardening#read-secrets-from-files)) er ikke i `config.env`: Kopier også den filen og din `docker-compose.override.yml`, til de samme stiene.
+Ikke kjør `npm start` ennå: Den første starten oppretter databasene, med passordene i `config.env`. La `HOST` være som den er: Lenker i e-poster, statussider, sonder og agenter bruker den alle. En nøkkel OneUptime leser fra en fil (se [Les hemmeligheter fra filer](/docs/self-hosted/hardening#les-hemmeligheter-fra-filer)) er ikke i `config.env`: Kopier også den filen og din `docker-compose.override.yml`, til de samme stiene.
 
 ### Oppdater den gamle serveren
 
