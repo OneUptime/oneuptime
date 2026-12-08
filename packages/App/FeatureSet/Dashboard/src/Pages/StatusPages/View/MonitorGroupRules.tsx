@@ -121,7 +121,9 @@ const StatusPageMonitorGroupRulesPage: FunctionComponent<
           item: StatusPageMonitorGroupRule,
         ): Promise<StatusPageMonitorGroupRule> => {
           if (!props.currentProject || !props.currentProject._id) {
-            throw new BadDataException("Project ID cannot be null");
+            throw new BadDataException(
+              "No project is selected. Open a project, then create the rule again.",
+            );
           }
           item.statusPageId = modelId;
           item.projectId = new ObjectID(props.currentProject._id);
