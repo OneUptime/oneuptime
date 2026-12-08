@@ -1374,6 +1374,7 @@ import { AddOnCallNotificationToEmailLogIndexAndKey1809341010000 } from "./18093
 import { AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000 } from "./1809342000000-AddGlobalConfigRequireTwoFactorAuthForMasterAdmins";
 import { AddAlertIncidentGroupingAndAffectedResourceGrouping1809343000000 } from "./1809343000000-AddAlertIncidentGroupingAndAffectedResourceGrouping";
 import { AddAlertIncidentGroupingIndexAndKey1809343010000 } from "./1809343010000-AddAlertIncidentGroupingIndexAndKey";
+import { AddIncidentReminderTargetAndMessage1809344000000 } from "./1809344000000-AddIncidentReminderTargetAndMessage";
 
 export default [
   InitialMigration,
@@ -2752,4 +2753,5 @@ export default [
   AddGlobalConfigRequireTwoFactorAuthForMasterAdmins1809342000000,
   AddAlertIncidentGroupingAndAffectedResourceGrouping1809343000000,
   AddAlertIncidentGroupingIndexAndKey1809343010000,
+  AddIncidentReminderTargetAndMessage1809344000000,
 ];

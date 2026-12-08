@@ -721,6 +721,17 @@ jest.mock("Common/Server/Services/IncidentReminderRuleService", () => {
   };
 });
 
+jest.mock("Common/Server/Services/IncidentVideoCallService", () => {
+  return {
+    __esModule: true,
+    default: {
+      getCallsForIncident: jest.fn(async () => {
+        return [];
+      }),
+    },
+  };
+});
+
 jest.mock("Common/Server/Services/AlertReminderRuleService", () => {
   return {
     __esModule: true,

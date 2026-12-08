@@ -24,7 +24,9 @@ import ScheduledMaintenance from "../../Models/DatabaseModels/ScheduledMaintenan
 import { WorkspaceNotificationRuleUtil } from "../../Types/Workspace/NotificationRules/NotificationRuleUtil";
 import TeamMemberService from "./TeamMemberService";
 import User from "../../Models/DatabaseModels/User";
-import BaseNotificationRule from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
+import BaseNotificationRule, {
+  getExistingTeamChannelGroups,
+} from "../../Types/Workspace/NotificationRules/BaseNotificationRule";
 import CreateChannelNotificationRule from "../../Types/Workspace/NotificationRules/CreateChannelNotificationRule";
 import WorkspaceBase, {
   WorkspaceChannel,
@@ -6407,44 +6409,40 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
         data.notificationRules[ruleIndex]!;
 
       if (workspaceRules.shouldPostToExistingChannel) {
-        const existingChannelNames: Array<string> =
-          workspaceRules.existingChannelNames.split(",");
+        const teamChannelGroups: Array<{
+          teamId?: string | undefined;
+          channelNames: Array<string>;
+        }> = getExistingTeamChannelGroups(workspaceRules);
 
-        logger.debug("Existing channel names from rule:", {} as LogAttributes);
-        logger.debug(existingChannelNames, {} as LogAttributes);
+        logger.debug("Existing channel groups from rule:", {} as LogAttributes);
+        logger.debug(teamChannelGroups, {} as LogAttributes);
 
-        for (const channelName of existingChannelNames) {
-          if (!channelName) {
-            logger.debug(
-              "Empty channel name found. Skipping.",
-              {} as LogAttributes,
+        for (const group of teamChannelGroups) {
+          for (const channelName of group.channelNames) {
+            const channel: WorkspaceChannel = {
+              id: channelName,
+              name: channelName,
+              workspaceType: data.workspaceType,
+              ...(group.teamId && {
+                teamId: group.teamId,
+              }),
+            };
+
+            const keptChannel: WorkspaceChannel | undefined = channels.find(
+              (c: WorkspaceChannel) => {
+                return (
+                  c.name === channelName &&
+                  workspaceOf(c.teamId) === workspaceOf(channel.teamId)
+                );
+              },
             );
-            continue;
+
+            if (!keptChannel) {
+              channels.push(channel);
+            }
+
+            data.onRuleChannel?.(ruleIndex, keptChannel || channel);
           }
-
-          const channel: WorkspaceChannel = {
-            id: channelName,
-            name: channelName,
-            workspaceType: data.workspaceType,
-            ...(workspaceRules.existingTeam && {
-              teamId: workspaceRules.existingTeam,
-            }),
-          };
-
-          const keptChannel: WorkspaceChannel | undefined = channels.find(
-            (c: WorkspaceChannel) => {
-              return (
-                c.name === channelName &&
-                workspaceOf(c.teamId) === workspaceOf(channel.teamId)
-              );
-            },
-          );
-
-          if (!keptChannel) {
-            channels.push(channel);
-          }
-
-          data.onRuleChannel?.(ruleIndex, keptChannel || channel);
         }
       }
     }
