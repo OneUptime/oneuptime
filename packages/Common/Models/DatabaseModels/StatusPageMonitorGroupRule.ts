@@ -236,7 +236,8 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     required: true,
     canReadOnRelationQuery: true,
     title: "Status Page ID",
-    description: "ID of the status page this rule adds matching monitor groups to",
+    description:
+      "ID of the status page this rule adds matching monitor groups to",
     example: "a1b2c3d4-e5f6-4789-abcd-ef0123456789",
   })
   @Column({
