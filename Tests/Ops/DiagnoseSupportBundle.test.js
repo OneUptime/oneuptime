@@ -76,6 +76,16 @@ const SECRETS = {
   plainEnv: "plain-env-Pa55-77",
 };
 
+/*
+ * A ClickHouse user's password and an S3 secret key, in the statements
+ * ClickHouse logged (#13399): no Secret or setting holds them, so only the
+ * patterns find them.
+ */
+const STATEMENT_SECRETS = {
+  userPassword: "ch-User-Pa55word-13399",
+  s3SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+};
+
 // What a value given in the Helm values or the Deployment holds, as the chart writes them.
 const VALUES = [
   "host: oneuptime.example.com",
@@ -212,6 +222,10 @@ const releaseInTrouble = (options) => {
         `starting with ENCRYPTION_SECRET=${SECRETS.encryptionSecret}`,
         `clickhouse said ${SECRETS.clickhouse}`,
       ];
+  cluster.logs["oneuptime-clickhouse-0"] = [
+    `executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '${STATEMENT_SECRETS.userPassword}'`,
+    `executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', 'AKIAIOSFODNN7EXAMPLE', '${STATEMENT_SECRETS.s3SecretKey}')`,
+  ];
 
   for (const key of Object.keys(cluster.logs)) {
     cluster.logs[key] = linesLoggedAt(cluster.logs[key], loggedAt);
@@ -269,7 +283,9 @@ const leaksOf = (archive) => {
   const leaks = [];
 
   for (const entry of archive.entries) {
-    for (const value of Object.values(SECRETS)) {
+    for (const value of Object.values(SECRETS).concat(
+      Object.values(STATEMENT_SECRETS),
+    )) {
       for (const form of [value, JSON.stringify(value).slice(1, -1)]) {
         if (entry.text.indexOf(form) !== -1) {
           leaks.push(`${entry.path}: ${value}`);
@@ -501,6 +517,13 @@ describe("./diagnose.sh --bundle", () => {
         `${loggedAt} key was ${REDACTED}`,
         `${loggedAt} Authorization: Bearer ***REDACTED***`,
         "",
+      ].join("\n"),
+    );
+    // A ClickHouse user's password and an S3 secret key, which only the patterns find (#13399).
+    expect(files["containers/oneuptime-clickhouse-0.clickhouse.log"]).toContain(
+      [
+        `${loggedAt} executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '***REDACTED***'`,
+        `${loggedAt} executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', '***REDACTED***', '***REDACTED***')`,
       ].join("\n"),
     );
     expect(files["containers/get.txt"]).toContain("$ kubectl get pods -o wide");

@@ -280,3 +280,57 @@ describe("why a migration failed, in words (#13393)", () => {
     );
   });
 });
+
+/*
+ * A failed attempt's stack on the Health page: each frame keeps where it
+ * ran, though its function is named ...Token, and "Bearer token" its words
+ * (#13400); the password of the ClickHouse statement its error quotes is
+ * hidden, whatever its type (#13399).
+ */
+describe("why a migration failed: the frames of its stack, and the statement it quotes with its password out", () => {
+  test("a frame's location and the word after Bearer are kept, the password of IDENTIFIED WITH sha256_password BY is hidden", async () => {
+    const message: (password: string) => string = (
+      password: string,
+    ): string => {
+      return `Code: 516. DB::Exception: CREATE USER app IDENTIFIED WITH sha256_password BY ${password}: a Bearer token is required`;
+    };
+    const stack: (password: string) => string = (password: string): string => {
+      return [
+        `Error: ${message(password)}`,
+        "    at validateToken (/usr/src/app/Server/Utils/Auth.js:12:7)",
+        "    at async Object.getAccessToken (node:internal/process/task_queues:95:5)",
+      ].join("\n");
+    };
+
+    jest.spyOn(PostgresAppInstance, "getDataSource").mockReturnValue({
+      query: async (sql: string): Promise<unknown> => {
+        if (sql.includes('FROM "MigrationFailure"')) {
+          return [
+            {
+              migrationName: "AddRecordCreatedBy1809187400000",
+              errorMessage: message("'hunter2'"),
+              errorStack: stack("'hunter2'"),
+              attemptedAt: "2026-12-04T09:00:00.000Z",
+              hostName: "oneuptime-app-1",
+              appVersion: "14.0.108",
+            },
+          ];
+        }
+
+        return sql.includes("FROM migrations") ? APPLIED : [];
+      },
+    } as unknown as ReturnType<typeof PostgresAppInstance.getDataSource>);
+
+    const status: JSONObject =
+      await DEFAULT_INSTALLATION_HEALTH_READERS.migrations();
+
+    for (const kind of ["postgres", "dataMigrations"]) {
+      expect(
+        ((status[kind] as JSONObject)["recentFailures"] as JSONArray)[0],
+      ).toMatchObject({
+        errorMessage: message("'***REDACTED***'"),
+        errorStack: stack("'***REDACTED***'"),
+      });
+    }
+  });
+});
