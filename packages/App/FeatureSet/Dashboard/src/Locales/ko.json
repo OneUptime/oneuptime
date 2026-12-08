@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "Matrix 알림 규칙",
   "Send link again": "링크 다시 보내기",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Matrix 홈서버 URL과 전용 OneUptime 봇 액세스 토큰을 입력하세요. 선택 사항인 Appservice 및 웹 클라이언트 설정은 추가 필드 아래에 접혀 있습니다.",
-  "ATT&CK matrix": "ATT&CK 매트릭스"
+  "ATT&CK matrix": "ATT&CK 매트릭스",
+  "Let signed-in visitors see all requests": "로그인한 방문자가 모든 요청을 볼 수 있도록 허용",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "이 양식 또는 이 양식을 표시하는 비공개 상태 페이지에 로그인한 방문자는 팔로우 중인 요청뿐만 아니라 이 양식으로 제출된 모든 요청을 보고 답장할 수 있습니다.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "로그인한 방문자는 본인이 제출했거나 추가된 요청만 볼 수 있습니다. 동료들이 중복 요청을 등록하지 않도록 공유 팀 또는 고객 포털에서는 이 옵션을 켜세요.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "이 상태 페이지에 양식을 연결하면 방문자가 요청 탭에서 요청을 제출하고 후속 조치를 진행할 수 있습니다. 비공개 상태 페이지에서는 기존 로그인 및 SSO 세션이 그대로 유지됩니다.",
+  "Attached Forms": "연결된 양식",
+  "Select forms to show on this status page": "이 상태 페이지에 표시할 양식 선택",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "활성화된 양식이 하나 이상 연결되어 있으면 상태 페이지에 요청 탭이 표시되어 방문자가 새 요청을 제출하고 진행 중인 요청에 답장할 수 있습니다.",
+  "No forms have been created in this project yet.": "이 프로젝트에는 아직 생성된 양식이 없습니다.",
+  "Create a form in Forms": "양식에서 양식 만들기",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "로그인이 필요한 양식은 비공개 상태 페이지에 로그인한 방문자에게만 표시됩니다.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "비활성화된 양식은 연결된 상태로 유지되지만 제출 수락을 다시 켤 때까지 방문자에게 표시되지 않습니다."
 }

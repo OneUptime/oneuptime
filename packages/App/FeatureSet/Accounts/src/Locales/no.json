@@ -369,7 +369,12 @@
     "stopped": "Du følger ikke lenger denne forespørselen.",
     "stopFailed": "Du kunne ikke fjernes fra denne forespørselen. Prøv igjen om noen minutter.",
     "loadFailed": "Denne forespørselen kunne ikke lastes inn. Prøv igjen om noen minutter.",
-    "backToForm": "Tilbake til skjemaet"
+    "backToForm": "Tilbake til skjemaet",
+    "allRequests": "Alle forespørsler",
+    "filterAll": "Alle ({{count}})",
+    "filterOpen": "Åpne ({{count}})",
+    "filterClosed": "Lukkede ({{count}})",
+    "noMatchingRequests": "Ingen forespørsler samsvarer med dette filteret."
   },
   "formFollowUpStates": {
     "identified": "Identifisert",

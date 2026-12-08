@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "Matrix 通知规则",
   "Send link again": "重新发送链接",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "请输入您的 Matrix 主服务器 URL 和专用 OneUptime 机器人访问令牌。可选的 Appservice 和网页客户端设置折叠在“更多字段”下。",
-  "ATT&CK matrix": "ATT&CK 矩阵"
+  "ATT&CK matrix": "ATT&CK 矩阵",
+  "Let signed-in visitors see all requests": "允许已登录访客查看所有请求",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "登录此表单或展示此表单的私有状态页的访客，可以查看并回复通过此表单提交的所有请求，而不仅仅是他们关注的请求。",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "已登录访客只能看到自己提交或被加入的请求。在共享团队或客户门户中开启此选项，可避免同事重复提交请求。",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "将表单关联到此状态页，访客即可在“请求”选项卡中提交并跟进请求。在私有状态页上，访客将直接复用现有的登录和 SSO 会话。",
+  "Attached Forms": "已关联表单",
+  "Select forms to show on this status page": "选择要在此状态页显示的表单",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "关联至少一个已启用的表单后，状态页将显示“请求”选项卡，访客可以在其中提交新请求并回复未关闭的请求。",
+  "No forms have been created in this project yet.": "此项目中尚未创建任何表单。",
+  "Create a form in Forms": "在表单中创建表单",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "需要登录的表单仅对私有状态页上已登录的访客显示。",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "已停用的表单会保持关联，但在重新开启“接受提交”之前不会向访客显示。"
 }

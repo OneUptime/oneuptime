@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "Matrix-meldingsregels",
   "Send link again": "Link opnieuw versturen",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Voer de URL van je Matrix-homeserver en het toegangstoken van je toegewijde OneUptime-bot in. Optionele Appservice- en webclientinstellingen staan onder Meer velden.",
-  "ATT&CK matrix": "ATT&CK-matrix"
+  "ATT&CK matrix": "ATT&CK-matrix",
+  "Let signed-in visitors see all requests": "Ingelogde bezoekers alle verzoeken laten zien",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "Ingelogde bezoekers op dit formulier, of op een privé-statuspagina die het toont, kunnen alle verzoeken die via dit formulier zijn ingediend bekijken en beantwoorden, niet alleen de verzoeken die zij volgen.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "Ingelogde bezoekers zien alleen verzoeken die ze hebben ingediend of waaraan ze zijn toegevoegd. Schakel dit in voor een gedeeld team- of klantportaal zodat collega's geen dubbele verzoeken indienen.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "Koppel formulieren aan deze statuspagina zodat bezoekers verzoeken kunnen indienen en opvolgen via het tabblad Verzoeken. Op een privé-statuspagina hergebruiken bezoekers hun bestaande aanmeld- en SSO-sessie.",
+  "Attached Forms": "Gekoppelde formulieren",
+  "Select forms to show on this status page": "Selecteer formulieren om op deze statuspagina te tonen",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "Wanneer ten minste één ingeschakeld formulier is gekoppeld, toont de statuspagina het tabblad Verzoeken waar bezoekers nieuwe verzoeken kunnen indienen en op openstaande kunnen reageren.",
+  "No forms have been created in this project yet.": "Er zijn nog geen formulieren aangemaakt in dit project.",
+  "Create a form in Forms": "Maak een formulier aan in Formulieren",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulieren waarvoor aanmelden vereist is, verschijnen alleen voor ingelogde bezoekers op privé-statuspagina's.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Uitgeschakelde formulieren blijven gekoppeld maar worden niet aan bezoekers getoond totdat Inzendingen accepteren weer wordt ingeschakeld."
 }

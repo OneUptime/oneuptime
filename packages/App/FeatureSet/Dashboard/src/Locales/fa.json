@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "قوانین اعلان Matrix",
   "Send link again": "ارسال دوباره پیوند",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "نشانی سرور اصلی Matrix و توکن دسترسی ربات اختصاصی OneUptime را وارد کنید. تنظیمات اختیاری Appservice و کلاینت وب در بخش فیلدهای بیشتر قرار دارند.",
-  "ATT&CK matrix": "ماتریس ATT&CK"
+  "ATT&CK matrix": "ماتریس ATT&CK",
+  "Let signed-in visitors see all requests": "اجازه به بازدیدکنندگان واردشده برای مشاهده همه درخواست‌ها",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "بازدیدکنندگان واردشده در این فرم یا در صفحه وضعیت خصوصی که آن را نمایش می‌دهد، می‌توانند همه درخواست‌های ارسال‌شده به این فرم را ببینند و به آن‌ها پاسخ دهند، نه فقط مواردی که دنبال می‌کنند.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "بازدیدکنندگان واردشده فقط درخواست‌هایی را می‌بینند که خودشان ثبت کرده‌اند یا به آن‌ها اضافه شده‌اند. این گزینه را برای پورتال مشترک تیم یا مشتری فعال کنید تا همکاران درخواست تکراری ثبت نکنند.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "فرم‌ها را به این صفحه وضعیت متصل کنید تا بازدیدکنندگان بتوانند در زبانه درخواست‌ها، درخواست ثبت کرده و پیگیری کنند. در صفحه وضعیت خصوصی، بازدیدکنندگان از نشست ورود و SSO فعلی خود استفاده می‌کنند.",
+  "Attached Forms": "فرم‌های متصل‌شده",
+  "Select forms to show on this status page": "فرم‌هایی را که می‌خواهید در این صفحه وضعیت نمایش داده شوند انتخاب کنید",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "وقتی حداقل یک فرم فعال متصل باشد، صفحه وضعیت زبانه درخواست‌ها را نشان می‌دهد که بازدیدکنندگان در آن می‌توانند درخواست جدید ثبت کرده و به درخواست‌های باز پاسخ دهند.",
+  "No forms have been created in this project yet.": "هنوز هیچ فرمی در این پروژه ایجاد نشده است.",
+  "Create a form in Forms": "ایجاد فرم در بخش فرم‌ها",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "فرم‌هایی که نیاز به ورود دارند فقط برای بازدیدکنندگان واردشده در صفحات وضعیت خصوصی نمایش داده می‌شوند.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "فرم‌های غیرفعال همچنان متصل می‌مانند اما تا زمانی که پذیرش ارسال‌ها دوباره روشن نشود به بازدیدکنندگان نمایش داده نمی‌شوند."
 }

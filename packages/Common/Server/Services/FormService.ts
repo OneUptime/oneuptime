@@ -1753,7 +1753,6 @@ export class Service extends DatabaseService<Model> {
           templates: true,
           successMessage: true,
           enableFollowUps: true,
-          allowSignedInVisitorsToSeeAllRequests: true,
           ipWhitelist: true,
           requireSignIn: true,
           requireSsoForLogin: true,

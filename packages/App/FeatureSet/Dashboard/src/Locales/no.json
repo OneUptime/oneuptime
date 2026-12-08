@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "Matrix-varslingsregler",
   "Send link again": "Send lenke på nytt",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Skriv inn URL-en til Matrix-homeserveren din og tilgangstokenet for din dedikerte OneUptime-bot. Valgfrie innstillinger for Appservice og nettklient ligger under Flere felter.",
-  "ATT&CK matrix": "ATT&CK-matrise"
+  "ATT&CK matrix": "ATT&CK-matrise",
+  "Let signed-in visitors see all requests": "La innloggede besøkende se alle forespørsler",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "Innloggede besøkende på dette skjemaet, eller på en privat statusside som viser det, kan se og svare på alle forespørsler sendt inn via skjemaet, ikke bare dem de følger.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "Innloggede besøkende ser bare forespørsler de selv har sendt inn eller blitt lagt til i. Slå dette på for en delt team- eller kundeportal slik at kolleger ikke sender duplikater.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "Knytt skjemaer til denne statussiden slik at besøkende kan sende inn forespørsler og følge dem opp i fanen Forespørsler. På en privat statusside gjenbruker besøkende sin eksisterende påloggings- og SSO-økt.",
+  "Attached Forms": "Tilknyttede skjemaer",
+  "Select forms to show on this status page": "Velg skjemaer som skal vises på denne statussiden",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "Når minst ett aktivert skjema er tilknyttet, viser statussiden en Forespørsler-fane der besøkende kan sende nye forespørsler og svare på åpne.",
+  "No forms have been created in this project yet.": "Det er ikke opprettet noen skjemaer i dette prosjektet ennå.",
+  "Create a form in Forms": "Opprett et skjema i Skjemaer",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Skjemaer som krever pålogging vises bare for innloggede besøkende på private statussider.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktiverte skjemaer forblir tilknyttet, men vises ikke for besøkende før Godtar innsendinger slås på igjen."
 }

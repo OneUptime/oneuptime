@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "Matrix-notifikationsregler",
   "Send link again": "Send link igen",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Indtast URL'en til din Matrix-homeserver og adgangstokenet for din dedikerede OneUptime-bot. Valgfrie indstillinger for Appservice og webklient findes under Flere felter.",
-  "ATT&CK matrix": "ATT&CK-matrix"
+  "ATT&CK matrix": "ATT&CK-matrix",
+  "Let signed-in visitors see all requests": "Lad indloggede besøgende se alle anmodninger",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "Indloggede besøgende på denne formular, eller på en privat statusside der viser den, kan se og svare på alle anmodninger indsendt via formularen, ikke kun dem de følger.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "Indloggede besøgende ser kun anmodninger, de selv har indsendt eller er blevet tilføjet til. Slå dette til for en delt team- eller kundeportal, så kolleger ikke opretter dubletter.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "Tilknyt formularer til denne statusside, så besøgende kan indsende anmodninger og følge op på dem i fanen Anmodninger. På en privat statusside genbruger besøgende deres eksisterende login- og SSO-session.",
+  "Attached Forms": "Tilknyttede formularer",
+  "Select forms to show on this status page": "Vælg formularer, der skal vises på denne statusside",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "Når mindst én aktiveret formular er tilknyttet, viser statussiden fanen Anmodninger, hvor besøgende kan indsende nye anmodninger og svare på åbne.",
+  "No forms have been created in this project yet.": "Der er ikke oprettet nogen formularer i dette projekt endnu.",
+  "Create a form in Forms": "Opret en formular i Formularer",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formularer, der kræver login, vises kun for indloggede besøgende på private statussider.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktiverede formularer forbliver tilknyttet, men vises ikke for besøgende, før Modtager indsendelser slås til igen."
 }

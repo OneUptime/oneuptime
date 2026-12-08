@@ -9,6 +9,7 @@ import { Yellow } from "Common/Types/BrandColors";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { StatusPageAccess } from "Common/Types/StatusPage/StatusPageAccess";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Card from "Common/UI/Components/Card/Card";
 import Dropdown, {
@@ -50,6 +51,9 @@ import StatusPageFormsCopy, {
   STATUS_PAGE_FORMS_CARD_TEST_ID,
   STATUS_PAGE_FORMS_PICKER_TEST_ID,
 } from "./StatusPageFormsCopy";
+import useStatusPageAccess, {
+  StatusPageAccessRead,
+} from "./useStatusPageAccess";
 
 /*
  * Status Page -> Settings -> Forms: attach one or more project forms to this
@@ -93,7 +97,7 @@ const isPlanLockedForForms: () => boolean = (): boolean => {
 
 interface InnerPickerProps {
   statusPageId: ObjectID;
-  isPublicStatusPage: boolean;
+  hasPrivateUserSession: boolean;
   initialForms: Array<Form>;
   projectForms: Array<Form>;
 }
@@ -204,8 +208,8 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
       }) as Array<Form>;
   }, [setting.value, knownForms]);
 
-  const hasSignInFormOnPublicPage: boolean =
-    props.isPublicStatusPage &&
+  const hasSignInFormWithoutPrivateUsers: boolean =
+    !props.hasPrivateUserSession &&
     selectedForms.some((form: Form): boolean => {
       return form.requireSignIn === true;
     });
@@ -243,12 +247,13 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
   const pickerElement: ReactElement = (
     <div data-testid={STATUS_PAGE_FORMS_PICKER_TEST_ID}>
       <Dropdown
+        key={setting.revision}
         id={id}
-        ariaLabelledBy={labelId}
+        ariaLabelledby={labelId}
         isMultiSelect={true}
         options={options}
         value={selectedOptions}
-        placeholder={translator(StatusPageFormsCopy.pickerPlaceholder)}
+        placeholder={StatusPageFormsCopy.pickerPlaceholder}
         disabled={isDisabled}
         onChange={handleChange}
       />
@@ -256,28 +261,31 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
   );
 
   return (
-    <div className="space-y-3" data-testid={`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-row`}>
+    <div
+      className="space-y-3"
+      data-testid={`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-row`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <label
             id={labelId}
             htmlFor={id}
-            className="text-sm font-medium text-gray-900 dark:text-gray-100"
+            className="text-sm font-medium text-gray-900"
           >
-            {translator(StatusPageFormsCopy.pickerLabel)}
+            {translator.translateText(StatusPageFormsCopy.pickerLabel)}
           </label>
           {planLocked ? (
             <Pill
               color={Yellow}
               text={`${PlanType.Growth}+`}
-              isTextTranslated={true}
+              isUserContent={true}
             />
           ) : (
             <></>
           )}
         </div>
         <SaveStatus
-          state={setting.state}
+          state={setting.saveState}
           dataTestId={`${STATUS_PAGE_FORMS_PICKER_TEST_ID}-status`}
         />
       </div>
@@ -290,29 +298,28 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
         pickerElement
       )}
 
-      <p className="text-xs text-gray-500 dark:text-gray-400">
-        {translator(StatusPageFormsCopy.pickerDescription)}
+      <p className="text-xs text-gray-500">
+        {translator.translateText(StatusPageFormsCopy.pickerDescription)}
       </p>
 
       {props.projectForms.length === 0 && selectedForms.length === 0 ? (
-        <p className="text-xs text-gray-500 dark:text-gray-400">
-          {translator(StatusPageFormsCopy.noFormsYet)}{" "}
+        <p className="text-xs text-gray-500">
+          {translator.translateText(StatusPageFormsCopy.noFormsYet)}{" "}
           <Link
             to={formsRoute}
-            className="font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+            className="font-medium text-indigo-600 hover:text-indigo-500"
           >
-            {translator(StatusPageFormsCopy.openFormsLink)}
+            {translator.translateText(StatusPageFormsCopy.openFormsLink)}
           </Link>
         </p>
       ) : (
         <></>
       )}
 
-      {hasSignInFormOnPublicPage ? (
+      {hasSignInFormWithoutPrivateUsers ? (
         <Alert
           type={AlertType.INFO}
-          title={translator(StatusPageFormsCopy.publicPageSignInFormNotice)}
-          isTitleTranslated={true}
+          title={StatusPageFormsCopy.publicPageSignInFormNotice}
           dataTestId="status-page-forms-public-signin-notice"
         />
       ) : (
@@ -322,8 +329,7 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
       {hasDisabledSelectedForm ? (
         <Alert
           type={AlertType.WARNING}
-          title={translator(StatusPageFormsCopy.disabledFormNotice)}
-          isTitleTranslated={true}
+          title={StatusPageFormsCopy.disabledFormNotice}
           dataTestId="status-page-forms-disabled-notice"
         />
       ) : (
@@ -350,6 +356,9 @@ const StatusPageFormsPicker: FunctionComponent<InnerPickerProps> = (
 const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
+  const accessRead: StatusPageAccessRead = useStatusPageAccess(
+    props.statusPageId,
+  );
   const [statusPage, setStatusPage] = useState<StatusPage | null>(null);
   const [projectForms, setProjectForms] = useState<Array<Form>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -371,7 +380,6 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
             modelType: StatusPage,
             id: props.statusPageId,
             select: {
-              isPublicStatusPage: true,
               forms: {
                 _id: true,
                 name: true,
@@ -433,10 +441,14 @@ const StatusPageFormsCard: FunctionComponent<ComponentProps> = (
       return <ErrorMessage message={error || "Status Page not found"} />;
     }
 
+    const hasPrivateUserSession: boolean =
+      accessRead.access === undefined ||
+      accessRead.access === StatusPageAccess.SignIn;
+
     return (
       <StatusPageFormsPicker
         statusPageId={props.statusPageId}
-        isPublicStatusPage={Boolean(statusPage.isPublicStatusPage)}
+        hasPrivateUserSession={hasPrivateUserSession}
         initialForms={statusPage.forms || []}
         projectForms={projectForms}
       />

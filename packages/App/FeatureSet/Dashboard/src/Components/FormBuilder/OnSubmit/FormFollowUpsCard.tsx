@@ -156,7 +156,7 @@ const FormFollowUpsCard: FunctionComponent<ComponentProps> = (
           }}
         />
         {isOn ? (
-          <div className="border-t border-gray-100 pt-4 dark:border-gray-800">
+          <div className="border-t border-gray-100 pt-4">
             <Toggle
               title={FormsCopy.followUpsShowAllRequestsToggle}
               description={

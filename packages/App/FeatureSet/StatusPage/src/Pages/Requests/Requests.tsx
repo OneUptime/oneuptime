@@ -26,20 +26,22 @@ import {
   FORM_FOLLOW_UP_MESSAGE_FIELD_ID,
   FORM_FOLLOW_UP_NAME_MAX_LENGTH,
   FormFollowUpAuthor,
+  FormFollowUpStateList,
   FormRequestFilter,
   getFormFollowUpReplyFields,
   PublicFormRequest,
   PublicFormRequestAccess,
+  PublicFormRequestAnswer,
+  PublicFormRequestFile,
+  PublicFormRequestMessage,
   PublicFormRequestPerson,
   PublicFormRequestState,
 } from "Common/Types/Form/FormFollowUp";
 import {
-  FORM_TEMPLATE_ANSWER_KEY,
+  findPublicFormTemplate,
   getPublicFormForTemplate,
-  getPublicFormTemplate,
   PublicForm,
   PublicFormField,
-  PublicFormSubmissionData,
   PublicFormSubmissionRequest,
   PublicFormSubmissionResult,
   PublicFormTemplate,
@@ -52,13 +54,16 @@ import {
   StatusPageFormRequestSummary,
   StatusPageFormsListResponse,
 } from "Common/Types/StatusPage/StatusPageForms";
+import { StateListType } from "Common/Utils/StateOrder";
+import { isDefaultRecordName } from "Common/Utils/DefaultRecordNames";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Captcha from "Common/UI/Components/Captcha/Captcha";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import BasicForm from "Common/UI/Components/Forms/BasicForm";
-import Fields, { CustomElementProps } from "Common/UI/Components/Forms/Types/Fields";
+import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
+import Fields from "Common/UI/Components/Forms/Types/Fields";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -97,15 +102,29 @@ type RequestsView =
   | { kind: "new"; formId: string }
   | { kind: "detail"; formId: string; access: PublicFormRequestAccess };
 
+const translateRequestStateName: (
+  list: FormFollowUpStateList | undefined,
+  name: string,
+) => string = (
+  list: FormFollowUpStateList | undefined,
+  name: string,
+): string => {
+  if (!list || !isDefaultRecordName(list, name)) {
+    return name;
+  }
+
+  return list === StateListType.AlertState
+    ? translateStatusName(StateListType.IncidentState, name)
+    : translateStatusName(list, name);
+};
+
 const StateBadge: FunctionComponent<{
   state: PublicFormRequestState | null;
 }> = (props: { state: PublicFormRequestState | null }): ReactElement => {
   const { t } = useTranslation();
 
   const label: string = props.state
-    ? props.state.list
-      ? translateStatusName(props.state.list, props.state.name)
-      : props.state.name
+    ? translateRequestStateName(props.state.list, props.state.name)
     : t("requests.closed");
 
   return (
@@ -196,7 +215,7 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
   const template: PublicFormTemplate | undefined = useMemo(():
     | PublicFormTemplate
     | undefined => {
-    return form ? getPublicFormTemplate(form, templateId) : undefined;
+    return form ? findPublicFormTemplate(form, templateId) : undefined;
   }, [form, templateId]);
 
   const askedForm: PublicForm | null = useMemo((): PublicForm | null => {
@@ -270,18 +289,18 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
     setSubmitError("");
 
     try {
-      const data: PublicFormSubmissionData = packPublicFormAnswers({
-        form: askedForm,
-        values: values,
-      });
+      const payload: PublicFormSubmissionRequest = {
+        data: {
+          answers: packPublicFormAnswers({
+            form: askedForm,
+            values: values,
+          }),
+        },
+      };
 
       if (template) {
-        data[FORM_TEMPLATE_ANSWER_KEY] = template.id;
+        payload.data.templateId = template.id;
       }
-
-      const payload: PublicFormSubmissionRequest = {
-        data: data,
-      };
 
       if (isCaptchaShown && typeof values[CAPTCHA_TOKEN_KEY] === "string") {
         payload.captchaToken = values[CAPTCHA_TOKEN_KEY] as string;
@@ -499,7 +518,6 @@ const SubmitFormView: FunctionComponent<SubmitFormViewProps> = (
                   <Alert
                     type={AlertType.DANGER}
                     title={submitError}
-                    isTitleTranslated={true}
                     dataTestId="status-page-form-submit-error"
                   />
                 </div>
@@ -598,11 +616,14 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
     }
 
     try {
-      return formatDateText({
-        date: date,
-        timeZone: zone,
-        locale: getDateLocale(i18n.resolvedLanguage || i18n.language),
-      });
+      return (
+        formatDateText({
+          date: date,
+          timezones: [zone],
+          locale: getDateLocale(i18n.resolvedLanguage || i18n.language),
+          shape: {},
+        }) || date.toLocaleString()
+      );
     } catch {
       return date.toLocaleString();
     }
@@ -842,9 +863,10 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
             {conversation.map(
               (entry: StatusPageRequestConversationEntry): ReactElement => {
                 if (entry.kind === "stateChange") {
-                  const stateLabel: string = entry.change.list
-                    ? translateStatusName(entry.change.list, entry.change.name)
-                    : entry.change.name;
+                  const stateLabel: string = translateRequestStateName(
+                    entry.change.list,
+                    entry.change.name,
+                  );
 
                   return (
                     <div
@@ -868,7 +890,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                   );
                 }
 
-                const message = entry.message;
+                const message: PublicFormRequestMessage = entry.message;
                 const authorLabel: string =
                   message.author === FormFollowUpAuthor.Team
                     ? message.authorName || t("requests.theTeam")
@@ -900,16 +922,18 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                     )}
                     {message.files.length > 0 ? (
                       <ul className="mt-2 flex flex-wrap gap-1.5">
-                        {message.files.map((file, idx) => {
-                          return (
-                            <li
-                              key={`${file.name}-${idx}`}
-                              className="rounded border border-gray-200 bg-white px-2 py-0.5 text-xs text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
-                            >
-                              {file.name}
-                            </li>
-                          );
-                        })}
+                        {message.files.map(
+                          (file: PublicFormRequestFile, idx: number) => {
+                            return (
+                              <li
+                                key={`${file.name}-${idx}`}
+                                className="rounded border border-gray-200 bg-white px-2 py-0.5 text-xs text-gray-700 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300"
+                              >
+                                {file.name}
+                              </li>
+                            );
+                          },
+                        )}
                       </ul>
                     ) : (
                       <></>
@@ -945,7 +969,6 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
                     <Alert
                       type={AlertType.DANGER}
                       title={replyError}
-                      isTitleTranslated={true}
                       dataTestId="status-page-request-reply-error"
                     />
                   </div>
@@ -1037,11 +1060,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
               footer={
                 personError ? (
                   <div className="mt-3">
-                    <Alert
-                      type={AlertType.DANGER}
-                      title={personError}
-                      isTitleTranslated={true}
-                    />
+                    <Alert type={AlertType.DANGER} title={personError} />
                   </div>
                 ) : (
                   <></>
@@ -1061,18 +1080,23 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
             {t("requests.whatWasSent")}
           </summary>
           <dl className="mt-3 divide-y divide-gray-100 dark:divide-gray-800">
-            {request.answers.map((answer, index): ReactElement => {
-              return (
-                <div key={`${answer.label}-${index}`} className="py-2">
-                  <dt className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                    {answer.label}
-                  </dt>
-                  <dd className="mt-0.5 whitespace-pre-wrap text-sm text-gray-900 dark:text-gray-100 [overflow-wrap:anywhere]">
-                    {answer.value}
-                  </dd>
-                </div>
-              );
-            })}
+            {request.answers.map(
+              (
+                answer: PublicFormRequestAnswer,
+                index: number,
+              ): ReactElement => {
+                return (
+                  <div key={`${answer.label}-${index}`} className="py-2">
+                    <dt className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                      {answer.label}
+                    </dt>
+                    <dd className="mt-0.5 whitespace-pre-wrap text-sm text-gray-900 dark:text-gray-100 [overflow-wrap:anywhere]">
+                      {answer.value}
+                    </dd>
+                  </div>
+                );
+              },
+            )}
           </dl>
         </details>
       ) : (
@@ -1092,11 +1116,7 @@ const RequestDetailView: FunctionComponent<RequestDetailViewProps> = (
               </p>
               {stopError ? (
                 <div className="mt-3">
-                  <Alert
-                    type={AlertType.DANGER}
-                    title={stopError}
-                    isTitleTranslated={true}
-                  />
+                  <Alert type={AlertType.DANGER} title={stopError} />
                 </div>
               ) : (
                 <></>
@@ -1247,11 +1267,14 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
     }
 
     try {
-      return formatDateText({
-        date: date,
-        timeZone: zone,
-        locale: getDateLocale(i18n.resolvedLanguage || i18n.language),
-      });
+      return (
+        formatDateText({
+          date: date,
+          timezones: [zone],
+          locale: getDateLocale(i18n.resolvedLanguage || i18n.language),
+          shape: {},
+        }) || date.toLocaleString()
+      );
     } catch {
       return date.toLocaleString();
     }

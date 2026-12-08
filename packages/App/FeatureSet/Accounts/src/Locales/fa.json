@@ -369,7 +369,12 @@
     "stopped": "دیگر این درخواست را دنبال نمی‌کنید.",
     "stopFailed": "برداشتن شما از این درخواست ممکن نشد. لطفاً چند دقیقه دیگر دوباره تلاش کنید.",
     "loadFailed": "این درخواست بارگذاری نشد. لطفاً چند دقیقه دیگر دوباره تلاش کنید.",
-    "backToForm": "بازگشت به فرم"
+    "backToForm": "بازگشت به فرم",
+    "allRequests": "همه درخواست‌ها",
+    "filterAll": "همه ({{count}})",
+    "filterOpen": "باز ({{count}})",
+    "filterClosed": "بسته ({{count}})",
+    "noMatchingRequests": "هیچ درخواستی با این فیلتر مطابقت ندارد."
   },
   "formFollowUpStates": {
     "identified": "شناسایی‌شده",

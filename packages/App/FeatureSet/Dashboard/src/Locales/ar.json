@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "قواعد إشعارات Matrix",
   "Send link again": "إرسال الرابط مرة أخرى",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "أدخل عنوان خادم Matrix الرئيسي ورمز وصول البوت المخصص لـ OneUptime. إعدادات Appservice وعميل الويب الاختيارية مطوية تحت المزيد من الحقول.",
-  "ATT&CK matrix": "مصفوفة ATT&CK"
+  "ATT&CK matrix": "مصفوفة ATT&CK",
+  "Let signed-in visitors see all requests": "السماح للزوار المسجلين برؤية جميع الطلبات",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "يمكن للزوار المسجلين في هذا النموذج، أو في صفحة حالة خاصة تعرضه، عرض جميع الطلبات المقدمة عبر هذا النموذج والرد عليها، وليس فقط تلك التي يتابعونها.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "يرى الزوار المسجلون فقط الطلبات التي أرسلوها أو أُضيفوا إليها. فعّل هذا الخيار لبوابة فريق أو عميل مشتركة حتى لا يقدم الزملاء طلبات مكررة.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "أرفق نماذج بصفحة الحالة هذه ليتمكن الزوار من إرسال الطلبات ومتابعتها من علامة تبويب الطلبات. في صفحة الحالة الخاصة، يعيد الزوار استخدام جلسة تسجيل الدخول وSSO الحالية.",
+  "Attached Forms": "النماذج المرفقة",
+  "Select forms to show on this status page": "اختر النماذج التي ستظهر في صفحة الحالة هذه",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "عند إرفاق نموذج واحد مفعّل على الأقل، تعرض صفحة الحالة علامة تبويب الطلبات حيث يمكن للزوار إرسال طلبات جديدة والرد على الطلبات المفتوحة.",
+  "No forms have been created in this project yet.": "لم يتم إنشاء أي نماذج في هذا المشروع بعد.",
+  "Create a form in Forms": "أنشئ نموذجًا في النماذج",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "النماذج التي تتطلب تسجيل الدخول تظهر فقط للزوار المسجلين في صفحات الحالة الخاصة.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "تظل النماذج المعطلة مرفقة ولكنها لا تظهر للزوار حتى يتم إعادة تفعيل قبول الإرسالات."
 }

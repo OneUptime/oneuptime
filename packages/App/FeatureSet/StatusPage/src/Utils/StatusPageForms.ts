@@ -189,11 +189,13 @@ export const mergeStatusPageRequestConversation: (
 ) => Array<StatusPageRequestConversationEntry> = (
   request: Pick<PublicFormRequest, "messages" | "stateChanges">,
 ): Array<StatusPageRequestConversationEntry> => {
-  const entries: Array<{
+  interface TimedEntry {
     when: string;
     order: number;
     entry: StatusPageRequestConversationEntry;
-  }> = [];
+  }
+
+  const entries: Array<TimedEntry> = [];
 
   request.messages.forEach(
     (message: PublicFormRequestMessage, index: number) => {
@@ -217,7 +219,7 @@ export const mergeStatusPageRequestConversation: (
     },
   );
 
-  entries.sort((a, b): number => {
+  entries.sort((a: TimedEntry, b: TimedEntry): number => {
     const byTime: number = a.when.localeCompare(b.when);
 
     if (byTime !== 0) {
@@ -227,7 +229,7 @@ export const mergeStatusPageRequestConversation: (
     return a.order - b.order;
   });
 
-  return entries.map((item): StatusPageRequestConversationEntry => {
+  return entries.map((item: TimedEntry): StatusPageRequestConversationEntry => {
     return item.entry;
   });
 };

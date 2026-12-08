@@ -25,8 +25,9 @@ import {
 } from "../../../Types/StatusPage/StatusPageForms";
 import ObjectID from "../../../Types/ObjectID";
 import PublicMessageRateLimit, {
+  PublicMessageKind,
   PublicMessageSendPermit,
-} from "../../Middleware/PublicMessageRateLimit";
+} from "../RateLimit/PublicMessageRateLimit";
 import FormService, {
   FORM_NOT_AVAILABLE_MESSAGE,
 } from "../../Services/FormService";
@@ -83,7 +84,7 @@ export default class StatusPageForms {
         isStatusPageMasterPasswordRequired({
           isPublicStatusPage: false,
           enableMasterPassword: data.enableMasterPassword,
-          hasMasterPassword: data.hasMasterPassword,
+          hasMasterPassword: Boolean(data.hasMasterPassword),
         }),
     );
 
@@ -130,9 +131,8 @@ export default class StatusPageForms {
   }): Promise<StatusPageFormsListResponse> {
     await this.assertStatusPageReadAccess(data);
 
-    const verifiedVisitorEmail: string | null = await this.getVerifiedEmail(
-      data,
-    );
+    const verifiedVisitorEmail: string | null =
+      await this.getVerifiedEmail(data);
 
     const statusPage: StatusPage | null = await StatusPageService.findOneById({
       id: data.statusPageId,
@@ -270,10 +270,7 @@ export default class StatusPageForms {
       }
 
       requests.sort(
-        (
-          a: PublicFormRequestSummary,
-          b: PublicFormRequestSummary,
-        ): number => {
+        (a: PublicFormRequestSummary, b: PublicFormRequestSummary): number => {
           return b.lastActivityAt.localeCompare(a.lastActivityAt);
         },
       );
@@ -412,11 +409,12 @@ export default class StatusPageForms {
       throw new BadDataException(FORM_FOLLOW_UP_EMAIL_MESSAGE);
     }
 
-    const permit: PublicMessageSendPermit = await PublicMessageRateLimit.take({
-      req: data.req,
-      channel: "email",
-      recipient: email,
-    });
+    const permit: PublicMessageSendPermit =
+      await PublicMessageRateLimit.assertMaySend({
+        req: data.req,
+        kind: PublicMessageKind.FormFollowUpInvite,
+        contacts: [PublicMessageRateLimit.forEmail(email)],
+      });
 
     try {
       const resolved: ResolvedStatusPageForm =
@@ -432,11 +430,11 @@ export default class StatusPageForms {
         shareKey: resolved.shareKey,
         verifiedVisitorEmail: resolved.verifiedVisitorEmail,
         access: data.access,
-        email: data.email,
+        email: email,
         name: data.name,
       });
     } catch (err) {
-      await permit.release();
+      await permit.giveBack();
       throw err;
     }
   }
@@ -479,9 +477,8 @@ export default class StatusPageForms {
   }): Promise<ResolvedStatusPageForm> {
     await this.assertStatusPageReadAccess(data);
 
-    const verifiedVisitorEmail: string | null = await this.getVerifiedEmail(
-      data,
-    );
+    const verifiedVisitorEmail: string | null =
+      await this.getVerifiedEmail(data);
 
     const statusPage: StatusPage | null = await StatusPageService.findOneById({
       id: data.statusPageId,

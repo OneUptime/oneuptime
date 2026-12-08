@@ -212,7 +212,9 @@ import StatusPageOverviewCache, {
 import StatusPageReadCache from "../Utils/StatusPage/StatusPageReadCache";
 import StatusPageForms from "../Utils/StatusPage/StatusPageForms";
 import FormAPI from "./FormAPI";
-import FormRateLimit, { FormRateLimitBucket } from "../Middleware/FormRateLimit";
+import FormRateLimit, {
+  FormRateLimitBucket,
+} from "../Middleware/FormRateLimit";
 import resolveClientIp from "../Utils/ClientIp";
 import { PublicFormRequest } from "../../Types/Form/FormFollowUp";
 import {

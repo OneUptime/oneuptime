@@ -423,9 +423,7 @@ export default class FormFollowUp {
 
         const existing: FormSubmissionFollower | undefined = people.find(
           (person: FormSubmissionFollower): boolean => {
-            return (
-              person.email?.toString().toLowerCase() === reader.signedInAs
-            );
+            return person.email?.toString().toLowerCase() === reader.signedInAs;
           },
         );
 
@@ -521,7 +519,7 @@ export default class FormFollowUp {
       submission: submission,
       author: {
         name: authorName,
-        followerId: activeFollower?.id,
+        followerId: activeFollower?.id || undefined,
         email: authorEmailText ? authorEmailText.toLowerCase() : undefined,
       },
       message: message,

@@ -69906,5 +69906,16 @@
   "Matrix Notification Rules": "Matrix 通知規則",
   "Send link again": "重新傳送連結",
   "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "請輸入您的 Matrix 主伺服器 URL 與專用 OneUptime 機器人存取權杖。選用的 Appservice 與網頁用戶端設定摺疊於「更多欄位」中。",
-  "ATT&CK matrix": "ATT&CK 矩陣"
+  "ATT&CK matrix": "ATT&CK 矩陣",
+  "Let signed-in visitors see all requests": "允許已登入訪客檢視所有請求",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "登入此表單或顯示此表單的私有狀態頁的訪客，可以檢視並回覆透過此表單提交的所有請求，而不僅是他們追蹤的請求。",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "已登入訪客只會看到自己提交或被加入的請求。在共用團隊或客戶入口網站中開啟此選項，可避免同事重複提交請求。",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "將表單關聯到此狀態頁，訪客即可在「請求」分頁中提交並跟進請求。在私有狀態頁上，訪客會直接沿用現有的登入與 SSO 工作階段。",
+  "Attached Forms": "已關聯表單",
+  "Select forms to show on this status page": "選擇要在此狀態頁顯示的表單",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "關聯至少一個已啟用的表單後，狀態頁會顯示「請求」分頁，訪客可以在其中提交新請求並回覆未關閉的請求。",
+  "No forms have been created in this project yet.": "此專案中尚未建立任何表單。",
+  "Create a form in Forms": "在表單中建立表單",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "需要登入的表單僅會顯示給私有狀態頁上已登入的訪客。",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "已停用的表單會保持關聯，但在重新開啟「接受提交」之前不會向訪客顯示。"
 }

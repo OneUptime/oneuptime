@@ -624,9 +624,12 @@ export const readPublicFormRequest: ReadPublicFormRequestFunction = (
           )
       : [],
     you: you,
-    isFollowing: isFollowing,
     canAddPeople: data["canAddPeople"] === true,
   };
+
+  if (typeof data["isFollowing"] === "boolean") {
+    request.isFollowing = data["isFollowing"];
+  }
 
   const reference: string = readText(data["reference"]).trim();
 
@@ -677,8 +680,11 @@ export const readPublicFormMyRequests: ReadPublicFormMyRequestsFunction = (
       lastActivityAt:
         readDate(entry["lastActivityAt"]) || readDate(entry["submittedAt"]),
       state: readState(entry["state"]),
-      isFollowing: entry["isFollowing"] !== false,
     };
+
+    if (typeof entry["isFollowing"] === "boolean") {
+      summary.isFollowing = entry["isFollowing"];
+    }
 
     const reference: string = readText(entry["reference"]).trim();
 
@@ -689,13 +695,18 @@ export const readPublicFormMyRequests: ReadPublicFormMyRequestsFunction = (
     requests.push(summary);
   }
 
-  return {
+  const result: PublicFormMyRequests = {
     formName: readText(data["formName"]),
     ...readBranding(data),
     signedInAs: readText(data["signedInAs"]),
-    showsAllRequests: data["showsAllRequests"] === true,
     requests: requests,
   };
+
+  if (typeof data["showsAllRequests"] === "boolean") {
+    result.showsAllRequests = data["showsAllRequests"];
+  }
+
+  return result;
 };
 
 // One entry of a request's conversation, as the page draws it.
