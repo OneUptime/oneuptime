@@ -1,4 +1,5 @@
 import RunCron from "../../Utils/Cron";
+import CronRunReport from "../../Utils/CronRunReport";
 import runMonitorSweep from "../../Utils/MonitorSweep";
 import IncomingMonitorRequest from "Common/Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
 import CronJobRunState, {
@@ -11,6 +12,7 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import CronJobSchedule from "Common/Utils/Monitor/CronJobSchedule";
 import MonitorService from "Common/Server/Services/MonitorService";
 import ProjectService from "Common/Server/Services/ProjectService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
@@ -35,7 +37,10 @@ import { JSONObject } from "Common/Types/JSON";
 RunCron(
   "CronJobMonitor:CheckCronJobs",
   { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  async (
+    _deadline: JobDeadline = JobDeadline.none(),
+    report: CronRunReport = new CronRunReport(),
+  ): Promise<void> => {
     logger.debug(
       "Checking CronJobMonitor:CheckCronJobs at " +
         OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
@@ -45,6 +50,7 @@ RunCron(
 
     await runMonitorSweep({
       jobName: "CronJobMonitor:CheckCronJobs",
+      report: report,
       queries: [
         {
           ...MonitorService.getEnabledMonitorQuery(),
