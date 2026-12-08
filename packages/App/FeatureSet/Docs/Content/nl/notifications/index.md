@@ -47,7 +47,7 @@ Open **Gebruikersinstellingen**, rechts in de balk onder de bovenste balk. Het z
 | **Waarschuwingen & meldingen** | **Meldingsmethoden**, **Hoe ik bereikbaar ben**, **Meldingsinstellingen** en **E-mailvoorkeuren**, waar je bepaalt hoeveel e-mails je nieuws oplevert |
 | **Oproepen en gesprekken** | **Bereikbaarheidslogboeken**: elke keer dat je in dit project werd opgeroepen, en wat er werd verzonden; **Inkomende telefoonnummers**: het nummer waarop een beleid voor inkomende gesprekken je belt |
 | **Profiel en agenda** | **Agendafeed**: je diensten in je agenda-app, en herinneringen voordat ze beginnen; **Aangepaste velden**: gegevens die je project aan zijn leden vraagt |
-| **Werkruimte** | **Slack**, **Microsoft Teams** en **Mattermost**: je eigen account, in elke werkruimte die het project heeft gekoppeld |
+| **Werkruimte** | **Slack**, **Microsoft Teams**, **Mattermost** en **Matrix**: je eigen account, in elke werkruimte die het project heeft gekoppeld |
 
 **Aan de slag** en **Waarschuwingen & meldingen** zijn open; de andere secties beginnen ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent. **Werkruimte** verschijnt alleen als het project Slack, Microsoft Teams of Mattermost heeft gekoppeld.
 

@@ -1129,6 +1129,7 @@ describe("what reached the phone", () => {
     expect(silent.sort()).toEqual(
       [
         "custom_channel",
+        "matrix",
         "mattermost",
         "microsoft_teams",
         "slack",

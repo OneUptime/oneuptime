@@ -1817,7 +1817,7 @@ describe("personal on-call rules", () => {
   });
 
   it("asks a phone for its push sound, and any push device for its repeat", () => {
-    expect(table).toContain("isExpoPushDeviceType(device.deviceType)");
+    expect(table).toContain("isMobilePushDeviceType(device.deviceType)");
     expect(rules).toContain(
       "For a phone, pick **Push notification**: **Critical alert** or **Standard**. For any push device, pick **Repeat until acknowledged**.",
     );

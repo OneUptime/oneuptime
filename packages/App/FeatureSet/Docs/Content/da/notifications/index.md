@@ -47,7 +47,7 @@ De er adskilt med vilje. At slå alle kanaler til i **Notifikationsindstillinger
 | **Advarsler og notifikationer** | **Notifikationsmetoder**, **Sådan når man mig**, **Notifikationsindstillinger** og **E-mailindstillinger**, hvor du bestemmer, hvor mange e-mails dine nyheder bliver til |
 | **Tilkaldelser og opkald** | **Vagtlogs**: hver gang du blev tilkaldt i dette projekt, og hvad der blev sendt; **Indgående telefonnumre**: det nummer, en politik for indgående opkald ringer dig op på |
 | **Profil og kalender** | **Kalenderfeed**: dine vagter i din kalenderapp, og påmindelser, før de starter; **Brugerdefinerede felter**: oplysninger, dit projekt beder sine medlemmer om |
-| **Arbejdsområde** | **Slack**, **Microsoft Teams** og **Mattermost**: din egen konto, i hvert arbejdsområde, projektet har forbundet |
+| **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: din egen konto, i hvert arbejdsområde, projektet har forbundet |
 
 **Kom godt i gang** og **Advarsler og notifikationer** er åbne; de andre sektioner starter foldet sammen, og en sektion åbner af sig selv, når du er på en af dens sider. **Arbejdsområde** vises kun, når projektet har forbundet Slack, Microsoft Teams eller Mattermost.
 

@@ -47,7 +47,7 @@ Open **User Settings**, on the right of the bar under the top bar. Its side menu
 | **Alerts & Notifications** | **Notification Methods**, **How to Reach Me**, **Notification Settings** and **Email Preferences**, which sets how many emails your updates add up to |
 | **Paging & Calls** | **On-Call Logs**: every time you were paged in this project, and what was sent; **Incoming Phone Numbers**: the number an incoming call policy rings you on |
 | **Profile & Calendar** | **Calendar Feed**: your shifts in your calendar app, and reminders before they start; **Custom Fields**: details your project asks its members for |
-| **Workspace** | **Slack**, **Microsoft Teams** and **Mattermost**: your own account, in each workspace the project has connected |
+| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost** and **Matrix**: your own account, in each workspace the project has connected |
 
 **Get Started** and **Alerts & Notifications** are open; the other sections start folded, and a section opens by itself when you are on one of its pages. **Workspace** shows only when the project has connected Slack, Microsoft Teams or Mattermost.
 
