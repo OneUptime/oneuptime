@@ -69780,7 +69780,6 @@
   "Alert Incident Rule ID": "अलर्ट घटना नियम आईडी",
   "Alerts affecting the same network device, host, cluster or service attach to the same open incident, even across different monitors.": "एक ही नेटवर्क डिवाइस, होस्ट, क्लस्टर या सेवा को प्रभावित करने वाले अलर्ट एक ही खुली घटना से जुड़ते हैं, भले ही वे अलग-अलग मॉनिटर से आएं।",
   "Alerts affecting the same network device, host, cluster or service go into the same episode, even across different monitors.": "एक ही नेटवर्क डिवाइस, होस्ट, क्लस्टर या सेवा को प्रभावित करने वाले अलर्ट एक ही एपिसोड में जाते हैं, भले ही वे अलग-अलग मॉनिटर से आएं।",
-  "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.": "जब किसी खुली घटना से जुड़े सभी अलर्ट हल हो जाएं, तो उस घटना को स्वचालित रूप से हल करें। यह वैकल्पिक है क्योंकि घटना के हल होने से स्थिति पृष्ठ भी अपडेट हो सकते हैं और ग्राहकों को सूचना भेजी जा सकती है।",
   "Enable Grouping Time Window": "समूहन समय विंडो सक्षम करें",
   "Group By Affected Resource": "प्रभावित संसाधन के अनुसार समूहित करें",
   "Group Matching Alerts Into Existing Open Incident": "मेल खाने वाले अलर्ट को मौजूदा खुली घटना में समूहित करें",
@@ -69813,5 +69812,6 @@
   "View alerts linked to this incident": "इस घटना से जुड़े अलर्ट देखें",
   "View linked alerts": "जुड़े अलर्ट देखें",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "चालू होने पर, कोई अलर्ट किसी खुली घटना से तभी जुड़ता है जब वह उससे जुड़े अंतिम अलर्ट की समय विंडो के भीतर आए।",
-  "{{count}} Alerts": "{{count}} अलर्ट"
+  "{{count}} Alerts": "{{count}} अलर्ट",
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "किसी घटना से जुड़े सभी अलर्ट हल हो जाने पर उस घटना को हल करता है। डिफ़ॉल्ट रूप से बंद है, क्योंकि घटना के हल होने से स्थिति पृष्ठ अपडेट हो सकते हैं और सब्सक्राइबर को सूचित किया जा सकता है।"
 }

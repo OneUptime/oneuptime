@@ -69780,7 +69780,6 @@
   "Alert Incident Rule ID": "ID de regla de incidente por alerta",
   "Alerts affecting the same network device, host, cluster or service attach to the same open incident, even across different monitors.": "Las alertas que afectan al mismo dispositivo de red, host, clúster o servicio se vinculan al mismo incidente abierto, incluso desde distintos monitores.",
   "Alerts affecting the same network device, host, cluster or service go into the same episode, even across different monitors.": "Las alertas que afectan al mismo dispositivo de red, host, clúster o servicio se agrupan en el mismo episodio, incluso desde distintos monitores.",
-  "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.": "Resuelve automáticamente un incidente abierto en cuanto se resuelven todas las alertas vinculadas a él. Es opcional porque resolver un incidente también puede actualizar las páginas de estado y notificar a los suscriptores.",
   "Enable Grouping Time Window": "Habilitar ventana de tiempo de agrupación",
   "Group By Affected Resource": "Agrupar por recurso afectado",
   "Group Matching Alerts Into Existing Open Incident": "Agrupar alertas coincidentes en un incidente abierto existente",
@@ -69813,5 +69812,6 @@
   "View alerts linked to this incident": "Ver alertas vinculadas a este incidente",
   "View linked alerts": "Ver alertas vinculadas",
   "When on, an alert joins an open incident only if it arrives within the time window of the last alert linked to it.": "Cuando está activado, una alerta se une a un incidente abierto solo si llega dentro de la ventana de tiempo de la última alerta vinculada.",
-  "{{count}} Alerts": "{{count}} alertas"
+  "{{count}} Alerts": "{{count}} alertas",
+  "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.": "Resuelve el incidente en cuanto se resuelven todas sus alertas vinculadas. Desactivado por defecto, ya que eso puede actualizar las páginas de estado y notificar a los suscriptores."
 }
