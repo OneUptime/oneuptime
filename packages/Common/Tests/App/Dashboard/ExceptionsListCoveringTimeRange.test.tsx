@@ -265,8 +265,9 @@ function bellPath(): string {
 let oldestLastSeenAt: Date | null = null;
 let oldestGate: Deferred | null = null;
 let oldestFails: boolean = false;
-// The list's rows.
+// The list's rows, and, when set, a gate its reads wait for.
 let listRows: Array<TelemetryException> = [];
+let listGate: Deferred | null = null;
 // What the count of the list's matches outside its window answers.
 let outsideWindowCount: number = 0;
 
@@ -287,6 +288,7 @@ beforeEach(() => {
   oldestGate = null;
   oldestFails = false;
   listRows = [];
+  listGate = null;
   outsideWindowCount = 0;
 
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
@@ -312,6 +314,9 @@ beforeEach(() => {
       };
     }
     if (listArgs.modelType === TelemetryException) {
+      if (listGate) {
+        await listGate.promise;
+      }
       return { data: listRows, count: listRows.length };
     }
     return { data: [], count: 0 };
@@ -560,6 +565,36 @@ describe("an empty list says what its window hides (#13131)", () => {
     expect(outsideWindowCounts()).toHaveLength(1);
     expect(viewerProps.emptyContent).toBeUndefined();
     expect(viewerProps.emptyMessage).toBe("No exceptions found");
+  });
+
+  test("a filter on an empty list: counted once more, for the new list, once its read is back - never on the last list's answer", async () => {
+    listRows = [];
+    outsideWindowCount = 12;
+
+    await openAt(
+      "/dashboard/project/exceptions/unresolved?range=Past%201%20Day",
+    );
+    expect(outsideWindowCounts()).toHaveLength(1);
+
+    // The new list's read is held: out, not back.
+    listGate = defer();
+    await act(async () => {
+      viewerProps.onFacetInclude("exceptionType", "TypeError");
+    });
+    await settle();
+
+    expect(listReads()).toHaveLength(2);
+    expect(outsideWindowCounts()).toHaveLength(1);
+
+    await act(async () => {
+      listGate!.resolve();
+    });
+    await settle();
+
+    // Back empty: once, with the filter, without the window.
+    expect(outsideWindowCounts()).toHaveLength(2);
+    expect(outsideWindowCounts()[1]!.query["exceptionType"]).toBe("TypeError");
+    expect(outsideWindowState()).not.toBeNull();
   });
 
   test("a list with rows counts nothing outside its window", async () => {
