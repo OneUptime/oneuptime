@@ -1444,11 +1444,14 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
         expect(olderList.cursors).toEqual(current.cursors);
       }
 
-      for (const scope of [
+      // A person is asked for by every key they were recorded under (#13027).
+      const scopes: Array<UserFlowJourneysScope> = [
         { kind: "visitor", visitorId: V_MANY },
-        { kind: "user", identifiedUserKey: K_OTHER },
-        { kind: "user", identifiedUserKey: K_FORMER },
-      ] as Array<UserFlowJourneysScope>) {
+        { kind: "user", identifiedUserKeys: [K_OTHER] },
+        { kind: "user", identifiedUserKeys: [K_FORMER] },
+      ];
+
+      for (const scope of scopes) {
         const read: () => Promise<UserFlowJourneysResponseDto> =
           (): Promise<UserFlowJourneysResponseDto> => {
             return SessionReplayUserFlowReadService.readJourneys({
