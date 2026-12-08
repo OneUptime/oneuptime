@@ -43,6 +43,7 @@ Two containers start as root, on purpose:
 - **No connection out on its own.** With the values in [Air-Gapped Installation](/docs/installation/air-gapped#install-from-your-registry), OneUptime makes no connection out of your network until someone sets up an integration. [Connections out of your network](/docs/self-hosted/architecture#connections-out-of-your-network) lists each one.
 - **Network policies.** The chart creates no `NetworkPolicy`. Write your own: allow traffic into the ingress gateway only, allow the services to reach each other, the databases and your DNS, and deny all other egress. Then allow egress for each integration you set up, such as your mail server.
 - **Private addresses.** Decide what monitors, webhooks and workflows may reach inside your network. See [Private Network Access](/docs/self-hosted/private-network-access).
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## Encrypt traffic in transit
 

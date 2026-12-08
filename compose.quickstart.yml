@@ -1026,8 +1026,19 @@ services:
     depends_on:
       init-secrets:
         condition: service_completed_successfully
+    environment:
+      CLAMAV_NO_FRESHCLAMD: "${CLAMAV_DISABLE_FRESHCLAM:-false}"
+      CLAMAV_PRIVATE_MIRROR: "${CLAMAV_PRIVATE_MIRROR:-}"
+      CURL_CA_BUNDLE: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
+      SSL_CERT_FILE: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
     volumes:
       - clamav:/var/lib/clamav
+      - *trusted-ca-certificates-file
+    entrypoint:
+      - "/bin/sh"
+      - "-c"
+      - "if [ -n \"$$CLAMAV_PRIVATE_MIRROR\" ]; then\n  cat <<EOF >/etc/clamav/freshclam.conf\nDatabaseOwner clamav\nUpdateLogFile /var/log/clamav/freshclam.log\nLogTime yes\nForeground yes\nNotifyClamd /etc/clamav/clamd.conf\nPrivateMirror $$CLAMAV_PRIVATE_MIRROR\nScriptedUpdates no\nEOF\nfi\nexec /init \"$$@\"\n"
+      - "--"
     logging: *default-logging
   # <<< Services written by Scripts/Install/GenerateQuickstart.js.
 

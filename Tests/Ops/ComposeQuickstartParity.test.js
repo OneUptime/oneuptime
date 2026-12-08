@@ -1351,22 +1351,61 @@ describeWithCompose("the quickstart against the full install", () => {
   test("COMPOSE_PROFILES=clamav and CLAMAV_HOST=clamav in .env start the bundled ClamAV and point OneUptime at it, as in the full install (#13060)", () => {
     expect(renderQuickstart().config.services.clamav).toBeUndefined();
 
-    const settings = { COMPOSE_PROFILES: "clamav", CLAMAV_HOST: "clamav" };
+    const settings = {
+      COMPOSE_PROFILES: "clamav",
+      CLAMAV_HOST: "clamav",
+      CLAMAV_PRIVATE_MIRROR: "https://clamav-mirror.internal.gov",
+      CLAMAV_DISABLE_FRESHCLAM: "true",
+    };
     const ours = renderQuickstart(
-      "COMPOSE_PROFILES=clamav\nCLAMAV_HOST=clamav\n",
+      [
+        "COMPOSE_PROFILES=clamav",
+        "CLAMAV_HOST=clamav",
+        "CLAMAV_PRIVATE_MIRROR=https://clamav-mirror.internal.gov",
+        "CLAMAV_DISABLE_FRESHCLAM=true",
+        "",
+      ].join("\n"),
     ).config;
     const theirs = renderFullInstall(settings).config;
-    const named = (service) => {
-      return service.volumes.map((volume) => {
-        return `${volume.type} ${volume.source}:${volume.target}`;
-      });
+    const namedVolumes = (service) => {
+      return service.volumes
+        .filter((volume) => {
+          return volume.type === "volume";
+        })
+        .map((volume) => {
+          return `${volume.type} ${volume.source}:${volume.target}`;
+        });
+    };
+    const bindTargets = (service) => {
+      return service.volumes
+        .filter((volume) => {
+          return volume.type === "bind";
+        })
+        .map((volume) => {
+          return volume.target;
+        });
     };
 
     expect(ours.services.clamav.image).toBe(theirs.services.clamav.image);
-    expect(named(ours.services.clamav)).toEqual(named(theirs.services.clamav));
-    expect(named(ours.services.clamav)).toEqual([
+    expect(namedVolumes(ours.services.clamav)).toEqual(
+      namedVolumes(theirs.services.clamav),
+    );
+    expect(namedVolumes(ours.services.clamav)).toEqual([
       "volume clamav:/var/lib/clamav",
     ]);
+    expect(bindTargets(ours.services.clamav)).toEqual(
+      bindTargets(theirs.services.clamav),
+    );
+    expect(bindTargets(ours.services.clamav)).toContain(
+      "/etc/oneuptime/trusted-ca-certificates.pem",
+    );
+    expect(ours.services.clamav.environment).toEqual(
+      theirs.services.clamav.environment,
+    );
+    expect(ours.services.clamav.environment.CLAMAV_PRIVATE_MIRROR).toBe(
+      "https://clamav-mirror.internal.gov",
+    );
+    expect(ours.services.clamav.environment.CLAMAV_NO_FRESHCLAMD).toBe("true");
     expect(ours.services.app.environment.CLAMAV_HOST).toBe("clamav");
     expect(ours.volumes.clamav).toBeDefined();
     expect(ours.volumes.valkey).toBeDefined();

@@ -930,9 +930,10 @@ services:
 
   # ClamAV, for the malware scanning of the files people send OneUptime. Off
   # unless config.env asks for it: COMPOSE_PROFILES=clamav starts it, and
-  # CLAMAV_HOST=clamav points OneUptime at it (see config.example.env). It
-  # downloads its signatures when it starts, into its own volume, and keeps
-  # them up to date; until it answers, uploads are refused.
+  # CLAMAV_HOST=clamav points OneUptime at it (see config.example.env). Set
+  # CLAMAV_PRIVATE_MIRROR to point freshclam at an internal CVD mirror (with
+  # TRUSTED_CA_CERTIFICATES_FILE for internal-CA HTTPS mirrors), or
+  # CLAMAV_DISABLE_FRESHCLAM=true for strictly offline preloaded signatures.
   clamav:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clamav/clamav:1.4
     profiles:
@@ -941,8 +942,34 @@ services:
     stop_grace_period: 30s
     networks:
       - oneuptime
+    environment:
+      CLAMAV_NO_FRESHCLAMD: ${CLAMAV_DISABLE_FRESHCLAM:-false}
+      CLAMAV_PRIVATE_MIRROR: ${CLAMAV_PRIVATE_MIRROR:-}
+      CURL_CA_BUNDLE: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
+      SSL_CERT_FILE: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -n "$$CLAMAV_PRIVATE_MIRROR" ]; then
+          cat <<EOF >/etc/clamav/freshclam.conf
+        DatabaseOwner clamav
+        UpdateLogFile /var/log/clamav/freshclam.log
+        LogTime yes
+        Foreground yes
+        NotifyClamd /etc/clamav/clamd.conf
+        PrivateMirror $$CLAMAV_PRIVATE_MIRROR
+        ScriptedUpdates no
+        EOF
+        fi
+        exec /init "$$@"
+      - --
     volumes:
       - clamav:/var/lib/clamav
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     logging:
       driver: "json-file"
       options:

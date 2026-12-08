@@ -11217,6 +11217,31 @@
                     "minimum": 1,
                     "maximum": 65535
                 },
+                "privateMirror": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "URL or host of an internal ClamAV CVD signature mirror (renders freshclam.conf with PrivateMirror and ScriptedUpdates no)."
+                },
+                "disableFreshclam": {
+                    "type": "boolean",
+                    "description": "Disable freshclam completely (CLAMAV_NO_FRESHCLAMD=true) when signatures are preloaded via PVC or sidecar."
+                },
+                "existingSignaturesPvc": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "Existing PersistentVolumeClaim name mounted at /var/lib/clamav."
+                },
+                "existingFreshclamConfigMap": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "Existing ConfigMap name containing a freshclam.conf key mounted at /etc/clamav/freshclam.conf."
+                },
                 "image": {
                     "type": "object",
                     "properties": {
@@ -11264,6 +11289,24 @@
                 },
                 "containerSecurityContext": {
                     "type": "object"
+                },
+                "extraVolumes": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "extraVolumeMounts": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object"
+                    }
                 }
             },
             "additionalProperties": false

@@ -43,6 +43,7 @@ app:
 - **스스로 외부로 연결하지 않음.** [에어갭 설치](/docs/installation/air-gapped#자체-레지스트리에서-설치하기)의 값을 사용하면, 누군가 연동을 설정하기 전까지 OneUptime은 네트워크 밖으로 연결하지 않습니다. [네트워크 밖으로 나가는 연결](/docs/self-hosted/architecture#네트워크-밖으로-나가는-연결)에 각 연결이 나와 있습니다.
 - **네트워크 정책.** 차트는 `NetworkPolicy`를 만들지 않습니다. 직접 작성하세요. 인그레스 게이트웨이로 들어오는 트래픽만 허용하고, 서비스끼리, 그리고 데이터베이스와 DNS로 연결하는 것을 허용하고, 그 밖의 모든 이그레스는 거부하세요. 그런 다음 메일 서버처럼 설정하는 각 연동의 이그레스를 허용하세요.
 - **사설 주소.** 모니터, 웹훅, 워크플로가 네트워크 안에서 접근할 수 있는 대상을 정하세요. [프라이빗 네트워크 접근](/docs/self-hosted/private-network-access)을 참조하세요.
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## 전송 중인 트래픽 암호화하기
 

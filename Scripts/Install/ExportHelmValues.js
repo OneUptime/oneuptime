@@ -984,6 +984,8 @@ const SETTINGS = {
   // chart runs its own. Any other host is a clamd of your own.
   CLAMAV_HOST: { clamav: true },
   CLAMAV_PORT: { path: "clamav.port", as: asInteger },
+  CLAMAV_PRIVATE_MIRROR: { path: "clamav.privateMirror" },
+  CLAMAV_DISABLE_FRESHCLAM: { path: "clamav.disableFreshclam", as: asBoolean },
   VAPID_PUBLIC_KEY: { path: "vapid.publicKey" },
   VAPID_PRIVATE_KEY: { path: "vapid.privateKey" },
   VAPID_SUBJECT: { path: "vapid.subject" },

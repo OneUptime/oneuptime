@@ -196,7 +196,7 @@ IMAGE_REGISTRY=registry.example.com
 | 網域監測器 | 它們會從透過 IANA 找到的各註冊管理機構 RDAP 伺服器讀取註冊資料。 | 不使用網域監測器。 |
 | MCP 登入 | 以位址指明其中繼資料的 MCP 用戶端，會從該位址讀取中繼資料。 | 設定 `mcpOAuth.disableClientIdMetadataDocuments: true`。 |
 | 憑證 | 當你開啟 `ssl.provision` 時，安裝會為它自己的位址向 Let's Encrypt 申請憑證；對於沒有上傳憑證的狀態頁面自有網域，也會如此。 | 以你自己的憑證為它自己的位址提供服務，憑證來自 `ssl.certificate.existingSecret`（請參閱[使用你自己的憑證](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)），並為每個狀態頁面的網域上傳憑證。 若要在不停用 TLS 驗證的情況下讓 OneUptime、ClickHouse S3/Ceph/MinIO 備份與冷分層以及 SIP Voice Gateway 信任內部 PKI CA，請在 Helm 中設定 `ssl.trustedCaBundle` 或在 Docker Compose 中設定 `TRUSTED_CA_CERTIFICATES_FILE`。 |
-| 惡意軟體掃描 | 開啟 `clamav.enabled` 後，chart 的 ClamAV 會在啟動時從 `database.clamav.net` 下載病毒碼，並保持其更新。 | chart 的 ClamAV 目前還沒有設定病毒碼鏡像的選項。請執行你自己的 ClamAV 常駐程式，以隔離網路內的鏡像保持其更新，並將 `clamav.host` 設為它的位址。 |
+| 惡意軟體掃描 | 開啟 `clamav.enabled` 後，chart 的 ClamAV 會在啟動時從 `database.clamav.net` 下載病毒碼，並保持其更新。 | Point `clamav.privateMirror` at an internal CVD signature mirror (with `ssl.trustedCaBundle` for internal-CA HTTPS mirrors), set `clamav.disableFreshclam: true` with preloaded signatures in `clamav.existingSignaturesPvc`, or run a ClamAV daemon of your own and set `clamav.host` to its address. On Docker Compose, set `CLAMAV_PRIVATE_MIRROR` or `CLAMAV_DISABLE_FRESHCLAM=true`. |
 | 整合 | 電子郵件、簡訊和電話、Slack 和 Microsoft Teams、託管的 AI 模型：每一項都只在你設定之後才會連線。 | 使用你自己的郵件伺服器、[簡訊與電話閘道](/docs/self-hosted/sms-and-call-gateway)以及[你自己執行的模型](/docs/ai/llm-provider)。 |
 
 [從你的網路向外的連線](/docs/self-hosted/architecture#從你的網路向外的連線)列出了自架安裝建立的每個連線，以及各自對應的頁面。

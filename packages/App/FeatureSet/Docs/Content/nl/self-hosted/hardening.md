@@ -43,6 +43,7 @@ Twee containers starten met opzet als root:
 - **Geen verbinding naar buiten uit zichzelf.** Met de waarden in [Air-gapped installatie](/docs/installation/air-gapped#installeren-vanuit-uw-registry) maakt OneUptime geen verbinding buiten uw netwerk totdat iemand een integratie instelt. [Verbindingen uit uw netwerk](/docs/self-hosted/architecture#verbindingen-uit-uw-netwerk) somt ze allemaal op.
 - **Netwerkbeleid.** De chart maakt geen `NetworkPolicy`. Schrijf uw eigen: sta inkomend verkeer alleen toe naar de ingress-gateway, laat de services elkaar, de databases en uw DNS bereiken, en weiger al het andere uitgaande verkeer. Sta daarna uitgaand verkeer toe voor elke integratie die u instelt, zoals uw mailserver.
 - **Privéadressen.** Bepaal wat monitors, webhooks en workflows binnen uw netwerk mogen bereiken. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access).
+- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
 
 ## Verkeer onderweg versleutelen
 

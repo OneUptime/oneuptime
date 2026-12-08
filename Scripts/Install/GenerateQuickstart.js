@@ -826,6 +826,7 @@ const writtenServiceLines = (name, service, template) => {
     "stop_grace_period",
     "networks",
     "environment",
+    "entrypoint",
     "volumes",
     "command",
     "healthcheck",
@@ -925,6 +926,16 @@ const writtenServiceLines = (name, service, template) => {
   }
 
   const volumes = (service.volumes || []).map((volume) => {
+    if (volume.type === "bind") {
+      const knownMount = MOUNTS.find((entry) => {
+        return entry.target === volume.target;
+      });
+
+      if (knownMount) {
+        return `*${knownMount.anchor}`;
+      }
+    }
+
     if (volume.type !== "volume" || !volume.source) {
       throw new Error(
         `docker-compose.yml's ${name} mounts ${volume.source} at ${volume.target}: GenerateQuickstart.js writes only named volumes for it.`,
@@ -943,6 +954,19 @@ const writtenServiceLines = (name, service, template) => {
     volumes.forEach((volume) => {
       lines.push(`      - ${volume}`);
     });
+  }
+
+  if (service.entrypoint !== undefined) {
+    if (Array.isArray(service.entrypoint)) {
+      lines.push("    entrypoint:");
+      service.entrypoint.forEach((part) => {
+        lines.push(`      - ${JSON.stringify(String(part))}`);
+      });
+    } else {
+      lines.push(
+        `    entrypoint: ${JSON.stringify(String(service.entrypoint))}`,
+      );
+    }
   }
 
   if (service.command !== undefined) {
@@ -1051,7 +1075,7 @@ const writtenServices = (config, template) => {
     );
 
     (service.volumes || []).forEach((volume) => {
-      if (volumes.indexOf(volume.source) === -1) {
+      if (volume.type === "volume" && volumes.indexOf(volume.source) === -1) {
         volumes.push(volume.source);
       }
     });
