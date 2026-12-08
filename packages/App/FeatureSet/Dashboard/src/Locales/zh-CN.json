@@ -69803,7 +69803,7 @@
   "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors, while they arrive within 30 minutes of each other. Incidents with no affected resources are grouped by monitor.": "为每个受影响的资源（如网络设备、主机、集群或服务）创建一个片段，即使来自不同的监视器，只要它们间隔不超过 30 分钟到达。没有受影响资源的事件将按监视器分组。",
   "One episode per affected resource, such as a network device, host, cluster or service, even across different monitors.": "为每个受影响的资源（如网络设备、主机、集群或服务）创建一个片段，即使来自不同的监视器。",
   "Only Group Alerts Within Time Window": "仅在时间窗口内分组警报",
-  "Require Two-Factor Authentication for Master Admins": "要求主管理员启用双因素认证",
+  "Require Two-Factor Authentication for Master Admins": "要求主管理员使用双因素身份验证",
   "Resolve Incident When All Linked Alerts Are Resolved": "当所有关联警报都解决时解决事件",
   "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will also be resolved.": "这会在事件时间线上将事件标记为已解决。仍有 1 条关联警报处于活动状态，也会一并被解决。",
   "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will stay open.": "这会在事件时间线上将事件标记为已解决。仍有 1 条关联警报处于活动状态，且会保持打开状态。",
