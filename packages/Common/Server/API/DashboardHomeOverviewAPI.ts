@@ -45,10 +45,10 @@ import TelemetryException from "../../Models/DatabaseModels/TelemetryException";
 import AIInsightStatus from "../../Types/AI/AIInsightStatus";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../Types/BaseDatabase/Includes";
-import IsNull from "../../Types/BaseDatabase/IsNull";
 import OwnedBy, { OWNED_BY_QUERY_KEY } from "../../Types/BaseDatabase/OwnedBy";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../Types/Date";
+import { getUnresolvedExceptionsClauses } from "../../Types/Telemetry/UnresolvedExceptions";
 import { DataAttentionItem } from "../../Types/DataObservability/DataObservabilityAttention";
 import {
   DASHBOARD_HOME_OVERVIEW_ROUTE,
@@ -805,9 +805,7 @@ export const HOME_OVERVIEW_SIGNAL_READS: Record<
       modelType: TelemetryException,
       query: {
         projectId: data.projectId,
-        isResolved: false,
-        isArchived: false,
-        mergedIntoTelemetryExceptionId: new IsNull(),
+        ...getUnresolvedExceptionsClauses(),
       },
       select: {
         _id: true,

@@ -123,6 +123,8 @@ import AlertGroupingEngineService from "./AlertGroupingEngineService";
 import AlertLabelRuleEngineService from "./AlertLabelRuleEngineService";
 import AlertOnCallRuleEngineService from "./AlertOnCallRuleEngineService";
 import AlertIncidentRuleEngineService from "./AlertIncidentRuleEngineService";
+import IncidentAlertService from "./IncidentAlertService";
+import IncidentAlert from "../../Models/DatabaseModels/IncidentAlert";
 import WaitingRunsOnRecordChange from "../Utils/OnCall/WaitingRunsOnRecordChange";
 import OnCallPageTiming from "../Utils/OnCall/OnCallPageTiming";
 import NotificationDeliveryMetrics, {
@@ -4033,8 +4035,63 @@ ${alertSeverity.name}
       carryForward: {
         alerts: alerts,
         episodeIds: await this.findEpisodesOfAlerts(alerts),
+        linkedIncidents: await this.findLinkedIncidentsOfAlerts(alerts),
       },
     };
+  }
+
+  private async findLinkedIncidentsOfAlerts(
+    alerts: Array<Model>,
+  ): Promise<Array<{ projectId: ObjectID; incidentId: ObjectID }>> {
+    const alertIds: Array<ObjectID> = alerts
+      .filter((alert: Model): boolean => {
+        return Boolean(alert.id);
+      })
+      .map((alert: Model): ObjectID => {
+        return alert.id!;
+      });
+
+    if (alertIds.length === 0) {
+      return [];
+    }
+
+    try {
+      const links: Array<IncidentAlert> = await IncidentAlertService.findBy({
+        query: {
+          alertId: QueryHelper.any(alertIds),
+        },
+        select: {
+          projectId: true,
+          incidentId: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      const byIncident: Map<
+        string,
+        { projectId: ObjectID; incidentId: ObjectID }
+      > = new Map();
+
+      for (const link of links) {
+        if (link.projectId && link.incidentId) {
+          byIncident.set(link.incidentId.toString(), {
+            projectId: link.projectId,
+            incidentId: link.incidentId,
+          });
+        }
+      }
+
+      return Array.from(byIncident.values());
+    } catch (error) {
+      logger.error(
+        `Finding incidents linked to alerts being deleted failed: ${error}`,
+      );
+      return [];
+    }
   }
 
   /*
@@ -4160,6 +4217,11 @@ ${alertSeverity.name}
             } as LogAttributes,
           );
         }
+      }
+
+      for (const linkedIncident of (onDelete.carryForward?.linkedIncidents ||
+        []) as Array<{ projectId: ObjectID; incidentId: ObjectID }>) {
+        await IncidentAlertService.refreshLinkedAlertCount(linkedIncident);
       }
     }
 

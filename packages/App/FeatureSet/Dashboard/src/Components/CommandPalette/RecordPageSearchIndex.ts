@@ -121,6 +121,11 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         title: "Monitor Rules",
       },
       {
+        page: PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES,
+        section: "Rules",
+        title: "Monitor Group Rules",
+      },
+      {
         page: PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS,
         section: "Subscribers",
         title: "Subscribers",

@@ -5837,6 +5837,35 @@ export class Service extends ProjectReferencesService<Model> {
     return markdown;
   }
 
+  @CaptureSpan()
+  public async startVideoCallsIfOngoing(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+  }): Promise<void> {
+    try {
+      const isResolved: boolean = await this.isIncidentResolved({
+        incidentId: data.incidentId,
+      });
+
+      if (isResolved) {
+        return;
+      }
+
+      await VideoCallRuleExecutor.startCallsForIncident({
+        projectId: data.projectId,
+        incidentId: data.incidentId,
+      });
+    } catch (videoCallError: unknown) {
+      logger.error(
+        `Starting video calls failed in IncidentService.onUpdateSuccess: ${videoCallError}`,
+        {
+          projectId: data.projectId.toString(),
+          incidentId: data.incidentId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
   /*
    * The incident's "Incident Created" entry, posted to its Slack, Microsoft
    * Teams and Mattermost channels as the message that announces it - ahead
@@ -7852,6 +7881,19 @@ ${incidentSeverity.name}
                 incidentId: incidentId?.toString(),
               } as LogAttributes,
             );
+          }
+
+          /*
+           * Raised to Critical or re-labelled/re-titled/linked to a monitor:
+           * start any video call whose workspace notification rule now matches
+           * while the incident is still open. Existing calls are deduplicated
+           * by VideoCallRuleExecutor.hasCallFor so no duplicate meeting starts.
+           */
+          if (projectId) {
+            void this.startVideoCallsIfOngoing({
+              projectId: projectId,
+              incidentId: incidentId,
+            });
           }
         }
 

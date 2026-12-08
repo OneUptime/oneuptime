@@ -76,6 +76,18 @@ export const ALERT_INCIDENT_RULE_STATUS_PAGE_DESCRIPTION: string =
     "Show the incident on the status pages that list its monitor, and notify their subscribers.",
   );
 
+export const ALERT_INCIDENT_RULE_GROUP_INTO_EXISTING_TITLE: string =
+  translationKey("Group Matching Alerts Into One Open Incident");
+
+export const ALERT_INCIDENT_RULE_GROUP_INTO_EXISTING_DESCRIPTION: string =
+  translationKey(
+    "Instead of declaring a new incident for every matching alert, attach related alerts to an open incident already declared by this rule.",
+  );
+
+export const ALERT_INCIDENT_RULE_GROUPS_BADGE: string = translationKey(
+  "Groups into open incident",
+);
+
 // The rules table's column of when a rule declares.
 export const ALERT_INCIDENT_RULE_WHEN_COLUMN_TITLE: string = "Declares";
 

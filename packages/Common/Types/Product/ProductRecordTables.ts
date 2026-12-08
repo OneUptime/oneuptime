@@ -204,6 +204,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "StatusPageHeaderLink",
     "StatusPageHistoryChartBarColorRule",
     "StatusPageLabelRule",
+    "StatusPageMonitorGroupRule",
     "StatusPageMonitorRule",
     "StatusPageOIDC",
     "StatusPageOwnerRule",

@@ -13,6 +13,9 @@ import AlertEpisodeMemberService from "Common/Server/Services/AlertEpisodeMember
 import AlertStateService from "Common/Server/Services/AlertStateService";
 import AlertGroupingRuleService from "Common/Server/Services/AlertGroupingRuleService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import logger from "Common/Server/Utils/Logger";
 import AlertEpisode from "Common/Models/DatabaseModels/AlertEpisode";
 import AlertGroupingRule from "Common/Models/DatabaseModels/AlertGroupingRule";
@@ -158,6 +161,16 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
       false, // Don't cascade to alerts - they're already resolved
       EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
     );
+  },
+  withEpisodeLock: async <T>(
+    episodeId: ObjectID,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    return await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Alert,
+      episodeId: episodeId,
+      work: work,
+    });
   },
 };
 

@@ -9,6 +9,7 @@ Une ressource est une ligne de votre page de statut : un moniteur ou un groupe d
 - [Ajouter un moniteur](#ajouter-un-moniteur): Mettre un moniteur sur la page, avec le nom que lisent les visiteurs.
 - [Groupes](#groupes): Diviser la page en sections, et les imbriquer.
 - [Règles de moniteurs](#ajouter-des-moniteurs-automatiquement-avec-des-règles-de-moniteurs): Laisser une règle ajouter pour vous chaque moniteur correspondant.
+- [Règles de groupes de moniteurs](#ajouter-des-groupes-de-moniteurs-automatiquement-avec-des-règles-de-groupes-de-moniteurs): Laisser une règle ajouter pour vous chaque groupe de moniteurs correspondant.
 - [Importer des groupes depuis un CSV](#importer-des-groupes-depuis-un-csv): Construire une hiérarchie profonde en une fois.
 :::
 
@@ -241,6 +242,30 @@ La règle s'exécute immédiatement sur chaque moniteur existant, et la liste mo
 :::
 
 Ensuite, une règle s'exécute de nouveau pour un moniteur chaque fois qu'un moniteur est créé ou que ses étiquettes, son nom ou sa description changent. Une règle ne retire que les ressources qu'elle a ajoutées : la désactiver ou la supprimer les retire de la page, et un moniteur que vous avez ajouté à la main n'est jamais touché. Un moniteur déjà sur la page n'est jamais ajouté deux fois.
+
+## Ajouter des groupes de moniteurs automatiquement avec des règles de groupes de moniteurs
+
+Lorsque les groupes de moniteurs sont activés dans votre projet, une règle de groupes de moniteurs fait pour les groupes de moniteurs ce qu'une règle de moniteurs fait pour les moniteurs : chaque groupe de moniteurs correspondant est ajouté, sur une seule ligne, au groupe que vous avez choisi. Vous les trouverez sous **Règles → Règles de groupes de moniteurs**, sous Règles de moniteurs dans le menu latéral de la page.
+
+:::steps
+### Ouvrir Règles de groupes de moniteurs
+
+Ouvrez la page de statut, choisissez **Règles de groupes de moniteurs** dans la section **Règles** de son menu latéral, et cliquez sur **Créer une règle de groupes de moniteurs**.
+
+### Indiquer à quels groupes de moniteurs elle s'applique
+
+Sous **Correspondance**, ajoutez au moins une condition sur **Étiquettes du groupe de moniteurs** (un groupe de moniteurs portant l'une d'elles correspond) ou **Nom du groupe de moniteurs**. Le nom accepte une expression régulière insensible à la casse (`^team-.*`) ou un joker `*` (`*checkout*`) ; `.*` correspond à tous les groupes de moniteurs.
+
+### Choisir le groupe
+
+Sous **Groupe**, choisissez **Ajouter les groupes de moniteurs à**, ou laissez vide pour ajouter les groupes de moniteurs en haut de la page. Le **Nom** de la règle en est tiré, par exemple « Ajouter des groupes de moniteurs à Site web ». **Plus de champs** contient les mêmes options d'affichage qu'une règle de moniteurs.
+
+### Enregistrer la règle
+
+La règle s'exécute immédiatement sur chaque groupe de moniteurs existant. Chaque ligne qu'elle ajoute porte le nom de son groupe de moniteurs.
+:::
+
+Ensuite, une règle s'exécute de nouveau pour un groupe de moniteurs chaque fois qu'un groupe de moniteurs est créé ou que ses étiquettes ou son nom changent. Comme pour les règles de moniteurs, une règle ne retire que les lignes qu'elle a ajoutées, et un groupe de moniteurs déjà sur la page n'est jamais ajouté deux fois. Dans Terraform, la règle est la ressource `oneuptime_status_page_monitor_group_rule`, et une ligne qu'elle a ajoutée la désigne dans `status_page_monitor_group_rule_id`.
 
 ## Importer des groupes depuis un CSV
 

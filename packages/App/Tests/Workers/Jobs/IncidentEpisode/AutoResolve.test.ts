@@ -108,6 +108,9 @@ import IncidentGroupingRuleService from "Common/Server/Services/IncidentGrouping
 import IncidentService from "Common/Server/Services/IncidentService";
 import IncidentStateService from "Common/Server/Services/IncidentStateService";
 import logger from "Common/Server/Utils/Logger";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import { INCIDENT_EPISODE_AUTO_RESOLVE } from "../../../../FeatureSet/Workers/Jobs/IncidentEpisode/AutoResolve";
 import {
@@ -371,10 +374,51 @@ describe("IncidentEpisode:AutoResolve", () => {
       false,
       EPISODE_RESOLVED_ALL_INCIDENTS_RESOLVED,
     );
-    expect(mockMemberQuery).toHaveBeenCalledTimes(1);
+    /*
+     * The page's count, then the episode's own, again, holding its
+     * membership lock just before its resolve (#13294).
+     */
+    expect(mockMemberQuery).toHaveBeenCalledTimes(2);
+    expect(mockMemberQuery.mock.calls[1]![1]).toEqual([
+      [EPISODE_ID.toString()],
+      [3],
+    ]);
     // THE regressions removed: a member read and an incident read per episode.
     expect(memberService.getIncidentsInEpisode).not.toHaveBeenCalled();
     expect(recordService.findBy).not.toHaveBeenCalled();
+  });
+
+  test("an episode is resolved holding its incident episode membership lock, the one the grouping engine holds (#13294)", async () => {
+    const run: jest.SpyInstance = jest
+      .spyOn(EpisodeMembershipLock, "run")
+      .mockImplementation((async (data: {
+        work: () => Promise<unknown>;
+      }): Promise<unknown> => {
+        expect(episodeService.resolveEpisode).not.toHaveBeenCalled();
+        const result: unknown = await data.work();
+        expect(episodeService.resolveEpisode).toHaveBeenCalledTimes(1);
+        return result;
+      }) as never);
+
+    try {
+      const result: string =
+        await INCIDENT_EPISODE_AUTO_RESOLVE.withEpisodeLock(
+          EPISODE_ID,
+          async (): Promise<string> => {
+            await INCIDENT_EPISODE_AUTO_RESOLVE.resolveEpisode(EPISODE_ID);
+            return "resolved";
+          },
+        );
+
+      expect(result).toBe("resolved");
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0]![0]).toMatchObject({
+        kind: EpisodeMembershipLockKind.Incident,
+        episodeId: EPISODE_ID,
+      });
+    } finally {
+      run.mockRestore();
+    }
   });
 
   test("a run that fails is logged, and fails the job: the next minute tries again", async () => {

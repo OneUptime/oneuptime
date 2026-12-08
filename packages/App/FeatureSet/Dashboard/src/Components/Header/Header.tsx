@@ -4,6 +4,7 @@ import {
 } from "../../Utils/LiveProjects";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import { getUnresolvedExceptionsListRoute } from "../../Utils/ExceptionsCoveringTimeRange";
 import AskAI from "./AskAI";
 import Help from "./Help";
 import QuickCreate from "./QuickCreate";
@@ -42,7 +43,7 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
 import AIInsightStatus from "Common/Types/AI/AIInsightStatus";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import IsNull from "Common/Types/BaseDatabase/IsNull";
+import { getUnresolvedExceptionsClauses } from "Common/Types/Telemetry/UnresolvedExceptions";
 import { DASHBOARD_HEADER_COUNTS_ROUTE } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import DataSecurityIssueStatus from "Common/Types/DataSecurity/DataSecurityIssueStatus";
 import ObjectID from "Common/Types/ObjectID";
@@ -579,9 +580,7 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
           modelType: TelemetryException,
           query: {
             projectId: projectId,
-            isResolved: false,
-            isArchived: false,
-            mergedIntoTelemetryExceptionId: new IsNull(),
+            ...getUnresolvedExceptionsClauses(),
           },
         })
           .then((count: number): void => {
@@ -1238,11 +1237,11 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
         );
         break;
       case "unresolvedExceptions":
-        Navigation.navigate(
-          RouteUtil.populateRouteParams(
-            RouteMap[PageMap.EXCEPTIONS_UNRESOLVED]!,
-          ),
-        );
+        /*
+         * Every exception the count counted, whenever it was last seen: the
+         * list's own default window (Past 1 Day) hid the older ones (#13131).
+         */
+        Navigation.navigate(getUnresolvedExceptionsListRoute());
         break;
       case "aiInsights":
         Navigation.navigate(

@@ -1940,6 +1940,18 @@ describe("every rule's Run now", () => {
     },
   };
 
+  /*
+   * A sync that shares its action with one above: a status page's monitor
+   * group rules re-sync the page as its monitor rules do (#13167).
+   */
+  const SHARED_ACTION_SYNCS: Record<string, RunNowEntry> = {
+    [RuleRunType.StatusPageMonitorGroupRule]: {
+      file: `${SERVICES}/StatusPageMonitorGroupRuleEngineService.ts`,
+      service: "StatusPageMonitorGroupRuleEngineService",
+      entry: "syncResourcesForRule",
+    },
+  };
+
   // The network rules' Run now, by route.
   const NETWORK_RUNS: Record<string, RunNowEntry> = {
     "/network-site-assignment-rule/:ruleId/run": {
@@ -1970,6 +1982,7 @@ describe("every rule's Run now", () => {
 
   const ENTRIES: Array<[string, RunNowEntry]> = [
     ...Object.entries(SYNCS),
+    ...Object.entries(SHARED_ACTION_SYNCS),
     ...Object.entries(NETWORK_RUNS),
   ];
 
@@ -2082,9 +2095,11 @@ describe("every rule's Run now", () => {
     ).toEqual(
       [
         "definition.engine.applyRulesToExistingResource",
-        ...Object.values(SYNCS).map((sync: RunNowEntry): string => {
-          return `${sync.service}.${sync.entry}`;
-        }),
+        ...[...Object.values(SYNCS), ...Object.values(SHARED_ACTION_SYNCS)].map(
+          (sync: RunNowEntry): string => {
+            return `${sync.service}.${sync.entry}`;
+          },
+        ),
       ].sort(),
     );
 
