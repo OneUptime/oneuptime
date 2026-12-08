@@ -2,6 +2,16 @@ import FilterCondition from "../../Filter/FilterCondition";
 import NotificationRuleCondition from "./NotificationRuleCondition";
 import { NotificationRuleUpdateKind } from "./NotificationRuleUpdates";
 
+/*
+ * One additional (team, existing channels) destination on a workspace
+ * notification rule, used when a single Microsoft Teams rule posts to
+ * existing channels across more than one team.
+ */
+export interface ExistingTeamChannels {
+  teamId: string;
+  channelNames: string; // separate by comma
+}
+
 export default interface BaseNotificationRule {
   _type: string;
   // filters for notification rule
@@ -16,6 +26,14 @@ export default interface BaseNotificationRule {
    * Slack and Mattermost rules may leave it empty for the default one.
    */
   existingTeam?: string;
+
+  /*
+   * Additional Microsoft Teams (team, channels) destinations when a single
+   * rule posts to channels in more than one team. Kept alongside existingTeam
+   * and existingChannelNames so single-team rules and existing API/Terraform
+   * payloads stay unchanged.
+   */
+  additionalExistingTeamChannels?: Array<ExistingTeamChannels> | undefined;
 
   // Post to group / personal chats (for MS Teams only).
   shouldPostToExistingChat?: boolean;
@@ -44,4 +62,91 @@ export default interface BaseNotificationRule {
    * mentioned.
    */
   shouldMentionWhoIsOnCall?: boolean | undefined;
+}
+
+export interface ExistingTeamChannelGroup {
+  teamId?: string | undefined;
+  channelNames: Array<string>;
+}
+
+export function splitExistingChannelNames(
+  raw: string | undefined,
+): Array<string> {
+  if (!raw) {
+    return [];
+  }
+
+  return raw
+    .split(",")
+    .map((name: string): string => {
+      return name.trim();
+    })
+    .filter((name: string): boolean => {
+      return name.length > 0;
+    });
+}
+
+/*
+ * Every (team, existing channels) group a rule posts to: the primary
+ * existingTeam + existingChannelNames entry first, followed by any entries in
+ * additionalExistingTeamChannels. Empty entries are omitted.
+ */
+export function getExistingTeamChannelGroups(
+  rule: Partial<BaseNotificationRule> | undefined,
+): Array<ExistingTeamChannelGroup> {
+  if (!rule || !rule.shouldPostToExistingChannel) {
+    return [];
+  }
+
+  const groups: Array<ExistingTeamChannelGroup> = [];
+
+  const primaryChannels: Array<string> = splitExistingChannelNames(
+    rule.existingChannelNames,
+  );
+
+  if (primaryChannels.length > 0) {
+    groups.push({
+      teamId: rule.existingTeam?.trim() || undefined,
+      channelNames: primaryChannels,
+    });
+  }
+
+  if (Array.isArray(rule.additionalExistingTeamChannels)) {
+    for (const entry of rule.additionalExistingTeamChannels) {
+      if (!entry) {
+        continue;
+      }
+
+      const channels: Array<string> = splitExistingChannelNames(
+        entry.channelNames,
+      );
+
+      if (channels.length === 0) {
+        continue;
+      }
+
+      groups.push({
+        teamId: entry.teamId?.trim() || undefined,
+        channelNames: channels,
+      });
+    }
+  }
+
+  return groups;
+}
+
+export function getAllExistingChannelNames(
+  rule: Partial<BaseNotificationRule> | undefined,
+): Array<string> {
+  const names: Array<string> = [];
+
+  for (const group of getExistingTeamChannelGroups(rule)) {
+    for (const name of group.channelNames) {
+      if (!names.includes(name)) {
+        names.push(name);
+      }
+    }
+  }
+
+  return names;
 }

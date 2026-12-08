@@ -8,13 +8,15 @@ import React, { FunctionComponent, ReactElement } from "react";
 
 export type ComponentProps = PageComponentProps;
 
-// The two Project switches this page edits, and the only page that edits them.
+// The three Project switches this page edits, and the only page that edits them.
 export const LINKED_ALERTS_FIELDS: Array<
   | "acknowledgeLinkedAlertsWhenIncidentAcknowledged"
   | "resolveLinkedAlertsWhenIncidentResolved"
+  | "resolveIncidentWhenAllLinkedAlertsResolved"
 > = [
   "acknowledgeLinkedAlertsWhenIncidentAcknowledged",
   "resolveLinkedAlertsWhenIncidentResolved",
+  "resolveIncidentWhenAllLinkedAlertsResolved",
 ];
 
 // The data-testid of the card's body, and of each switch.
@@ -26,6 +28,9 @@ export const LINKED_ALERTS_ACKNOWLEDGE_SWITCH_TEST_ID: string =
 
 export const LINKED_ALERTS_RESOLVE_SWITCH_TEST_ID: string =
   "linked-alerts-resolve-switch";
+
+export const LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID: string =
+  "linked-alerts-auto-resolve-incident-switch";
 
 /*
  * Incidents → Settings → Linked Alerts: whether the alerts linked to an
@@ -76,6 +81,16 @@ const IncidentLinkedAlertsSettings: FunctionComponent<ComponentProps> = (
             );
           },
           dataTestId: LINKED_ALERTS_RESOLVE_SWITCH_TEST_ID,
+        },
+        {
+          column: "resolveIncidentWhenAllLinkedAlertsResolved",
+          title: "Resolve Incident When All Linked Alerts Are Resolved",
+          getDescription: (): string => {
+            return translationKey(
+              "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.",
+            );
+          },
+          dataTestId: LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID,
         },
       ]}
       dataTestId={LINKED_ALERTS_SWITCHES_TEST_ID}

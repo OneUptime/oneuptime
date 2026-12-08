@@ -25,7 +25,6 @@ import SecurityCaseStatus from "../../Models/DatabaseModels/SecurityCaseStatus";
 import AIInsightStatus from "../../Types/AI/AIInsightStatus";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../Types/BaseDatabase/Includes";
-import IsNull from "../../Types/BaseDatabase/IsNull";
 import {
   DASHBOARD_HEADER_COUNTS_ROUTE,
   DashboardHeaderCountsRequest,
@@ -37,6 +36,7 @@ import OneUptimeDate from "../../Types/Date";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
+import { getUnresolvedExceptionsClauses } from "../../Types/Telemetry/UnresolvedExceptions";
 import SecurityPlaybookRunStatus from "../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
 import SecurityCaseStatuses from "../../Utils/SecurityCase/SecurityCaseStatuses";
 
@@ -264,9 +264,7 @@ export const computeDashboardHeaderCounts: (data: {
             {
               query: {
                 projectId: projectId,
-                isResolved: false,
-                isArchived: false,
-                mergedIntoTelemetryExceptionId: new IsNull(),
+                ...getUnresolvedExceptionsClauses(),
               },
               props: projectProps,
             },

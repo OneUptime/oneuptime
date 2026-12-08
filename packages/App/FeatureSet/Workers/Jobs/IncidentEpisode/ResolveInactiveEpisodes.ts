@@ -7,6 +7,9 @@ import runEpisodeInactivityResolve, {
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import IncidentEpisodeService from "Common/Server/Services/IncidentEpisodeService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import EpisodeMembershipLock, {
+  EpisodeMembershipLockKind,
+} from "Common/Server/Utils/Episode/EpisodeMembershipLock";
 import logger from "Common/Server/Utils/Logger";
 import ObjectID from "Common/Types/ObjectID";
 import { EPISODE_RESOLVED_NO_NEW_INCIDENT } from "Common/Utils/Monitor/StatusChangeNotes";
@@ -44,6 +47,16 @@ export const INCIDENT_EPISODE_RESOLVE_INACTIVE: EpisodeInactivityResolveKind = {
       true, // Cascade to incidents - resolve all member incidents as well
       EPISODE_RESOLVED_NO_NEW_INCIDENT,
     );
+  },
+  withEpisodeLock: async <T>(
+    episodeId: ObjectID,
+    work: () => Promise<T>,
+  ): Promise<T> => {
+    return await EpisodeMembershipLock.run({
+      kind: EpisodeMembershipLockKind.Incident,
+      episodeId: episodeId,
+      work: work,
+    });
   },
 };
 

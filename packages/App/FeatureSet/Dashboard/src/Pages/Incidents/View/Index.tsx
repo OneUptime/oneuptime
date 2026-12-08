@@ -104,6 +104,7 @@ import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import { PeoplePickerOption } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import EventStatTile from "../../../Components/EventView/EventStatTile";
 import EventStatBar from "../../../Components/EventView/EventStatBar";
+import AppLink from "../../../Components/AppLink/AppLink";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
 import {
   EventPanelAction,
@@ -407,6 +408,7 @@ const IncidentView: FunctionComponent<
   const [severity, setSeverity] = useState<
     { id?: string | undefined; name: string; color: Color } | undefined
   >(undefined);
+  const [linkedAlertCount, setLinkedAlertCount] = useState<number>(0);
   const [hasPostmortemNote, setHasPostmortemNote] = useState<boolean>(false);
   const [postmortemStatus, setPostmortemStatus] = useState<
     { name: string; color?: Color | undefined } | undefined
@@ -810,6 +812,7 @@ const IncidentView: FunctionComponent<
             evaluationDetails: true,
             incidentNumber: true,
             incidentNumberWithPrefix: true,
+            linkedAlertCount: true,
             incidentSeverity: {
               _id: true,
               name: true,
@@ -905,6 +908,11 @@ const IncidentView: FunctionComponent<
           (incident?.incidentNumber
             ? "#" + incident.incidentNumber
             : undefined),
+      );
+      setLinkedAlertCount(
+        typeof incident?.linkedAlertCount === "number"
+          ? incident.linkedAlertCount
+          : 0,
       );
 
       if (incident?.incidentSeverity) {
@@ -1419,6 +1427,7 @@ const IncidentView: FunctionComponent<
       <div className="mb-5">
         <ChangeIncidentState
           incidentId={modelId}
+          linkedAlertCount={linkedAlertCount}
           eventNumber={eventNumber}
           title={incidentTitle}
           eventStartsAt={durationStartDate}
@@ -1465,7 +1474,7 @@ const IncidentView: FunctionComponent<
       </div>
 
       <EventStatBar
-        columns={3}
+        columns={linkedAlertCount > 0 ? 4 : 3}
         ariaLabel="Incident response times"
         className="mb-5"
       >
@@ -1545,6 +1554,25 @@ const IncidentView: FunctionComponent<
           )}
           description={formatDate(responseTimes.resolvedAt)}
         />
+        {linkedAlertCount > 0 && (
+          <EventStatTile
+            variant="segment"
+            label="Linked Alerts"
+            icon={IconProp.Link}
+            value={linkedAlertCount.toString()}
+            note={
+              <AppLink
+                className="text-indigo-600 hover:underline"
+                to={RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route,
+                  { modelId: modelId },
+                )}
+              >
+                {translator.translateText("View linked alerts")}
+              </AppLink>
+            }
+          />
+        )}
       </EventStatBar>
 
       {isResolved ? (

@@ -13,6 +13,7 @@ import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import ReminderStopStateText from "../../../Components/Reminders/ReminderStopStateText";
+import ReminderTargetText from "../../../Components/Reminders/ReminderTargetText";
 import {
   getReminderRuleActionFields,
   getReminderRuleFormSteps,
@@ -128,6 +129,16 @@ const IncidentReminderRulesPage: FunctionComponent<
               return (
                 <ReminderStopStateText value={item.stopRemindersOnState} />
               );
+            },
+          },
+          {
+            field: {
+              reminderTarget: true,
+            },
+            title: "Who to Remind",
+            type: FieldType.Element,
+            getElement: (item: IncidentReminderRule): ReactElement => {
+              return <ReminderTargetText value={item.reminderTarget} />;
             },
           },
           {

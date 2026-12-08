@@ -42,7 +42,7 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-Пока не запускайте `npm start`: первый запуск создаёт базы данных с паролями из `config.env`. Оставьте `HOST` как есть: его используют ссылки в письмах, страницы статуса, зонды и агенты. Ключа, который OneUptime читает из файла (см. [Чтение секретов из файлов](/docs/self-hosted/hardening#read-secrets-from-files)), нет в `config.env`: скопируйте и этот файл, и свой `docker-compose.override.yml` по тем же путям.
+Пока не запускайте `npm start`: первый запуск создаёт базы данных с паролями из `config.env`. Оставьте `HOST` как есть: его используют ссылки в письмах, страницы статуса, зонды и агенты. Ключа, который OneUptime читает из файла (см. [Чтение секретов из файлов](/docs/self-hosted/hardening#чтение-секретов-из-файлов)), нет в `config.env`: скопируйте и этот файл, и свой `docker-compose.override.yml` по тем же путям.
 
 ### Обновите старый сервер
 

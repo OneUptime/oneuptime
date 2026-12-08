@@ -42,7 +42,7 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-Não execute `npm start` ainda: a primeira inicialização cria os bancos de dados, com as senhas do `config.env`. Mantenha o `HOST` como está: os links nos e-mails, as páginas de status, as sondas e os agentes, todos o usam. Uma chave que o OneUptime lê de um arquivo (veja [Read secrets from files](/docs/self-hosted/hardening#read-secrets-from-files)) não está no `config.env`: copie esse arquivo e o seu `docker-compose.override.yml` também, para os mesmos caminhos.
+Não execute `npm start` ainda: a primeira inicialização cria os bancos de dados, com as senhas do `config.env`. Mantenha o `HOST` como está: os links nos e-mails, as páginas de status, as sondas e os agentes, todos o usam. Uma chave que o OneUptime lê de um arquivo (veja [Ler segredos de arquivos](/docs/self-hosted/hardening#ler-segredos-de-arquivos)) não está no `config.env`: copie esse arquivo e o seu `docker-compose.override.yml` também, para os mesmos caminhos.
 
 ### Atualizar o servidor antigo
 

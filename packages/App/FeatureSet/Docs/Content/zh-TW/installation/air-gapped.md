@@ -1,45 +1,45 @@
-# Air-Gapped Installation
+# 離線（氣隙）安裝
 
-Install OneUptime on a Kubernetes cluster that has no route to the internet, or on a server of its own with [Docker Compose](#docker-compose). You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
+在沒有通往網際網路之路由的 Kubernetes 叢集上安裝 OneUptime，或使用 [Docker Compose](#docker-compose) 將它安裝在一台獨立的伺服器上。你要把某個版本的映像和它已簽署的 Helm chart 帶進隔離網路，讓 chart 指向你自己的登錄庫，並離線啟用 Enterprise Edition 授權。這些映像和 chart 與其他所有安裝使用的完全相同：沒有另外的離線隔離版。
 
 :::cards
-- [Bring the release across](#bring-the-release-across): One script saves every image and the chart, and loads them into your registry.
-- [Install from your registry](#install-from-your-registry): The values that point the chart inward.
-- [License the Enterprise Edition offline](#license-the-enterprise-edition-offline): A signed token, verified inside the install.
-- [What still reaches out](#what-still-reaches-out): Every connection left, and what to use instead.
-- [Docker Compose](#docker-compose): Install and update a single server from a bundle, or from your own registry.
+- [把版本帶進隔離網路](#把版本帶進隔離網路): 一個指令碼就能儲存每個映像和 chart，並將它們載入你的登錄庫。
+- [從你的登錄庫安裝](#從你的登錄庫安裝): 讓 chart 指向內部的 values。
+- [離線啟用 Enterprise Edition 授權](#離線啟用-enterprise-edition-授權): 一個已簽署的權杖，在安裝內部驗證。
+- [仍會向外連線的項目](#仍會向外連線的項目): 剩下的每個連線，以及可以改用什麼。
+- [Docker Compose](#docker-compose): 從離線套件或你自己的登錄庫安裝和更新單一伺服器。
 :::
 
-## Before you begin
+## 開始之前
 
-- **A connected machine** that reaches the internet, with [Helm 3](https://helm.sh/docs/intro/install/) and one of `crane`, `skopeo` or `docker` to copy images.
-- **A registry inside the gap** that your cluster pulls from, and a Kubernetes pull secret for it if it asks for credentials.
-- **A machine inside the gap** that reaches that registry, with the same image tool, and `helm` and `kubectl` for the cluster.
+- **一台連網的機器**，能連上網際網路，裝有 [Helm 3](https://helm.sh/docs/intro/install/)，以及用來複製映像的 `crane`、`skopeo` 或 `docker` 其中之一。
+- **隔離網路內的一個登錄庫**，供你的叢集從中拉取映像；如果它要求認證資訊，還需要一個用於它的 Kubernetes 映像拉取 Secret。
+- **隔離網路內的一台機器**，能連到該登錄庫，裝有相同的映像工具，以及用於叢集的 `helm` 和 `kubectl`。
 
-## Bring the release across
+## 把版本帶進隔離網路
 
 :::steps
-### Download the script
+### 下載指令碼
 
-On the connected machine, download the script every OneUptime serves, OneUptime Cloud among them:
+在連網的機器上，下載每個 OneUptime（包括 OneUptime Cloud）都提供的指令碼：
 
 ```bash
 curl -fsSL https://oneuptime.com/install/air-gapped -o air-gap.sh
 ```
 
-### See what the release runs
+### 查看版本執行哪些映像
 
 ```bash
 bash air-gap.sh images --version 14.0.102
 ```
 
-It downloads the release's chart and prints every image it runs: OneUptime's own, and the PostgreSQL, ClickHouse and Valkey images the chart deploys. Add `--values values.yaml` so the images of anything your values turn on, such as PgBouncer, vLLM or the database operators, are listed too, and `--edition enterprise` for the Enterprise Edition.
+它會下載該版本的 chart，並列出它執行的每個映像：OneUptime 自己的映像，以及 chart 部署的 PostgreSQL、ClickHouse 和 Valkey 映像。加上 `--values values.yaml`，你的 values 所開啟之元件（例如 PgBouncer、vLLM 或資料庫 operator）的映像也會一併列出；若是 Enterprise Edition，再加上 `--edition enterprise`。
 
-### Check the signatures
+### 檢查簽章
 
-While Sigstore can still be reached, check that each image and the chart are the ones OneUptime published: see [Supply Chain Security](/docs/self-hosted/supply-chain-security).
+趁還能連到 Sigstore，確認每個映像和 chart 確實是 OneUptime 發布的那些：請參閱[供應鏈安全](/docs/self-hosted/supply-chain-security)。
 
-### Save the bundle
+### 儲存離線套件
 
 ```bash
 bash air-gap.sh save --version 14.0.102 --values values.yaml
@@ -47,24 +47,24 @@ bash air-gap.sh save --version 14.0.102 --values values.yaml
 
 它會寫出資料夾 `oneuptime-air-gap-14.0.102`：每個映像各存成一個檔案、附有簽章的 chart、在安裝執行後檢查安裝的 `diagnose.sh`，以及含有每個檔案總和檢查碼的 `SHA256SUMS`。它儲存的是 `linux/amd64` 映像；若是 Arm 叢集，請加上 `--platform linux/arm64`。
 
-### Carry the folder across
+### 把資料夾帶進隔離網路
 
-Copy the whole folder into the gap, the way your network allows. Nothing in it needs the internet on the other side.
+依照你的網路允許的方式，把整個資料夾複製到隔離網路中。到了另一端，其中的任何內容都不需要網際網路。
 
-### Push it into your registry
+### 推送到你的登錄庫
 
-On the machine inside the gap:
+在隔離網路內的機器上：
 
 ```bash
 bash air-gap.sh push --bundle oneuptime-air-gap-14.0.102 --registry registry.example.com
 ```
 
-It checks every file against `SHA256SUMS` first and stops, pushing nothing, if one differs. Then it pushes every image under your registry with the same name and tag, and prints the values that point the chart at it. Add `--insecure` if `crane` or `skopeo` should reach a registry with a certificate they do not trust.
+它會先依據 `SHA256SUMS` 檢查每個檔案，只要有一個不符就會停止，不推送任何內容。接著它以相同的名稱和標籤，把每個映像推送到你的登錄庫底下，並輸出讓 chart 指向該登錄庫的 values。如果 `crane` 或 `skopeo` 需要連到一個使用它們不信任之憑證的登錄庫，請加上 `--insecure`。
 :::
 
-## Install from your registry
+## 從你的登錄庫安裝
 
-These values move every image to your registry with one setting, `global.imageRegistry`, and turn off each connection OneUptime makes on its own:
+這些 values 以一個設定 `global.imageRegistry` 把每個映像都改為從你的登錄庫取得，並關閉 OneUptime 自行建立的每個連線：
 
 ```yaml title="values.yaml"
 global:
@@ -86,17 +86,17 @@ webhooks:
   allowPrivateNetwork: true
 ```
 
-| Setting | What it does |
+| 設定 | 作用 |
 | --- | --- |
 | `global.imageRegistry` | 從你的登錄庫，以 `air-gap.sh push` 使用的名稱取得 OneUptime 的映像（包括 Runner 的映像，chart 的 kubectl Job 也會執行它），以及 PostgreSQL、ClickHouse、Valkey、PgBouncer 和 vLLM 映像。 |
-| `image.tag` | Pins the release you carried across. |
-| `imagePullSecrets` | Gives every pod the chart runs the pull secret for your registry. |
-| `updateCheck.disabled` | Stops the daily check for new releases and security advisories against GitHub's API. See [Update and Security Checks](/docs/self-hosted/update-checks). |
-| `instanceCheckIn.disabled` | Stops the daily check-in with `oneuptime.com`, and the sign-up form's offer of release emails from it. |
-| `dnsConfig.nameservers` | Leaves out the public resolvers probes fall back to, so every lookup stays on your own DNS. |
-| `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Lets monitors and webhooks reach private addresses, which every address inside the gap is. See [Private Network Access](/docs/self-hosted/private-network-access). |
+| `image.tag` | 固定為你帶進來的版本。 |
+| `imagePullSecrets` | 為 chart 執行的每個 Pod 提供你的登錄庫的拉取 Secret。 |
+| `updateCheck.disabled` | 停止每天向 GitHub 的 API 檢查新版本和安全性公告。請參閱[更新與安全性檢查](/docs/self-hosted/update-checks)。 |
+| `instanceCheckIn.disabled` | 停止每天向 `oneuptime.com` 報到，註冊表單也不再提供訂閱其版本電子郵件的選項。 |
+| `dnsConfig.nameservers` | 移除探測器會退回使用的公用解析器，讓每次查詢都留在你自己的 DNS 上。 |
+| `probes.one.allowPrivateNetworkMonitors`、`webhooks.allowPrivateNetwork` | 允許監測器和 Webhook 連到私有位址，而隔離網路內的每個位址都是私有位址。請參閱[私有網路存取](/docs/self-hosted/private-network-access)。 |
 
-For the Enterprise Edition, add `type: enterprise-edition` under `image`. Then install from the chart in the bundle:
+若是 Enterprise Edition，請在 `image` 底下加入 `type: enterprise-edition`。接著使用離線套件中的 chart 安裝：
 
 ```bash
 helm install oneuptime oneuptime-air-gap-14.0.102/chart/oneuptime-14.0.102.tgz \
@@ -104,47 +104,47 @@ helm install oneuptime oneuptime-air-gap-14.0.102/chart/oneuptime-14.0.102.tgz \
 ```
 
 > [!NOTE]
-> `global.imageRegistry` leaves an image whose name already includes a registry as it is, such as CloudNativePG's `ghcr.io/cloudnative-pg/postgresql`. `air-gap.sh push` lists those images: set the value that names each one, such as `postgresOperator.cnpg.imageName`, to its copy in your registry. The operators the chart can install (KEDA, CloudNativePG and Altinity's ClickHouse operator) take their registry from their own values.
+> `global.imageRegistry` 會讓名稱中已包含登錄庫的映像保持原樣，例如 CloudNativePG 的 `ghcr.io/cloudnative-pg/postgresql`。`air-gap.sh push` 會列出這些映像：請將指定每個映像的值（例如 `postgresOperator.cnpg.imageName`）設為它在你的登錄庫中的副本。chart 可以安裝的 operator（KEDA、CloudNativePG 和 Altinity 的 ClickHouse operator）會從它們自己的 values 取得登錄庫。
 
-## License the Enterprise Edition offline
+## 離線啟用 Enterprise Edition 授權
 
-An Enterprise Edition install with no route out activates with a signed license token instead of a license key. A master admin reads the **instance ID** on **Admin Dashboard > Settings > License**, and OneUptime issues a token for that instance. The install verifies the token against the signing keys built into the release and never contacts OneUptime. See [Offline activation](/docs/self-hosted/enterprise#離線啟用與網路隔離的安裝).
+沒有對外路由的 Enterprise Edition 安裝，會以已簽署的授權權杖而不是授權金鑰來啟用。主管理員在 **Admin Dashboard > 設定 > 授權** 中讀取 **執行個體 ID**，OneUptime 再為該執行個體核發權杖。安裝會依據內建於該版本中的簽署金鑰驗證權杖，從不聯絡 OneUptime。請參閱[離線啟用](/docs/self-hosted/enterprise#離線啟用與網路隔離的安裝)。
 
-## Upgrade
+## 升級
 
-Upgrades take the same path. Save the next release's bundle with `air-gap.sh save --version`, carry it across, push it, change `image.tag`, and read that release's notes in [Upgrading](/docs/installation/upgrading) before you run `helm upgrade` with the new chart. The chart runs the database migrations in a job of its own, inside your cluster.
+升級也走同樣的路徑。以 `air-gap.sh save --version` 儲存下一個版本的離線套件，把它帶進隔離網路並推送，變更 `image.tag`，然後在以新的 chart 執行 `helm upgrade` 之前，先在[升級](/docs/installation/upgrading)中閱讀該版本的說明。chart 會在你的叢集內部，以一個獨立的 Job 執行資料庫遷移。
 
 ## Docker Compose
 
-A server that runs OneUptime with [Docker Compose](/docs/installation/docker-compose) takes each release across in a bundle of its own: every image its compose files run, the databases' and the backups' among them, and the release's files, which `npm start` and `npm run update` run. The same script saves it on the connected machine and loads it on the server. On the connected machine it needs git and an image tool, not Helm; the server needs what every Docker Compose install needs: Docker with Docker Compose, git and Node.js.
+以 [Docker Compose](/docs/installation/docker-compose) 執行 OneUptime 的伺服器，會用它自己的離線套件把每個版本帶進隔離網路：其中有它的 compose 檔案執行的每個映像（包括資料庫和備份的映像），以及 `npm start` 和 `npm run update` 所執行的該版本檔案。同一個指令碼會在連網的機器上儲存離線套件，並在伺服器上載入它。在連網的機器上，它需要 git 和一個映像工具，而不需要 Helm；伺服器需要的則是每個 Docker Compose 安裝都需要的：附有 Docker Compose 的 Docker、git 和 Node.js。
 
 :::steps
-### Save the release
+### 儲存版本
 
-On the connected machine:
+在連網的機器上：
 
 ```bash
 bash air-gap.sh save --compose --version 14.0.102
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the release's files as a git repository that holds that one release, and `SHA256SUMS`. Add `--edition enterprise` for the Enterprise Edition, and `--platform linux/arm64` for an Arm server. `--source` takes the release's files from your own copy of the OneUptime repository instead of GitHub.
+它會寫出資料夾 `oneuptime-air-gap-14.0.102`：每個映像各存成一個檔案、以只包含這一個版本的 git 儲存庫形式保存的該版本檔案，以及 `SHA256SUMS`。若是 Enterprise Edition，請加上 `--edition enterprise`；若是 Arm 伺服器，請加上 `--platform linux/arm64`。`--source` 會從你自己的 OneUptime 儲存庫副本而不是 GitHub 取得該版本的檔案。
 
-### Carry it across
+### 把它帶到伺服器上
 
-Copy the whole folder to the server, the way your network allows.
+依照你的網路允許的方式，把整個資料夾複製到伺服器上。
 
-### Install it
+### 安裝
 
-On the server:
+在伺服器上：
 
 ```bash
 bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```
 
-It checks every file against `SHA256SUMS` first, and stops, changing nothing, if one differs. Then it loads every image into Docker under the name the compose files run it by, checks the release's files out into the new folder `oneuptime`, and writes its `config.env`, with `APP_TAG` set to the release. Set `HOST` there and the settings below, then start OneUptime: `cd oneuptime && npm start`.
+它會先依據 `SHA256SUMS` 檢查每個檔案，只要有一個不符就會停止，不做任何變更。接著它以 compose 檔案執行每個映像時所用的名稱把映像載入 Docker，將該版本的檔案簽出到新資料夾 `oneuptime` 中，並寫出它的 `config.env`，其中 `APP_TAG` 設為該版本。在那裡設定 `HOST` 和下方的設定，然後啟動 OneUptime：`cd oneuptime && npm start`。
 :::
 
-These settings in `config.env` turn off each connection OneUptime makes on its own, as the chart's values above do:
+`config.env` 中的這些設定會關閉 OneUptime 自行建立的每個連線，作用與上方 chart 的 values 相同：
 
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
@@ -153,73 +153,73 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-The connections that are left are the ones under [What still reaches out](#what-still-reaches-out). Their settings are in `config.env` too: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` for MCP sign-in, and `CLAMAV_HOST` for a ClamAV daemon of your own.
+剩下的連線就是[仍會向外連線的項目](#仍會向外連線的項目)中列出的那些。它們的設定也在 `config.env` 中：MCP 登入使用 `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`，你自己的 ClamAV 常駐程式使用 `CLAMAV_HOST`。
 
-### Update from a bundle
+### 從離線套件更新
 
-Save the next release the same way, carry its folder across, and run in the install's folder:
+以同樣的方式儲存下一個版本，把它的資料夾帶進隔離網路，然後在安裝的資料夾中執行：
 
 ```bash
 ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update
 ```
 
-Before it changes anything, `npm run update` checks every file of the bundle against `SHA256SUMS`, and that the bundle holds the edition this install runs, for this server's processor. It then takes the release's files from the bundle instead of GitHub, through the checks every update makes: the major-version guard, the backup and the room on the disk. It loads the images into Docker before the files move, skips `docker compose pull`, sets `APP_TAG` to the release and starts it. Read the release's notes in [Upgrading](/docs/installation/upgrading) first, and move one major version at a time, with a bundle for each. `npm run rollback` goes back the same way, from the bundle of the release it goes back to: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.102 npm run rollback`.
+在做任何變更之前，`npm run update` 會依據 `SHA256SUMS` 檢查離線套件的每個檔案，並確認離線套件包含的是此安裝執行的版別（Community Edition 或 Enterprise Edition），且適用於此伺服器的處理器。接著它從離線套件而不是 GitHub 取得該版本的檔案，並經過每次更新都會做的檢查：主要版本防護、備份和磁碟空間。它會在檔案移動之前把映像載入 Docker，略過 `docker compose pull`，將 `APP_TAG` 設為該版本並啟動它。請先在[升級](/docs/installation/upgrading)中閱讀該版本的說明，並且一次只升一個主要版本，每個主要版本各用一個離線套件。`npm run rollback` 以同樣的方式回復，使用的是它要回復到的那個版本的離線套件：`ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.102 npm run rollback`。
 
-When `npm run update` cannot reach GitHub and has no bundle, it says so, and how to update from one, and changes nothing.
+當 `npm run update` 無法連到 GitHub 又沒有離線套件時，它會說明這一點以及如何從離線套件更新，且不做任何變更。
 
-### Use your own registry
+### 使用你自己的登錄庫
 
-To pull from a registry inside the gap instead, push the bundle into it, as for the chart:
+若要改為從隔離網路內的登錄庫拉取，請像處理 chart 時一樣，把離線套件推送到該登錄庫：
 
 ```bash
 bash air-gap.sh push --bundle oneuptime-air-gap-14.0.102 --registry registry.example.com
 ```
 
-Then set `IMAGE_REGISTRY` in `config.env` to the registry, as `push` prints it:
+接著依照 `push` 輸出的形式，將 `config.env` 中的 `IMAGE_REGISTRY` 設為該登錄庫：
 
 ```bash title="config.env"
 IMAGE_REGISTRY=registry.example.com
 ```
 
-Docker Compose then pulls every image from it, the databases' too, under the names Docker Hub gives them, such as `registry.example.com/oneuptime/app:14.0.102` and `registry.example.com/postgres:15`. `backup.sh`, `restore.sh` and the off-site backup copy take theirs from it as well. A registry with a path, such as `registry.example.com:5000/oneuptime`, works the same way. Empty, the images come from Docker Hub.
+之後 Docker Compose 會以 Docker Hub 上的名稱從該登錄庫拉取每個映像，資料庫的映像也不例外，例如 `registry.example.com/oneuptime/app:14.0.102` 和 `registry.example.com/postgres:15`。`backup.sh`、`restore.sh` 和異地備份副本也從這裡取得它們的映像。帶有路徑的登錄庫（例如 `registry.example.com:5000/oneuptime`）也同樣可用。留空時，映像來自 Docker Hub。
 
-The release's files still come across in its bundle: `ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update` takes them from it and loads its images under your registry's names too, so nothing is pulled. With a mirror of the OneUptime repository inside the gap as the install's `origin`, `npm run update` takes the files from the mirror and pulls the images from your registry, once you have pushed the release there.
+該版本的檔案仍然透過它的離線套件帶進來：`ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update` 會從離線套件取得這些檔案，並以你的登錄庫的名稱載入其中的映像，因此不會拉取任何內容。如果將隔離網路內的 OneUptime 儲存庫鏡像設為安裝的 `origin`，那麼在你把該版本推送到登錄庫之後，`npm run update` 會從該鏡像取得檔案，並從你的登錄庫拉取映像。
 
-## What still reaches out
+## 仍會向外連線的項目
 
-With the values above, OneUptime makes no connection out of your network on its own. What is left reaches out only when someone sets it up or uses it:
+使用上方的 values 後，OneUptime 不會自行建立任何連出你網路的連線。剩下的連線只有在有人設定或使用它們時才會向外連線：
 
-| Connection | When | Inside the gap |
+| 連線 | 時機 | 在隔離網路內 |
 | --- | --- | --- |
-| Mobile app push | Someone signs in to the OneUptime mobile app on this server: push goes through OneUptime's push relay at `oneuptime.com`, or Expo with your own token. | Page people by email, webhook or a chat server on your network instead. See [Push Notifications](/docs/self-hosted/push-notifications). |
-| DNSSEC checks of DNS monitors | A DNS monitor with no DNS server of its own checks DNSSEC against `8.8.8.8`. | Give each DNS monitor your own DNS server. |
-| Domain monitors | They read registration data from the registries' RDAP servers, found through IANA. | Leave domain monitors out. |
-| MCP sign-in | An MCP client that names its metadata by an address is read from that address. | Set `mcpOAuth.disableClientIdMetadataDocuments: true`. |
-| Certificates | The install orders a certificate from Let's Encrypt for its own address when you turn on `ssl.provision`, and for a status page's own domain that has none uploaded. | Serve its own address with your own certificate, from `ssl.certificate.existingSecret` (see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)), and upload a certificate for each status page's domain. |
-| Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | The chart's ClamAV has no setting for a signature mirror yet. Run a ClamAV daemon of your own, kept up to date from a mirror inside the gap, and set `clamav.host` to its address. |
-| Integrations | Email, SMS and calls, Slack and Microsoft Teams, hosted AI models: each only once you set it up. | Use your own mail server, an [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway) and a [model you run](/docs/ai/llm-provider). |
+| 行動應用程式推播 | 有人在這台伺服器上登入 OneUptime 行動應用程式：推播會經由 OneUptime 位於 `oneuptime.com` 的推播中繼，或使用你自己權杖的 Expo。 | 改為透過電子郵件、Webhook 或你網路內的聊天伺服器呼叫人員。請參閱[推播通知](/docs/self-hosted/push-notifications)。 |
+| DNS 監測器的 DNSSEC 檢查 | 沒有設定自己 DNS 伺服器的 DNS 監測器，會向 `8.8.8.8` 檢查 DNSSEC。 | 為每個 DNS 監測器設定你自己的 DNS 伺服器。 |
+| 網域監測器 | 它們會從透過 IANA 找到的各註冊管理機構 RDAP 伺服器讀取註冊資料。 | 不使用網域監測器。 |
+| MCP 登入 | 以位址指明其中繼資料的 MCP 用戶端，會從該位址讀取中繼資料。 | 設定 `mcpOAuth.disableClientIdMetadataDocuments: true`。 |
+| 憑證 | 當你開啟 `ssl.provision` 時，安裝會為它自己的位址向 Let's Encrypt 申請憑證；對於沒有上傳憑證的狀態頁面自有網域，也會如此。 | 以你自己的憑證為它自己的位址提供服務，憑證來自 `ssl.certificate.existingSecret`（請參閱[使用你自己的憑證](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)），並為每個狀態頁面的網域上傳憑證。 |
+| 惡意軟體掃描 | 開啟 `clamav.enabled` 後，chart 的 ClamAV 會在啟動時從 `database.clamav.net` 下載病毒碼，並保持其更新。 | chart 的 ClamAV 目前還沒有設定病毒碼鏡像的選項。請執行你自己的 ClamAV 常駐程式，以隔離網路內的鏡像保持其更新，並將 `clamav.host` 設為它的位址。 |
+| 整合 | 電子郵件、簡訊和電話、Slack 和 Microsoft Teams、託管的 AI 模型：每一項都只在你設定之後才會連線。 | 使用你自己的郵件伺服器、[簡訊與電話閘道](/docs/self-hosted/sms-and-call-gateway)以及[你自己執行的模型](/docs/ai/llm-provider)。 |
 
-[Connections out of your network](/docs/self-hosted/architecture#從你的網路向外的連線) lists every connection a self-hosted install makes, with the page for each.
+[從你的網路向外的連線](/docs/self-hosted/architecture#從你的網路向外的連線)列出了自架安裝建立的每個連線，以及各自對應的頁面。
 
-## Troubleshooting
+## 疑難排解
 
-:::details push stops with "does not match SHA256SUMS"
-A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches. `load` and `npm run update` stop the same way, before they load an image or change a file.
+:::details push 因「does not match SHA256SUMS」而停止
+某個檔案在傳輸途中有所變更。請重新複製該資料夾；在每個檔案都相符之前，`push` 不會推送任何內容。`load` 和 `npm run update` 也會以同樣的方式停止，而且是在載入任何映像或變更任何檔案之前。
 :::
 
-:::details Pods stay in ImagePullBackOff
-Check that `imagePullSecrets` names a secret that exists in the release's namespace, and that `kubectl describe pod` shows an image under your registry. An image that still names another registry is one `global.imageRegistry` leaves as written: see the note under [Install from your registry](#install-from-your-registry).
+:::details Pod 一直停在 ImagePullBackOff
+確認 `imagePullSecrets` 指定的 Secret 存在於該發行的命名空間中，以及 `kubectl describe pod` 顯示的映像位於你的登錄庫底下。仍然指向其他登錄庫的映像，就是 `global.imageRegistry` 保持原樣的那種：請參閱[從你的登錄庫安裝](#從你的登錄庫安裝)下方的說明。
 :::
 
 :::details 還有其他地方無法運作
-在 `kubectl` 能連到叢集的電腦上執行套件中的 `diagnose.sh`：`bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`。它會檢查 Pod、資料庫和使用者開啟的位址，並說明要修正什麼。請參閱 [檢查你的安裝](/docs/installation/kubernetes#檢查你的安裝)。
+在 `kubectl` 能連到叢集的電腦上執行離線套件中的 `diagnose.sh`：`bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`。它會檢查 Pod、資料庫和使用者開啟的位址，並說明要修正什麼。請參閱 [檢查你的安裝](/docs/installation/kubernetes#檢查你的安裝)。
 :::
 
-## Next steps
+## 後續步驟
 
 :::cards
-- [Supply Chain Security](/docs/self-hosted/supply-chain-security): Check every image and the chart before they cross.
-- [Hardening Guide](/docs/self-hosted/hardening): Lock the install down for a regulated network.
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): What OneUptime covers, and what stays yours.
-- [Enterprise Edition](/docs/self-hosted/enterprise): Editions, licensing and offline activation.
+- [供應鏈安全](/docs/self-hosted/supply-chain-security): 在每個映像和 chart 進入隔離網路之前檢查它們。
+- [強化指南](/docs/self-hosted/hardening): 為受監管的網路強化安裝。
+- [NIST SP 800-53 控制項對應](/docs/self-hosted/nist-800-53): OneUptime 涵蓋哪些，以及哪些仍由你負責。
+- [企業版](/docs/self-hosted/enterprise): 各版別、授權和離線啟用。
 :::

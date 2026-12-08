@@ -31,12 +31,16 @@ import User from "Common/Models/DatabaseModels/User";
 import FilterCondition from "Common/Types/Filter/FilterCondition";
 import { isFilterConditionNeeded } from "Common/Types/Filter/FilterConditionUtil";
 import NotificationRuleConditions from "./NotificationRuleConditions";
+import AdditionalTeamsChannelsField from "./AdditionalTeamsChannelsField";
 import NotificationRuleCondition from "Common/Types/Workspace/NotificationRules/NotificationRuleCondition";
 import Field, {
+  CustomElementProps,
   FormFieldCollapsibleSection,
 } from "Common/UI/Components/Forms/Types/Field";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
-import BaseNotificationRule from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
+import BaseNotificationRule, {
+  ExistingTeamChannels,
+} from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
 import AlertNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/AlertNotificationRule";
 import ScheduledMaintenanceNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/ScheduledMaintenanceNotificationRule";
 import MonitorNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/MonitorNotificationRule";
@@ -52,6 +56,8 @@ import {
   ChannelNamePreview,
 } from "./ChannelNamePreview";
 import {
+  ADDITIONAL_TEAMS_DESCRIPTION,
+  ADDITIONAL_TEAMS_TITLE,
   ALSO_INVITE_BUTTON_TEXT,
   ALSO_INVITE_DESCRIPTION,
   ALSO_INVITE_EMPTY_TEXT,
@@ -584,6 +590,44 @@ const NotificationRuleForm: FunctionComponent<ComponentProps> = (
         return Boolean(formValue.shouldPostToExistingChannel) || false;
       },
     },
+    ...(isTeams
+      ? [
+          {
+            field: {
+              additionalExistingTeamChannels: true,
+            },
+            title: ADDITIONAL_TEAMS_TITLE,
+            description: ADDITIONAL_TEAMS_DESCRIPTION,
+            fieldType: FormFieldSchemaType.CustomComponent,
+            required: false,
+            hideOptionalLabel: true,
+            showIf: (formValue: FormValues<BaseNotificationRule>) => {
+              return Boolean(formValue.shouldPostToExistingChannel);
+            },
+            getCustomElement: (
+              value: FormValues<NotificationRulesType>,
+              elementProps: CustomElementProps,
+            ): ReactElement => {
+              const additionalRows: Array<ExistingTeamChannels> = Array.isArray(
+                (value as BaseNotificationRule)?.additionalExistingTeamChannels,
+              )
+                ? (value as BaseNotificationRule)
+                    .additionalExistingTeamChannels!
+                : [];
+
+              return (
+                <AdditionalTeamsChannelsField
+                  value={additionalRows}
+                  teamOptions={teamOptions}
+                  onChange={(nextRows: Array<ExistingTeamChannels>) => {
+                    elementProps.onChange?.(nextRows);
+                  }}
+                />
+              );
+            },
+          },
+        ]
+      : []),
   ];
 
   // Chats are a Microsoft Teams only destination.

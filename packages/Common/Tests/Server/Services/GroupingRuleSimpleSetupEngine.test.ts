@@ -1,4 +1,5 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -16,6 +17,7 @@ import IncidentEpisodeMemberService from "../../../Server/Services/IncidentEpiso
 import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
 import IncidentGroupingEngineService from "../../../Server/Services/IncidentGroupingEngineService";
 import MonitorService from "../../../Server/Services/MonitorService";
+import AffectedResourceGroupingKey from "../../../Server/Utils/Rules/AffectedResourceGroupingKey";
 import ConnectedServices, {
   CONNECTED_SERVICES_KEY_PART,
   NO_SERVICE_KEY_PART,
@@ -201,6 +203,7 @@ function everySwitchCombination(
   const names: GroupByFieldNames = GROUP_BY_FIELD_NAMES[kind];
   const fields: Array<string> = [
     names.monitor,
+    names.affectedResource,
     names.severity,
     names.title,
     names.labels,
@@ -209,7 +212,7 @@ function everySwitchCombination(
   ];
   const combinations: Array<Record<string, boolean>> = [];
 
-  for (let mask: number = 0; mask < 64; mask++) {
+  for (let mask: number = 0; mask < 128; mask++) {
     const values: Record<string, boolean> = {};
     fields.forEach((field: string, index: number): void => {
       values[field] = (mask & (1 << index)) !== 0;
@@ -253,6 +256,12 @@ beforeEach(() => {
       monitor.labels = [label(MONITOR_LABEL_ID)];
       return monitor;
     });
+  jest
+    .spyOn(AffectedResourceGroupingKey, "readKeysForAlert")
+    .mockResolvedValue([]);
+  jest
+    .spyOn(AffectedResourceGroupingKey, "readKeysForIncident")
+    .mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -301,6 +310,8 @@ describe("incident grouping keys", () => {
 
       const expected: Record<string, string> = {
         [GroupingMode.Monitor]: `monitor:${MONITOR_ID.toString()}`,
+        // Read with no affected resources: on none, it is grouped by its monitor.
+        [GroupingMode.AffectedResource]: `monitor:${MONITOR_ID.toString()}`,
         [GroupingMode.Severity]: `severity:${SEVERITY_ID.toString()}`,
         [GroupingMode.Title]: "title:disk X% full",
         [GroupingMode.Everything]: "default",
@@ -421,6 +432,8 @@ describe("alert grouping keys", () => {
 
       const expected: Record<string, string> = {
         [GroupingMode.Monitor]: `monitor:${MONITOR_ID.toString()}`,
+        // Read with no affected resources: on none, it is grouped by its monitor.
+        [GroupingMode.AffectedResource]: `monitor:${MONITOR_ID.toString()}`,
         [GroupingMode.Severity]: `severity:${SEVERITY_ID.toString()}`,
         [GroupingMode.Title]: "title:disk X% full",
         [GroupingMode.Everything]: "default",
@@ -540,6 +553,7 @@ describe("the time window an episode is looked for in", () => {
   function stubIncidentGrouping(): SpyInstance<
     IncidentEngineInternals["findMatchingActiveEpisode"]
   > {
+    readEpisodesAgainAsFound(incidentEngine);
     // On no service: a Connected Services rule groups it by its monitor.
     jest.spyOn(ConnectedServices, "readForIncident").mockResolvedValue({
       serviceIds: new Set<string>(),
@@ -571,6 +585,7 @@ describe("the time window an episode is looked for in", () => {
   function stubAlertGrouping(): SpyInstance<
     AlertEngineInternals["findMatchingActiveEpisode"]
   > {
+    readEpisodesAgainAsFound(alertEngine);
     jest.spyOn(ConnectedServices, "readForAlert").mockResolvedValue({
       serviceIds: new Set<string>(),
       connectedServiceIds: new Set<string>(),
@@ -692,7 +707,11 @@ describe("the time window an episode is looked for in", () => {
       alertNamed("Disk full"),
       alertRule(
         getTemplateRuleValues({
-          template: GROUPING_RULE_TEMPLATES[1]!,
+          template: GROUPING_RULE_TEMPLATES.find(
+            (candidate: GroupingRuleTemplate) => {
+              return candidate.id === "happen-together";
+            },
+          )!,
           kind: GroupingRuleKind.Alert,
           translate: english,
         }),

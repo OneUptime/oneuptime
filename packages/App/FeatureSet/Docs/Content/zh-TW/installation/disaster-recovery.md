@@ -154,7 +154,7 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 伺服器自己磁碟上的副本會隨那顆磁碟一起遺失。請把這些保存在其他地方，例如另一個區域或另一個雲端帳戶：
 
 - **備份。** 在 Docker Compose 上，`BACKUP_OFFSITE_DESTINATION` 會把每個備份複製到伺服器以外：請參閱 [把備份複製到伺服器以外](/docs/installation/docker-compose#把備份複製到伺服器以外)。Enterprise Edition 會把備份寫入你選擇的儲存空間：請選擇不在同一台伺服器或叢集上的儲存空間。在雲端允許的情況下，把雲端快照保存在另一個區域或帳戶中。
-- **金鑰。** 在 Docker Compose 上是 `config.env`：`BACKUP_OFFSITE_INCLUDE_CONFIG=true` 會把它複製到每個備份旁邊，並以你保存在其他地方（例如密碼管理器）的密語加密。OneUptime 從檔案讀取的金鑰（請參閱 [從檔案讀取密鑰](/docs/self-hosted/hardening#read-secrets-from-files)）不在該副本中：請一併保存該檔案。在 Kubernetes 上是你的 values 和 `<release>-secrets` Secret：請參閱 [複製 values 和金鑰](/docs/installation/move#複製-values-和金鑰)。沒有 `ENCRYPTION_SECRET`，OneUptime 不會在還原的資料庫上啟動。
+- **金鑰。** 在 Docker Compose 上是 `config.env`：`BACKUP_OFFSITE_INCLUDE_CONFIG=true` 會把它複製到每個備份旁邊，並以你保存在其他地方（例如密碼管理器）的密語加密。OneUptime 從檔案讀取的金鑰（請參閱 [從檔案讀取密鑰](/docs/self-hosted/hardening#從檔案讀取密鑰)）不在該副本中：請一併保存該檔案。在 Kubernetes 上是你的 values 和 `<release>-secrets` Secret：請參閱 [複製 values 和金鑰](/docs/installation/move#複製-values-和金鑰)。沒有 `ENCRYPTION_SECRET`，OneUptime 不會在還原的資料庫上啟動。
 - **備份目的地。** 在 Enterprise Edition 上，是儲存貯體、它的區域或端點，以及能讀取它的金鑰。OneUptime 把它們儲存在備份所還原的資料庫中，因此新安裝需要從其他地方取得它們，才能找到備份。
 - **授權。** 請保存你的授權金鑰：還原的資料庫會帶回其授權，而新的空白資料庫需要金鑰才能啟用。離線授權權杖只在簽發它的安裝上有效。請參閱 [授權](/docs/self-hosted/enterprise#授權)。
 

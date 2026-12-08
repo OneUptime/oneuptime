@@ -42,7 +42,7 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-先不要執行 `npm start`：第一次啟動會以 `config.env` 中的密碼建立資料庫。讓 `HOST` 保持不變：電子郵件中的連結、狀態頁面、探測器和代理程式都會使用它。OneUptime 從檔案讀取的金鑰（請參閱 [從檔案讀取密鑰](/docs/self-hosted/hardening#read-secrets-from-files)）不在 `config.env` 中：請把該檔案和你的 `docker-compose.override.yml` 也複製到相同的路徑。
+先不要執行 `npm start`：第一次啟動會以 `config.env` 中的密碼建立資料庫。讓 `HOST` 保持不變：電子郵件中的連結、狀態頁面、探測器和代理程式都會使用它。OneUptime 從檔案讀取的金鑰（請參閱 [從檔案讀取密鑰](/docs/self-hosted/hardening#從檔案讀取密鑰)）不在 `config.env` 中：請把該檔案和你的 `docker-compose.override.yml` 也複製到相同的路徑。
 
 ### 更新舊伺服器
 

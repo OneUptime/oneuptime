@@ -2,7 +2,9 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import WorkspaceNotificationRule from "Common/Models/DatabaseModels/WorkspaceNotificationRule";
 import Route from "Common/Types/API/Route";
-import BaseNotificationRule from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
+import BaseNotificationRule, {
+  getAllExistingChannelNames,
+} from "Common/Types/Workspace/NotificationRules/BaseNotificationRule";
 import NotificationRuleEventType from "Common/Types/Workspace/NotificationRules/EventType";
 import WorkspaceType from "Common/Types/Workspace/WorkspaceType";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -216,17 +218,7 @@ export function getRuleTargetSummary(
     | (BaseNotificationRule & { shouldCreateNewChannel?: boolean | undefined })
     | undefined;
 
-  const existingChannels: Array<string> =
-    payload?.shouldPostToExistingChannel && payload?.existingChannelNames
-      ? payload.existingChannelNames
-          .split(",")
-          .map((channel: string): string => {
-            return channel.trim();
-          })
-          .filter((channel: string): boolean => {
-            return channel.length > 0;
-          })
-      : [];
+  const existingChannels: Array<string> = getAllExistingChannelNames(payload);
 
   const createsNewChannel: boolean = Boolean(payload?.shouldCreateNewChannel);
   const postsToChatsCount: number =

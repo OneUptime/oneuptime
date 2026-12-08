@@ -1,3 +1,4 @@
+import AlertIncidentRule from "./AlertIncidentRule";
 import CephCluster from "./CephCluster";
 import StorageArray from "./StorageArray";
 import CloudResource from "./CloudResource";
@@ -157,6 +158,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 @Index(["projectId", "createdAt"])
 // The Postmortems list: its status chips and the count of each status.
 @Index(["projectId", "postmortemStatusId"])
+/*
+ * Alert incident rule coalescing: find an open incident previously declared
+ * by the same rule with the same grouping key so related alerts attach to it
+ * instead of opening duplicate incidents.
+ */
+@Index(["projectId", "alertIncidentRuleId", "alertIncidentGroupingKey"], {
+  where:
+    '"alertIncidentRuleId" IS NOT NULL AND "alertIncidentGroupingKey" IS NOT NULL AND "deletedAt" IS NULL',
+})
 /*
  * The incidents an investigation rule makes OneUptime AI wait on: a handful
  * at any moment, so the index holds only them, and the rule-wait job's
@@ -4091,4 +4101,170 @@ export default class Incident extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentEpisodeId?: ObjectID = undefined;
+
+  /*
+   * Denormalized count of alerts currently linked to this incident via
+   * IncidentAlert rows. Maintained by IncidentAlertService whenever a link
+   * is created or removed (or when a linked alert is deleted).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Number,
+    required: true,
+    isDefaultValueColumn: true,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Linked Alert Count",
+    description: "Number of alerts currently linked to this incident.",
+    defaultValue: 0,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    default: 0,
+  })
+  public linkedAlertCount?: number = undefined;
+
+  /*
+   * The alert incident rule that automatically declared this incident, when
+   * declared by AlertIncidentRuleEngineService. Used to coalesce subsequent
+   * matching alerts into this open incident when grouping is enabled on the
+   * rule. Read-only: set by OneUptime alone.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    manyToOneRelationColumn: "alertIncidentRuleId",
+    type: TableColumnType.Entity,
+    modelType: AlertIncidentRule,
+    title: "Alert Incident Rule",
+    description:
+      "The alert incident rule that automatically declared this incident, if any. Read-only.",
+  })
+  @ManyToOne(
+    () => {
+      return AlertIncidentRule;
+    },
+    {
+      eager: false,
+      nullable: true,
+      onDelete: "SET NULL",
+      orphanedRowAction: "nullify",
+    },
+  )
+  @JoinColumn({ name: "alertIncidentRuleId" })
+  public alertIncidentRule?: AlertIncidentRule = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.ObjectID,
+    required: false,
+    computed: true,
+    title: "Alert Incident Rule ID",
+    description:
+      "ID of the alert incident rule that automatically declared this incident, if any. Read-only.",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public alertIncidentRuleId?: ObjectID = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.LongText,
+    required: false,
+    computed: true,
+    title: "Alert Incident Grouping Key",
+    description:
+      "Grouping key computed by the alert incident rule when this incident was declared, used to attach subsequent related alerts to this open incident. Read-only.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+  })
+  public alertIncidentGroupingKey?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Last Alert Linked At",
+    description:
+      "When an alert was most recently linked to this incident. Used for grouping time windows on alert incident rules. Read-only.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public lastAlertLinkedAt?: Date = undefined;
 }
