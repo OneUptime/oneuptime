@@ -88,6 +88,10 @@ import {
 } from "Common/Types/InstallationHealth/QueueJobFailuresHealth";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 type RouteLayer = {
   route?: {
@@ -360,6 +364,18 @@ describe("the background jobs that failed in the last hour", () => {
     expect(result.body["isChecked"]).toBe(false);
     expect(result.body["jobs"]).toEqual([]);
   });
+
+  test("say why in words, the word after a keyword too, with the secret out (#13393)", async () => {
+    readJobs.mockResolvedValue([failed({ reason: MESSAGE_WITH_A_SECRET })]);
+    signInAs(masterAdmin(true));
+
+    const result: { status: number; body: JSONObject } = await get();
+    const jobs: Array<JSONObject> = result.body[
+      "jobs"
+    ] as unknown as Array<JSONObject>;
+
+    expect(jobs[0]?.["reason"]).toBe(MESSAGE_WITH_A_SECRET_SCRUBBED);
+  });
 });
 
 describe("each queue's failures in the queue stats", () => {
@@ -426,6 +442,37 @@ describe("each queue's failures in the queue stats", () => {
     for (const entry of stats) {
       expect((entry as JSONObject)["recentFailures"]).toBeNull();
     }
+  });
+
+  test("say why in words, as does a queue whose counts could not be read, each with the secret out (#13393)", async () => {
+    jest
+      .spyOn(Queue, "getQueueStats")
+      .mockRejectedValue(new Error(MESSAGE_WITH_A_SECRET));
+    readQueues.mockResolvedValue(
+      new Map<string, InstallationHealthQueueFailures>([
+        [
+          QueueName.WorkerNotifications,
+          {
+            lastFifteenMinutes: 1,
+            lastHour: 1,
+            lastAt: "2026-12-04T12:39:41.000Z",
+            job: "Incident:SendNotificationToSubscribers",
+            reason: MESSAGE_WITH_A_SECRET,
+          },
+        ],
+      ]),
+    );
+
+    const stats: JSONArray = await getQueueStats();
+    const notifications: JSONObject = stats.find((entry: unknown): boolean => {
+      return (entry as JSONObject)["name"] === QueueName.WorkerNotifications;
+    }) as JSONObject;
+
+    expect((notifications["recentFailures"] as JSONObject)["reason"]).toBe(
+      MESSAGE_WITH_A_SECRET_SCRUBBED,
+    );
+    expect(notifications["error"]).toBe(true);
+    expect(notifications["errorMessage"]).toBe(MESSAGE_WITH_A_SECRET_SCRUBBED);
   });
 });
 

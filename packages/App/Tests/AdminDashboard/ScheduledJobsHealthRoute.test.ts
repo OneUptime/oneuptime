@@ -70,6 +70,10 @@ import {
 } from "Common/Types/InstallationHealth/ScheduledJobsHealth";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  MESSAGE_WITH_A_SECRET,
+  MESSAGE_WITH_A_SECRET_SCRUBBED,
+} from "./MessageWithASecret";
 
 type RouteLayer = {
   route?: {
@@ -394,5 +398,28 @@ describe("the scheduled jobs", () => {
       ],
       skipped: [],
     });
+  });
+
+  test("say why a run failed in words, the word after a keyword too, with the secret out (#13393)", async () => {
+    register();
+    readRecords.mockResolvedValue(
+      recordsOf({
+        "DataRetention:DeleteOldLogs": record({
+          outcome: ScheduledJobOutcome.Failed,
+          failedAt: minutesAgo(1),
+          error: MESSAGE_WITH_A_SECRET,
+          failuresInARow: 1,
+        }),
+      }),
+    );
+
+    const answer: ScheduledJobsAnswer = await getScheduledJobsAnswer(NOW);
+    const job: ScheduledJobsAnswerJob | undefined = answer.jobs.find(
+      (entry: ScheduledJobsAnswerJob): boolean => {
+        return entry.name === "DataRetention:DeleteOldLogs";
+      },
+    );
+
+    expect(job?.record?.error).toBe(MESSAGE_WITH_A_SECRET_SCRUBBED);
   });
 });
