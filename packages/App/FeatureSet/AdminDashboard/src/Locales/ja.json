@@ -7481,7 +7481,7 @@
   "Webhook Public Key": "Webhook公開鍵",
   "authentication refused": "認証が拒否されました",
   "broker refused delivery": "ブローカーが配信を拒否しました",
-  "HTTP Webhook": "HTTP Webhook",
+  "HTTP Webhook": "Webhook（HTTP）",
   "MQTT Broker": "MQTT ブローカー",
   "0 — At most once": "0 — 最大 1 回",
   "1 — At least once (Recommended)": "1 — 少なくとも 1 回（推奨）",
