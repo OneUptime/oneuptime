@@ -191,7 +191,7 @@ IMAGE_REGISTRY=registry.example.com
 
 | 연결 | 언제 | 에어갭 안에서는 |
 | --- | --- | --- |
-| 모바일 앱 푸시 | 누군가 이 서버로 OneUptime 모바일 앱에 로그인할 때: 푸시는 `oneuptime.com`에 있는 OneUptime의 푸시 릴레이나, 자체 토큰을 쓰는 Expo를 거칩니다. | 대신 이메일, 웹훅, 또는 네트워크 안의 채팅 서버로 사람을 호출하세요. [푸시 알림](/docs/self-hosted/push-notifications)을 참조하세요. For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). |
+| 모바일 앱 푸시 | 누군가 이 서버로 OneUptime 모바일 앱에 로그인할 때: 푸시는 `oneuptime.com`에 있는 OneUptime의 푸시 릴레이나, 자체 토큰을 쓰는 Expo를 거칩니다. | 대신 이메일, 웹훅, 또는 네트워크 안의 채팅 서버로 사람을 호출하세요. [푸시 알림](/docs/self-hosted/push-notifications)을 참조하세요. For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). Pair it with the auditable, zero-GMS pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) for MDM-managed Android alerting. |
 | DNS 모니터의 DNSSEC 검사 | 자체 DNS 서버가 없는 DNS 모니터는 `8.8.8.8`을 대상으로 DNSSEC을 검사합니다. | 각 DNS 모니터에 자체 DNS 서버를 지정하세요. |
 | 도메인 모니터 | IANA를 통해 찾은 레지스트리의 RDAP 서버에서 등록 데이터를 읽습니다. | 도메인 모니터는 사용하지 마세요. |
 | MCP 로그인 | 주소로 메타데이터를 지정하는 MCP 클라이언트의 경우, 그 주소에서 메타데이터를 읽습니다. | `mcpOAuth.disableClientIdMetadataDocuments: true`를 설정하세요. |
