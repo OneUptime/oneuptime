@@ -7,14 +7,20 @@ import SlackRefusal from "./Slack/SlackRefusal";
 import MicrosoftTeamsRefusal, {
   MicrosoftTeamsAnswer,
 } from "./MicrosoftTeams/MicrosoftTeamsRefusal";
+import MattermostRefusal, {
+  MattermostAnswer,
+} from "./Mattermost/MattermostRefusal";
 import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import WorkspaceRefusal, {
+  MATTERMOST_CHANNEL_ARCHIVED_REFUSAL,
+  MATTERMOST_NOT_CONNECTED_REFUSAL,
   MICROSOFT_TEAMS_APP_DISABLED_REFUSAL,
   MICROSOFT_TEAMS_APP_NOT_IN_TEAM_REFUSAL,
   MICROSOFT_TEAMS_BLOCKED_BY_USER_REFUSAL,
   MICROSOFT_TEAMS_MISSING_PERMISSION_REFUSAL,
   MICROSOFT_TEAMS_NOT_CONNECTED_REFUSAL,
   MICROSOFT_TEAMS_NOT_FOUND_REFUSAL,
+  MattermostRefusalFamily,
   MicrosoftTeamsRefusalFamily,
 } from "../../../Utils/Workspace/WorkspaceRefusal";
 
@@ -49,7 +55,15 @@ import WorkspaceRefusal, {
  * server's settings name, so it is the server's app's (App), which
  * OneUptime Health says, and no project's connection is marked for it.
  *
- * Mattermost and anything else: nothing, as before.
+ * Mattermost answers with an HTTP status and the id of its error
+ * (#13055): a 401 - the bot's access token revoked, the bot account
+ * deactivated - is the connection's; an archived channel, a 403 (a private
+ * channel the bot is not in, a team it was taken out of) or a 404 (a
+ * channel deleted) is that channel's. Mattermost not answering now - a
+ * 429, a 5xx, no answer at all - marks nothing, as for Slack. Each project
+ * connects a bot of its own, so no refusal is the server's.
+ *
+ * Anything else: nothing, as before.
  */
 
 export enum WorkspacePostRefusalScope {
@@ -90,6 +104,12 @@ const MICROSOFT_TEAMS_CHANNEL_REFUSALS: ReadonlyArray<MicrosoftTeamsRefusalFamil
     MICROSOFT_TEAMS_BLOCKED_BY_USER_REFUSAL,
     MICROSOFT_TEAMS_NOT_FOUND_REFUSAL,
   ];
+
+// Mattermost refusing the bot's token: revoked, or the bot deactivated (#13055).
+const MATTERMOST_NOT_CONNECTED_STATUS: number = 401;
+
+// Mattermost refusing the bot a channel (403), or having no such channel (404).
+const MATTERMOST_CHANNEL_REFUSED_STATUSES: ReadonlyArray<number> = [403, 404];
 
 // Microsoft Entra's own error codes: "AADSTS7000222".
 const ENTRA_ERROR: RegExp = /AADSTS\d+/;
@@ -232,6 +252,47 @@ export default class WorkspacePostRefusalUtil {
     };
   }
 
+  /*
+   * What a Mattermost call that failed says (#13055): by its status, or by
+   * its error's id where the status says less (WorkspaceRefusal
+   * .getMattermostFamily) - an archived channel is a 400. In Mattermost's
+   * own words: "401 api.context.session_expired.app_error".
+   */
+  public static ofMattermost(error: unknown): WorkspacePostRefusal | null {
+    const answer: MattermostAnswer | null = MattermostRefusal.getAnswer(error);
+
+    if (!answer) {
+      return null;
+    }
+
+    const family: MattermostRefusalFamily | undefined =
+      WorkspaceRefusal.getMattermostFamily(answer);
+
+    const scope: WorkspacePostRefusalScope | null =
+      answer.statusCode === MATTERMOST_NOT_CONNECTED_STATUS ||
+      family === MATTERMOST_NOT_CONNECTED_REFUSAL
+        ? WorkspacePostRefusalScope.Connection
+        : MATTERMOST_CHANNEL_REFUSED_STATUSES.includes(answer.statusCode) ||
+            family === MATTERMOST_CHANNEL_ARCHIVED_REFUSAL
+          ? WorkspacePostRefusalScope.Channel
+          : null;
+
+    if (!scope) {
+      return null;
+    }
+
+    const code: string = [String(answer.statusCode), answer.errorId]
+      .filter((part: string): boolean => {
+        return part !== "";
+      })
+      .join(" ");
+
+    return {
+      scope: scope,
+      code: code.substring(0, MAX_CODE_LENGTH),
+    };
+  }
+
   // What a failed call of a workspace says, by its kind.
   public static of(data: {
     workspaceType: WorkspaceType;
@@ -242,6 +303,8 @@ export default class WorkspacePostRefusalUtil {
         return WorkspacePostRefusalUtil.ofSlack(data.error);
       case WorkspaceType.MicrosoftTeams:
         return WorkspacePostRefusalUtil.ofMicrosoftTeams(data.error);
+      case WorkspaceType.Mattermost:
+        return WorkspacePostRefusalUtil.ofMattermost(data.error);
       default:
         return null;
     }

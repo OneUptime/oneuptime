@@ -83,6 +83,7 @@ jest.mock("../../../../Server/EnvironmentConfig", () => {
     "MicrosoftTeamsAppClientId",
     "MicrosoftTeamsAppClientSecret",
     "MicrosoftTeamsAppTenantId",
+    "MicrosoftTeamsCloudSetting",
   ]) {
     Object.defineProperty(mocked, name, {
       enumerable: true,
@@ -109,6 +110,7 @@ import WorkspaceAppHealthUtil, {
   WorkspaceAppState,
   WorkspaceAppStatus,
 } from "../../../../Types/Workspace/WorkspaceAppHealth";
+import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
 import logger from "../../../../Server/Utils/Logger";
 
 const T0: number = new Date("2026-12-04T08:00:00.000Z").getTime();
@@ -125,6 +127,9 @@ function at(offset: number): Date {
  */
 const CONNECTED_WORKSPACE: string = "T0CONNECTED";
 const CONNECTED_ORGANIZATION: string = "E0CONNECTED";
+
+// The Microsoft Teams tenant a project here is connected to (#13057).
+const CONNECTED_TENANT: string = "5e6f7a80-3f1a-4c52-9d61-2c4b7d0e4b9a";
 
 // A request Slack sent from the connected workspace, refused for its signature.
 const REFUSED_FROM_CONNECTED: WorkspaceAppOutcome = {
@@ -181,7 +186,14 @@ beforeEach(() => {
   WorkspaceAppHealthStatus.clearCache();
 
   findConnections.mockImplementation(
-    async (): Promise<Array<{ workspaceProjectId: string }>> => {
+    async (input: unknown): Promise<Array<{ workspaceProjectId: string }>> => {
+      if (
+        (input as { query?: { workspaceType?: unknown } }).query
+          ?.workspaceType === WorkspaceType.MicrosoftTeams
+      ) {
+        return [{ workspaceProjectId: CONNECTED_TENANT }];
+      }
+
       return [
         { workspaceProjectId: CONNECTED_WORKSPACE },
         { workspaceProjectId: CONNECTED_ORGANIZATION },
@@ -741,6 +753,173 @@ describe("the Bot Framework refusing the Teams bot (#13054)", () => {
     }
 
     expect(updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+  });
+});
+
+describe("the tokens Teams sends the bot (#13057)", () => {
+  const OTHER_APP_ID: string = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+
+  // A token the Bot Framework signed for another app ID, from a tenant `tenantId` names.
+  function refusedFrom(tenantId: string | undefined): WorkspaceAppOutcome {
+    return {
+      kind: "microsoft-teams-incoming",
+      outcome: {
+        isAccepted: false,
+        problem: WorkspaceAppProblem.BotAppIdMismatch,
+        refusal: OTHER_APP_ID,
+      },
+      tenantId: tenantId,
+    };
+  }
+
+  async function teams(): Promise<WorkspaceAppStatus> {
+    return statusOf(
+      await WorkspaceAppHealthStatus.readStatuses(),
+      WorkspaceApp.MicrosoftTeams,
+    );
+  }
+
+  async function failThrice(): Promise<void> {
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "microsoft-teams-sign-in", isSignedIn: true },
+      at(0),
+    );
+
+    for (let minute: number = 1; minute <= 3; minute++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        refusedFrom(CONNECTED_TENANT),
+        at(minute * MINUTE),
+      );
+    }
+  }
+
+  test("three refused from a connected tenant fail Teams for every project, naming both app IDs; one accepted clears it", async () => {
+    await failThrice();
+
+    // The sign-in, and each refusal until they fail.
+    expect(updateColumnsByIdWithoutHooks).toHaveBeenCalledTimes(4);
+    expect(await teams()).toMatchObject({
+      state: WorkspaceAppState.Failing,
+      failures: [
+        {
+          problem: WorkspaceAppProblem.BotAppIdMismatch,
+          since: at(MINUTE).toISOString(),
+          code: OTHER_APP_ID,
+          appId: "3f1a8c52-7d0e-4b9a-9d61-2c4b5e6f7a80",
+        },
+      ],
+    });
+
+    // More of the same are no news within the hour.
+    await WorkspaceAppHealthStatus.recordOutcome(
+      refusedFrom(CONNECTED_TENANT),
+      at(10 * MINUTE),
+    );
+    expect(updateColumnsByIdWithoutHooks).toHaveBeenCalledTimes(4);
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      { kind: "microsoft-teams-incoming", outcome: { isAccepted: true } },
+      at(11 * MINUTE),
+    );
+
+    expect(await teams()).toMatchObject({
+      state: WorkspaceAppState.Working,
+      failures: [],
+    });
+  });
+
+  test("a refused token from a tenant no project here is connected to, or naming none, counts for nothing; the tenants are read once a minute", async () => {
+    for (let second: number = 0; second < 10; second++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        refusedFrom(
+          second % 2 === 0 ? "00000000-0000-4000-8000-000000000000" : undefined,
+        ),
+        at(second * 1000),
+      );
+    }
+
+    expect(updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+    expect(findConnections).toHaveBeenCalledTimes(1);
+    expect(findConnections).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: { workspaceType: WorkspaceType.MicrosoftTeams },
+      }),
+    );
+  });
+
+  test("a tenant is matched whatever case its ID is written in", async () => {
+    await WorkspaceAppHealthStatus.recordOutcome(
+      refusedFrom(CONNECTED_TENANT.toUpperCase()),
+      at(MINUTE),
+    );
+
+    expect(updateColumnsByIdWithoutHooks).toHaveBeenCalledTimes(1);
+  });
+
+  test("accepted tokens while nothing is refused write nothing, and never read the tenants", async () => {
+    for (let minute: number = 0; minute <= 10; minute++) {
+      await WorkspaceAppHealthStatus.recordOutcome(
+        { kind: "microsoft-teams-incoming", outcome: { isAccepted: true } },
+        at(minute * MINUTE),
+      );
+    }
+
+    expect(updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+    expect(findConnections).not.toHaveBeenCalled();
+  });
+
+  test("tenants that cannot be read: the refusal is not counted, and it is logged, never thrown", async () => {
+    findConnections.mockImplementation(async (): Promise<never> => {
+      throw new Error("Postgres is away");
+    });
+
+    await expect(
+      WorkspaceAppHealthStatus.recordOutcome(
+        refusedFrom(CONNECTED_TENANT),
+        at(MINUTE),
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Could not read the Microsoft Teams tenants this server is connected to.",
+    );
+  });
+
+  test("a new client secret keeps the refusals; a new MICROSOFT_TEAMS_CLOUD or app ID forgets them", async () => {
+    await failThrice();
+
+    mockSettings["MicrosoftTeamsAppClientSecret"] = "a-new-client-secret";
+    WorkspaceAppHealthStatus.clearCache();
+
+    expect(
+      (await teams()).failures.map(
+        (failure: { problem: WorkspaceAppProblem }) => {
+          return failure.problem;
+        },
+      ),
+    ).toEqual([WorkspaceAppProblem.BotAppIdMismatch]);
+
+    mockSettings["MicrosoftTeamsCloudSetting"] = "gcc-high";
+
+    expect((await teams()).failures).toEqual([]);
+
+    mockSettings["MicrosoftTeamsCloudSetting"] = null;
+    mockSettings["MicrosoftTeamsAppClientId"] = OTHER_APP_ID;
+
+    expect((await teams()).failures).toEqual([]);
+  });
+
+  test("an app that is not fully set up learns nothing from Teams' tokens", async () => {
+    mockSettings["MicrosoftTeamsAppTenantId"] = null;
+
+    await WorkspaceAppHealthStatus.recordOutcome(
+      refusedFrom(CONNECTED_TENANT),
+      at(MINUTE),
+    );
+
+    expect(updateColumnsByIdWithoutHooks).not.toHaveBeenCalled();
+    expect(findConnections).not.toHaveBeenCalled();
   });
 });
 

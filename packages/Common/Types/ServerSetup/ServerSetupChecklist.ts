@@ -641,7 +641,8 @@ export const SERVER_SETUP_STATUS_WORDS: Readonly<
  * the ClickHouse it was asked for says which part failed (#12910), and one
  * refused because the disk had no room for its dump says so (#12897). A
  * backup copied off the server is told from one on the server only, and a
- * copy that failed from a backup that did (#12899).
+ * copy that failed from a backup that did (#12899). A copy whose native
+ * ClickHouse backup stays where ClickHouse wrote it says that (#13028).
  */
 export const SERVER_SETUP_BACKUP_SCRIPT_WORDS: {
   done: string;
@@ -650,6 +651,8 @@ export const SERVER_SETUP_BACKUP_SCRIPT_WORDS: {
   failedForRoom: string;
   noRoom: string;
   doneCopied: string;
+  doneCopiedClickhouseNotCopied: string;
+  clickhouseNotCopied: string;
   doneHereOnly: string;
   hereOnly: string;
   failedCopy: string;
@@ -672,6 +675,17 @@ export const SERVER_SETUP_BACKUP_SCRIPT_WORDS: {
   // The status line of a backup copied off the server (BACKUP_OFFSITE_DESTINATION), in place of `done`.
   doneCopied: translationKey(
     "Backed up with npm run backup, and copied off the server.",
+  ),
+  /*
+   * The status line of a backup copied off the server whose native
+   * ClickHouse backup was not (#13028), in place of `done`, and what to
+   * know of it, under that line.
+   */
+  doneCopiedClickhouseNotCopied: translationKey(
+    "Backed up with npm run backup, and copied off the server, except its ClickHouse part.",
+  ),
+  clickhouseNotCopied: translationKey(
+    "ClickHouse's native backup is not copied with it: it stays where CLICKHOUSE_BACKUP_DESTINATION put it, and File(...) is ClickHouse's volume, on this server. To have it off the server too, back ClickHouse up to S3(...), or with --with-clickhouse, whose export is copied with each backup.",
   ),
   // The status line of a backup kept on the server only, in place of `done`.
   doneHereOnly: translationKey(
@@ -2191,6 +2205,13 @@ export default class ServerSetupChecklistUtil {
     ) {
       if (check.backupOffsite === BackupScriptOffsiteOutcome.Ok) {
         return SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneCopied;
+      }
+
+      // Its native ClickHouse backup stays where ClickHouse wrote it (#13028).
+      if (
+        check.backupOffsite === BackupScriptOffsiteOutcome.ClickhouseNotCopied
+      ) {
+        return SERVER_SETUP_BACKUP_SCRIPT_WORDS.doneCopiedClickhouseNotCopied;
       }
 
       if (check.backupOffsite === BackupScriptOffsiteOutcome.Skipped) {

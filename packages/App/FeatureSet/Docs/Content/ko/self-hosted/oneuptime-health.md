@@ -557,6 +557,8 @@ OneUptime의 큐를 담고 있는 Valkey가 지난 하루 안에 다시 시작�
 
 발견 사항은 Valkey가 언제 다시 시작되었는지 하루 동안 알려 줍니다. Valkey가 추가 전용 파일(append-only file)을 유지하면 큐의 작업이 보존되었다고 알려 줍니다. OneUptime이 실행되는 동안 Valkey가 담고 있던 것을 잃으면, OneUptime은 작업이 있던 큐와 그 수도 기록하며, **유실된 텔레메트리** 발견 사항과 **다운타임 및 유실된 텔레메트리** 카드에 그 큐가 나옵니다.
 
+큐가 별도의 Valkey에서 실행되면(`VALKEY_QUEUE_HOST`, 또는 Kubernetes의 `valkey.queue.enabled`) Valkey마다 별도의 발견 사항으로 확인합니다. 기본 Valkey는 `valkey-restarted`, 큐 Valkey는 `valkey-restarted-queue`입니다. 이때 기본 Valkey에는 대기 중인 작업이 없으므로, 빈 상태로 돌아오면 발견 사항은 대신 사라진 것을 알려 줍니다. OneUptime이 아직 전달 여부를 확인하지 않은 푸시 알림, 두 서버가 같은 작업을 동시에 하지 않도록 막는 잠금, 잘못 입력한 2단계 인증 코드 같은 횟수, 그리고 캐시입니다. OneUptime은 이것들을 작동하면서 다시 만들므로, 해결 방법은 다시 시작된 이유를 찾는 것입니다. 큐 Valkey는 자체 추가 전용 파일이 있을 때만 작업을 보존합니다(아래 참고).
+
 작업을 보존하는 데는 비용이 따릅니다. Valkey는 모든 변경을 매초 동기화되는 추가 전용 파일에 써서 디스크에 남기므로, 디스크 공간을 차지하고 느린 디스크에서는 지연 시간이 조금 늘어납니다. Kubernetes에서는 파일을 다시 쓸 여유를 남기기 위해 메모리 한도도 더 낮게 설정됩니다.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 다시 시작해도 큐의 작업이 보존되게 하려면 `config.env`에 `VALKEY_APPEND_ONLY=yes`를 설정한 다음 `npm start`를 실행하세요. Valkey는 이를 켜기 위해 한 번 다시 시작하며, 그 재시작에서는 담고 있던 것이 보존되지 않습니다.
+
+직접 운영하는 큐 Valkey(`VALKEY_QUEUE_HOST`)에서는 대신 그 구성에 `appendonly yes`를 설정하세요. `VALKEY_APPEND_ONLY`는 Docker Compose가 실행하는 Valkey에만 적용됩니다.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 다시 시작해도 큐의 작업이 보존되게 하려면 디스크에 보존되는 별도의 Valkey에서 큐를 실행하거나(`valkey.queue.enabled: true`), 빠른 디스크에서 `valkey.master.persistence.enabled: true`를 설정한 다음 `helm upgrade`를 실행하세요. Kubernetes는 업그레이드로 Valkey StatefulSet에 볼륨을 추가할 수 없게 하므로, 그 전에 StatefulSet을 삭제하되 파드는 실행 중인 채로 두세요: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+큐 Valkey(`valkey.queue.enabled`)는 `valkey.queue.master.persistence.enabled`가 `false`가 아니면 추가 전용 파일을 유지합니다. 이 값을 `true`로 설정하고, 같은 방법으로 StatefulSet을 먼저 삭제한 다음(`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`) `helm upgrade`를 실행하세요. 직접 운영하는 큐 Valkey(`externalValkey.queue`)에서는 그 구성에 `appendonly yes`를 설정하세요.
 :::
 
 ## ClickHouse 상태

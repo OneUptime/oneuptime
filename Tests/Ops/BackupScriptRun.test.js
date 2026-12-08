@@ -135,7 +135,12 @@ describe("how the run went", () => {
    * `succeeded` stays pg_dump's, and how the copy went is said beside it.
    */
   test("how the copy off the server went is said beside pg_dump's outcome, never in place of it", () => {
-    expect(OFFSITE_OUTCOMES).toEqual(["ok", "failed", "skipped"]);
+    expect(OFFSITE_OUTCOMES).toEqual([
+      "ok",
+      "failed",
+      "skipped",
+      "clickhouse-not-copied",
+    ]);
     expect(backupOutcomeOf("0", 4096, "skipped", undefined, "failed")).toEqual({
       succeeded: true,
       sizeInBytes: 4096,
@@ -157,6 +162,16 @@ describe("how the run went", () => {
         offsite: "skipped",
       },
     );
+
+    // #13028: copied, with ClickHouse's native backup where ClickHouse wrote it.
+    expect(
+      backupOutcomeOf("0", 4096, "ok", undefined, "clickhouse-not-copied"),
+    ).toEqual({
+      succeeded: true,
+      sizeInBytes: 4096,
+      clickhouse: "ok",
+      offsite: "clickhouse-not-copied",
+    });
 
     // One that is not ok, failed or skipped is left out, as an older backup.sh leaves it out.
     for (const offsite of [undefined, "", "true", "FAILED"]) {
@@ -336,6 +351,37 @@ describe("what it says", () => {
         "http://localhost",
       ).line,
     ).toContain("the ClickHouse part of this backup failed");
+  });
+
+  test("told of a copy whose ClickHouse part stays where ClickHouse wrote it: says so, after anything that went wrong (#13028)", () => {
+    expect(
+      describeAnswer(
+        { status: 200 },
+        {
+          succeeded: true,
+          sizeInBytes: 10,
+          clickhouse: "ok",
+          offsite: "clickhouse-not-copied",
+        },
+        "http://localhost",
+      ),
+    ).toEqual({
+      told: true,
+      line: "OneUptime was told about this backup, and that its ClickHouse part stays where ClickHouse wrote it: Server Setup in the Admin Dashboard says so.",
+    });
+    // A restore check that failed is said first.
+    expect(
+      describeAnswer(
+        { status: 200 },
+        {
+          succeeded: true,
+          sizeInBytes: 10,
+          offsite: "clickhouse-not-copied",
+          verified: "failed",
+        },
+        "http://localhost",
+      ).line,
+    ).toContain("this backup does not restore");
   });
 
   test("told of a restore check: that the backup does not restore, that the check could not run, or that it restores (#12907)", () => {

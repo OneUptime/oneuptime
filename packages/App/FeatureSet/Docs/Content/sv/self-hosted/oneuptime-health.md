@@ -557,6 +557,8 @@ Den Valkey som håller OneUptimes köer har startat om under det senaste dygnet:
 
 Fyndet säger när Valkey startade om, i ett dygn efteråt. När Valkey sparar en append-only-fil säger det att de köade jobben behölls. När Valkey förlorar det den höll medan OneUptime körs registrerar OneUptime också vilka köer som hade jobb och hur många, och fyndet om förlorad telemetri och kortet Driftstopp och förlorad telemetri nämner dem.
 
+Med köerna på en egen Valkey (`VALKEY_QUEUE_HOST`, eller `valkey.queue.enabled` på Kubernetes) kontrolleras varje Valkey under ett eget fynd: `valkey-restarted` för huvud-Valkey och `valkey-restarted-queue` för kö-Valkey. Huvud-Valkey håller då inga köade jobb, så när den kommer tillbaka tom säger fyndet i stället vad som gick förlorat: push-aviseringar vars leverans OneUptime ännu inte hade kontrollerat, låsen som hindrar två servrar från att göra samma arbete samtidigt, räknare som den för felaktiga tvåfaktorskoder, och cacher. OneUptime skapar dem på nytt allteftersom, så åtgärden är att ta reda på varför den startade om. Kö-Valkey behåller sina jobb bara med en egen append-only-fil, som nedan.
+
 Att behålla jobben har ett pris: Valkey skriver varje ändring till disk, i en append-only-fil som synkas varje sekund, vilket tar diskutrymme och ger lite latens på en långsam disk. På Kubernetes sätts också dess minnesgräns lägre, för att lämna plats åt att skriva om filen.
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 För att behålla de köade jobben vid en omstart sätter du `VALKEY_APPEND_ONLY=yes` i `config.env`, och kör sedan `npm start`. Valkey startar om en gång för att slå på det, och den omstarten behåller inte det den höll.
+
+För en egen kö-Valkey (`VALKEY_QUEUE_HOST`) sätter du i stället `appendonly yes` i dess konfiguration: `VALKEY_APPEND_ONLY` gäller bara den Valkey som Docker Compose kör.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 För att behålla de köade jobben vid en omstart kör du köerna på en egen Valkey som sparas på disk (`valkey.queue.enabled: true`), eller sätter `valkey.master.persistence.enabled: true`, på en snabb disk, och kör sedan `helm upgrade`. Kubernetes låter inte en uppgradering lägga till en volym i Valkeys StatefulSet, så innan dess tar du bort StatefulSetet och låter dess podd fortsätta köras: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
+
+Kö-Valkey (`valkey.queue.enabled`) har en append-only-fil om inte `valkey.queue.master.persistence.enabled` är `false`: sätt den till `true` och kör `helm upgrade`, efter att ha tagit bort dess StatefulSet på samma sätt (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`). För en egen kö-Valkey (`externalValkey.queue`) sätter du `appendonly yes` i dess konfiguration.
 :::
 
 ## ClickHouse-hälsa

@@ -43,6 +43,10 @@ import GlobalProbesDisconnectedUtil, {
 import ServerChannelAlerts, {
   ServerAlertExtendedChannel,
 } from "./ServerChannelAlerts";
+import WorkspaceAppAlerts, {
+  ServerAlertWorkspaceAppsSignal,
+} from "./WorkspaceAppAlerts";
+import { WorkspaceApp } from "../Workspace/WorkspaceAppHealth";
 import GlobalRunnerHeartbeatsUtil, {
   GlobalRunnersOutage,
 } from "../Runner/GlobalRunnerHeartbeats";
@@ -109,6 +113,12 @@ import ServerSendingStatusUtil, {
  *     one whose pages fail, and back (CustomChannelAlerts). A custom
  *     channel is often how a page reaches a phone at all, and its failures
  *     went to the server's log alone.
+ *   - the server's own Slack app and Microsoft Teams app (#13056): one that
+ *     worked with its settings -> Entra or Slack refusing it, the Bot
+ *     Framework refusing its bot, or its bot what Teams sends it - and
+ *     back (WorkspaceAppAlerts). Every project uses the one app, so it
+ *     fails for all of them at once. One never set up, set up in part, or
+ *     that never worked with its settings is OneUptime Health's to say.
  *   - SMS, calls, push, WhatsApp and Telegram (#12938): each of the
  *     server's own channels that pages people, working -> failing, and
  *     back (ServerChannelAlerts), with for how long and, for SMS and
@@ -165,6 +175,9 @@ export enum ServerAlertSubject {
   Telegram = "telegram",
   // A custom notification channel that stops delivering pages (#12943).
   CustomChannels = "customChannels",
+  // The server's own Slack app and Microsoft Teams app, every project's (#13056, WorkspaceAppAlerts).
+  SlackApp = "slackApp",
+  MicrosoftTeamsApp = "microsoftTeamsApp",
   GlobalProbes = "globalProbes",
   GlobalProbesBehind = "globalProbesBehind",
   // A global probe that stopped reporting while another still reports (#12953).
@@ -255,6 +268,8 @@ export interface ServerAlertClusterSignals {
     | undefined;
   // The custom notification channels that are on, and how their pages go (#12943).
   customChannels?: ServerAlertCustomChannelsSignal | null | undefined;
+  // Where the server's own Slack and Microsoft Teams apps stand (#13056).
+  workspaceApps?: ServerAlertWorkspaceAppsSignal | null | undefined;
   // Where WhatsApp and Telegram stand (#12938).
   extendedChannels?: Array<ServerAlertExtendedChannel> | null | undefined;
   // Where the server's backups stand (#12788, BackupAlerts.evaluate).
@@ -466,6 +481,8 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.WhatsApp,
   ServerAlertSubject.Telegram,
   ServerAlertSubject.CustomChannels,
+  ServerAlertSubject.SlackApp,
+  ServerAlertSubject.MicrosoftTeamsApp,
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
   ServerAlertSubject.GlobalProbesDisconnected,
@@ -507,6 +524,12 @@ const SUBJECTS_PAGED_THROUGH_THIS_SERVER: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.WhatsApp,
   ServerAlertSubject.Telegram,
   ServerAlertSubject.CustomChannels,
+  /*
+   * A Teams app Entra refuses fails every Teams post, the Teams messages
+   * people get as an on-call method too (#13056). A Slack app that fails
+   * refuses what Slack sends, and new connections: its posts go out.
+   */
+  ServerAlertSubject.MicrosoftTeamsApp,
   ServerAlertSubject.BackgroundWork,
   ServerAlertSubject.ValkeyPressure,
   ServerAlertSubject.PostgresConnections,
@@ -933,6 +956,25 @@ export default class ServerAlertsUtil {
     if (subject === ServerAlertSubject.CustomChannels) {
       const isFailing: boolean | null = CustomChannelAlerts.isFailing(
         clusterSignals?.customChannels,
+      );
+
+      if (isFailing === null) {
+        return null;
+      }
+
+      return isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
+    // The server's own Slack and Microsoft Teams apps (#13056).
+    const workspaceApp: WorkspaceApp | null =
+      WorkspaceAppAlerts.getApp(subject);
+
+    if (workspaceApp) {
+      const isFailing: boolean | null = WorkspaceAppAlerts.isFailing(
+        workspaceApp,
+        clusterSignals?.workspaceApps,
       );
 
       if (isFailing === null) {
@@ -1580,6 +1622,20 @@ export default class ServerAlertsUtil {
         isFailing: data.message.condition === ServerAlertCondition.Failing,
         server: server,
         signal: data.clusterSignals?.customChannels || null,
+      });
+    }
+
+    // The server's own Slack and Microsoft Teams apps (#13056).
+    const workspaceApp: WorkspaceApp | null = WorkspaceAppAlerts.getApp(
+      data.message.subject,
+    );
+
+    if (workspaceApp) {
+      return WorkspaceAppAlerts.getText({
+        app: workspaceApp,
+        isFailing: data.message.condition === ServerAlertCondition.Failing,
+        server: server,
+        signal: data.clusterSignals?.workspaceApps || null,
       });
     }
 

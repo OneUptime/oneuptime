@@ -1,3 +1,5 @@
+import { InstallKindWords } from "./InstallKindWords";
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey } from "../Translator";
 
 /*
@@ -15,7 +17,9 @@ import { translationKey } from "../Translator";
  *   - the keys it evicted and the connections it refused lately, not
  *     since it started (ValkeyCounters, #12769);
  *   - the Valkey that holds the queues restarting, and whether it kept
- *     the jobs queued in it (ValkeyRestart, #12773).
+ *     the jobs queued in it (ValkeyRestart, #12773); and, with the queues
+ *     on a Valkey of their own, the main Valkey restarting too, and what
+ *     it lost (#13097).
  *
  * Pure, with no Node or browser APIs.
  */
@@ -62,12 +66,30 @@ export const INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS: Readonly<{
  *   - kept: it keeps an append-only file, and no process saw the queues
  *     lose what they held since;
  *   - withFileFix: it came back empty though it keeps an append-only file
- *     now, as when that restart turned it on: the fix is not to turn it on.
+ *     now, as when that restart turned it on: the fix is not to turn it on;
+ *   - queueFix, queueFixOn: it came back empty, and it is a queue Valkey of
+ *     its own (#13097). VALKEY_APPEND_ONLY turns the file on for the
+ *     Valkey Docker Compose runs, and valkey.queue.enabled is already on,
+ *     so the catalogue's fix is not this one's: its own append-only file is.
+ *
+ * And the main Valkey, when the queues have a Valkey of their own
+ * (#13097). It holds no queued job, so what it loses is said instead - the
+ * push notifications whose delivery OneUptime had not checked yet, the
+ * locks, counts and caches - and its fix is to find why it restarted,
+ * with no append-only advice, which is about keeping queued jobs:
+ *
+ *   - cache, cacheFix: it came back empty;
+ *   - cacheKept: it keeps an append-only file, and keptFix is its fix.
  */
 export const INSTALLATION_HEALTH_VALKEY_RESTARTED: Readonly<{
   kept: string;
   keptFix: string;
   withFileFix: string;
+  queueFix: string;
+  queueFixOn: InstallKindWords;
+  cache: string;
+  cacheKept: string;
+  cacheFix: string;
 }> = {
   kept: translationKey(
     "{{instance}} restarted at {{restartedAt}}. It keeps an append-only file, so the jobs queued in it were kept, but for at most the last second of writes.",
@@ -77,5 +99,25 @@ export const INSTALLATION_HEALTH_VALKEY_RESTARTED: Readonly<{
   ),
   withFileFix: translationKey(
     "{{instance}} keeps an append-only file now, so a restart from here on keeps its queued jobs: one that turned it on starts empty once. If it kept one before that restart too, read its log from then for why it did not load it.",
+  ),
+  queueFix: translationKey(
+    "Have the queue Valkey keep its queued jobs across a restart with an append-only file: on Docker Compose, set appendonly yes in the configuration of the Valkey VALKEY_QUEUE_HOST names (VALKEY_APPEND_ONLY is for the Valkey Docker Compose runs only); on Kubernetes, set valkey.queue.master.persistence.enabled: true and run helm upgrade, or set appendonly yes in a queue Valkey of your own. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
+  ),
+  queueFixOn: {
+    [ServerInstallKind.DockerCompose]: translationKey(
+      "Set appendonly yes in the configuration of the Valkey VALKEY_QUEUE_HOST names, so it keeps its queued jobs across a restart: VALKEY_APPEND_ONLY in config.env is for the Valkey Docker Compose runs only. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
+    ),
+    [ServerInstallKind.Kubernetes]: translationKey(
+      "Set valkey.queue.master.persistence.enabled: true and run helm upgrade, so the queue Valkey keeps its queued jobs across a restart, or set appendonly yes in the configuration of a queue Valkey of your own (externalValkey.queue). It then writes every change to a volume, which wants a fast disk and adds a little latency. Read the queue Valkey pod's events and log for why it restarted.",
+    ),
+  },
+  cache: translationKey(
+    "{{instance}} restarted at {{restartedAt}} and came back empty. The queues have a Valkey of their own, so no queued job was lost, but what OneUptime kept in this one was: push notifications whose delivery it had not checked yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
+  ),
+  cacheKept: translationKey(
+    "{{instance}} restarted at {{restartedAt}}. It keeps an append-only file, so it kept what it held, but for at most the last second of writes.",
+  ),
+  cacheFix: translationKey(
+    "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
   ),
 };

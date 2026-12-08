@@ -409,6 +409,8 @@ bot 在為任何專案發佈訊息之前，會以 `MICROSOFT_TEAMS_APP_CLIENT_ID
 
 當 OneUptime 健康狀態顯示 Bot Framework 拒絕了 Microsoft Teams 機器人時，表示 Entra 已讓機器人登入，但 Bot Framework 以 `401` 或 `BotNotRegistered` 拒絕了它的訊息：Azure Bot 不接受這些設定所指定的應用程式。請在 Azure 入口網站中開啟該 Azure Bot：其 **Configuration** 必須顯示 `MICROSOFT_TEAMS_APP_CLIENT_ID` 作為 **Microsoft App ID**、`MICROSOFT_TEAMS_APP_TENANT_ID` 作為 **App Tenant ID**，其應用程式類型必須為 **Single Tenant**，如[第 4 步](#第-4-步建立-bot-service)所述；其 **Channels** 必須包含 **Microsoft Teams**，如[第 5 步](#第-5-步為機器人新增-microsoft-teams-頻道)所述。所有專案都以這一個機器人發佈訊息，因此不會為此標記任何專案的 Microsoft Teams 卡片：重新連線也無濟於事。下一則成功發出的訊息會清除這項發現。
 
+當 OneUptime 健康狀態顯示 Microsoft Teams 傳給此伺服器的訊息是傳往另一個應用程式 ID 的，或來自另一個 Azure 雲端的 Bot Framework 時，機器人會以 `401` 拒絕 Teams 傳給它的一切：卡片上按下的按鈕、傳給機器人的訊息、把機器人新增到聊天。Entra 仍會讓機器人登入，因此僅靠對應用程式的檢查看不出這一點。OneUptime 只計算由 Bot Framework 簽署、且來自此處某個專案所連接的 Microsoft 365 組織的訊息；當有三則被拒絕且此後沒有任何一則被接受時，才會顯示。若是另一個應用程式 ID，請開啟 **Messaging endpoint** 為此伺服器的 Azure Bot：其 **Configuration** 顯示這些訊息所傳往的 **Microsoft App ID**，也就是該發現中列出的 ID。將 `MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 設為該應用程式註冊的值並套用設定，如[第 6 步](#第-6-步設定-oneuptime-環境變數)所述。若是另一個雲端，請將 `MICROSOFT_TEAMS_CLOUD` 設為你的 Azure Bot 所在的雲端，如[美國政府雲端](#美國政府雲端)所述。機器人接受下一則來自 Teams 的訊息時，該發現即會清除：請傳送一則訊息給機器人。
+
 當伺服器初始設定顯示 OneUptime 無法檢查 Microsoft Teams 應用程式時，表示沒有收到 Entra 的任何回應：對外代理伺服器或網路拒絕了請求，或 Entra 無法使用。這與認證無關。請檢查伺服器能否連到 `login.microsoftonline.com`（在 US Government 雲端中為 `login.microsoftonline.us`），若有對外代理伺服器則需透過它：bot 會經由代理伺服器的路由要求其權杖。
 
 ### 連接未完成

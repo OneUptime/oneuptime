@@ -172,9 +172,10 @@ export class Service extends DatabaseService<Model> {
   /*
    * The workspaces the project's connection to is not working (#12939):
    * Slack uninstalled or its token revoked, Microsoft Teams refusing its
-   * posts. People's own Slack and Microsoft Teams methods reach nobody
-   * through such a connection until a Project Admin connects again
-   * (#13053); they are kept, still verified, for then.
+   * posts, Mattermost refusing the bot's token (#13055). People's own
+   * Slack, Microsoft Teams and Mattermost methods reach nobody through such
+   * a connection until a Project Admin connects again (#13053); they are
+   * kept, still verified, for then.
    */
   @CaptureSpan()
   public async getNotWorkingWorkspaceTypes(

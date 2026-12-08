@@ -557,6 +557,8 @@ OneUptime की क्यू रखने वाला Valkey पिछले �
 
 निष्कर्ष एक दिन तक बताता है कि Valkey कब रीस्टार्ट हुआ। जब Valkey एक append-only फ़ाइल रखता है, तो वह बताता है कि क्यू किए गए जॉब बचे रहे। जब OneUptime के चलते समय Valkey अपना रखा हुआ सब खो देता है, तो OneUptime यह भी दर्ज करता है कि किन क्यू में जॉब थे और कितने, और खोई हुई टेलीमेट्री का निष्कर्ष और डाउनटाइम और खोई हुई टेलीमेट्री कार्ड उनके नाम बताते हैं।
 
+जब क्यू का अपना अलग Valkey होता है (`VALKEY_QUEUE_HOST`, या Kubernetes पर `valkey.queue.enabled`), तो हर Valkey को उसके अपने निष्कर्ष के तहत जाँचा जाता है: मुख्य Valkey के लिए `valkey-restarted`, और क्यू Valkey के लिए `valkey-restarted-queue`। तब मुख्य Valkey में कोई क्यू किया गया जॉब नहीं होता, इसलिए जब वह खाली लौटता है, तो उसका निष्कर्ष इसके बजाय बताता है कि क्या खोया: वे पुश सूचनाएँ जिनकी डिलीवरी OneUptime ने अभी तक नहीं जाँची थी, वे लॉक जो दो सर्वरों को एक ही समय पर एक ही काम करने से रोकते हैं, गलत दो-कारक कोड जैसी गिनतियाँ, और कैश। OneUptime इन्हें काम करते-करते फिर से बना लेता है, इसलिए समाधान यह पता लगाना है कि वह क्यों रीस्टार्ट हुआ। क्यू Valkey अपने जॉब तभी रखता है जब उसकी अपनी append-only फ़ाइल हो, जैसा नीचे बताया गया है।
+
 जॉब बचाए रखने की एक कीमत है: Valkey हर बदलाव डिस्क पर, हर सेकंड सिंक होने वाली एक append-only फ़ाइल में लिखता है, जो डिस्क की जगह लेती है और धीमी डिस्क पर थोड़ी देरी जोड़ती है। Kubernetes पर उसकी मेमोरी सीमा भी कम रखी जाती है, ताकि फ़ाइल को फिर से लिखने की जगह बचे।
 
 :::tabs
@@ -568,14 +570,20 @@ npm run logs --services=valkey
 ```
 
 रीस्टार्ट के बाद भी क्यू किए गए जॉब बचाए रखने के लिए, `config.env` में `VALKEY_APPEND_ONLY=yes` सेट करें, फिर `npm start` चलाएँ। इसे चालू करने के लिए Valkey एक बार रीस्टार्ट होता है, और वह रीस्टार्ट उसका रखा हुआ नहीं बचाता।
+
+अपने ख़ुद के क्यू Valkey (`VALKEY_QUEUE_HOST`) के लिए, इसके बजाय उसके कॉन्फ़िगरेशन में `appendonly yes` सेट करें: `VALKEY_APPEND_ONLY` सिर्फ़ उस Valkey के लिए है जिसे Docker Compose चलाता है।
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
+kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
 रीस्टार्ट के बाद भी क्यू किए गए जॉब बचाए रखने के लिए, क्यू को उनके अपने, डिस्क पर रखे जाने वाले Valkey पर चलाएँ (`valkey.queue.enabled: true`), या तेज़ डिस्क पर `valkey.master.persistence.enabled: true` सेट करें, फिर `helm upgrade` चलाएँ। Kubernetes किसी अपग्रेड को Valkey StatefulSet में वॉल्यूम नहीं जोड़ने देता, इसलिए उससे पहले StatefulSet हटाएँ और उसका पॉड चलता रहने दें: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`।
+
+क्यू Valkey (`valkey.queue.enabled`) एक append-only फ़ाइल रखता है, जब तक `valkey.queue.master.persistence.enabled` `false` न हो: इसे `true` पर सेट करें और उसी तरह पहले उसका StatefulSet हटाने के बाद (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`) `helm upgrade` चलाएँ। अपने ख़ुद के क्यू Valkey (`externalValkey.queue`) के लिए, उसके कॉन्फ़िगरेशन में `appendonly yes` सेट करें।
 :::
 
 ## ClickHouse स्वास्थ्य

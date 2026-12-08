@@ -43,9 +43,10 @@ import { ServerSendingStatusAnswer } from "./ServerSendingStatus";
  *     (getChannels), and when none takes it, tried again an hour later.
  *
  * What a subject of its own tells (FINDING_KINDS_TOLD_ELSEWHERE) - the
- * server's channels, its probes and global Runners, its background work,
- * Valkey's memory, PostgreSQL's connections, ClickHouse's backpressure and
- * disk, its backups - is never told again here, so one condition is one
+ * server's channels, its Slack and Microsoft Teams apps, its probes and
+ * global Runners, its background work, Valkey's memory, PostgreSQL's
+ * connections, ClickHouse's backpressure and disk, its backups - is never
+ * told again here, so one condition is one
  * message to each destination; and what an email of the Workers' own
  * already told every master admin - a queue behind, the certificate people
  * get, ClickHouse's disk filling - is not emailed to them again (the job
@@ -100,6 +101,8 @@ export const FINDING_KINDS_TOLD_ELSEWHERE: ReadonlyArray<string> = [
   InstallationHealthFindingId.ExtendedSendingChannelFailing,
   // ServerAlertSubject.CustomChannels.
   InstallationHealthFindingId.CustomChannelFailing,
+  // ServerAlertSubject.SlackApp and MicrosoftTeamsApp (#13056).
+  InstallationHealthFindingId.WorkspaceAppFailing,
   // ServerAlertSubject.GlobalProbesBehind.
   InstallationHealthFindingId.GlobalProbeBehind,
   InstallationHealthFindingId.GlobalProbeDevicesBehind,

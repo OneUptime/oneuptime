@@ -62,7 +62,27 @@ extraEnv:
     value: "true"
 ```
 
-OneUptime allora si avvia, dice a ogni avvio che la chiave non corrisponde, e da quel momento cifra ciò che scrive con la chiave che ha. Inserisci di nuovo ogni credenziale memorizzata, e crea nuove chiavi API, di sonda e di acquisizione. Togli l'impostazione appena `ENCRYPTION_SECRET` è giusto: un insieme di valori sotto due chiavi è più difficile da recuperare di ciascuna delle due.
+OneUptime allora si avvia, dice a ogni avvio che la chiave non corrisponde, e da quel momento cifra ciò che scrive con la chiave che ha. Inserisci di nuovo ogni credenziale memorizzata, e crea nuove chiavi API, di sonda e di acquisizione. Togli l'impostazione appena `ENCRYPTION_SECRET` è giusto: un insieme di valori sotto due chiavi è più difficile da recuperare di ciascuna delle due. Quando la chiave con cui sono stati scritti i dati è persa per sempre, concludi invece con un passaggio deliberato: rendi la chiave che OneUptime ha quella del database. Ti chiede di digitare `adopt`, scrive il controllo della chiave del database con quella chiave, così che OneUptime la controlli di nuovo a ogni avvio, ed elenca i valori memorizzati che ancora non si decifrano con essa, per tabella, colonna e riga: sono le credenziali da inserire di nuovo. Poi togli l'impostazione, e il risultato **Segreto di crittografia** di **Integrità di OneUptime** scompare:
+
+:::tabs
+@tab Docker Compose
+Dalla cartella in cui è stato installato OneUptime, guarda prima cosa elenca, poi rendi la chiave quella del database:
+
+```bash
+npm run adopt-encryption-secret
+npm run adopt-encryption-secret -- --apply
+```
+
+Poi togli `ALLOW_ENCRYPTION_SECRET_MISMATCH` da `config.env` ed esegui `npm start`.
+@tab Kubernetes
+Premi **Adotta ENCRYPTION_SECRET** su quel risultato. Su un database grande il suo elenco può fermarsi dopo 20 secondi: l'esecuzione di prova in un pod dell'app elenca ogni valore, e non cambia nulla:
+
+```bash
+kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+```
+
+Poi togli `ALLOW_ENCRYPTION_SECRET_MISMATCH` da `extraEnv` ed esegui `helm upgrade`.
+:::
 
 ## Ruotare ENCRYPTION_SECRET
 

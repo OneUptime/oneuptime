@@ -169,6 +169,8 @@ OneUptime 发布的每个按钮都带有一个签名，对应其发布所在的 
 | 您看到的内容 | 处理方法 |
 | --- | --- |
 | **Mattermost did not accept the access token** | 重新复制机器人的令牌。Mattermost 只显示一次令牌：如有需要，请在 **Integrations** > **Bot Accounts** 下新建一个。 |
+| 项目的 Mattermost 卡片显示 **异常** | Mattermost 拒绝 OneUptime 为项目发布的每条消息：机器人的访问令牌已被撤销，或机器人账号已被停用（`401`）。卡片会说明从何时开始以及 Mattermost 返回了什么；每次发生这种情况时，项目所有者和项目管理员都会收到一封电子邮件，**配置健康** 也会列出它。请在 **Integrations** > **Bot Accounts** 下为机器人新建一个访问令牌，然后在卡片上按 **重新连接** 并粘贴它：通知规则会被保留，Mattermost 连接后会重新开始发布。 |
+| 规则显示 **异常** | Mattermost 拒绝该规则发到其频道的消息：频道已被归档或删除，频道是私有的且机器人不在其中，或机器人已被移出该频道所在的团队。该规则会在其卡片上和 **通知规则** 中显示此状态，并附上 Mattermost 返回的内容。请取消归档该频道，将机器人添加到该频道或其团队，或在规则中选择其他频道。下一条成功发到那里的消息会清除该状态，编辑规则也会清除它。Mattermost 繁忙（`429`、`503`）时不会标记任何内容。 |
 | **The bot account is not a member of any team** | 在 Mattermost 中将机器人添加到您的团队，然后重新连接。 |
 | 您添加了机器人的某个团队不在 **Mattermost 团队列表** 卡片上 | 点击卡片上的 **刷新**。 |
 | **OneUptime's bot is not a member of this Mattermost team** | 您选择的团队中已没有该机器人。在 Mattermost 中将机器人添加到该团队，然后点击 **刷新**。 |

@@ -28,7 +28,10 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  * not asked for (#12910) - why a run that made no dump was refused:
  * no-room, the backup folder had no room for it (#12897) - and how its copy
  * off the server went: ok, failed, or skipped when BACKUP_OFFSITE_DESTINATION
- * is empty or there was no dump to copy (#12899) - and how its restore
+ * is empty or there was no dump to copy (#12899), or clickhouse-not-copied
+ * when the dump was copied and ClickHouse's native backup stays where
+ * ClickHouse wrote it, such as File(...) in its own volume (#13028) - and
+ * how its restore
  * check went, when one ran (#12907): ok, failed when the dump did not
  * restore, unchecked when the check could not run, with how long the restore
  * took, and whether checks run weekly (BACKUP_VERIFY=weekly):
@@ -56,7 +59,7 @@ const { isPlaceholderValue } = require("./ReplacePlaceholderSecrets");
  * answers 404, a key it does not take - is said in one line, and the backup
  * stays in its folder.
  *
- *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump> [--clickhouse=ok|failed|skipped] [--refused=no-room] [--offsite=ok|failed|skipped] [--verified=ok|failed|unchecked] [--verify-seconds=<seconds>] [--verify-weekly=true]
+ *   node Scripts/Install/BackupScriptRun.js <pg_dump's exit status> <the dump> [--clickhouse=ok|failed|skipped] [--refused=no-room] [--offsite=ok|failed|skipped|clickhouse-not-copied] [--verified=ok|failed|unchecked] [--verify-seconds=<seconds>] [--verify-weekly=true]
  *
  * Anything after the dump is an option, --name=value, so what a later run
  * reports (the offsite copy, #12899) is one more option rather than one more
@@ -80,7 +83,7 @@ const CLICKHOUSE_OUTCOMES = ["ok", "failed", "skipped"];
 const REFUSALS = ["no-room"];
 
 // How the copy off the server went: Common/Types/Backup/BackupScriptRun's BackupScriptOffsiteOutcome.
-const OFFSITE_OUTCOMES = ["ok", "failed", "skipped"];
+const OFFSITE_OUTCOMES = ["ok", "failed", "skipped", "clickhouse-not-copied"];
 
 // How the restore check went: Common/Types/Backup/BackupRestoreChecks' BackupRestoreCheckOutcome.
 const VERIFY_OUTCOMES = ["ok", "failed", "unchecked"];
@@ -108,8 +111,9 @@ const optionsOf = (args) => {
  * when there is no dump to measure), how the ClickHouse part went, why the
  * run was refused, how its copy off the server went, and how its restore
  * check went ({ verified, verifySeconds, verifyWeekly }, as the options say
- * them). A ClickHouse or offsite outcome that is not ok, failed or skipped
- * is left out, as a backup.sh from before it said one leaves it out, and so
+ * them). A ClickHouse outcome that is not ok, failed or skipped, or an
+ * offsite one that is none of OFFSITE_OUTCOMES, is left out, as a backup.sh
+ * from before it said one leaves it out, and so
  * is a refusal that is not one, or of a run that made its dump. So is a
  * restore check that is not ok, failed or unchecked, or of a run that made
  * no dump, and a time that is not whole seconds.
@@ -209,6 +213,9 @@ const describeAnswer = (answer, outcome, ingressUrl) => {
     } else if (outcome.verified === "ok") {
       line =
         "OneUptime was told about this backup, and that it restores: Server Setup in the Admin Dashboard shows when it was checked.";
+    } else if (outcome.offsite === "clickhouse-not-copied") {
+      line =
+        "OneUptime was told about this backup, and that its ClickHouse part stays where ClickHouse wrote it: Server Setup in the Admin Dashboard says so.";
     }
 
     return { told: true, line: line };
