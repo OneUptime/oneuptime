@@ -849,6 +849,11 @@ describe("every rule's Run now, through the runner", () => {
 
   // The table the run walks, or whose monitors a sync puts on its page or SLO.
   function walkedTable(type: RuleRunType): string {
+    if (type === RuleRunType.StatusPageMonitorGroupRule) {
+      // A monitor group rule puts monitor groups on its page (#13167).
+      return "MonitorGroup";
+    }
+
     return isSync(type)
       ? "Monitor"
       : new (definitionOf(type).resourceModelType)().tableName!;
@@ -897,6 +902,8 @@ describe("every rule's Run now, through the runner", () => {
         isEnabled: true,
         monitorLabels: [],
         monitorNamePattern: ".*",
+        monitorGroupLabels: [],
+        monitorGroupNamePattern: ".*",
       };
       return rule as unknown as BaseModel;
     }
@@ -969,7 +976,7 @@ describe("every rule's Run now, through the runner", () => {
         const action: RuleRunAction = RuleRunTypeUtil.getAction(ruleType);
 
         if (
-          table === "StatusPageMonitorRule" &&
+          table === ruleType &&
           action === RuleRunAction.SyncStatusPageMonitors
         ) {
           return ruleOfType(ruleType);

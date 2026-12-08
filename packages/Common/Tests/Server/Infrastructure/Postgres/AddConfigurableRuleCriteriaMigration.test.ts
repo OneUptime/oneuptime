@@ -59,6 +59,8 @@ const RULE_MODELS_INTRODUCED_AFTER_MIGRATION: ReadonlyArray<string> = [
   // 1809187720000-AddXcpNgPoolTables
   "XcpNgPoolLabelRule",
   "XcpNgPoolOwnerRule",
+  // 1809343000000-AddStatusPageMonitorGroupRule
+  "StatusPageMonitorGroupRule",
 ];
 
 type IsCoveredByMigrationFunction = (modelName: string) => boolean;

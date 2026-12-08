@@ -334,6 +334,11 @@ const MADE_WITH_THE_COLUMNS: ReadonlyArray<{
     table: "ClickhouseSchemaSync",
     migration: "1809270010000-AddClickhouseSchemaSync.ts",
   },
+  // The rules that add monitor groups to a status page (#13167).
+  {
+    table: "StatusPageMonitorGroupRule",
+    migration: "1809343000000-AddStatusPageMonitorGroupRule.ts",
+  },
 ];
 
 const MIGRATIONS_FOLDER: string = path.resolve(
