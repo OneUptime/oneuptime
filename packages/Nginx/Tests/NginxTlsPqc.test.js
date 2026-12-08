@@ -42,7 +42,11 @@ const {
   withoutOtlpGrpcPort,
   withoutProxyProtocol,
 } = require("./NginxConfigParser");
-const { defaultConfInPrefix, mainConfIn, nginxSkipReason } = require("./RealNginx");
+const {
+  defaultConfInPrefix,
+  mainConfIn,
+  nginxSkipReason,
+} = require("./RealNginx");
 const { reservePorts } = require("./ReservePorts");
 
 const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
@@ -132,7 +136,9 @@ function renderWithRealScript(extraEnv = {}) {
 }
 
 test("nginx.conf logs tls_proto, tls_cipher, and tls_group ($ssl_curve) before req=$oneuptime_request_id", () => {
-  const match = stripComments(nginxConf).match(/log_format\s+main\s+([\s\S]*?);/);
+  const match = stripComments(nginxConf).match(
+    /log_format\s+main\s+([\s\S]*?);/,
+  );
 
   assert.ok(match, "log_format main missing in nginx.conf");
   const body = match[1];
@@ -402,7 +408,9 @@ test(
     });
 
     const appPort = app.address().port;
-    const prefix = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-pqc-live-"));
+    const prefix = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-pqc-live-"),
+    );
     let nginx = null;
 
     try {
@@ -581,10 +589,40 @@ test(
       assert.ok(accessLog.includes('tls_proto="TLSv1.3"'), accessLog);
       assert.ok(accessLog.includes('tls_group="X25519MLKEM768"'), accessLog);
       assert.ok(accessLog.includes('tls_group="SecP256r1MLKEM768"'), accessLog);
-      assert.ok(accessLog.includes('tls_group="SecP384r1MLKEM1024"'), accessLog);
+      assert.ok(
+        accessLog.includes('tls_group="SecP384r1MLKEM1024"'),
+        accessLog,
+      );
     } finally {
+      /*
+       * Stopped as RealNginx.js stops a real nginx: SIGTERM, so the master
+       * takes its workers down with it, and SIGKILL only if it has not gone
+       * in 5 seconds. SIGKILL alone left the workers running with this
+       * file's stdout and stderr pipes, so the file never ended, and the
+       * Nginx Test workflow's image job timed out.
+       */
       if (nginx && nginx.exitCode === null) {
-        nginx.kill("SIGKILL");
+        const exited = new Promise((resolve) => {
+          nginx.once("exit", resolve);
+        });
+
+        nginx.kill("SIGTERM");
+
+        const stopped = await Promise.race([
+          exited.then(() => {
+            return true;
+          }),
+          new Promise((resolve) => {
+            setTimeout(() => {
+              resolve(false);
+            }, 5000);
+          }),
+        ]);
+
+        if (!stopped) {
+          nginx.kill("SIGKILL");
+          await exited;
+        }
       }
       await new Promise((resolve) => {
         app.closeAllConnections();
