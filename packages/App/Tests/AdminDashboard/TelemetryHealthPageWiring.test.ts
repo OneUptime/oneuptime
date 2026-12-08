@@ -227,7 +227,7 @@ describe("Health > Telemetry route", () => {
 describe("Health > Telemetry page registration", () => {
   test("App.tsx imports the page", () => {
     expect(appSource).toContain(
-      'import HealthTelemetry from "./Pages/Health/Telemetry"',
+      'const HealthTelemetry: LazyPage = lazy(() => {\n  return import("./Pages/Health/Telemetry");\n});',
     );
   });
 
