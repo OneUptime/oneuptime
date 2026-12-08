@@ -279,7 +279,8 @@ function everything(preset) {
 /*
  * highAvailability, with its operators (KEDA, CloudNativePG and Altinity's
  * ClickHouse operator) and the values docs/configuration.md gives them for
- * the preset. With `moving`, each database moves onto its operator: the
+ * the preset, and CloudNativePG's backups on, whose CronJob reports them to
+ * OneUptime. With `moving`, each database moves onto its operator: the
  * cutover's Jobs.
  */
 function highAvailability(preset, moving = false) {
@@ -289,7 +290,9 @@ function highAvailability(preset, moving = false) {
   const values = {
     ...everything(preset),
     highAvailability: true,
-    postgresOperator: { cnpg: { enabled: true, ...step } },
+    postgresOperator: {
+      cnpg: { enabled: true, backup: { enabled: true }, ...step },
+    },
     clickhouseOperator: { altinity: { enabled: true, ...step } },
   };
 
@@ -544,6 +547,7 @@ describeWithHelm("platform.preset passes Pod Security restricted", () => {
     expect(names(podSpecsOf(highAvailability(preset)))).toEqual(
       expect.arrayContaining([
         "Deployment/oneuptime-cloudnative-pg",
+        "CronJob/oneuptime-postgresql-cnpg-backup-report",
         "Deployment/oneuptime-altinity-clickhouse-operator",
         "Job/oneuptime-altinity-clickhouse-operator-crd-install",
         "ClickHouseInstallation/oneuptime-clickhouse-altinity pod template clickhouse-pod-template",

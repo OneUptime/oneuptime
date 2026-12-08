@@ -24,6 +24,7 @@ templates:
   - templates/clickhouse-configmap.yaml
   - templates/valkey-statefulset.yaml
   - templates/migrate-job.yaml
+  - templates/postgresql-cnpg-backup-report.yaml
   - templates/tests/test.yaml
   - templates/clamav.yaml
   - templates/cleanup-cron-job.yaml
@@ -350,6 +351,71 @@ tests:
           content:
             name: logs
             emptyDir: {}
+
+  # It came in beside the preset (#12904) and wrote its contexts itself: its
+  # container was hardened, but its pod had no runAsNonRoot, and a namespace
+  # enforcing restricted refused it.
+  - it: runs the CloudNativePG backup report as node, its own hardening kept
+    template: templates/postgresql-cnpg-backup-report.yaml
+    documentSelector:
+      path: kind
+      value: CronJob
+    set:
+      platform.preset: restricted
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: renders the CloudNativePG backup report's contexts as before without a preset
+    template: templates/postgresql-cnpg-backup-report.yaml
+    documentSelector:
+      path: kind
+      value: CronJob
+    set:
+      postgresql.enabled: false
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.backup.enabled: true
+      podSecurityContext:
+        runAsUser: 1234
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/report.json
+      containerSecurityContext:
+        readOnlyRootFilesystem: false
+    asserts:
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.securityContext
+          value:
+            runAsUser: 1234
+            seccompProfile:
+              type: Localhost
+              localhostProfile: profiles/report.json
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
 
   - it: runs the cleanup CronJobs as the kubectl image's user
     template: templates/cleanup-cron-job.yaml
