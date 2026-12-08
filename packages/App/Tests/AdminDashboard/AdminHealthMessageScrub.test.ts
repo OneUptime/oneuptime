@@ -123,7 +123,8 @@ describe("scrubSecretsFromMessage hides the secret a message holds", () => {
         return entry.name === "credentialSetting";
       },
     );
-    const KEYWORD_GROUP: RegExp = /^\(([^()]+)\)/;
+    // The first group of the pattern that is keywords alone, after the word boundary before it.
+    const KEYWORD_GROUP: RegExp = /\(((?:[a-z_]+\|)+[a-z_]+)\)/;
     const keywords: Array<string> = (
       KEYWORD_GROUP.exec(rule?.pattern || "")?.[1] || ""
     ).split("|");
@@ -181,6 +182,27 @@ describe("SQL keeps its secrets hidden, exactly as before", () => {
       "SOURCE(POSTGRESQL(host 'db' user 'oneuptime' password=z db 'x'))",
       "SOURCE(POSTGRESQL(host 'db' user 'oneuptime' password = '***REDACTED***' db 'x'))",
     ],
+    // A ClickHouse user's password, whatever its type, and an S3 secret key (#13399).
+    [
+      "CREATE USER app IDENTIFIED WITH sha256_password BY 'hunter2'",
+      "CREATE USER app IDENTIFIED WITH sha256_password BY '***REDACTED***'",
+    ],
+    [
+      "ALTER USER app IDENTIFIED BY 'it''s new', bcrypt_password BY 'two-2', BY 'three-3'",
+      "ALTER USER app IDENTIFIED BY '***REDACTED***', bcrypt_password BY '***REDACTED***', BY '***REDACTED***'",
+    ],
+    [
+      "SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')",
+      "SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', '***REDACTED***', '***REDACTED***')",
+    ],
+    [
+      "CREATE TABLE t (a String) ENGINE = S3('https://b.s3.amazonaws.com/t.csv', 'key-id', 'engine-secret-9', 'CSV')",
+      "CREATE TABLE t (a String) ENGINE = S3('https://b.s3.amazonaws.com/t.csv', 'key-id', '***REDACTED***', 'CSV')",
+    ],
+    [
+      "SELECT * FROM s3Cluster('default', 'https://b/x.csv', 'minio', 'Minio_P@ssw0rd', 'CSV')",
+      "SELECT * FROM s3Cluster('default', 'https://b/x.csv', 'minio', '***REDACTED***', 'CSV')",
+    ],
   ];
 
   test.each(SQL)("as text: %s", (sql: string, scrubbed: string) => {
@@ -205,6 +227,64 @@ describe("SQL keeps its secrets hidden, exactly as before", () => {
 
     expect(scrubSecretsFromText(ISSUE_SENTENCES[0]!)).toBe(
       "ENCRYPTION_SECRET '***REDACTED***' not set, so OneUptime cannot start.",
+    );
+  });
+});
+
+/*
+ * A STACK FRAME KEEPS ITS LOCATION, AND "BEARER" ITS WORD (#13400).
+ *
+ * In a message, "(" after a space and a keyword that ends a longer word -
+ * a function's name, as validateToken - opens a stack frame's location,
+ * not a value; and "Bearer" hides what follows it when that reads as a
+ * token, not as a word. A token is hidden as ever, and text that may hold
+ * SQL, a command or data hides both as it always did.
+ */
+describe("scrubSecretsFromMessage keeps a stack frame's location and the word after Bearer (#13400)", () => {
+  test.each([
+    "A Bearer token is required",
+    "at validateToken (/app/x.js:1:2)",
+    "    at Object.getAccessToken (/usr/src/app/Server/Utils/Auth.ts:42:17)",
+    "at async refreshToken (node:internal/process/task_queues:95:5)",
+    "Missing Bearer token in the Authorization header",
+    "the Bearer scheme is not supported",
+  ])("%s", (message: string) => {
+    expect(scrubSecretsFromMessage(message)).toBe(message);
+  });
+
+  test.each([
+    [
+      "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+      "Authorization: Bearer ***REDACTED***",
+    ],
+    [
+      "upstream refused Bearer 3f9a2b7c4d5e6f708192a3b4c5d6e7f8",
+      "upstream refused Bearer ***REDACTED***",
+    ],
+    [
+      "sent bearer tok_live_51HxYz rejected",
+      "sent bearer ***REDACTED*** rejected",
+    ],
+    [
+      "the job failed: Bearer dXNlcjpwYXNz was refused",
+      "the job failed: Bearer ***REDACTED*** was refused",
+    ],
+    // After a keyword that ends a longer word, a value that opens with no "(" is hidden as ever.
+    [
+      "githubToken ghp_16C7e42F292c6912E7710c838347Ae178B4a was refused",
+      "githubToken '***REDACTED***' was refused",
+    ],
+    ["clientSecret 'two words'", "clientSecret '***REDACTED***'"],
+  ])("%s", (message: string, scrubbed: string) => {
+    expect(scrubSecretsFromMessage(message)).toBe(scrubbed);
+  });
+
+  test("as text, both are hidden as they always were", () => {
+    expect(scrubSecretsFromText("at validateToken (/app/x.js:1:2)")).toBe(
+      "at validateToken '***REDACTED***')",
+    );
+    expect(scrubSecretsFromText("A Bearer token is required")).toBe(
+      "A Bearer ***REDACTED*** '***REDACTED***' required",
     );
   });
 });

@@ -167,20 +167,64 @@ const DDL_SECRET_PATTERN: RegExp = getSecretTextPattern("credentialSetting");
 // AWS-style access keys (AKIA and 16 more): masked after the settings.
 const AWS_ACCESS_KEY_PATTERN: RegExp = getSecretTextPattern("awsAccessKey");
 
+/*
+ * Where a statement writes a secret (#13399), hidden before any keyword's
+ * value: a ClickHouse user's password - IDENTIFIED [WITH <type>] BY 'x',
+ * <type> BY 'x', and each further one of its list, ", BY 'x'" - and the
+ * secret access key an S3 table function or engine is called with (s3,
+ * s3Cluster, S3, gcs, cosn, oss and the like): the argument after the
+ * access key id. A message that quotes a statement hides them too.
+ */
+const STATEMENT_SECRET_PATTERNS: Array<RegExp> = [
+  getSecretTextPattern("userPassword"),
+  getSecretTextPattern("userPasswordInList"),
+  getSecretTextPattern("s3SecretKey"),
+];
+
+/*
+ * credentialSetting reads a keyword that is a word of its own, so the
+ * "password" of ClickHouse's sha256_password BY is none (#13399). A keyword
+ * that ends a longer name hides its value as before, after "="
+ * (DATABASE_PASSWORD=x, apiToken=x) or a space (DATABASE_PASSWORD hunter2):
+ * but for the BY of sha256_password BY 'x', whose password userPassword
+ * hides.
+ */
+const DDL_SECRET_PATTERNS: Array<RegExp> = [
+  ...STATEMENT_SECRET_PATTERNS,
+  DDL_SECRET_PATTERN,
+  getSecretTextPattern("credentialNameSetting"),
+  getSecretTextPattern("credentialNameValue"),
+];
+
+/*
+ * A credential's value, after what the rule that found it keeps: " = "
+ * after an equals sign and " " after anything else, then the mask.
+ */
+function hideCredentialValue(
+  _match: string,
+  kept: string,
+  separator: string,
+): string {
+  const joiner: string = separator.includes("=") ? " = " : " ";
+  return `${kept}${joiner}'***REDACTED***'`;
+}
+
+// The text with what each pattern finds, in turn, hidden by hideCredentialValue.
+function hideWith(text: string, patterns: Array<RegExp>): string {
+  return patterns.reduce((hidden: string, pattern: RegExp): string => {
+    return hidden.replace(pattern, hideCredentialValue);
+  }, text);
+}
+
 export function redactDdlSecrets(ddl: string): string {
   if (!ddl) {
     return ddl;
   }
 
-  return ddl
-    .replace(
-      DDL_SECRET_PATTERN,
-      (_match: string, keyword: string, separator: string): string => {
-        const joiner: string = separator.includes("=") ? " = " : " ";
-        return `${keyword}${joiner}'***REDACTED***'`;
-      },
-    )
-    .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***");
+  return hideWith(ddl, DDL_SECRET_PATTERNS).replace(
+    AWS_ACCESS_KEY_PATTERN,
+    "***REDACTED***",
+  );
 }
 
 export async function getPostgresStats(): Promise<JSONObject> {
@@ -666,6 +710,13 @@ const JWT_PATTERN: RegExp = getSecretTextPattern("jwt");
  * message opens the cause as often as a value: "did not accept the bot
  * token: HTTP 401", "could not refresh the token: socket hang up".
  *
+ * Nor is what opens with "(" after a space a value, when the keyword ends a
+ * longer word, after a letter or a digit: "at validateToken (/app/x.js:1:2)"
+ * keeps the stack frame's location (#13400), "githubToken ghp_x1" does not
+ * keep its token. And "Bearer" hides what follows it when that reads as a
+ * token, not as a word: "A Bearer token is required" reads as written,
+ * "Bearer 3f9a..." does not.
+ *
  * Text that may hold SQL, a command or data keeps credentialSetting as it
  * is (scrubSecretsFromText, redactDdlSecrets): a query's text, a table's
  * DDL, a server's log, a job's data.
@@ -694,19 +745,48 @@ const WORD_OF_A_SENTENCE: string =
 /*
  * The keyword, then "=" and any value (group 2, the "="), or ":" - after
  * the quote that closed the keyword's name, if any (group 3, "" when there
- * is none) - or a space, and a value in quotes or no word of a sentence.
+ * is none) - or a space, and a value in quotes or no word of a sentence;
+ * after a space, none that opens with "(". Or the keyword not after a
+ * letter or a digit (group 4: a word of its own, or a name's end after "_",
+ * as ENCRYPTION_SECRET), a space and no word of a sentence, "(" or not.
  */
 const MESSAGE_CREDENTIAL_PATTERN: RegExp = new RegExp(
-  `(${CREDENTIAL_KEYWORDS})(?:(\\s*=\\s*)(?:${QUOTED_VALUE}|${UNQUOTED_VALUE})|(?:(["'\`]?)\\s*:\\s*|\\s+)(?:${QUOTED_VALUE}|(?!${WORD_OF_A_SENTENCE})${UNQUOTED_VALUE}))`,
+  `(${CREDENTIAL_KEYWORDS})(?:(\\s*=\\s*)(?:${QUOTED_VALUE}|${UNQUOTED_VALUE})|(["'\`]?)\\s*:\\s*(?:${QUOTED_VALUE}|(?!${WORD_OF_A_SENTENCE})${UNQUOTED_VALUE})|\\s+(?:${QUOTED_VALUE}|(?!${WORD_OF_A_SENTENCE}|\\()${UNQUOTED_VALUE}))|(?<![\\p{L}\\p{M}\\p{N}])(${CREDENTIAL_KEYWORDS})\\s+(?!${WORD_OF_A_SENTENCE})${UNQUOTED_VALUE}`,
   "giu",
+);
+
+// The characters a bearer token is made of, as bearerToken reads them.
+const BEARER_TOKEN_CHARACTERS: string = "[A-Za-z0-9._~+/=-]";
+
+/*
+ * A word as a sentence writes it after "Bearer": lower case, capitalised or
+ * in capitals, a hyphen or an apostrophe and more lower case letters in it,
+ * punctuation after it. A token of letters alone has its capitals among
+ * them (dXNlcjpwYXNz), so it is none. Matched with no "i" flag, under which
+ * \p{Lu} matches lower case too.
+ */
+const PLAIN_WORD: string =
+  "(?:\\p{Lu}?[\\p{Ll}\\p{M}]+|[\\p{Lu}\\p{M}]+)(?:['-][\\p{Ll}\\p{M}]+)*[.,;:!?'\")\\]}-]*(?![^\\s,)])";
+
+/*
+ * In a message, "Bearer" (group 1) and a token: at least eight of its
+ * characters, and no plain word (#13400).
+ */
+const MESSAGE_BEARER_TOKEN_PATTERN: RegExp = new RegExp(
+  `\\b([Bb][Ee][Aa][Rr][Ee][Rr])\\s+(?=${BEARER_TOKEN_CHARACTERS}{8})(?!${PLAIN_WORD})${BEARER_TOKEN_CHARACTERS}+`,
+  "gu",
 );
 
 /*
  * What both scrubs hide besides a credential setting and an AWS access
  * key: a connection string's password, an auth header's value, a bearer
- * token and a JWT.
+ * token - as the pattern given reads one: a message's (#13400) or text's -
+ * and a JWT.
  */
-function scrubSecretsBesidesSettings(text: string): string {
+function scrubSecretsBesidesSettings(
+  text: string,
+  bearerTokenPattern: RegExp,
+): string {
   return text
     .replace(
       CONNECTION_STRING_SECRET_PATTERN,
@@ -725,7 +805,7 @@ function scrubSecretsBesidesSettings(text: string): string {
         return `${name}${separator}${scheme || ""}***REDACTED***`;
       },
     )
-    .replace(BEARER_TOKEN_PATTERN, (_match: string, scheme: string): string => {
+    .replace(bearerTokenPattern, (_match: string, scheme: string): string => {
       return `${scheme} ***REDACTED***`;
     })
     .replace(JWT_PATTERN, "$1***REDACTED-JWT***");
@@ -743,15 +823,18 @@ export function scrubSecretsFromText(text: string): string {
     return text;
   }
 
-  return scrubSecretsBesidesSettings(redactDdlSecrets(text));
+  return scrubSecretsBesidesSettings(
+    redactDdlSecrets(text),
+    BEARER_TOKEN_PATTERN,
+  );
 }
 
 /*
  * A message a person reads - a failure reason, an error, a Let's Encrypt
  * order's error, what an action records to the Health log - with its
  * secrets hidden as scrubSecretsFromText hides them, but for the words of
- * its sentences (MESSAGE_CREDENTIAL_PATTERN): "the token is invalid" reads
- * as it was written, "token: abc123" does not.
+ * its sentences (MESSAGE_CREDENTIAL_PATTERN, MESSAGE_BEARER_TOKEN_PATTERN):
+ * "the token is invalid" reads as it was written, "token: abc123" does not.
  */
 export function scrubSecretsFromMessage(text: string): string {
   if (!text) {
@@ -759,14 +842,15 @@ export function scrubSecretsFromMessage(text: string): string {
   }
 
   return scrubSecretsBesidesSettings(
-    text
+    hideWith(text, STATEMENT_SECRET_PATTERNS)
       .replace(
         MESSAGE_CREDENTIAL_PATTERN,
         (
           _match: string,
-          keyword: string,
+          keyword: string | undefined,
           equals: string | undefined,
           quote: string | undefined,
+          spacedKeyword: string | undefined,
         ): string => {
           let joiner: string = " ";
 
@@ -776,10 +860,11 @@ export function scrubSecretsFromMessage(text: string): string {
             joiner = `${quote}: `;
           }
 
-          return `${keyword}${joiner}'***REDACTED***'`;
+          return `${keyword ?? spacedKeyword}${joiner}'***REDACTED***'`;
         },
       )
       .replace(AWS_ACCESS_KEY_PATTERN, "***REDACTED***"),
+    MESSAGE_BEARER_TOKEN_PATTERN,
   );
 }
 
