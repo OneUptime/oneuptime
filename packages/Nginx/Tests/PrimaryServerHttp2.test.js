@@ -49,6 +49,7 @@ const {
   ingressListenEnvironment,
   primaryHttp2Environment,
   primaryServerNameEnvironment,
+  sslTlsEnvironment,
   readNginxConf,
   readTemplate,
   stripComments,
@@ -365,6 +366,10 @@ function renderModelled(setting, { certificate, key, overrides = {} }) {
     }),
     ...primaryServerNameEnvironment(overrides.HOST || HOST),
     ...primaryHttp2Environment(setting),
+    ...sslTlsEnvironment({
+      protocols: overrides.NGINX_SSL_PROTOCOLS,
+      ecdhCurve: overrides.NGINX_SSL_ECDH_CURVE,
+    }),
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: `    ssl_certificate ${certificate};`,
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: `    ssl_certificate_key ${key};`,
   };

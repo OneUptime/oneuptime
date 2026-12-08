@@ -1,0 +1,76 @@
+# TLS protocol policy and post-quantum hybrid ML-KEM key-exchange groups
+# (nginx.sslProtocols and nginx.sslEcdhCurve).
+suite: nginx tls pqc
+release:
+  name: oneuptime
+  namespace: oneuptime
+templates:
+  - templates/nginx.yaml
+tests:
+  - it: defaults to TLSv1.2 TLSv1.3 and hybrid ML-KEM + classical fallback groups
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_SSL_PROTOCOLS
+            value: "TLSv1.2 TLSv1.3"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_SSL_ECDH_CURVE
+            value: "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"
+
+  - it: supports strict TLSv1.3-only configuration
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.sslProtocols: "TLSv1.3"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_SSL_PROTOCOLS
+            value: "TLSv1.3"
+
+  - it: passes custom nginx.sslEcdhCurve through to NGINX_SSL_ECDH_CURVE
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.sslEcdhCurve: "X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_SSL_ECDH_CURVE
+            value: "X25519MLKEM768:SecP256r1MLKEM768:X25519:prime256v1"
+
+  - it: falls back to safe defaults when values are explicitly null
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      nginx.sslProtocols: null
+      nginx.sslEcdhCurve: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_SSL_PROTOCOLS
+            value: "TLSv1.2 TLSv1.3"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: NGINX_SSL_ECDH_CURVE
+            value: "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"
+
+  - it: rejects deprecated TLSv1.1 via values.schema.json
+    set:
+      nginx.sslProtocols: "TLSv1.1 TLSv1.2 TLSv1.3"
+    asserts:
+      - failedTemplate:
+          errorPattern: "values don't meet the specifications of the schema"

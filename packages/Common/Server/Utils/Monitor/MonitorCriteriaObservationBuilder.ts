@@ -209,6 +209,10 @@ export default class MonitorCriteriaObservationBuilder {
         return MonitorCriteriaObservationBuilder.describeIsRevokedObservation(
           input,
         );
+      case CheckOn.SupportsPostQuantumKeyExchange:
+        return MonitorCriteriaObservationBuilder.describeSupportsPostQuantumKeyExchangeObservation(
+          input,
+        );
       case CheckOn.ResultValue:
         return MonitorCriteriaObservationBuilder.describeResultValueObservation(
           input,
@@ -1355,6 +1359,28 @@ export default class MonitorCriteriaObservationBuilder {
     }
 
     return "SSL certificate revocation status was unavailable.";
+  }
+
+  private static describeSupportsPostQuantumKeyExchangeObservation(input: {
+    dataToProcess: DataToProcess;
+  }): string | null {
+    const sslResponse: SslMonitorResponse | null =
+      MonitorCriteriaDataExtractor.getSslResponse(input.dataToProcess);
+
+    if (
+      !sslResponse ||
+      typeof sslResponse.supportsPostQuantumKeyExchange !== "boolean"
+    ) {
+      return "Post-quantum TLS key exchange support could not be checked.";
+    }
+
+    if (sslResponse.supportsPostQuantumKeyExchange) {
+      return sslResponse.postQuantumKeyExchangeGroup
+        ? `Endpoint supports post-quantum hybrid TLS key exchange (${sslResponse.postQuantumKeyExchangeGroup}).`
+        : "Endpoint supports post-quantum hybrid TLS key exchange.";
+    }
+
+    return "Endpoint does not support post-quantum hybrid TLS key exchange (classical key exchange only).";
   }
 
   private static describeExecutionTimeObservation(input: {

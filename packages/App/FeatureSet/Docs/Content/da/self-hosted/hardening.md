@@ -278,6 +278,20 @@ Hvor FIPS 140-valideret kryptografi er påkrævet:
 - Kryptér databasernes volumes med din lagerplatforms validerede modul.
 - Tal med [OneUptime](mailto:sales@oneuptime.com) om dine krav.
 
+### Post-kvante kryptografi (TLS 1.3 hybrid nøgleudveksling)
+
+Når OneUptimes nginx-ingress afslutter TLS (til statussider på egne domæner eller din installations adresse med `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), bruger den som standard `TLSv1.2 TLSv1.3` og prioriterer post-kvante hybride ML-KEM-nøgleudvekslingsgrupper foran klassisk ECDHE-fallback:
+
+- **Standard hybride grupper:** `X25519MLKEM768`, `SecP256r1MLKEM768` og `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM kombineret med klassisk X25519 / NIST P-256 / P-384), med automatisk fallback til `X25519`, `prime256v1`, `secp384r1` og `secp521r1` for klienter, der ikke annoncerer hybride grupper.
+- **Streng TLS 1.3 eller brugerdefinerede grupper:** Sæt `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` i Helm) for at afvise TLS 1.2, eller tilsidesæt `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` i Helm) for at tilpasse OpenSSL-gruppelisten. Forældede protokoller (`TLSv1`, `TLSv1.1`, `SSLv3`) accepteres aldrig.
+- **Observerbarhed og verifikation:** Hver HTTPS-linje i ingress-adgangsloggen registrerer `tls_proto`, `tls_cipher` og `tls_group` (`$ssl_curve`), så du kan revidere andelen af trafik, der forhandler hybrid ML-KEM frem for klassisk ECDHE. Du kan også teste et live endpoint med OpenSSL 3.5+:
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+Dette beskytter TLS 1.3-nøgleudveksling mod harvest-now, decrypt-later-indsamling. X.509-servercertifikater forbliver klassiske (ECDSA/RSA), indtil offentlige CA'er og browsere standardiserer post-kvante signaturer, og FIPS 140-bemærkningen ovenfor gælder fortsat.
+
 ## Tjekliste
 
 | Krav | Hvor det opfyldes |

@@ -278,6 +278,20 @@ Là où une cryptographie validée FIPS 140 est exigée :
 - Chiffrez les volumes des bases de données avec le module validé de votre plateforme de stockage.
 - Parlez de vos exigences à [OneUptime](mailto:sales@oneuptime.com).
 
+### Cryptographie post-quantique (échange de clés hybride TLS 1.3)
+
+Lorsque l'ingress nginx de OneUptime termine TLS (pour les pages de statut sur des domaines personnalisés ou pour l'adresse de votre installation avec `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), il utilise `TLSv1.2 TLSv1.3` par défaut et donne la priorité aux groupes hybrides post-quantiques ML-KEM avant le repli ECDHE classique :
+
+- **Groupes hybrides par défaut :** `X25519MLKEM768`, `SecP256r1MLKEM768` et `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combiné à X25519 / NIST P-256 / P-384 classique), avec repli automatique vers `X25519`, `prime256v1`, `secp384r1` et `secp521r1` pour les clients qui n'annoncent pas de groupes hybrides.
+- **TLS 1.3 strict ou groupes personnalisés :** Définissez `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` dans Helm) pour désactiver TLS 1.2, ou remplacez `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` dans Helm) pour personnaliser la liste des groupes OpenSSL. Les protocoles obsolètes (`TLSv1`, `TLSv1.1`, `SSLv3`) ne sont jamais acceptés.
+- **Observabilité et vérification :** Chaque ligne HTTPS du journal d'accès de l'ingress enregistre `tls_proto`, `tls_cipher` et `tls_group` (`$ssl_curve`), vous permettant d'auditer la part du trafic négociant ML-KEM hybride par rapport à ECDHE classique. Vous pouvez également tester un point de terminaison en direct avec OpenSSL 3.5+ :
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+Cela protège l'accord de clés TLS 1.3 contre la collecte de trafic en vue d'un déchiffrement ultérieur. Les certificats serveur X.509 restent classiques (ECDSA/RSA) en attendant la standardisation des signatures post-quantiques par les autorités de certification publiques et les navigateurs, et la remarque FIPS 140 ci-dessus continue de s'appliquer.
+
 ## Liste de contrôle
 
 | Exigence | Où elle est satisfaite |

@@ -69910,11 +69910,18 @@
   "MQTT CA Certificate (PEM)": "MQTT-CA-certificaat (PEM)",
   "MQTT Client Certificate (PEM)": "MQTT-clientcertificaat (PEM)",
   "MQTT Client ID Prefix": "Voorvoegsel voor MQTT-client-ID",
-  "MQTT Client Private Key (PEM)": "Privésleutel van MQTT-client (PEM)",
+  "MQTT Client Private Key (PEM)": "Privésleutel voor MQTT-client (PEM)",
   "MQTT Password": "MQTT-wachtwoord",
-  "MQTT QoS": "MQTT-QoS-niveau",
-  "MQTT Retain": "MQTT-berichten behouden",
-  "MQTT Topic Template": "MQTT-topicsjabloon",
+  "MQTT QoS": "MQTT-QoS",
+  "MQTT Retain": "MQTT behouden",
+  "MQTT Topic Template": "MQTT-onderwerpsjabloon",
   "application/json": "application/json",
-  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded",
+  "Classical Only": "Alleen klassiek",
+  "Post-Quantum Key Exchange": "Post-kwantumsleuteluitwisseling",
+  "Supported": "Ondersteund",
+  "Supported ({{group}})": "Ondersteund ({{group}})",
+  "Supports Post-Quantum Key Exchange": "Ondersteunt post-kwantumsleuteluitwisseling",
+  "TLS Cipher Suite": "TLS-coderingssuite",
+  "TLS Version": "TLS-versie"
 }

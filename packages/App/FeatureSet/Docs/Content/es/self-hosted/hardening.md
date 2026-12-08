@@ -278,6 +278,20 @@ Donde se exige criptografía validada según FIPS 140:
 - Cifra los volúmenes de las bases de datos con el módulo validado de tu plataforma de almacenamiento.
 - Habla con [OneUptime](mailto:sales@oneuptime.com) sobre tus requisitos.
 
+### Criptografía poscuántica (intercambio híbrido de claves TLS 1.3)
+
+Cuando el ingress nginx de OneUptime termina TLS (para páginas de estado en dominios propios o para la dirección de tu instalación con `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), usa `TLSv1.2 TLSv1.3` de forma predeterminada y prioriza grupos híbridos poscuánticos ML-KEM antes del respaldo ECDHE clásico:
+
+- **Grupos híbridos predeterminados:** `X25519MLKEM768`, `SecP256r1MLKEM768` y `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combinado con X25519 / NIST P-256 / P-384 clásico), con respaldo automático a `X25519`, `prime256v1`, `secp384r1` y `secp521r1` para clientes que no anuncian grupos híbridos.
+- **TLS 1.3 estricto o grupos personalizados:** Configura `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` en Helm) para deshabilitar TLS 1.2, o sobrescribe `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` en Helm) para personalizar la lista de grupos de OpenSSL. Nunca se aceptan protocolos obsoletos (`TLSv1`, `TLSv1.1`, `SSLv3`).
+- **Observabilidad y verificación:** Cada línea HTTPS del registro de acceso del ingress registra `tls_proto`, `tls_cipher` y `tls_group` (`$ssl_curve`), lo que permite auditar cuánto tráfico negocia ML-KEM híbrido frente a ECDHE clásico. También puedes probar un punto de conexión activo con OpenSSL 3.5+:
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+Esto protege el acuerdo de claves TLS 1.3 contra la captura de tráfico para descifrado futuro. Los certificados de servidor X.509 siguen siendo clásicos (ECDSA/RSA) hasta que las CA públicas y los navegadores estandaricen las firmas poscuánticas, y la nota de FIPS 140 anterior sigue aplicándose.
+
 ## Lista de comprobación
 
 | Requisito | Dónde se cumple |

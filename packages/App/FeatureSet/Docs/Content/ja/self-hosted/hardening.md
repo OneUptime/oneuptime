@@ -278,6 +278,20 @@ FIPS 140 検証済みの暗号が必要な場合:
 - データベースのボリュームは、ストレージプラットフォームの検証済みモジュールで暗号化します。
 - 要件については [OneUptime](mailto:sales@oneuptime.com) にご相談ください。
 
+### 耐量子暗号（TLS 1.3 ハイブリッド鍵交換）
+
+OneUptime の nginx イングレスが TLS を終端する場合（独自ドメインのステータスページ、または `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` を使用したインストール先アドレス）、デフォルトで `TLSv1.2 TLSv1.3` を使用し、従来の ECDHE フォールバックよりも耐量子ハイブリッド ML-KEM 鍵交換グループを優先します。
+
+- **デフォルトのハイブリッドグループ:** `X25519MLKEM768`、`SecP256r1MLKEM768`、および `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM と従来の X25519 / NIST P-256 / P-384 の組み合わせ）。ハイブリッドグループを通知しないクライアントには `X25519`、`prime256v1`、`secp384r1`、`secp521r1` へ自動的にフォールバックします。
+- **TLS 1.3 専用またはカスタムグループ:** TLS 1.2 を無効にするには `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm では `nginx.sslProtocols: "TLSv1.3"`）を設定し、OpenSSL グループ一覧をカスタマイズするには `NGINX_SSL_ECDH_CURVE`（Helm では `nginx.sslEcdhCurve`）を上書きします。非推奨プロトコル（`TLSv1`、`TLSv1.1`、`SSLv3`）は決して受け入れられません。
+- **可観測性と検証:** イングレスのアクセスログの各 HTTPS 行に `tls_proto`、`tls_cipher`、および `tls_group`（`$ssl_curve`）が記録されるため、ハイブリッド ML-KEM と従来の ECDHE の交渉割合を監査できます。OpenSSL 3.5 以降で稼働中のエンドポイントを検証することもできます。
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+これにより、TLS 1.3 の鍵合意が「今収集して後で復号する（harvest-now, decrypt-later）」攻撃から保護されます。X.509 サーバー証明書は公開 CA およびブラウザでの耐量子署名標準化を待つ間は従来方式（ECDSA/RSA）のままとなり、上記の FIPS 140 に関する注記も引き続き適用されます。
+
 ## チェックリスト
 
 | 要件 | 満たす場所 |

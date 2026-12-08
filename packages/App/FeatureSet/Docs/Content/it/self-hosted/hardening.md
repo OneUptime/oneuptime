@@ -278,6 +278,20 @@ Dove è richiesta una crittografia validata FIPS 140:
 - Cifra i volumi dei database con il modulo validato della tua piattaforma di storage.
 - Parla dei tuoi requisiti con [OneUptime](mailto:sales@oneuptime.com).
 
+### Crittografia post-quantistica (scambio di chiavi ibrido TLS 1.3)
+
+Quando l'ingress nginx di OneUptime termina TLS (per le pagine di stato su domini personalizzati o per l'indirizzo della tua installazione con `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), usa `TLSv1.2 TLSv1.3` per impostazione predefinita e dà priorità ai gruppi ibridi post-quantistici ML-KEM rispetto al fallback ECDHE classico:
+
+- **Gruppi ibridi predefiniti:** `X25519MLKEM768`, `SecP256r1MLKEM768` e `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combinato con X25519 / NIST P-256 / P-384 classico), con fallback automatico a `X25519`, `prime256v1`, `secp384r1` e `secp521r1` per i client che non annunciano gruppi ibridi.
+- **TLS 1.3 rigoroso o gruppi personalizzati:** Imposta `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` in Helm) per disabilitare TLS 1.2, oppure sovrascrivi `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` in Helm) per personalizzare l'elenco dei gruppi OpenSSL. I protocolli deprecati (`TLSv1`, `TLSv1.1`, `SSLv3`) non sono mai accettati.
+- **Osservabilità e verifica:** Ogni riga HTTPS nel log di accesso dell'ingress registra `tls_proto`, `tls_cipher` e `tls_group` (`$ssl_curve`), consentendo di verificare quanto traffico negozia ML-KEM ibrido rispetto a ECDHE classico. Puoi anche testare un endpoint live con OpenSSL 3.5+:
+
+```bash
+openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Protocol|Cipher|Negotiated TLS1\.3 group'
+```
+
+Ciò protegge l'accordo di chiavi TLS 1.3 dalla raccolta del traffico per decifratura futura. I certificati server X.509 restano classici (ECDSA/RSA) in attesa della standardizzazione delle firme post-quantistiche da parte di CA pubbliche e browser, e la nota FIPS 140 sopra riportata continua ad applicarsi.
+
 ## Checklist
 
 | Requisito | Dove è soddisfatto |

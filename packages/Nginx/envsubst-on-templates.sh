@@ -507,6 +507,53 @@ edge_rate_limit_number() {
 export NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND "${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}" 60 1)"
 export NGINX_EDGE_RATE_LIMIT_BURST="$(edge_rate_limit_number NGINX_EDGE_RATE_LIMIT_BURST "${NGINX_EDGE_RATE_LIMIT_BURST}" 120 0)"
 
+# TLS protocol policy and key-exchange groups (ssl_protocols, ssl_ecdh_curve).
+#
+# NGINX_SSL_PROTOCOLS defaults to "TLSv1.2 TLSv1.3" and also accepts "TLSv1.3"
+# for strict TLS 1.3-only deployments. Deprecated protocols (SSLv3, TLSv1,
+# TLSv1.1) and malformed strings are rejected with a warning so the ingress
+# always starts with a safe configuration.
+DEFAULT_NGINX_SSL_PROTOCOLS="TLSv1.2 TLSv1.3"
+nginx_ssl_protocols_normalized=$(printf '%s' "${NGINX_SSL_PROTOCOLS}" | tr '\t\r\n' '   ' | sed 's/^ *//;s/ *$//;s/  */ /g' | tr '[:upper:]' '[:lower:]')
+case "${nginx_ssl_protocols_normalized}" in
+  "" | "tlsv1.2 tlsv1.3" | "tlsv1.3 tlsv1.2")
+    export NGINX_SSL_PROTOCOLS="TLSv1.2 TLSv1.3"
+    ;;
+  "tlsv1.3")
+    export NGINX_SSL_PROTOCOLS="TLSv1.3"
+    ;;
+  *)
+    echo "$ME: WARNING: NGINX_SSL_PROTOCOLS is \"${NGINX_SSL_PROTOCOLS}\", which is not supported (use \"TLSv1.2 TLSv1.3\" or \"TLSv1.3\"), so it stays \"${DEFAULT_NGINX_SSL_PROTOCOLS}\"." >&2
+    export NGINX_SSL_PROTOCOLS="${DEFAULT_NGINX_SSL_PROTOCOLS}"
+    ;;
+esac
+
+# NGINX_SSL_ECDH_CURVE prioritizes IETF/NIST post-quantum hybrid ML-KEM groups
+# (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024) ahead of classical
+# ECDHE fallback (X25519, prime256v1, secp384r1, secp521r1). Operators can
+# override it with any OpenSSL TLS group list (or "auto"); values containing
+# whitespace or nginx syntax characters are rejected so a typo cannot break
+# startup or inject directives.
+DEFAULT_NGINX_SSL_ECDH_CURVE="X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1"
+nginx_ssl_ecdh_curve_trimmed=$(printf '%s' "${NGINX_SSL_ECDH_CURVE}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+if [ -z "${nginx_ssl_ecdh_curve_trimmed}" ]; then
+  export NGINX_SSL_ECDH_CURVE="${DEFAULT_NGINX_SSL_ECDH_CURVE}"
+else
+  case "${nginx_ssl_ecdh_curve_trimmed}" in
+    *[!A-Za-z0-9_.:/?*-]*)
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", which contains disallowed characters, so it stays \"${DEFAULT_NGINX_SSL_ECDH_CURVE}\"." >&2
+      export NGINX_SSL_ECDH_CURVE="${DEFAULT_NGINX_SSL_ECDH_CURVE}"
+      ;;
+    *[A-Za-z0-9]*)
+      export NGINX_SSL_ECDH_CURVE="${nginx_ssl_ecdh_curve_trimmed}"
+      ;;
+    *)
+      echo "$ME: WARNING: NGINX_SSL_ECDH_CURVE is \"${NGINX_SSL_ECDH_CURVE}\", which is not a valid OpenSSL group list, so it stays \"${DEFAULT_NGINX_SSL_ECDH_CURVE}\"." >&2
+      export NGINX_SSL_ECDH_CURVE="${DEFAULT_NGINX_SSL_ECDH_CURVE}"
+      ;;
+  esac
+fi
+
 auto_envsubst
 
 exit 0

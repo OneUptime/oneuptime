@@ -69912,9 +69912,16 @@
   "MQTT Client ID Prefix": "MQTT-Client-ID-Präfix",
   "MQTT Client Private Key (PEM)": "Privater MQTT-Client-Schlüssel (PEM)",
   "MQTT Password": "MQTT-Passwort",
-  "MQTT QoS": "MQTT-QoS-Stufe",
-  "MQTT Retain": "MQTT-Nachrichten beibehalten",
+  "MQTT QoS": "MQTT-QoS",
+  "MQTT Retain": "MQTT-Retain",
   "MQTT Topic Template": "MQTT-Topic-Vorlage",
   "application/json": "application/json",
-  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded",
+  "Classical Only": "Nur klassisch",
+  "Post-Quantum Key Exchange": "Post-Quanten-Schlüsselaustausch",
+  "Supported": "Unterstützt",
+  "Supported ({{group}})": "Unterstützt ({{group}})",
+  "Supports Post-Quantum Key Exchange": "Unterstützt Post-Quanten-Schlüsselaustausch",
+  "TLS Cipher Suite": "TLS-Cipher-Suite",
+  "TLS Version": "TLS-Version"
 }

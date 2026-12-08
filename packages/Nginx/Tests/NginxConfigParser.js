@@ -342,6 +342,51 @@ function primaryHttp2Environment(setting = "") {
   };
 }
 
+const DEFAULT_NGINX_SSL_PROTOCOLS = "TLSv1.2 TLSv1.3";
+const DEFAULT_NGINX_SSL_ECDH_CURVE =
+  "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1";
+
+/**
+ * What envsubst-on-templates.sh exports for NGINX_SSL_PROTOCOLS and
+ * NGINX_SSL_ECDH_CURVE. NginxTlsPqc.test.js runs the real script and holds
+ * it to this model.
+ */
+function sslTlsEnvironment({ protocols = "", ecdhCurve = "" } = {}) {
+  const normalizedProtocols = String(protocols)
+    .replace(/[\t\r\n]/g, " ")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+
+  let sslProtocols = DEFAULT_NGINX_SSL_PROTOCOLS;
+
+  if (normalizedProtocols === "tlsv1.3") {
+    sslProtocols = "TLSv1.3";
+  } else if (
+    normalizedProtocols === "" ||
+    normalizedProtocols === "tlsv1.2 tlsv1.3" ||
+    normalizedProtocols === "tlsv1.3 tlsv1.2"
+  ) {
+    sslProtocols = DEFAULT_NGINX_SSL_PROTOCOLS;
+  }
+
+  const trimmedCurve = String(ecdhCurve).trim();
+  let sslEcdhCurve = DEFAULT_NGINX_SSL_ECDH_CURVE;
+
+  if (
+    trimmedCurve !== "" &&
+    /^[A-Za-z0-9_.:/?*-]+$/.test(trimmedCurve) &&
+    /[A-Za-z0-9]/.test(trimmedCurve)
+  ) {
+    sslEcdhCurve = trimmedCurve;
+  }
+
+  return {
+    NGINX_SSL_PROTOCOLS: sslProtocols,
+    NGINX_SSL_ECDH_CURVE: sslEcdhCurve,
+  };
+}
+
 function readNginxConf() {
   return fs.readFileSync(NGINX_CONF_PATH, "utf8");
 }
@@ -359,6 +404,9 @@ module.exports = {
   primaryServerNameEnvironment,
   PRIMARY_HTTP2_OFF_SETTINGS,
   primaryHttp2Environment,
+  DEFAULT_NGINX_SSL_PROTOCOLS,
+  DEFAULT_NGINX_SSL_ECDH_CURVE,
+  sslTlsEnvironment,
   stripComments,
   findBlocks,
   getServerBlocks,

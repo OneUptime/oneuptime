@@ -69912,9 +69912,16 @@
   "MQTT Client ID Prefix": "MQTT 클라이언트 ID 접두사",
   "MQTT Client Private Key (PEM)": "MQTT 클라이언트 개인 키 (PEM)",
   "MQTT Password": "MQTT 비밀번호",
-  "MQTT QoS": "MQTT QoS 수준",
-  "MQTT Retain": "MQTT 메시지 유지",
+  "MQTT QoS": "MQTT QoS",
+  "MQTT Retain": "MQTT 유지",
   "MQTT Topic Template": "MQTT 토픽 템플릿",
   "application/json": "application/json",
-  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded",
+  "Classical Only": "기존 방식만",
+  "Post-Quantum Key Exchange": "양자 내성 키 교환",
+  "Supported": "지원됨",
+  "Supported ({{group}})": "지원됨 ({{group}})",
+  "Supports Post-Quantum Key Exchange": "양자 내성 키 교환 지원",
+  "TLS Cipher Suite": "TLS 암호화 스위트",
+  "TLS Version": "TLS 버전"
 }

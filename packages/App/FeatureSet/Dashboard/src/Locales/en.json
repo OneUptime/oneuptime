@@ -69916,5 +69916,12 @@
   "MQTT Retain": "MQTT Retain",
   "MQTT Topic Template": "MQTT Topic Template",
   "application/json": "application/json",
-  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded",
+  "Classical Only": "Classical Only",
+  "Post-Quantum Key Exchange": "Post-Quantum Key Exchange",
+  "Supported": "Supported",
+  "Supported ({{group}})": "Supported ({{group}})",
+  "Supports Post-Quantum Key Exchange": "Supports Post-Quantum Key Exchange",
+  "TLS Cipher Suite": "TLS Cipher Suite",
+  "TLS Version": "TLS Version"
 }

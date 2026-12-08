@@ -53,6 +53,9 @@ export const CHECK_ON_TERMS: Readonly<Record<CheckOn, string>> = {
     "Is Not A Valid Certificate",
   ),
   [CheckOn.IsRevokedCertificate]: translationKey("Is Revoked Certificate"),
+  [CheckOn.SupportsPostQuantumKeyExchange]: translationKey(
+    "Supports Post-Quantum Key Exchange",
+  ),
   [CheckOn.IsRequestTimeout]: translationKey("Is Request Timeout"),
   [CheckOn.ResultValue]: translationKey("Result Value"),
   [CheckOn.Error]: translationKey("Error"),

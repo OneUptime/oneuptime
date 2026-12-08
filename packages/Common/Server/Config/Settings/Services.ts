@@ -98,6 +98,42 @@ const ServicesSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "NGINX_SSL_PROTOCOLS",
+      type: SettingType.Enum,
+      values: ["TLSv1.2 TLSv1.3", "TLSv1.3"],
+      isExact: true,
+      readBy: [SettingReader.Ingress],
+      helm: "nginx.sslProtocols",
+      template: {
+        value: "TLSv1.2 TLSv1.3",
+        isNewBlock: true,
+        comment: [
+          "TLS protocol versions accepted by the ingress on HTTPS ports (custom-domain",
+          "status pages, and HOST with PROVISION_SSL=true or SSL_CERTIFICATE_FILE).",
+          'Defaults to "TLSv1.2 TLSv1.3"; set to "TLSv1.3" for strict TLS 1.3-only',
+          "deployments. Deprecated protocols (TLS 1.0/1.1, SSLv3) are never enabled.",
+        ],
+      },
+    },
+    {
+      name: "NGINX_SSL_ECDH_CURVE",
+      type: SettingType.String,
+      readBy: [SettingReader.Ingress],
+      helm: "nginx.sslEcdhCurve",
+      template: {
+        value:
+          "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:prime256v1:secp384r1:secp521r1",
+        isNewBlock: true,
+        comment: [
+          "OpenSSL TLS key-exchange group list (ssl_ecdh_curve) offered by the ingress.",
+          "Prioritizes post-quantum hybrid ML-KEM groups (X25519MLKEM768,",
+          "SecP256r1MLKEM768, SecP384r1MLKEM1024) ahead of classical ECDHE fallback",
+          "(X25519, prime256v1, secp384r1, secp521r1). Negotiated groups are recorded",
+          "as tls_group in the ingress access log.",
+        ],
+      },
+    },
+    {
       name: "NGINX_WORKER_PROCESSES",
       type: SettingType.String,
       readBy: [SettingReader.Ingress],

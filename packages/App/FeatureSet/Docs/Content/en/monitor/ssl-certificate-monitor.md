@@ -82,6 +82,7 @@ Criteria decide when the certificate counts as fine, degraded or broken, and whe
 | **Is Expired Certificate** | **True**, **False** | The certificate's expiry date has passed. |
 | **Is Revoked Certificate** | **True**, **False** | The certificate's issuer has revoked it. **False** when the issuer says it is not revoked, and when that could not be checked. |
 | **Is Self Signed Certificate** | **True**, **False** | The certificate, or one in its chain, is self-signed. |
+| **Supports Post-Quantum Key Exchange** | **True**, **False** | The endpoint negotiates a post-quantum hybrid TLS 1.3 key-exchange group (`X25519MLKEM768`, `SecP256r1MLKEM768`, or `SecP384r1MLKEM1024`). Unmatched when the check could not run. |
 | **Expires In Days** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | Days until the certificate expires. |
 | **Expires In Hours** | **Greater Than**, **Less Than**, **Greater Than Or Equal To**, **Less Than Or Equal To** | Hours until the certificate expires. |
 
