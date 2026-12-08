@@ -1,19 +1,19 @@
-# Hardening Guide
+# Guía de bastionado
 
-Lock a self-hosted OneUptime down for a regulated or air-gapped network: run its containers with the least privilege they need, keep its traffic inside your boundary, and turn on the controls that security reviews ask for. Each section names the setting that does it.
+Bastiona un OneUptime autoalojado para una red regulada o aislada: ejecuta sus contenedores con el mínimo privilegio que necesitan, mantén su tráfico dentro de tu perímetro y activa los controles que piden las revisiones de seguridad. Cada sección nombra el ajuste que lo hace.
 
-There is no DISA STIG for OneUptime. This guide follows what STIG and SRG reviews commonly ask of an application on Kubernetes, and says where a requirement is met by your platform rather than by OneUptime. Your assessor decides what your authorization needs.
+No existe una DISA STIG para OneUptime. Esta guía sigue lo que las revisiones STIG y SRG suelen pedir a una aplicación en Kubernetes, y dice dónde cumple un requisito tu plataforma en lugar de OneUptime. Tu evaluador decide lo que necesita tu autorización.
 
 :::cards
-- [Least privilege](#run-the-containers-with-least-privilege): Security contexts, and which containers run as root and why.
-- [Network](#keep-traffic-inside-your-boundary): No connection out on its own, and network policies.
-- [Identity](#control-who-signs-in): Single sign-on for everyone, two factors, session limits.
-- [FIPS 140](#cryptography-and-fips-140): What OneUptime's images use, and where a validated module goes.
+- [Mínimo privilegio](#ejecutar-los-contenedores-con-el-mínimo-privilegio): Los contextos de seguridad, y qué contenedores se ejecutan como root y por qué.
+- [Red](#mantener-el-tráfico-dentro-de-tu-perímetro): Ninguna conexión hacia fuera por su cuenta, y políticas de red.
+- [Identidad](#controlar-quién-inicia-sesión): Inicio de sesión único para todos, dos factores, límites de sesión.
+- [FIPS 140](#criptografía-y-fips-140): Lo que usan las imágenes de OneUptime, y dónde va un módulo validado.
 :::
 
-## Run the containers with least privilege
+## Ejecutar los contenedores con el mínimo privilegio
 
-The App, the worker and the telemetry writer run as the image's `node` user, UID 1000. Tell Kubernetes so, and take away what they never use:
+La aplicación, el worker y el telemetry writer se ejecutan como el usuario `node` de la imagen, UID 1000. Díselo a Kubernetes, y quítales lo que nunca usan:
 
 ```yaml title="values.yaml"
 app:
@@ -29,89 +29,89 @@ app:
         - ALL
 ```
 
-Set the same under `worker` and `telemetryWriter` when you run them. Each service takes its own `podSecurityContext` and `containerSecurityContext`; the top-level ones apply to every service that sets none. Try the settings on a staging cluster first, with your own admission policies.
+Define lo mismo bajo `worker` y `telemetryWriter` cuando los ejecutes. Cada servicio toma su propio `podSecurityContext` y su propio `containerSecurityContext`; los del nivel superior se aplican a cada servicio que no define ninguno. Prueba antes los ajustes en un clúster de staging, con tus propias políticas de admisión.
 
-Two containers start as root, on purpose:
+Dos contenedores arrancan como root, a propósito:
 
-| Container | Why | What limits it |
+| Contenedor | Por qué | Qué lo limita |
 | --- | --- | --- |
-| Probe | It runs each synthetic browser check as a different low-privilege user, which only root can switch to. | `probeContainerSecurityContext` by default: no privilege escalation, every capability dropped but the six it needs, and the `RuntimeDefault` seccomp profile. |
-| Ingress gateway (nginx) | It is the one entry point that serves the install. | Your network policies and the Kubernetes Pod Security level you enforce on its namespace. |
+| Sonda | Ejecuta cada comprobación sintética de navegador como un usuario distinto con pocos privilegios, al que solo root puede cambiar. | `probeContainerSecurityContext` de forma predeterminada: sin escalada de privilegios, todas las capacidades eliminadas salvo las seis que necesita, y el perfil seccomp `RuntimeDefault`. |
+| Gateway de entrada (nginx) | Es el único punto de entrada que sirve la instalación. | Tus políticas de red y el nivel de Pod Security de Kubernetes que apliques en su namespace. |
 
-## Keep traffic inside your boundary
+## Mantener el tráfico dentro de tu perímetro
 
-- **No connection out on its own.** With the values in [Air-Gapped Installation](/docs/installation/air-gapped#install-from-your-registry), OneUptime makes no connection out of your network until someone sets up an integration. [Connections out of your network](/docs/self-hosted/architecture#conexiones-que-salen-de-tu-red) lists each one.
-- **Network policies.** The chart creates no `NetworkPolicy`. Write your own: allow traffic into the ingress gateway only, allow the services to reach each other, the databases and your DNS, and deny all other egress. Then allow egress for each integration you set up, such as your mail server.
-- **Private addresses.** Decide what monitors, webhooks and workflows may reach inside your network. See [Private Network Access](/docs/self-hosted/private-network-access).
+- **Ninguna conexión hacia fuera por su cuenta.** Con los valores de [Instalación aislada (air-gapped)](/docs/installation/air-gapped#instalar-desde-tu-registro), OneUptime no hace ninguna conexión hacia fuera de tu red hasta que alguien configura una integración. [Conexiones que salen de tu red](/docs/self-hosted/architecture#conexiones-que-salen-de-tu-red) las enumera una a una.
+- **Políticas de red.** El chart no crea ninguna `NetworkPolicy`. Escribe las tuyas: permite el tráfico de entrada solo hacia el gateway de entrada, permite que los servicios se alcancen entre sí y alcancen las bases de datos y tu DNS, y deniega cualquier otro tráfico de salida. Después permite la salida para cada integración que configures, como tu servidor de correo.
+- **Direcciones privadas.** Decide a qué pueden llegar dentro de tu red los monitores, los webhooks y los flujos de trabajo. Consulta [Acceso a red privada](/docs/self-hosted/private-network-access).
 
-## Encrypt traffic in transit
+## Cifrar el tráfico en tránsito
 
-- Terminate TLS for the install's address at your load balancer or ingress, with a certificate from your own certificate authority. The install orders one from Let's Encrypt only when you turn on `ssl.provision`.
-- Leave `ssl.skipVerification` off. It turns off certificate checks for every call the install makes; trust your internal certificate authority instead, with `ssl.trustedCaBundle`. See [Trust your own certificate authority](/docs/self-hosted/private-network-access#confiar-en-tu-propia-autoridad-de-certificación).
-- Upload a certificate for each status page on a domain of its own: without one, the install orders it from Let's Encrypt. See [Status page certificates](/docs/status-pages/branding-and-domains#certificados-ssl).
+- Termina TLS para la dirección de la instalación en tu balanceador de carga o tu ingress, con un certificado de tu propia autoridad de certificación. La instalación solo pide uno a Let's Encrypt cuando activas `ssl.provision`.
+- Deja `ssl.skipVerification` desactivado. Desactiva la comprobación de certificados en cada llamada que hace la instalación; en su lugar, confía en tu autoridad de certificación interna con `ssl.trustedCaBundle`. Consulta [Confiar en tu propia autoridad de certificación](/docs/self-hosted/private-network-access#confiar-en-tu-propia-autoridad-de-certificación).
+- Sube un certificado para cada página de estado con un dominio propio: sin él, la instalación lo pide a Let's Encrypt. Consulta [Certificados de las páginas de estado](/docs/status-pages/branding-and-domains#certificados-ssl).
 
-## Hold up under a crowd
+## Aguantar una avalancha de visitas
 
-A status page draws its biggest crowd while something is down, when the app is busiest. The ingress gateway takes that load off the app:
+Una página de estado recibe más visitas que nunca mientras algo está caído, justo cuando la aplicación está más ocupada. El gateway de entrada le quita esa carga a la aplicación:
 
-- **The status page micro-cache.** The gateway keeps what the app answers about a status page that is open to everyone, for the seconds the app allows, answers the next visitors itself, and keeps serving it while the app restarts or fails. It keeps nothing of a private page, a page behind a password or single sign-on, or a page with an IP allowlist, and nothing asked for with an `Authorization` header. The one exception is a page's embedded status badge, which anyone with its link may see: a badge you turn off, or whose token you regenerate, still shows at its old link for up to 3 minutes. It is on by default: `NGINX_STATUS_PAGE_PROXY_CACHE=false` in `config.env`, or `nginx.statusPageProxyCache.enabled: false` in the Helm chart, turns it off.
-- **The pages' own files.** The gateway also keeps the scripts, stylesheets and fonts of OneUptime's pages whose names change with their content, which the app lets anyone keep for a year, so a crowd's first visits load them from the gateway, even while the app restarts.
-- **A rate limit per visitor address.** `NGINX_EDGE_RATE_LIMIT=true` in `config.env`, or `nginx.edgeRateLimit.enabled: true` in the Helm chart, holds each visitor address to 60 requests a second on the public status page and dashboard APIs, and 120 more at once, and answers `429` past that. `NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND` and `NGINX_EDGE_RATE_LIMIT_BURST`, or `requestsPerSecond` and `burst`, change the numbers. Turn it on only where the gateway sees each visitor's own address: behind a proxy or load balancer that hides it, every visitor shares one limit. See [Visitor addresses](/docs/installation/docker-compose#direcciones-de-los-visitantes), and `nginx.service.externalTrafficPolicy` in the Helm chart.
+- **La microcaché de las páginas de estado.** El gateway guarda lo que responde la aplicación sobre una página de estado abierta a todos, durante los segundos que la aplicación permite, responde él mismo a los siguientes visitantes y la sigue sirviendo mientras la aplicación se reinicia o falla. No guarda nada de una página privada, de una página protegida con contraseña o con inicio de sesión único ni de una página con una lista de IP permitidas, ni nada que se pida con una cabecera `Authorization`. La única excepción es la insignia de estado incrustada de una página, que puede ver cualquiera que tenga su enlace: una insignia que desactives, o cuyo token regeneres, se sigue viendo en su enlace antiguo hasta 3 minutos. Está activada de forma predeterminada: `NGINX_STATUS_PAGE_PROXY_CACHE=false` en `config.env`, o `nginx.statusPageProxyCache.enabled: false` en el chart de Helm, la desactiva.
+- **Los propios archivos de las páginas.** El gateway también guarda los scripts, las hojas de estilo y las fuentes de las páginas de OneUptime cuyos nombres cambian con su contenido, que la aplicación deja que cualquiera guarde durante un año, así que las primeras visitas de una avalancha los cargan desde el gateway, incluso mientras la aplicación se reinicia.
+- **Un límite de peticiones por dirección de visitante.** `NGINX_EDGE_RATE_LIMIT=true` en `config.env`, o `nginx.edgeRateLimit.enabled: true` en el chart de Helm, limita cada dirección de visitante a 60 peticiones por segundo en las API públicas de las páginas de estado y de los paneles, y 120 más a la vez, y responde `429` por encima de eso. `NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND` y `NGINX_EDGE_RATE_LIMIT_BURST`, o `requestsPerSecond` y `burst`, cambian las cifras. Actívalo solo donde el gateway ve la propia dirección de cada visitante: detrás de un proxy o un balanceador de carga que la oculta, todos los visitantes comparten un solo límite. Consulta [Direcciones de los visitantes](/docs/installation/docker-compose#direcciones-de-los-visitantes), y `nginx.service.externalTrafficPolicy` en el chart de Helm.
 
-## Control who signs in
+## Controlar quién inicia sesión
 
-- **Single sign-on.** Sign people in with SAML or OpenID Connect against your identity provider, in every edition: see [SSO](/docs/identity/sso) and, for every project at once, [Global SSO](/docs/identity/global-sso). An identity provider that accepts PIV or CAC credentials brings them to OneUptime this way.
-- **Require it.** Turn on **Require SSO to Sign In** for the whole server in **Admin Dashboard > Settings > Single Sign-On**: every project then requires SSO of everyone but master admins, and the sign-in page offers SSO alone.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#iniciar-sesión-con-un-enlace-enviado-por-correo).
-- **Two factors.** People who sign in with a password can add an authenticator app or a security key as a second factor.
+- **Inicio de sesión único.** Haz que las personas inicien sesión con SAML u OpenID Connect contra tu proveedor de identidad, en todas las ediciones: consulta [SSO](/docs/identity/sso) y, para todos los proyectos a la vez, [SSO global](/docs/identity/global-sso). Un proveedor de identidad que acepta credenciales PIV o CAC las lleva así a OneUptime.
+- **Exígelo.** Activa **Exigir SSO para iniciar sesión** para todo el servidor en **Admin Dashboard > Ajustes > Inicio de sesión único**: entonces todos los proyectos exigen SSO a todos salvo a los administradores maestros, y la página de inicio de sesión solo ofrece SSO.
+- **Enlaces de inicio de sesión.** La página de inicio de sesión ofrece enviar a las personas por correo un enlace que inicia su sesión sin su contraseña; la autenticación de dos factores sigue aplicándose. Desactiva **Permitir iniciar sesión con un enlace enviado por correo** en **Admin Dashboard > Ajustes > Autenticación** para quitar la opción de la página y detener los enlaces ya enviados. Consulta [Iniciar sesión con un enlace enviado por correo](/docs/introduction/your-account#iniciar-sesión-con-un-enlace-enviado-por-correo).
+- **Dos factores.** Quienes inician sesión con una contraseña pueden añadir una aplicación de autenticación o una llave de seguridad como segundo factor.
 - **Dos factores para los administradores maestros.** Activa **Exigir la autenticación de dos factores a todos los administradores maestros** en **Admin Dashboard > Ajustes > Autenticación**, y todo administrador maestro que inicie sesión con una contraseña o con un enlace enviado por correo dará también un segundo paso, incluido quien se convierta en administrador maestro más adelante. Al activarlo se cierra la sesión de los administradores maestros que no tienen ninguno, salvo en la sesión que lo activó, y cada uno configura una aplicación de autenticación o una llave de seguridad en su siguiente inicio de sesión. Mientras esté activado, ningún administrador maestro puede desactivar la suya. Quedan fuera los administradores maestros cuyas cuentas creó el inicio de sesión único: su proveedor de identidad pide el segundo factor.
-- **Accounts.** Create and remove accounts from your identity provider with [SCIM](/docs/identity/scim) (Enterprise Edition), so someone who leaves loses access when their account goes.
-- **Invite suggestions.** As people type an address to invite, OneUptime suggests their project's own people, and offers every account on the server to master admins alone. Leave **Suggest every account on this server** off in **Admin Dashboard > Settings > Authentication** if the server hosts more than one organization: turned on, it shows anyone who may invite people to a project the name and email of every account on the server.
-- **Sessions.** Limit how long a sign-in lasts, and how long it may sit unused, with [Session Length](/docs/self-hosted/session-length) (Enterprise Edition).
-- **Least privilege.** Give each person, team and API key only the permissions it needs, and an expiry date to each API key. See [Permissions](/docs/permissions/index).
+- **Cuentas.** Crea y elimina cuentas desde tu proveedor de identidad con [SCIM](/docs/identity/scim) (Edición Enterprise), para que quien se marche pierda el acceso cuando desaparezca su cuenta.
+- **Sugerencias de invitación.** Mientras alguien escribe una dirección para invitar, OneUptime sugiere a las personas de su propio proyecto, y solo ofrece todas las cuentas del servidor a los administradores maestros. Deja desactivado **Sugerir todas las cuentas de este servidor** en **Admin Dashboard > Ajustes > Autenticación** si el servidor aloja más de una organización: activado, muestra a cualquiera que pueda invitar personas a un proyecto el nombre y el correo de todas las cuentas del servidor.
+- **Sesiones.** Limita cuánto dura un inicio de sesión, y cuánto tiempo puede quedar sin usarse, con [Duración de la sesión](/docs/self-hosted/session-length) (Edición Enterprise).
+- **Mínimo privilegio.** Da a cada persona, equipo y clave de API solo los permisos que necesita, y una fecha de caducidad a cada clave de API. Consulta [Permisos](/docs/permissions/index).
 
-## Record what happens
+## Registrar lo que ocurre
 
-- Turn on [Audit Logs](/docs/configuration/audit-logs) (Enterprise Edition) in every project. Each entry records who acted, what they did to which resource, and the change; nobody can edit or delete an entry, and it is kept for 7 to 180 days.
-- Send entries to your SIEM, syslog receiver or storage as they are recorded, to keep them longer: see [Audit Log Export](/docs/configuration/audit-log-export).
-- The Kubernetes audit log, and the logs of your load balancer and nodes, come from your platform.
+- Activa los [Registros de auditoría](/docs/configuration/audit-logs) (Edición Enterprise) en cada proyecto. Cada entrada registra quién actuó, qué hizo y sobre qué recurso, y el cambio; nadie puede editar ni eliminar una entrada, y se conserva de 7 a 180 días.
+- Envía las entradas a tu SIEM, a tu receptor de syslog o a tu almacenamiento a medida que se registran, para conservarlas más tiempo: consulta [Exportación del registro de auditoría](/docs/configuration/audit-log-export).
+- El registro de auditoría de Kubernetes, y los registros de tu balanceador de carga y de tus nodos, vienen de tu plataforma.
 
-## Keep secrets in your secret store
+## Guardar los secretos en tu almacén de secretos
 
-Give the chart the passwords and keys it needs as Kubernetes secrets you create, through the chart's `existingSecret` values and `externalSecrets`, rather than in `values.yaml`. [Secrets](/docs/self-hosted/secrets) lists each of them, what changing it breaks, and how to rotate it. Rotate `encryptionSecret` only with the rotation Job it describes: a new value alone makes every stored credential unreadable. Keep a copy of `ENCRYPTION_SECRET` with your backups: a backup restored without it reads every credential it holds as empty.
+Da al chart las contraseñas y las claves que necesita como secretos de Kubernetes que creas tú, mediante los valores `existingSecret` y `externalSecrets` del chart, en lugar de en `values.yaml`. [Secretos](/docs/self-hosted/secrets) enumera cada uno de ellos, qué rompe cambiarlo y cómo rotarlo. Rota `encryptionSecret` solo con el Job de rotación que describe: un valor nuevo por sí solo hace ilegibles todas las credenciales guardadas. Guarda una copia de `ENCRYPTION_SECRET` con tus copias de seguridad: una copia de seguridad restaurada sin ella lee vacías todas las credenciales que contiene.
 
-### Read secrets from files
+### Leer secretos desde archivos
 
-Each of these settings can come from a file instead. Set `NAME_FILE` to the file's path, such as `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, and OneUptime reads `NAME` from the file, without the spaces and line breaks around it:
+Cada uno de estos ajustes puede venir, en su lugar, de un archivo. Define `NAME_FILE` con la ruta del archivo, como `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, y OneUptime lee `NAME` del archivo, sin los espacios y los saltos de línea que lo rodean:
 
-- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` and `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, and Valkey's passwords: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` and `VALKEY_QUEUE_SENTINEL_PASSWORD`
-- The server's email secrets: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` and `GLOBAL_EMAIL_RESEND_API_KEY`
-- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` and `LETS_ENCRYPT_ACCOUNT_KEY`
-- `DATABASE_PASSWORD`, as before
+- `ENCRYPTION_SECRET`, `ONEUPTIME_SECRET` y `REGISTER_PROBE_KEY`
+- `CLICKHOUSE_PASSWORD`, y las contraseñas de Valkey: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` y `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- Los secretos de correo del servidor: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` y `GLOBAL_EMAIL_RESEND_API_KEY`
+- `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` y `LETS_ENCRYPT_ACCOUNT_KEY`
+- `DATABASE_PASSWORD`, como antes
 
-When both `NAME` and `NAME_FILE` are set, the file wins. As it starts, OneUptime's log names each setting it read from a file, and says when `NAME` held another value. It never logs what a file holds. A file it cannot read, or an empty one, stops it, and the log names the setting and the file.
+Cuando están definidos tanto `NAME` como `NAME_FILE`, gana el archivo. Al arrancar, el registro de OneUptime nombra cada ajuste que leyó de un archivo, y dice cuándo `NAME` tenía otro valor. Nunca registra lo que contiene un archivo. Un archivo que no puede leer, o uno vacío, lo detiene, y el registro nombra el ajuste y el archivo.
 
 ### Docker Compose
 
-`config.env` holds every password and key of a Docker Compose install, so only its owner should read it:
+`config.env` contiene todas las contraseñas y claves de una instalación con Docker Compose, así que solo su propietario debería leerlo:
 
-- `npm start` and the installer create `config.env` readable and writable by its owner alone (mode `600`). So does `npm start` with a `config.env` you copied from `config.example.env` yourself, before it writes the secrets into it.
-- `npm start` and `npm run doctor` warn about an older `config.env` that other users of the server can read or change. Make it private with `npm run doctor -- --fix`, or with:
+- `npm start` y el instalador crean `config.env` de forma que solo su propietario puede leerlo y escribirlo (modo `600`). Lo mismo hace `npm start` con un `config.env` que copiaste tú mismo de `config.example.env`, antes de escribir en él los secretos.
+- `npm start` y `npm run doctor` avisan de un `config.env` más antiguo que otros usuarios del servidor pueden leer o cambiar. Hazlo privado con `npm run doctor -- --fix`, o con:
 
 ```bash
 chmod 600 config.env
 ```
 
-- Run `npm start`, `npm run update`, `npm run doctor` and `npm run backup` as the user who owns `config.env`, or as root. Another user cannot read a private `config.env`: `npm start`, `npm run update` and `npm run doctor` stop, and say whose it is and what to run. To hand the install to another user, give them the file with `sudo chown <user> config.env`.
-- No container reads `config.env`: `npm start` hands its settings to Docker Compose. A private `config.env` changes nothing for OneUptime itself.
+- Ejecuta `npm start`, `npm run update`, `npm run doctor` y `npm run backup` como el usuario propietario de `config.env`, o como root. Otro usuario no puede leer un `config.env` privado: `npm start`, `npm run update` y `npm run doctor` se detienen, y dicen de quién es y qué ejecutar. Para pasar la instalación a otro usuario, dale el archivo con `sudo chown <user> config.env`.
+- Ningún contenedor lee `config.env`: `npm start` pasa sus ajustes a Docker Compose. Un `config.env` privado no cambia nada para el propio OneUptime.
 
-To keep a secret out of `config.env` altogether, give it to the app as a Docker secret. For `ENCRYPTION_SECRET`:
+Para dejar un secreto totalmente fuera de `config.env`, dáselo a la aplicación como un secreto de Docker. Para `ENCRYPTION_SECRET`:
 
 :::steps
-### Put the key in a file
+### Poner la clave en un archivo
 
-Write the key OneUptime runs with into a file that only the app can read. The app runs as UID 1000. Keep the same key: a new one cannot read what OneUptime has encrypted.
+Escribe la clave con la que se ejecuta OneUptime en un archivo que solo pueda leer la aplicación. La aplicación se ejecuta como UID 1000. Conserva la misma clave: una nueva no puede leer lo que OneUptime ha cifrado.
 
 ```bash
 sudo install -d -m 700 /etc/oneuptime
@@ -120,9 +120,9 @@ sudo chown 1000 /etc/oneuptime/encryption_secret
 sudo chmod 400 /etc/oneuptime/encryption_secret
 ```
 
-### Give the file to the app
+### Dar el archivo a la aplicación
 
-Create `docker-compose.override.yml` next to `docker-compose.yml`, or add this to yours:
+Crea `docker-compose.override.yml` junto a `docker-compose.yml`, o añade esto al tuyo:
 
 ```yaml title="docker-compose.override.yml"
 services:
@@ -139,41 +139,41 @@ secrets:
     file: /etc/oneuptime/encryption_secret
 ```
 
-The ingress reads the key only when it cannot ask the app for its certificates.
+El ingress solo lee la clave cuando no puede pedir sus certificados a la aplicación.
 
-### Point OneUptime at the file
+### Apuntar OneUptime al archivo
 
-In `config.env`, empty `ENCRYPTION_SECRET` and name the file:
+En `config.env`, vacía `ENCRYPTION_SECRET` y nombra el archivo:
 
 ```ini title="config.env"
 ENCRYPTION_SECRET=
 ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret
 ```
 
-### Start OneUptime again
+### Volver a iniciar OneUptime
 
 ```bash
 npm start
 ```
 
-The app says where it read the key:
+La aplicación dice de dónde leyó la clave:
 
 ```bash
 sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRET_FILE
 ```
 
-It prints `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`
+Imprime `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.`
 :::
 
-Keep a copy of the key with your backups: `npm run backup` saves the database, and a restored database needs the same `ENCRYPTION_SECRET`.
+Guarda una copia de la clave con tus copias de seguridad: `npm run backup` guarda la base de datos, y una base de datos restaurada necesita el mismo `ENCRYPTION_SECRET`.
 
-`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` and the `GLOBAL_EMAIL_` secrets move the same way, without the ingress: only the app reads them. Keep `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` and `VALKEY_PASSWORD` in `config.env`: the ingress, the probes, and the ClickHouse and Valkey that Docker Compose runs read them from there too.
+`VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` y los secretos `GLOBAL_EMAIL_` se pasan de la misma manera, sin el ingress: solo los lee la aplicación. Deja `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` y `VALKEY_PASSWORD` en `config.env`: el ingress, las sondas, y el ClickHouse y el Valkey que ejecuta Docker Compose también los leen de ahí.
 
 ### Kubernetes
 
-The chart gives each pod its secrets from Kubernetes Secrets. To read them from your secret store instead, mount them as files with the [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) and its provider for your store: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault or Google Secret Manager. Then point `NAME_FILE` at each file.
+El chart da a cada pod sus secretos desde Secrets de Kubernetes. Para leerlos en su lugar desde tu almacén de secretos, móntalos como archivos con el [Secrets Store CSI Driver](https://secrets-store-csi-driver.sigs.k8s.io/) y su proveedor para tu almacén: HashiCorp Vault, AWS Secrets Manager, Azure Key Vault o Google Secret Manager. Después apunta `NAME_FILE` a cada archivo.
 
-Create a `SecretProviderClass` named `oneuptime-secrets` in the release's namespace that puts the key in a file named `encryption-secret`. Then add to `values.yaml`:
+Crea en el namespace de la release una `SecretProviderClass` llamada `oneuptime-secrets` que ponga la clave en un archivo llamado `encryption-secret`. Después añade a `values.yaml`:
 
 ```yaml title="values.yaml"
 extraVolumes:
@@ -192,29 +192,29 @@ extraEnv:
     value: /mnt/secrets/encryption-secret
 ```
 
-The top-level `extraVolumes`, `extraVolumeMounts` and `extraEnv` reach every service that reads these secrets, so each one reads the same key. The chart still sets `ENCRYPTION_SECRET` from its Secret: the file wins, and each pod's log names the file as it starts.
+Los `extraVolumes`, `extraVolumeMounts` y `extraEnv` del nivel superior llegan a cada servicio que lee estos secretos, así que todos leen la misma clave. El chart sigue definiendo `ENCRYPTION_SECRET` desde su Secret: gana el archivo, y el registro de cada pod nombra el archivo al arrancar.
 
 Con `ONEUPTIME_SECRET_FILE`, `helm test`, el CronJob del doctor y el informe de copias de seguridad de CloudNativePG leen la clave del clúster del mismo archivo, así que el chart también monta en sus pods el volumen que lo contiene. Los dos CronJobs se ejecutan con cuentas de servicio propias, `<release>-doctor` y `<release>-postgresql-cnpg-backup-report`: un almacén que admite cuentas de servicio por nombre también debe admitir estas.
 
-Put the key the install runs with in your store. A new key cannot read what OneUptime has encrypted. This prints the key the chart made:
+Pon en tu almacén la clave con la que se ejecuta la instalación. Una clave nueva no puede leer lo que OneUptime ha cifrado. Esto imprime la clave que creó el chart:
 
 ```bash
 kubectl get secret <release>-secrets -n <namespace> -o jsonpath='{.data.encryption-secret}' | base64 -d
 ```
 
-With HashiCorp Vault, use its CSI provider. The Vault Agent Injector needs annotations on each pod, which the chart does not let you add. The passwords of the databases the chart runs stay in the chart's Secrets: the databases read them from there.
+Con HashiCorp Vault, usa su proveedor CSI. El Vault Agent Injector necesita anotaciones en cada pod, que el chart no te deja añadir. Las contraseñas de las bases de datos que ejecuta el chart se quedan en los Secrets del chart: las bases de datos las leen de ahí.
 
-## Protect data at rest
+## Proteger los datos en reposo
 
-OneUptime keeps configuration in PostgreSQL, telemetry in ClickHouse, and the cache and queues in Valkey. Encrypt the volumes they use with your storage platform. Back them up, and test restores: the Enterprise Edition backs up PostgreSQL and ClickHouse to S3-compatible storage you run, as [Backups](/docs/installation/backups) describes.
+OneUptime guarda la configuración en PostgreSQL, la telemetría en ClickHouse, y la caché y las colas en Valkey. Cifra los volúmenes que usan con tu plataforma de almacenamiento. Haz copias de seguridad de ellos, y prueba las restauraciones: la Edición Enterprise hace copias de seguridad de PostgreSQL y ClickHouse en un almacenamiento compatible con S3 que gestionas tú, como describe [Copias de seguridad](/docs/installation/backups).
 
-ClickHouse also keeps records of its own. It writes every query it runs into `system.query_log`, with its values filled in, and at the `debug` and `trace` log levels it writes the conditions it plans into its server log and `system.text_log`. The security scans send the words they look for so that none of these records holds them, at any log level. The reads that compare a person's values send them the same way, and on a cluster they also stay out of the query each shard is sent and writes down: an address someone searches for beside the token a scrub rule hides it behind, a security case's emails, addresses, URLs and hashes, the values looked up in threat intelligence, a watchlist's entries, the addresses whose network traffic is read, a metric name that holds a value, and a data type's patterns, your own included. If you set ClickHouse to its older analyzer (`enable_analyzer = 0`), the `trace` lines of some versions, 24.8 among them, can still show a value one of these reads looks up by an index. Other reads send their values as they are, such as the text of a log search or an address typed into a filter. OneUptime's own ClickHouse logs at `warning` and keeps its system logs for a limited time. If you run your own ClickHouse, do the same: set `<logger><level>warning</level></logger>`, and a TTL on `system.query_log` and `system.text_log`, as the files in [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d) do.
+ClickHouse también guarda registros propios. Escribe cada consulta que ejecuta en `system.query_log`, con sus valores rellenados, y en los niveles de registro `debug` y `trace` escribe las condiciones que planifica en su registro del servidor y en `system.text_log`. Los análisis de seguridad envían las palabras que buscan de forma que ninguno de estos registros las contenga, en cualquier nivel de registro. Las lecturas que comparan los valores de una persona los envían de la misma manera, y en un clúster también quedan fuera de la consulta que se envía a cada shard y que este anota: una dirección que alguien busca junto al token tras el que la oculta una regla de depuración, los correos, direcciones, URL y hashes de un caso de seguridad, los valores que se consultan en la inteligencia de amenazas, las entradas de una lista de seguimiento, las direcciones cuyo tráfico de red se lee, un nombre de métrica que contiene un valor y los patrones de un tipo de datos, incluidos los tuyos. Si configuras ClickHouse con su analizador antiguo (`enable_analyzer = 0`), las líneas `trace` de algunas versiones, entre ellas la 24.8, aún pueden mostrar un valor que una de estas lecturas busca mediante un índice. Otras lecturas envían sus valores tal cual, como el texto de una búsqueda de registros o una dirección escrita en un filtro. El ClickHouse propio de OneUptime registra en el nivel `warning` y conserva sus registros del sistema durante un tiempo limitado. Si ejecutas tu propio ClickHouse, haz lo mismo: define `<logger><level>warning</level></logger>`, y un TTL en `system.query_log` y `system.text_log`, como hacen los archivos de [Clickhouse/config.d](https://github.com/OneUptime/oneuptime/tree/main/Clickhouse/config.d).
 
-## Patch
+## Aplicar parches
 
-Check each release before it runs, as [Supply Chain Security](/docs/self-hosted/supply-chain-security) shows, and read its notes in [Upgrading](/docs/installation/upgrading). OneUptime publishes its security advisories on GitHub; on a network without internet access, the [update check](/docs/self-hosted/update-checks) can read them from a mirror and tell your master admins when one affects the version you run.
+Comprueba cada versión antes de que se ejecute, como muestra [Seguridad de la cadena de suministro](/docs/self-hosted/supply-chain-security), y lee sus notas en [Actualización](/docs/installation/upgrading). OneUptime publica sus avisos de seguridad en GitHub; en una red sin acceso a internet, la [comprobación de actualizaciones](/docs/self-hosted/update-checks) puede leerlos desde un espejo y avisar a tus administradores maestros cuando alguno afecta a la versión que ejecutas.
 
-The ingress gateway runs nginx, which OneUptime builds into its `nginx` image, so nginx's security fixes reach you in OneUptime's releases. To see which nginx your gateway runs (on Docker Compose, from the folder you installed OneUptime in):
+El gateway de entrada ejecuta nginx, que OneUptime incluye en su imagen `nginx`, así que las correcciones de seguridad de nginx te llegan con las versiones de OneUptime. Para ver qué nginx ejecuta tu gateway (en Docker Compose, desde la carpeta en la que instalaste OneUptime):
 
 :::tabs
 @tab Docker Compose
@@ -227,11 +227,11 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Desactiva HTTP/2 hasta que puedas actualizar
 
-The gateway speaks HTTP/2 on the HTTPS port of your install's own address only when it terminates TLS for that address itself, with a Let's Encrypt certificate (`PROVISION_SSL=true` on Docker Compose, `ssl.provision: true` on Kubernetes) or your own (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), and without TLS on its OTLP over gRPC port, 4317. When a load balancer or ingress of your own terminates TLS in front of it, the gateway speaks HTTP/1.1 only on the HTTPS port.
+El gateway habla HTTP/2 en el puerto HTTPS de la propia dirección de tu instalación solo cuando termina él mismo TLS para esa dirección, con un certificado de Let's Encrypt (`PROVISION_SSL=true` en Docker Compose, `ssl.provision: true` en Kubernetes) o con uno tuyo (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), y sin TLS en su puerto de OTLP sobre gRPC, el 4317. Cuando un balanceador de carga o un ingress tuyo termina TLS delante de él, el gateway solo habla HTTP/1.1 en el puerto HTTPS.
 
-So when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime yet, turn HTTP/2 off on a gateway that terminates TLS. Upgrading is the fix, and this setting closes HTTP/2 until you can. For example, nginx 1.30.7 fixed CVE-2026-123007 and CVE-2026-123633, which let anyone who can reach the gateway crash its worker processes, and possibly run code in them. A gateway on an older nginx has both, and comes from a release that does not have this setting yet: upgrade it.
+Así que cuando nginx corrige una vulnerabilidad de HTTP/2 y aún no puedes actualizar OneUptime, desactiva HTTP/2 en un gateway que termina TLS. Actualizar es la solución, y este ajuste cierra HTTP/2 hasta que puedas hacerlo. Por ejemplo, nginx 1.30.7 corrigió CVE-2026-123007 y CVE-2026-123633, que permitían a cualquiera que llegue al gateway hacer caer sus procesos worker, y posiblemente ejecutar código en ellos. Un gateway con un nginx anterior tiene ambas, y viene de una versión que aún no tiene este ajuste: actualízalo.
 
 :::tabs
 @tab Docker Compose
@@ -239,7 +239,7 @@ So when nginx fixes a vulnerability in HTTP/2 and you cannot upgrade OneUptime y
 NGINX_HTTP2=off
 ```
 
-Then recreate the containers with the new `config.env`:
+Después vuelve a crear los contenedores con el nuevo `config.env`:
 
 ```bash
 npm run start
@@ -250,52 +250,52 @@ nginx:
   http2: false
 ```
 
-Then apply it:
+Después aplícalo:
 
 ```bash
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 :::
 
-The gateway's log then says `HTTP/2 is off`. A request that asks for HTTP/2 gets HTTP/1.1: this prints `1.1` while HTTP/2 is off, and `2` while it is on.
+El registro del gateway dice entonces `HTTP/2 is off`. Una petición que pide HTTP/2 recibe HTTP/1.1: esto imprime `1.1` mientras HTTP/2 está desactivado, y `2` mientras está activado.
 
 ```bash
 curl -s -o /dev/null -w '%{http_version}\n' --http2 https://oneuptime.example.com
 ```
 
-- **What stops working.** OTLP over gRPC to your install's address. gRPC needs HTTP/2, so the gateway refuses an exporter's connection, and the exporter reports a TLS error about the application protocol. OTLP over HTTP keeps working, and browsers switch to HTTP/1.1.
-- **How long it lasts.** Until you set it back: `NGINX_HTTP2=on`, or `nginx.http2: true` on Kubernetes. Restarts and upgrades keep it, so set it back once your gateway runs a fixed nginx. Until then, `npm start` and `npm run doctor` on Docker Compose, and `helm install` and `helm upgrade` on Kubernetes, say that it is off.
-- **What it does not fix.** Anything outside HTTP/2. nginx 1.30.7 also fixed CVE-2026-118899, a denial of service over TLS 1.3 that reaches every HTTPS listener with a certificate, including those of status pages on domains of their own. Only upgrading fixes that.
+- **Qué deja de funcionar.** OTLP sobre gRPC hacia la dirección de tu instalación. gRPC necesita HTTP/2, así que el gateway rechaza la conexión de un exportador, y el exportador informa de un error de TLS sobre el protocolo de aplicación. OTLP sobre HTTP sigue funcionando, y los navegadores pasan a HTTP/1.1.
+- **Cuánto dura.** Hasta que lo vuelvas a activar: `NGINX_HTTP2=on`, o `nginx.http2: true` en Kubernetes. Los reinicios y las actualizaciones lo mantienen, así que vuelve a activarlo en cuanto tu gateway ejecute un nginx corregido. Hasta entonces, `npm start` y `npm run doctor` en Docker Compose, y `helm install` y `helm upgrade` en Kubernetes, dicen que está desactivado.
+- **Qué no corrige.** Nada fuera de HTTP/2. nginx 1.30.7 también corrigió CVE-2026-118899, una denegación de servicio sobre TLS 1.3 que alcanza a cada listener HTTPS con un certificado, incluidos los de las páginas de estado con dominios propios. Eso solo se corrige actualizando.
 
-## Cryptography and FIPS 140
+## Criptografía y FIPS 140
 
-OneUptime's images are not FIPS 140-validated builds. Its services run on Node.js, whose cryptography comes from the OpenSSL it is built with: Node.js uses a FIPS 140-validated module only when it is built against one and started in FIPS mode, and OneUptime's images are not built that way. PostgreSQL, ClickHouse and Valkey use their own cryptographic libraries. Running your nodes in FIPS mode does not change what runs inside the containers.
+Las imágenes de OneUptime no son compilaciones validadas según FIPS 140. Sus servicios se ejecutan sobre Node.js, cuya criptografía viene del OpenSSL con el que se compila: Node.js solo usa un módulo validado según FIPS 140 cuando se compila con uno y se inicia en modo FIPS, y las imágenes de OneUptime no se compilan así. PostgreSQL, ClickHouse y Valkey usan sus propias bibliotecas criptográficas. Ejecutar tus nodos en modo FIPS no cambia lo que se ejecuta dentro de los contenedores.
 
-Where FIPS 140-validated cryptography is required:
+Donde se exige criptografía validada según FIPS 140:
 
-- Terminate TLS from outside the cluster at a load balancer or ingress controller that uses a validated module, and keep the cluster's internal network inside your boundary.
-- Encrypt the databases' volumes with your storage platform's validated module.
-- Talk to [OneUptime](mailto:sales@oneuptime.com) about your requirements.
+- Termina el TLS que llega desde fuera del clúster en un balanceador de carga o un controlador de ingress que use un módulo validado, y mantén la red interna del clúster dentro de tu perímetro.
+- Cifra los volúmenes de las bases de datos con el módulo validado de tu plataforma de almacenamiento.
+- Habla con [OneUptime](mailto:sales@oneuptime.com) sobre tus requisitos.
 
-## Checklist
+## Lista de comprobación
 
-| Requirement | Where it is met |
+| Requisito | Dónde se cumple |
 | --- | --- |
-| Containers run without root, without privilege escalation, with capabilities dropped | `app`, `worker` and `telemetryWriter` security contexts, as above; the Probe's defaults |
-| No outbound connections that are not needed | The air-gapped values, and your network policies |
-| Encrypted transport | TLS at your load balancer or ingress |
-| Central sign-in, multi-factor authentication | SSO with **Require SSO to Sign In**, your identity provider's factors |
-| Account lifecycle | SCIM from your identity provider |
-| Session limits | Session Length |
-| Tamper-proof audit trail, kept centrally | Audit Logs and Audit Log Export |
-| Software from a known source | Image and chart signatures, SBOMs, vulnerability reports |
-| Secrets kept out of readable files | `config.env` readable by its owner alone; `NAME_FILE` settings with Docker secrets or a CSI secrets volume |
-| FIPS 140-validated cryptography | Your load balancer, ingress and storage, as above |
+| Los contenedores se ejecutan sin root, sin escalada de privilegios y con las capacidades eliminadas | Los contextos de seguridad de `app`, `worker` y `telemetryWriter`, como arriba; los valores predeterminados de la sonda |
+| Ninguna conexión saliente que no haga falta | Los valores para instalaciones aisladas, y tus políticas de red |
+| Transporte cifrado | TLS en tu balanceador de carga o tu ingress |
+| Inicio de sesión central, autenticación multifactor | SSO con **Exigir SSO para iniciar sesión**, los factores de tu proveedor de identidad |
+| Ciclo de vida de las cuentas | SCIM desde tu proveedor de identidad |
+| Límites de sesión | Duración de la sesión |
+| Registro de auditoría a prueba de manipulaciones, conservado de forma centralizada | Registros de auditoría y Exportación del registro de auditoría |
+| Software de una fuente conocida | Las firmas de las imágenes y del chart, los SBOM y los informes de vulnerabilidades |
+| Secretos fuera de archivos legibles | `config.env` legible solo por su propietario; ajustes `NAME_FILE` con secretos de Docker o un volumen de secretos CSI |
+| Criptografía validada según FIPS 140 | Tu balanceador de carga, tu ingress y tu almacenamiento, como arriba |
 
-## Next steps
+## Próximos pasos
 
 :::cards
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): Each control family, what OneUptime covers, what stays yours.
-- [Supply Chain Security](/docs/self-hosted/supply-chain-security): Check every image and the chart before they run.
-- [Air-Gapped Installation](/docs/installation/air-gapped): Carry a release into a network with no internet.
+- [Correspondencia con NIST SP 800-53](/docs/self-hosted/nist-800-53): Cada familia de controles, lo que cubre OneUptime y lo que sigue siendo tuyo.
+- [Seguridad de la cadena de suministro](/docs/self-hosted/supply-chain-security): Comprueba cada imagen y el chart antes de que se ejecuten.
+- [Instalación aislada (air-gapped)](/docs/installation/air-gapped): Lleva una versión a una red sin internet.
 :::
