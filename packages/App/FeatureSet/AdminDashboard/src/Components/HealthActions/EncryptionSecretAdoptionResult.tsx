@@ -134,12 +134,16 @@ const Column: FunctionComponent<{
  * again then.
  */
 const EncryptionSecretAdoptionResult: FunctionComponent<{
+  // The action's label, in English: Modal looks it up.
   title: string;
+  // The title is in the reader's words already, drawn as given (Modal's isTitleTranslated).
+  isTitleTranslated?: boolean | undefined;
   answer: InstallationHealthActionAnswer;
   adoption: EncryptionSecretAdoptionAnswer;
   onClose: () => void;
 }> = (props: {
   title: string;
+  isTitleTranslated?: boolean | undefined;
   answer: InstallationHealthActionAnswer;
   adoption: EncryptionSecretAdoptionAnswer;
   onClose: () => void;
@@ -151,6 +155,7 @@ const EncryptionSecretAdoptionResult: FunctionComponent<{
   return (
     <Modal
       title={props.title}
+      isTitleTranslated={props.isTitleTranslated}
       closeButtonText={ENCRYPTION_SECRET_ADOPTION_RESULT_COPY.close}
       onClose={props.onClose}
       modalWidth={ModalWidth.Medium}
