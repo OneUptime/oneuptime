@@ -132,7 +132,7 @@ const LANGUAGES: ReadonlyArray<string> = fs
   .sort();
 
 describe("the menus the paths are held to, read from their sources", () => {
-  test("User Settings: where you are notified is open, Profile & Calendar and Workspace start folded", () => {
+  test("User Settings: where you are notified is open, Profile & Calendar and Workspace (Slack, Microsoft Teams, Mattermost and Matrix) start folded", () => {
     const sections: Array<SettingsMenuSection> = MENUS.userSettings.sections;
 
     expect(
@@ -161,10 +161,15 @@ describe("the menus the paths are held to, read from their sources", () => {
 
     expect(workspace.folded).toBe(true);
     // User Settings has no page to connect a workspace; it links your own account.
-    expect(workspace.items).toEqual(["Slack", "Microsoft Teams", "Mattermost"]);
+    expect(workspace.items).toEqual([
+      "Slack",
+      "Microsoft Teams",
+      "Mattermost",
+      "Matrix",
+    ]);
   });
 
-  test("Project Settings: Slack, Microsoft Teams and Mattermost are in the folded Workspace section", () => {
+  test("Project Settings: Slack, Microsoft Teams, Mattermost and Matrix are in the folded Workspace section", () => {
     const workspace: SettingsMenuSection = section(
       MENUS.projectSettings.sections,
       "Workspace",
@@ -172,12 +177,18 @@ describe("the menus the paths are held to, read from their sources", () => {
 
     expect(workspace.folded).toBe(true);
     expect(workspace.items).toEqual(
-      expect.arrayContaining(["Slack", "Microsoft Teams", "Mattermost"]),
+      expect.arrayContaining([
+        "Slack",
+        "Microsoft Teams",
+        "Mattermost",
+        "Matrix",
+      ]),
     );
     expect(MENUS.chatWorkspaces).toEqual([
       "Slack",
       "Microsoft Teams",
       "Mattermost",
+      "Matrix",
     ]);
   });
 
@@ -432,6 +443,19 @@ describe("every path OneUptime writes is one a reader can follow", () => {
     [
       "App/FeatureSet/Dashboard/src/Components/Mattermost/MattermostIntegration.tsx",
       [[PROJECT_SETTINGS, "Workspace", "Mattermost"]],
+    ],
+    // Matrix's refusal, its bot's reply to an unlinked sender, and its account card.
+    [
+      "Common/Server/API/MatrixAPI.ts",
+      [[PROJECT_SETTINGS, "Workspace", "Matrix"]],
+    ],
+    [
+      "Common/Server/Utils/Workspace/Matrix/MatrixActions.ts",
+      [[USER_SETTINGS, "Workspace", "Matrix"]],
+    ],
+    [
+      "App/FeatureSet/Dashboard/src/Components/Matrix/MatrixIntegration.tsx",
+      [[PROJECT_SETTINGS, "Workspace", "Matrix"]],
     ],
   ])(
     "%s names the real way there",
