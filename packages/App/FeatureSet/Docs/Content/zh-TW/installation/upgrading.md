@@ -167,7 +167,7 @@ npm run upgrade
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，至 18.4.0 為止 | 空白 | `probe-2` 會依您為它設定的記憶體限制調整合成檢查；沒有限制時則與以前一樣執行。 | 設定新的預設值 |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`，至 18.4.0 為止 | `true` | 透過 TLS 連線時，OneUptime 只接受由 `DATABASE_SSL_CA` 中的 CA 或公開 CA 為 `DATABASE_HOST` 簽發的憑證。 | 設定新的預設值；但若 `config.env` 開啟了連往 PostgreSQL 的 TLS，則說明這一點，並保留該設定 |
 
-The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#更新快速開始) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+獨立快速開始沒有 `npm run update`：[它的更新](/docs/installation/docker-compose#更新快速開始)會重新下載它的檔案，對於其 `.env` 中沒有寫出的每個設定，都會帶來新的預設值，而且事先不做任何提示。因此，如果某個快速開始的 `.env` 讓它透過 TLS 連線到您自己的 PostgreSQL，那麼一旦它執行 18.4.0 之後的版本，OneUptime 就會檢查資料庫的憑證，憑證未通過檢查時就不會連線。更新之前，請把簽發該憑證的 CA 寫入 `.env` 中的 `DATABASE_SSL_CA`（由公開 CA 簽發的除外），或在那裡設定 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`，像以前一樣不檢查憑證就連線。
 
 若要保留舊的預設值，請在 `config.env` 的 `ONEUPTIME_KEEP_OLD_DEFAULTS` 中寫出其設定名稱，多個名稱之間以逗號分隔，例如 `ONEUPTIME_KEEP_OLD_DEFAULTS=SESSION_REPLAY_ENABLED_BY_DEFAULT,LOG_LEVEL`；或將它設為 `true` 以保留全部。之後 `npm run update` 就會保留這些設定，`npm run doctor` 也不再列出它們。若只想在單次更新中保留全部，請執行 `ONEUPTIME_KEEP_OLD_DEFAULTS=true npm run update`。
 
