@@ -25,6 +25,7 @@ import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import { getGlobalChannelProviderConfig } from "../../Config";
 import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { verifyTelnyxWebhookSignature } from "./TelnyxWebhookSignature";
+import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
 
 const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
   SmsStatus.Delivered,
@@ -190,6 +191,7 @@ export async function processTelnyxSmsStatusCallback(data: {
   body: JSONObject;
   signatureBase64?: string | undefined;
   timestampHeader?: string | undefined;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let smsLogId: ObjectID;
 
@@ -283,6 +285,7 @@ export async function processTelnyxSmsStatusCallback(data: {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Telnyx,
+      providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
       status:
         nextStatus === SmsStatus.Delivered
@@ -325,6 +328,7 @@ export async function processTelnyxCallStatusCallback(data: {
   body: JSONObject;
   signatureBase64?: string | undefined;
   timestampHeader?: string | undefined;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let callLogId: ObjectID;
 
@@ -418,6 +422,7 @@ export async function processTelnyxCallStatusCallback(data: {
   NotificationDeliveryMetrics.recordDelivery({
     channel: NotificationDeliveryChannel.Call,
     provider: NotificationDeliveryProvider.Telnyx,
+    providerConfig: getProviderConfigOfCallback(data.query),
     isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
     status: mapped.deliveryStatus,
     timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(

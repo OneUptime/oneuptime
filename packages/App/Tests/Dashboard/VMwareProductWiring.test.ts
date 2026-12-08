@@ -507,22 +507,27 @@ describe("the navbar entry is translated everywhere", () => {
   });
 
   test.each(localeFiles)(
-    "%s keeps the VMware keys next to the Proxmox keys",
+    "%s keeps the VMware keys together, in their sorted place",
     (file: string) => {
       /*
        * Line-parallel locale files are what makes a diff across 17
        * languages reviewable; an entry appended at the end of one file
-       * would still validate but drift the files apart.
+       * would still validate but drift the files apart. They keep their
+       * keys sorted (#13335): every language in en.json's order, which
+       * sorts each object's keys. The two VMware keys sit side by side, in
+       * their sorted place among the products'.
        */
-      const lines: Array<string> = fs
-        .readFileSync(path.join(LOCALES_DIR, file), "utf8")
-        .split("\n");
-      const proxmoxIndex: number = lines.findIndex((line: string): boolean => {
-        return line.includes('"proxmoxDescription":');
-      });
-      expect(proxmoxIndex).toBeGreaterThan(-1);
-      expect(lines[proxmoxIndex + 1]).toContain('"vmwareTitle": "VMware"');
-      expect(lines[proxmoxIndex + 2]).toContain('"vmwareDescription":');
+      const contents: Record<string, any> = JSON.parse(
+        fs.readFileSync(path.join(LOCALES_DIR, file), "utf8"),
+      );
+      const keys: Array<string> = Object.keys(
+        contents["navbar"]?.["items"] || {},
+      );
+      const vmwareIndex: number = keys.indexOf("vmwareDescription");
+
+      expect(vmwareIndex).toBeGreaterThan(-1);
+      expect(keys[vmwareIndex + 1]).toBe("vmwareTitle");
+      expect(keys).toEqual([...keys].sort());
     },
   );
 

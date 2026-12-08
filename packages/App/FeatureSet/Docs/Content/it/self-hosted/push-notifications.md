@@ -135,7 +135,7 @@ Finché i push sono disattivati:
 - Un avviso tramite una regola push non viene inviato. Il log di reperibilità della persona riporta `Push notification not sent: Push notifications are turned off on this server.`
 - La prontezza della reperibilità considera inutilizzabili i dispositivi push, e il ripiego li salta. Chi ha come unico metodo verificato un dispositivo push risulta irraggiungibile.
 
-Per continuare a raggiungere le persone sul telefono, aggiungi un [canale personalizzato](/docs/self-hosted/custom-notification-channels) per la tua app o il tuo gateway. Ogni server OneUptime rilegge l'interruttore entro 10 secondi da una modifica. Quando i push vengono riattivati, i dispositivi si registrano di nuovo dall'app mobile al suo prossimo avvio, oppure dal browser.
+Per continuare a raggiungere le persone sul telefono, aggiungi un [canale personalizzato](/docs/self-hosted/custom-notification-channels) per la tua app o il tuo gateway. Ogni server OneUptime rilegge l'interruttore entro 10 secondi da una modifica. Quando i push vengono riattivati, i dispositivi si registrano di nuovo dall'app mobile al suo prossimo avvio, oppure dal browser. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Avvisi critici di reperibilità (superare la modalità silenziosa)
 

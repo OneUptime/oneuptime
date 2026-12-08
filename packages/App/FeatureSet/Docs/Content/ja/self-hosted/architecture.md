@@ -60,6 +60,7 @@ flowchart TB
 | ClickHouse | `clickhouse` | `clickhouse`、または `clickhouseOperator.altinity` | ログ、メトリクス、トレース、例外、プロファイル、モニターのログ。 |
 | Valkey | `valkey` | `valkey` | キャッシュ、ジョブのキュー、保留中のプッシュの受領確認のような短期間の状態。 |
 | ClamAV | `clamav` | `clamav` (既定ではオフ) | 送信されたファイルを保存する前にマルウェアがないかスキャンします。有効にしたときだけ動きます。Docker Compose では `COMPOSE_PROFILES=clamav`、Helm では `clamav.enabled` です。 |
+| SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (既定ではオフ) | OneUptime の電話を自社の SIP 電話システム経由でかけ、音声はサーバー上で生成します。電話事業者に接続できないインストール向けです（[エアギャップ環境のSMSと通話](/docs/self-hosted/air-gapped-sms-and-calls) を参照）。有効にしたときだけ動きます。Docker Compose では `COMPOSE_PROFILES=sip-voice-gateway`、Helm では `sipVoiceGateway.enabled` です。 |
 
 アプリの役割はすべて同じイメージです。Docker Compose はそれらを 1 つの `app` コンテナで実行し、Helm チャートでは worker と telemetry writer をそれぞれ独立したデプロイメントとして実行できます。各層のサイズの決め方は [サイジングとキャパシティプランニング](/docs/installation/sizing) を参照してください。
 

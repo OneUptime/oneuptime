@@ -101,8 +101,8 @@ Hver attribut har en af nogle få faste værdier, aldrig et projekt, en person, 
 | Attribut | Værdier |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, eller `none`, når intet blev givet til nogen |
-| `notification.provider.config` | `global` for installationens egen konto og indstillinger; `project` for et projekts egen Twilio-konto, SMTP-server, webhook eller workspace-forbindelse, hvis fejl det er projektets opgave at rette |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, eller `none`, når intet blev givet til nogen |
+| `notification.provider.config` | `global` for installationens egen konto og indstillinger; `project` for et projekts egen SMS- og opkaldsudbyder, SMTP-server, webhook eller workspace-forbindelse, hvis fejl det er projektets opgave at rette |
 | `notification.on_call_page` | `true` for en notifikation fra et vagttilkald, ellers `false` |
 | `outcome` | `success`, `failure` eller `not_sent`, som nedenfor |
 | `notification.destination` | Slack, Microsoft Teams og Mattermost: `direct_message` til én person, `channel` for et opslag i en kanal eller en Teams-gruppechat, `incoming_webhook` for en indgående webhook, såsom en statusside-abonnents. Webhooks: `status_page_subscriber` for en statusside-abonnents egen webhook. Udeladt for en persons webhook og for alle andre kanaler |
@@ -121,16 +121,31 @@ En besked til en statusside-abonnents egen webhook tælles én gang, uanset hvor
 | Kanal | Udbyder | `outcome` | Varighed |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Indtil Twilio melder status |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Indtil gatewayen melder status |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Indtil SMPP-serveren melder status |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Indtil AWS melder status |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Indtil Telnyx melder status |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Indtil Vonage melder status |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Indtil Plivo melder status |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Indtil Azure melder status |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Indtil Sinch melder status |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Indtil opkaldet blev besvaret, eller ellers sluttede |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Indtil gatewayen melder status |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Indtil Telnyx melder status |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Indtil Vonage melder status |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Indtil Plivo melder status |
+| `call` | `azure_communication_services` | `not_answered`, `failed` | Indtil Azure melder status |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Indtil Sinch melder status |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Indtil SIP Voice Gateway melder status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Ikke målt: en kvittering siger, om Apple eller Google tog imod pushen, ikke hvornår |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Indtil Meta melder status |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Indtil mailtjenesten melder det |
 
-Et opkald, der ringede ud, var optaget eller blev afvist, er `not_answered`. En push til en app, der ikke findes længere, er `undelivered`, en læst WhatsApp-besked tæller som leveret, og en e-mail, der blev afvist for altid, er `undelivered`. En e-mail, der er markeret som spam, tælles kun med i klageandelen: den kom frem. `notification.provider.config` er kun `project` for SMS og opkald på et projekts egen Twilio-konto.
+Et opkald, der ringede ud, var optaget eller blev afvist, er `not_answered`. En push til en app, der ikke findes længere, er `undelivered`, en læst WhatsApp-besked tæller som leveret, og en e-mail, der blev afvist for altid, er `undelivered`. En e-mail, der er markeret som spam, tælles kun med i klageandelen: den kom frem. `notification.provider.config` er kun `project` for SMS og opkald hos et projekts egen SMS- og opkaldsudbyder.
 
 Statusser kommer kun, hvor udbyderen kan melde dem:
 
-- SMS og opkald: gennem Twilio, når Twilio kan nå din server på dens `HOST` (se [Twilio-integration](/docs/self-hosted/twilio-integration#3-konfigurer-netværksadgang)). SMS- og opkaldsgatewayen melder ingen.
+- SMS og opkald: fra udbyderen, når den kan nå din server på dens `HOST` (for Twilio, se [Twilio-integration](/docs/self-hosted/twilio-integration#3-konfigurer-netværksadgang)), og fra SMPP-serveren over dens egen forbindelse. Udbyderne HTTP-skabelon, SNPP og Amazon SNS melder ingen, og SMS- og opkaldsgatewayen melder dem kun, når dens konfiguration sætter `enableStatusCallback` til `true`.
 - WhatsApp: når Metas webhook er sat op til din installation.
 - Push: fra Expos kvitteringer, som OneUptime læser omkring 15 minutter efter pushen, også gennem push-relayet. Den installation, der sendte pushen, tæller den.
 - E-mail: for en e-mail, der er sendt gennem serverens egne indstillinger, når serveren læser sin mailtjenestes hændelser (se [Læs afvisninger og spamklager](/docs/emails/email-providers#læs-afvisninger-og-spamklager)).

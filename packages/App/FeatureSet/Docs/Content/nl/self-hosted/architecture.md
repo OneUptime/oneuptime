@@ -60,6 +60,7 @@ flowchart TB
 | ClickHouse | `clickhouse` | `clickhouse`, of `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profielen en monitorlogs. |
 | Valkey | `valkey` | `valkey` | De cache, de takenwachtrijen en kortlevende status zoals openstaande push-ontvangstbewijzen. |
 | ClamAV | `clamav` | `clamav` (standaard uit) | Scant de bestanden die mensen sturen op malware voordat ze worden opgeslagen. Draait alleen als u het aanzet: `COMPOSE_PROFILES=clamav` met Docker Compose, `clamav.enabled` met Helm. |
+| SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (standaard uit) | Voert de telefoongesprekken van OneUptime via uw eigen SIP-telefooncentrale, met spraak die op de server wordt gemaakt, voor een installatie die geen telefonieprovider kan bereiken (zie [Air-gapped SMS en oproepen](/docs/self-hosted/air-gapped-sms-and-calls)). Draait alleen als u het aanzet: `COMPOSE_PROFILES=sip-voice-gateway` met Docker Compose, `sipVoiceGateway.enabled` met Helm. |
 
 Alle rollen van de app zijn hetzelfde image: Docker Compose draait ze in één `app`-container, en de Helm-chart kan de worker en de telemetry writer als eigen deployments draaien. Hoe u elke laag dimensioneert, leest u in [Sizing en capaciteitsplanning](/docs/installation/sizing).
 

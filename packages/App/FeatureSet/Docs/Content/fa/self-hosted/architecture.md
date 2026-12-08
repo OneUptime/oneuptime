@@ -60,6 +60,7 @@ flowchart TB
 | ClickHouse | `clickhouse` | `clickhouse`، یا `clickhouseOperator.altinity` | لاگ‌ها، متریک‌ها، ردها، استثناها، پروفایل‌ها و لاگ‌های مانیتور. |
 | Valkey | `valkey` | `valkey` | کش، صف‌های کار و وضعیت کوتاه‌مدت، مانند رسیدهای پوش در انتظار. |
 | ClamAV | `clamav` | `clamav` (به‌طور پیش‌فرض خاموش) | فایل‌هایی را که افراد می‌فرستند پیش از ذخیره برای بدافزار بررسی می‌کند. فقط وقتی اجرا می‌شود که آن را روشن کنید: `COMPOSE_PROFILES=clamav` با Docker Compose، `clamav.enabled` با Helm. |
+| درگاه صوتی SIP | `sip-voice-gateway` | `sipVoiceGateway` (به‌طور پیش‌فرض خاموش) | تماس‌های تلفنی OneUptime را از راه سامانه تلفن SIP خودتان برقرار می‌کند و گفتار آن‌ها روی سرور ساخته می‌شود، برای نصبی که به هیچ ارائه‌دهنده تلفنی دسترسی ندارد ([پیامک و تماس در شبکه ایزوله](/docs/self-hosted/air-gapped-sms-and-calls) را ببینید). فقط وقتی اجرا می‌شود که آن را روشن کنید: `COMPOSE_PROFILES=sip-voice-gateway` با Docker Compose، `sipVoiceGateway.enabled` با Helm. |
 
 همهٔ نقش‌های برنامه یک ایمیج‌اند: Docker Compose آن‌ها را در یک کانتینر `app` اجرا می‌کند، و چارت Helm می‌تواند worker و telemetry writer را به‌صورت استقرارهای جداگانه اجرا کند. برای تعیین اندازهٔ هر لایه، [اندازه‌گذاری و برنامه‌ریزی ظرفیت](/docs/installation/sizing) را ببینید.
 

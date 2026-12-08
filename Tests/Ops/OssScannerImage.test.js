@@ -1095,7 +1095,10 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
 
   test("ClickHouse runs the drop-ins docker-compose.base.yml mounts", () => {
     const mounted = composeServices("docker-compose.base.yml")
-      .clickhouse.volumes.map((volume) => {
+      .clickhouse.volumes.filter((volume) => {
+        return typeof volume === "string";
+      })
+      .map((volume) => {
         return volume.split(":")[0].replace(/^\.\//, "");
       })
       .filter((source) => {

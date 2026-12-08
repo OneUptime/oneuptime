@@ -1037,6 +1037,7 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processTelnyxCallStatusCallback({
+          query: req.query,
           callLogIdRaw,
           token,
           rawBody,
@@ -1068,6 +1069,7 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processVonageCallStatusCallback({
+          query: req.query,
           callLogIdRaw,
           token,
           rawBody,
@@ -1119,6 +1121,7 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processPlivoCallStatusCallback({
+          query: req.query,
           callLogIdRaw,
           token,
           fullUrl,
@@ -1152,7 +1155,12 @@ router.post(
           : [];
 
       const outcome: { statusCode: number; message: string } =
-        await processAzureAcsCallEventsWebhook({ callLogIdRaw, token, events });
+        await processAzureAcsCallEventsWebhook({
+          query: req.query,
+          callLogIdRaw,
+          token,
+          events,
+        });
       res.status(outcome.statusCode).send(outcome.message);
     } catch (err) {
       return next(err);
@@ -1211,6 +1219,7 @@ router.post(
 
       const outcome: { statusCode: number; message: string } =
         await processSipVoiceGatewayStatusCallback({
+          query: req.query,
           callLogIdRaw,
           token,
           rawBody,

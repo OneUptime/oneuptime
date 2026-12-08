@@ -151,7 +151,7 @@ Vul het **Opslagaccount** en de **Container** in, en kies bij **Aanmelden met** 
 
 ### Andere S3-compatibele opslag
 
-Voor Ceph, DigitalOcean Spaces, Hetzner Object Storage en elke opslag met een S3 API vult u het S3-adres in bij **Endpoint**, en daarna de **Bucket** en een toegangssleutel. **Regio**, onder **Meer velden**, is alleen nodig als de opslag erom vraagt. Blijft het leeg, dan wordt de regio uit het endpoint afgeleid, of is die `us-east-1`.
+Voor Ceph, DigitalOcean Spaces, Hetzner Object Storage en elke opslag met een S3 API vult u het S3-adres in bij **Endpoint**, en daarna de **Bucket** en een toegangssleutel. **Regio**, onder **Meer velden**, is alleen nodig als de opslag erom vraagt. Blijft het leeg, dan wordt de regio uit het endpoint afgeleid, of is die `us-east-1`. Wanneer een intern Ceph RGW- of MinIO-eindpunt een HTTPS-certificaat gebruikt dat is ondertekend door een privé-CA, stelt u `ssl.trustedCaBundle` in Helm of `TRUSTED_CA_CERTIFICATES_FILE` in Docker Compose in zodat zowel OneUptime als ClickHouse het automatisch vertrouwen zonder TLS-verificatie uit te schakelen.
 
 ## Schema en bewaartermijn
 

@@ -20,6 +20,7 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import CallRequest from "Common/Types/Call/CallRequest";
 import CallStatus from "Common/Types/Call/CallStatus";
@@ -454,7 +455,10 @@ describe("SipVoiceGatewayCallProvider & SipVoiceGatewayCallback", () => {
     expect(badSigRes.statusCode).toBe(403);
     expect(casSpy).not.toHaveBeenCalled();
 
-    // 3. Valid token + valid HMAC -> 200 + CallLog/Metrics/Timeline updated
+    /*
+     * 3. Valid token + valid HMAC -> 200 + CallLog/Metrics/Timeline updated,
+     * on the project's own gateway, as its callback's address says.
+     */
     const okRes: { statusCode: number; message: string } =
       await processSipVoiceGatewayStatusCallback({
         callLogIdRaw: callLogId.toString(),
@@ -462,6 +466,7 @@ describe("SipVoiceGatewayCallProvider & SipVoiceGatewayCallback", () => {
         rawBody,
         signatureHeader: validSig,
         body,
+        query: { providerConfig: "project" },
       });
     expect(okRes.statusCode).toBe(200);
     expect(findLogSpy).toHaveBeenCalled();
@@ -479,6 +484,7 @@ describe("SipVoiceGatewayCallProvider & SipVoiceGatewayCallback", () => {
       expect.objectContaining({
         channel: NotificationDeliveryChannel.Call,
         provider: NotificationDeliveryProvider.SipVoiceGateway,
+        providerConfig: NotificationProviderConfig.Project,
         status: NotificationDeliveryStatus.Answered,
         isOnCallPage: true,
         projectId,

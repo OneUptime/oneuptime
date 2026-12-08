@@ -36,6 +36,7 @@ flowchart LR
 | 클라우드 변경 | 연결된 클라우드 계정의 활동 로그가 변경을 기록할 때: AWS CloudTrail, Azure 활동 로그 또는 Google Cloud의 Admin Activity 감사 로그 | `cloud` |
 | 공급자 이벤트 | 클라우드 공급자가 계정에 대한 상태 이벤트를 게시할 때: AWS Health, Azure Service Health 또는 Resource Health, 또는 Google Cloud Service Health | `cloud-health` |
 | OpenStack 변경 | OpenStack 클라우드 자체의 알림이 그 일부에 일어난 일을 알려 줄 때, 또는 Nova에 대한 프로브의 읽기: [수명 주기 이벤트](/docs/telemetry/openstack#라이프사이클-이벤트) 참조 | `openstack` |
+| GitHub 배포 또는 릴리스 | GitHub App으로 연결된 저장소가 배포의 성공, 실패, 비활성화 또는 릴리스 게시를 보고할 때 | `github` |
 
 - **서비스가 처음 보고하는 버전은 배포가 아니라 기준선입니다.** 몇 달 동안 실행된 서비스가 OneUptime이 그 텔레메트리를 받기 시작한 순간에 배포되는 것은 아닙니다.
 - **최근 30일 안에 보고된 적 있는 버전으로의 롤백은 기록되지 않습니다.** 그 버전은 새것이 아니기 때문입니다. OneUptime AI가 실행한 롤백은 수정으로 기록됩니다.

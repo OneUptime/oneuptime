@@ -1364,10 +1364,11 @@ export const INSTALLATION_HEALTH_ADDRESS_MISMATCH_FIX: Readonly<{
 /*
  * A Slack or Microsoft Teams app's fix on the standalone quickstart
  * (compose.quickstart.yml, #13059), for each problem whose fix
- * (WORKSPACE_APP_PROBLEM_WORDS) names config.env or a Helm value: its
- * settings go in the .env beside compose.quickstart.yml, and up -d applies
- * them. Each has the same {{placeholders}} as the fix it stands in for; the
- * other problems' fixes hold on the quickstart as they are.
+ * (WORKSPACE_APP_PROBLEM_WORDS) names config.env or a Helm value, or sets
+ * a setting and restarts OneUptime (#13405): its settings go in the .env
+ * beside compose.quickstart.yml, and up -d applies them. Each has the same
+ * {{placeholders}} as the fix it stands in for; the other problems' fixes
+ * hold on the quickstart as they are.
  * workspaceAppFindings picks them; the catalogue's entry, a setting left
  * unset, names its own.
  */
@@ -1403,9 +1404,24 @@ export const INSTALLATION_HEALTH_WORKSPACE_APP_FIX_ON: Readonly<
       "Set MICROSOFT_TEAMS_APP_CLIENT_SECRET in .env beside compose.quickstart.yml to the secret's Value, not its Secret ID, from Certificates & secrets in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d.",
     ),
   },
+  [WorkspaceAppProblem.AppNotFound]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "In .env beside compose.quickstart.yml, set MICROSOFT_TEAMS_APP_CLIENT_ID to the app's Application (client) ID and MICROSOFT_TEAMS_APP_TENANT_ID to its Directory (tenant) ID, from the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
   [WorkspaceAppProblem.TenantNotFound]: {
     [ServerInstallKind.DockerComposeQuickstart]: translationKey(
       "Set MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to the Directory (tenant) ID on the app's Overview in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  [WorkspaceAppProblem.SignInRefused]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "Check MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml against the app's registration in Microsoft Entra ID, then run docker compose -f compose.quickstart.yml up -d.",
+    ),
+  },
+  [WorkspaceAppProblem.BotAppIdMismatch]: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "In the Azure portal, open the Azure Bot whose messaging endpoint is this server: its Configuration shows the Microsoft App ID Teams' messages are for. Set MICROSOFT_TEAMS_APP_CLIENT_ID, MICROSOFT_TEAMS_APP_CLIENT_SECRET and MICROSOFT_TEAMS_APP_TENANT_ID in .env beside compose.quickstart.yml to that app's registration, then run docker compose -f compose.quickstart.yml up -d. The finding clears when the bot next accepts a message from Teams: send it one.",
     ),
   },
   [WorkspaceAppProblem.BotCloudMismatch]: {

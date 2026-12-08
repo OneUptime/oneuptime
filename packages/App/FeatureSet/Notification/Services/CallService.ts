@@ -1035,7 +1035,13 @@ export default class CallService {
         ) {
           callLog.id = ObjectID.generate();
           callLog.statusCallbackToken = ObjectID.generate().toString();
-          gatewayStatusCallbackUrl = `${HttpProtocol}${Host}/notification/call-and-sms-gateway/status-callback/call/${callLog.id.toString()}/${callLog.statusCallbackToken}`;
+          // Says whose gateway the call went out on, as Twilio's callback does.
+          gatewayStatusCallbackUrl = withProviderConfig(
+            `${HttpProtocol}${Host}/notification/call-and-sms-gateway/status-callback/call/${callLog.id.toString()}/${callLog.statusCallbackToken}`,
+            customNonTwilioProvider
+              ? NotificationProviderConfig.Project
+              : NotificationProviderConfig.Global,
+          );
         }
 
         const gatewayCallId: string = (

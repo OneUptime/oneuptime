@@ -838,11 +838,13 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                         )}
                       >
                         <Icon icon={IconProp.Link} className="w-3 h-3" />
-                        {item.linkedAlertCount === 1
-                          ? translator.translateText("1 Alert")
-                          : translator.translateTemplate("{{count}} Alerts", {
-                              count: item.linkedAlertCount,
-                            })}
+                        <span>
+                          {item.linkedAlertCount === 1
+                            ? translator.translateText("1 Alert")
+                            : translator.translateTemplate("{{count}} Alerts", {
+                                count: item.linkedAlertCount,
+                              })}
+                        </span>
                       </AppLink>
                     )}
                 </span>

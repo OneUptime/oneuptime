@@ -544,6 +544,39 @@ describe("the capacity checks", () => {
     ]);
   });
 
+  test("on the standalone quickstart, each setting is the .env beside compose.quickstart.yml's, never config.env, npm or a Helm value (#13405)", async () => {
+    respond(
+      answerOf({
+        ...busyFacts(),
+        installKind: ServerInstallKind.DockerComposeQuickstart,
+      }),
+    );
+
+    await renderIn("en");
+
+    const settings: Array<string> = screen
+      .getAllByTestId("capacity-setting")
+      .map((setting: HTMLElement): string => {
+        return withoutIsolateMarks(setting.textContent || "");
+      });
+
+    expect(settings.length).toBeGreaterThan(0);
+
+    for (const setting of settings) {
+      expect(setting).not.toMatch(/config\.env|\bnpm\b|Helm|helm|kubectl/);
+    }
+
+    expect(
+      withoutIsolateMarks(
+        within(row(InstanceCapacityCheck.ValkeyMemory)).getByTestId(
+          "capacity-setting",
+        ).textContent || "",
+      ),
+    ).toBe(
+      "Give Valkey more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. On an external Valkey, raise its maxmemory.",
+    );
+  });
+
   test("PostgreSQL's disk has a line where the install tells the size of its volume, and none where it does not (#12766)", async () => {
     respond(answerOf(busyFacts()));
     await renderIn("en");

@@ -241,8 +241,14 @@ export class SmppSmsProvider implements ISmsProvider {
       responseTimeoutMs,
       customCaPem: customCaPem || undefined,
       rejectUnauthorized,
+      /*
+       * A session is its SMPP account's: the pool keys it by the account's
+       * server and credentials, so its receipts are that account's.
+       */
       onDeliverSm: async (deliverSm: SmppDeliverSm): Promise<void> => {
-        await handleSmppDeliveryReceipt(deliverSm);
+        await handleSmppDeliveryReceipt(deliverSm, {
+          account: input.providerConfig,
+        });
       },
     };
 

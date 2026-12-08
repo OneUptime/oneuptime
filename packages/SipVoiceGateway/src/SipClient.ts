@@ -4,7 +4,13 @@ import net from "net";
 import os from "os";
 import tls from "tls";
 import { bridgeRtpSessions, RtpSession } from "./RtpSession";
-import { buildSdpOffer, parseSdpAnswer, ParsedSdpAnswer } from "./SdpParser";
+import {
+  buildSdpOffer,
+  generateDefaultSdesOffers,
+  parseSdpAnswer,
+  ParsedSdpAnswer,
+  SdpCryptoAttribute,
+} from "./SdpParser";
 import {
   buildSipDigestAuthorization,
   parseSipDigestChallenge,
@@ -20,6 +26,7 @@ import {
   serializeSipResponse,
   SipMessage,
 } from "./SipMessage";
+import SrtpContext, { scrubSdpCryptoKeys, SipSrtpMode } from "./SrtpContext";
 import TtsEngine from "./TtsEngine";
 
 /*
@@ -46,6 +53,7 @@ export interface SipEndpointConfig {
   rejectUnauthorized?: boolean | undefined;
   rtpPortMin?: number | undefined;
   rtpPortMax?: number | undefined;
+  srtpMode?: SipSrtpMode | undefined;
 }
 
 export interface SipCallInput {
@@ -85,7 +93,7 @@ export interface SipBridgeLegResult {
   callerHungUp: boolean;
 }
 
-interface SipTransportHandle {
+export interface SipTransportHandle {
   localAddress: string;
   localPort: number;
   transportName: "UDP" | "TCP" | "TLS";
@@ -121,6 +129,49 @@ function stripNonSipUserChars(target: string): string {
   return (target || "").trim().replace(/\s+/g, "");
 }
 
+function negotiateOutboundSrtp(
+  srtpMode: SipSrtpMode,
+  localOffers: Array<SdpCryptoAttribute>,
+  answer: ParsedSdpAnswer,
+): { send: SrtpContext; receive: SrtpContext } | null {
+  if (srtpMode === "off") {
+    return null;
+  }
+
+  for (const remoteAttr of answer.cryptoAttributes) {
+    const localMatch: SdpCryptoAttribute | undefined =
+      localOffers.find((l: SdpCryptoAttribute): boolean => {
+        return l.tag === remoteAttr.tag && l.suite === remoteAttr.suite;
+      }) ||
+      localOffers.find((l: SdpCryptoAttribute): boolean => {
+        return l.suite === remoteAttr.suite;
+      });
+
+    if (localMatch) {
+      return {
+        send: new SrtpContext({
+          suite: localMatch.suite,
+          masterKey: localMatch.masterKey,
+          masterSalt: localMatch.masterSalt,
+        }),
+        receive: new SrtpContext({
+          suite: remoteAttr.suite,
+          masterKey: remoteAttr.masterKey,
+          masterSalt: remoteAttr.masterSalt,
+        }),
+      };
+    }
+  }
+
+  if (srtpMode === "required") {
+    throw new Error(
+      "SRTP is required by policy, but the remote peer did not negotiate a matching SDES-SRTP crypto suite.",
+    );
+  }
+
+  return null;
+}
+
 function randomBranch(): string {
   return `z9hG4bK${crypto.randomBytes(8).toString("hex")}`;
 }
@@ -129,7 +180,7 @@ function randomTag(): string {
   return crypto.randomBytes(6).toString("hex");
 }
 
-function openSipTransport(
+export function openSipTransport(
   config: SipEndpointConfig,
   connectTimeoutMs: number,
 ): Promise<SipTransportHandle> {
@@ -274,7 +325,7 @@ function openSipTransport(
         }
 
         if (config.customCaPem) {
-          tlsOpts.ca = config.customCaPem;
+          tlsOpts.ca = [...tls.rootCertificates, config.customCaPem];
         }
 
         sock = tls.connect(tlsOpts, () => {
@@ -433,9 +484,15 @@ export default class SipClient {
         portMax: this.endpoint.rtpPortMax,
       });
 
+      const srtpMode: SipSrtpMode = this.endpoint.srtpMode || "off";
+      const localSdesOffers: Array<SdpCryptoAttribute> =
+        srtpMode !== "off" ? generateDefaultSdesOffers() : [];
+
       const sdpOffer: string = buildSdpOffer({
         localIp: transport.localAddress,
         localRtpPort,
+        srtpMode,
+        cryptoAttributes: localSdesOffers,
       });
 
       // Synthesize offline TTS audio up front so playback starts instantaneously on 200 OK.
@@ -653,9 +710,50 @@ export default class SipClient {
         };
       }
 
-      // Step 3: 200 OK -> parse SDP answer, configure RTP, send ACK
+      // Step 3: 200 OK -> parse SDP answer, negotiate SRTP if configured, configure RTP, send ACK
       const answeredAt: number = Date.now();
       const sdpAnswer: ParsedSdpAnswer = parseSdpAnswer(finalResp.body);
+
+      try {
+        const srtpPair: { send: SrtpContext; receive: SrtpContext } | null =
+          negotiateOutboundSrtp(srtpMode, localSdesOffers, sdpAnswer);
+        if (srtpPair) {
+          rtp.configureSrtp(srtpPair);
+        }
+      } catch (srtpErr: unknown) {
+        await sendAck(cseq - 1, finalToHeader);
+        const byeCSeq: number = cseq++;
+        const byeTo: string = toTag
+          ? `${toHeaderBase};tag=${toTag}`
+          : finalToHeader;
+        const byePdu: Buffer = serializeSipRequest({
+          method: "BYE",
+          requestUri,
+          headers: [
+            [
+              "Via",
+              `SIP/2.0/${transport.transportName} ${transport.localAddress}:${transport.localPort};branch=${randomBranch()};rport`,
+            ],
+            ["Max-Forwards", "70"],
+            ["From", fromHeader],
+            ["To", byeTo],
+            ["Call-ID", sipCallId],
+            ["CSeq", `${byeCSeq} BYE`],
+            ["Contact", contactHeader],
+          ],
+        });
+        await transport.send(byePdu).catch(() => {});
+        return {
+          callId: sipCallId,
+          outcome: "failed",
+          sipStatusCode: 488,
+          statusMessage: scrubSdpCryptoKeys(
+            srtpErr instanceof Error ? srtpErr.message : String(srtpErr),
+          ),
+          durationSeconds: 0,
+        };
+      }
+
       rtp.configureRemote({
         remoteIp: sdpAnswer.remoteIp,
         remotePort: sdpAnswer.remoteRtpPort,
@@ -818,9 +916,15 @@ export default class SipClient {
         portMax: this.endpoint.rtpPortMax,
       });
 
+      const srtpMode: SipSrtpMode = this.endpoint.srtpMode || "off";
+      const localSdesOffers: Array<SdpCryptoAttribute> =
+        srtpMode !== "off" ? generateDefaultSdesOffers() : [];
+
       const sdpOffer: string = buildSdpOffer({
         localIp: transport.localAddress,
         localRtpPort,
+        srtpMode,
+        cryptoAttributes: localSdesOffers,
       });
 
       const sendAck: (
@@ -1096,9 +1200,48 @@ export default class SipClient {
         };
       }
 
-      // 200 OK -> configure callee RTP, send ACK, and bridge bidirectional audio!
+      // 200 OK -> configure callee RTP (+ SRTP), send ACK, and bridge bidirectional audio!
       const answeredAt: number = Date.now();
       const sdpAnswer: ParsedSdpAnswer = parseSdpAnswer(finalResp.body);
+
+      try {
+        const srtpPair: { send: SrtpContext; receive: SrtpContext } | null =
+          negotiateOutboundSrtp(srtpMode, localSdesOffers, sdpAnswer);
+        if (srtpPair) {
+          calleeRtp.configureSrtp(srtpPair);
+        }
+      } catch {
+        await sendAck(cseq - 1, finalToHeader);
+        const failToTag: string = extractTagFromHeader(finalToHeader);
+        const byeCSeq: number = cseq++;
+        const byePdu: Buffer = serializeSipRequest({
+          method: "BYE",
+          requestUri,
+          headers: [
+            [
+              "Via",
+              `SIP/2.0/${transport.transportName} ${transport.localAddress}:${transport.localPort};branch=${randomBranch()};rport`,
+            ],
+            ["Max-Forwards", "70"],
+            ["From", fromHeader],
+            [
+              "To",
+              failToTag ? `${toHeaderBase};tag=${failToTag}` : finalToHeader,
+            ],
+            ["Call-ID", sipCallId],
+            ["CSeq", `${byeCSeq} BYE`],
+            ["Contact", contactHeader],
+          ],
+        });
+        await transport.send(byePdu).catch(() => {});
+        return {
+          status: "failed",
+          sipStatusCode: 488,
+          durationSeconds: 0,
+          callerHungUp: false,
+        };
+      }
+
       calleeRtp.configureRemote({
         remoteIp: sdpAnswer.remoteIp,
         remotePort: sdpAnswer.remoteRtpPort,

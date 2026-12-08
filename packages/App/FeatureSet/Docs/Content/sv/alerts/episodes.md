@@ -26,7 +26,7 @@ flowchart TB
 ```
 
 - **Regelns villkor** avgör vilka larm den gäller för. En regel utan villkor gäller för varje nytt larm.
-- **Grupperingsnyckeln** avgör vilka larm som delar en episod: de med samma monitor, samma allvarlighetsgrad, samma titel, de i tjänster som anropar varandra på tjänstekartan, eller den kombination som regeln grupperar efter. En regel som inte grupperar efter något lägger varje larm som den matchar i en enda episod.
+- **Grupperingsnyckeln** avgör vilka larm som delar en episod: de med samma monitor, samma påverkade resurs, samma allvarlighetsgrad, samma titel, de i tjänster som anropar varandra på tjänstekartan, eller den kombination som regeln grupperar efter. En regel som inte grupperar efter något lägger varje larm som den matchar i en enda episod.
 - **Tidsfönstret** avgör hur länge en episod fortsätter att ta emot larm. När det är påslaget ansluter ett larm bara om det kommer inom fönstret efter episodens senaste larm. När det är avslaget fortsätter matchande larm att ansluta tills episoden är löst.
 - **Vänta på fler larm** avgör när en ny episod öppnas. När det är avslaget, som en ny regel börjar på, öppnar det första matchande larmet en. När det är påslaget väntar ett larm ensamt tills så många matchande larm i dess grupp som du har angett pågår, och då öppnas en enda episod med alla larmen. Se [Öppna en episod bara för flera larm](#öppna-en-episod-bara-för-flera-larm).
 
@@ -41,11 +41,12 @@ Gå till **Larm → Regler → Grupperingsregler**. Avsnittet **Regler** i sidom
 
 ### Börja från en mall
 
-Ett projekt utan grupperingsregler ser fem färdiga regler i stället för en tom lista; när du har regler öppnar **Skapa från mall** på kortet dem. **Lägg till regel** sparar en med ett enda klick, aktiverad, sist i listen och gällande för varje nytt larm. Redigera den efteråt som vilken annan regel som helst.
+Ett projekt utan grupperingsregler ser sex färdiga regler i stället för en tom lista; när du har regler öppnar **Skapa från mall** på kortet dem. **Lägg till regel** sparar en med ett enda klick, aktiverad, sist i listen och gällande för varje nytt larm. Redigera den efteråt som vilken annan regel som helst.
 
 | Mall                                          | Grupperar                                                                     | Tidsfönster |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
 | **Gruppera larm från samma monitor**       | En episod per monitor                                                         | 30 minuter  |
+| **Gruppera larm på samma påverkade resurs** | En episod per påverkad resurs, även från olika monitorer | 30 minuter  |
 | **Gruppera larm som sker samtidigt**          | En gemensam episod, oavsett monitor                                           | 10 minuter  |
 | **Gruppera larm i anslutna tjänster** | En episod för tjänster som anropar varandra på tjänstekartan | 30 minuter  |
 | **Gruppera larm efter allvarlighetsgrad**     | En episod per allvarlighetsgrad                                               | 30 minuter  |
@@ -56,7 +57,7 @@ Ett projekt utan grupperingsregler ser fem färdiga regler i stället för en to
 :::steps
 #### Svara på hur det ska grupperas
 
-Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa grupperingsregel för larm** på kortet när du har regler. I steget **Gruppering** ställer **Gruppera larm efter** en enda fråga: **Monitor**, **Allt tillsammans**, **Anslutna tjänster**, **Allvarlighetsgrad**, **Titel** eller **Anpassad**. **Namn** följer ditt svar tills du skriver ett eget.
+Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa grupperingsregel för larm** på kortet när du har regler. I steget **Gruppering** ställer **Gruppera larm efter** en enda fråga: **Monitor**, **Berörd resurs**, **Allt tillsammans**, **Anslutna tjänster**, **Allvarlighetsgrad**, **Titel** eller **Anpassad**. **Namn** följer ditt svar tills du skriver ett eget.
 
 #### Ställ in tidsfönstret
 
@@ -64,7 +65,7 @@ Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa gruppering
 
 #### Kombinera fält, för Anpassad
 
-**Anpassad** lägger till ett steg **Gruppera efter** med sex reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter**, **Gruppera efter övervakningsetiketter** och **Gruppera efter anslutna tjänster**. Etiketter grupperar efter sin exakta uppsättning.
+**Anpassad** lägger till ett steg **Gruppera efter** med sju reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter**, **Gruppera efter övervakningsetiketter**, **Gruppera efter anslutna tjänster** och **Gruppera efter påverkad resurs**. Etiketter grupperar efter sin exakta uppsättning.
 
 #### Avgränsa den
 

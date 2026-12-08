@@ -101,8 +101,8 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | एट्रिब्यूट | मान |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, या `none` जब किसी को कुछ नहीं सौंपा गया |
-| `notification.provider.config` | इंस्टॉलेशन के अपने खाते और सेटिंग्स के लिए `global`; किसी प्रोजेक्ट के अपने Twilio खाते, SMTP सर्वर, वेबहुक या वर्कस्पेस कनेक्शन के लिए `project`, जिनकी विफलताएँ ठीक करना प्रोजेक्ट का काम है |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, या `none` जब किसी को कुछ नहीं सौंपा गया |
+| `notification.provider.config` | इंस्टॉलेशन के अपने खाते और सेटिंग्स के लिए `global`; किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता, SMTP सर्वर, वेबहुक या वर्कस्पेस कनेक्शन के लिए `project`, जिनकी विफलताएँ ठीक करना प्रोजेक्ट का काम है |
 | `notification.on_call_page` | ऑन-कॉल पेज की सूचना के लिए `true`, वरना `false` |
 | `outcome` | `success`, `failure` या `not_sent`, जैसा नीचे है |
 | `notification.destination` | Slack, Microsoft Teams और Mattermost: एक व्यक्ति को `direct_message`, किसी चैनल या Teams ग्रुप चैट में पोस्ट के लिए `channel`, इनकमिंग वेबहुक के लिए `incoming_webhook`, जैसे किसी स्थिति पृष्ठ सब्सक्राइबर का। वेबहुक: किसी स्थिति पृष्ठ सब्सक्राइबर के अपने वेबहुक के लिए `status_page_subscriber`। किसी व्यक्ति के वेबहुक और बाक़ी सभी चैनलों पर यह नहीं होता |
@@ -121,16 +121,31 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | चैनल | प्रदाता | `outcome` | अवधि |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | जब तक Twilio स्थिति न बताए |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | जब तक गेटवे स्थिति न बताए |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | जब तक SMPP सर्वर स्थिति न बताए |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | जब तक AWS स्थिति न बताए |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | जब तक Telnyx स्थिति न बताए |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | जब तक Vonage स्थिति न बताए |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | जब तक Plivo स्थिति न बताए |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | जब तक Azure स्थिति न बताए |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | जब तक Sinch स्थिति न बताए |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | जब तक कॉल उठाई न जाए, वरना ख़त्म न हो |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | जब तक गेटवे स्थिति न बताए |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | जब तक Telnyx स्थिति न बताए |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | जब तक Vonage स्थिति न बताए |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | जब तक Plivo स्थिति न बताए |
+| `call` | `azure_communication_services` | `not_answered`, `failed` | जब तक Azure स्थिति न बताए |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | जब तक Sinch स्थिति न बताए |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | जब तक SIP वॉइस गेटवे स्थिति न बताए |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | मापा नहीं जाता: रसीद बताती है कि Apple या Google ने पुश लिया या नहीं, कब यह नहीं |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | जब तक Meta स्थिति न बताए |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | जब तक मेल सेवा न बताए |
 
-जो कॉल बजकर रह गई, व्यस्त थी या अस्वीकार हुई, वह `not_answered` है। जो ऐप अब मौजूद नहीं, उसे भेजा पुश `undelivered` है, पढ़ा गया WhatsApp संदेश डिलीवर गिना जाता है, और जो ईमेल हमेशा के लिए बाउंस हुआ, वह `undelivered` है। स्पैम चिह्नित ईमेल केवल शिकायत दर के लिए गिना जाता है: वह पहुँच गया था। `notification.provider.config` केवल किसी प्रोजेक्ट के अपने Twilio खाते पर SMS और कॉल के लिए `project` होता है।
+जो कॉल बजकर रह गई, व्यस्त थी या अस्वीकार हुई, वह `not_answered` है। जो ऐप अब मौजूद नहीं, उसे भेजा पुश `undelivered` है, पढ़ा गया WhatsApp संदेश डिलीवर गिना जाता है, और जो ईमेल हमेशा के लिए बाउंस हुआ, वह `undelivered` है। स्पैम चिह्नित ईमेल केवल शिकायत दर के लिए गिना जाता है: वह पहुँच गया था। `notification.provider.config` केवल किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता पर SMS और कॉल के लिए `project` होता है।
 
 स्थितियाँ सिर्फ़ वहीं आती हैं जहाँ प्रदाता उन्हें बता सकता है:
 
-- SMS और कॉल: Twilio के ज़रिए, जब Twilio आपके सर्वर तक उसके `HOST` पर पहुँच सके ([Twilio इंटीग्रेशन](/docs/self-hosted/twilio-integration#3-नेटवर्क-एक्सेस-कॉन्फ़िगर-करें) देखें)। SMS और कॉल गेटवे कोई स्थिति नहीं बताता।
+- SMS और कॉल: प्रदाता से, जब वह आपके सर्वर तक उसके `HOST` पर पहुँच सके (Twilio के लिए [Twilio इंटीग्रेशन](/docs/self-hosted/twilio-integration#3-नेटवर्क-एक्सेस-कॉन्फ़िगर-करें) देखें), और SMPP सर्वर से उसके अपने कनेक्शन पर। HTTP टेम्पलेट, SNPP और Amazon SNS प्रदाता कोई स्थिति नहीं बताते, और SMS और कॉल गेटवे उन्हें तभी बताता है जब उसका कॉन्फ़िगरेशन `enableStatusCallback` को `true` पर सेट करता है।
 - WhatsApp: जब Meta का वेबहुक आपके इंस्टॉलेशन के लिए सेट हो।
 - पुश: Expo की रसीदों से, जिन्हें OneUptime पुश के लगभग 15 मिनट बाद पढ़ता है, पुश रिले के ज़रिए भी। पुश भेजने वाला इंस्टॉलेशन उसे गिनता है।
 - ईमेल: सर्वर की अपनी सेटिंग्स से भेजे गए ईमेल के लिए, जब सर्वर अपनी मेल सेवा के इवेंट पढ़ता है ([बाउंस और स्पैम शिकायतें पढ़ें](/docs/emails/email-providers#बाउंस-और-स्पैम-शिकायतें-पढ़ें) देखें)।

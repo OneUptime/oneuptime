@@ -8,6 +8,7 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
+  NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
 import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
@@ -20,6 +21,7 @@ import UserNotificationStatus from "Common/Types/UserNotification/UserNotificati
 import { TwilioMessageKind } from "Common/Utils/Project/TwilioAccount";
 import { getGlobalChannelProviderConfig } from "../../Config";
 import ProviderHttpClient from "../../Utils/ProviderHttpClient";
+import { getProviderConfigOfAccount } from "../../Utils/StatusCallbackProviderConfig";
 
 const AWS_SNS_HOST_PATTERN: RegExp =
   /^sns\.[a-z]{2}(?:-gov)?-[a-z]{2,12}-[0-9]{1,2}\.amazonaws\.com(?:\.cn)?$/i;
@@ -83,13 +85,27 @@ function timingSafeEquals(a: string, b: string): boolean {
 }
 
 export async function verifyAwsWebhookToken(token: string): Promise<boolean> {
+  return (await findAwsWebhookTokenAccount(token)) !== null;
+}
+
+/*
+ * The account whose SNS subscription an event came in on, by the
+ * webhookVerifyToken in its address: the installation's own AWS End User
+ * Messaging config, or a project's. Null when no config has the token.
+ */
+export async function findAwsWebhookTokenAccount(
+  token: string,
+): Promise<NotificationProviderConfig | null> {
   const cleanToken: string = (token || "").trim();
 
   if (!cleanToken) {
-    return false;
+    return null;
   }
 
-  const candidateTokens: Array<string> = [];
+  const candidateTokens: Array<{
+    token: string;
+    account: NotificationProviderConfig;
+  }> = [];
 
   const globalSms: ResolvedCallAndSmsProviderConfig | null =
     await getGlobalChannelProviderConfig(TwilioMessageKind.SMS);
@@ -99,9 +115,10 @@ export async function verifyAwsWebhookToken(token: string): Promise<boolean> {
     typeof globalSms.providerSecrets?.["webhookVerifyToken"] === "string" &&
     globalSms.providerSecrets["webhookVerifyToken"].trim()
   ) {
-    candidateTokens.push(
-      globalSms.providerSecrets["webhookVerifyToken"].trim(),
-    );
+    candidateTokens.push({
+      token: globalSms.providerSecrets["webhookVerifyToken"].trim(),
+      account: NotificationProviderConfig.Global,
+    });
   }
 
   const projectConfigs: Array<ProjectCallSMSConfig> =
@@ -124,26 +141,31 @@ export async function verifyAwsWebhookToken(token: string): Promise<boolean> {
     const t: unknown = parsed["webhookVerifyToken"];
 
     if (typeof t === "string" && t.trim()) {
-      candidateTokens.push(t.trim());
+      candidateTokens.push({
+        token: t.trim(),
+        account: NotificationProviderConfig.Project,
+      });
     }
   }
 
   for (const expected of candidateTokens) {
-    if (timingSafeEquals(cleanToken, expected)) {
-      return true;
+    if (timingSafeEquals(cleanToken, expected.token)) {
+      return expected.account;
     }
   }
 
-  return false;
+  return null;
 }
 
 export async function processAwsSmsStatusCallback(data: {
   token: string;
   body: JSONObject;
 }): Promise<{ statusCode: number; message: string }> {
-  const authorized: boolean = await verifyAwsWebhookToken(data.token);
+  // The account whose SNS topic the event came in on: the SMS went out on it.
+  const account: NotificationProviderConfig | null =
+    await findAwsWebhookTokenAccount(data.token);
 
-  if (!authorized) {
+  if (!account) {
     return { statusCode: 403, message: "Forbidden" };
   }
 
@@ -280,6 +302,7 @@ export async function processAwsSmsStatusCallback(data: {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.AwsEndUserMessaging,
+      providerConfig: getProviderConfigOfAccount(account),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
       status:
         nextStatus === SmsStatus.Delivered

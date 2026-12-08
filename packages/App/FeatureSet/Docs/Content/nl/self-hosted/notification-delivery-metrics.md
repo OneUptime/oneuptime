@@ -101,8 +101,8 @@ Elk attribuut bevat een van een paar vaste waarden, nooit een project, een perso
 | Attribuut | Waarden |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, of `none` als er aan geen enkele iets werd overgedragen |
-| `notification.provider.config` | `global` voor het eigen account en de eigen instellingen van de installatie; `project` voor het eigen Twilio-account, de SMTP-server, de webhook of de werkruimteverbinding van een project, waarvan het project de fouten moet oplossen |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, of `none` als er aan geen enkele iets werd overgedragen |
+| `notification.provider.config` | `global` voor het eigen account en de eigen instellingen van de installatie; `project` voor de eigen sms- en belprovider, de SMTP-server, de webhook of de werkruimteverbinding van een project, waarvan het project de fouten moet oplossen |
 | `notification.on_call_page` | `true` voor een melding van een oproep, anders `false` |
 | `outcome` | `success`, `failure` of `not_sent`, zoals hieronder |
 | `notification.destination` | Slack, Microsoft Teams en Mattermost: `direct_message` naar één persoon, `channel` voor een bericht in een kanaal of een Teams-groepschat, `incoming_webhook` voor een inkomende webhook, zoals die van een abonnee van een statuspagina. Webhooks: `status_page_subscriber` voor de eigen webhook van een abonnee van een statuspagina. Ontbreekt bij de webhook van een persoon en bij alle andere kanalen |
@@ -121,16 +121,31 @@ Een bericht naar de eigen webhook van een abonnee van een statuspagina telt éé
 | Kanaal | Provider | `outcome` | Duur |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Tot Twilio de status meldt |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Tot de gateway de status meldt |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Tot de SMPP-server de status meldt |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Tot AWS de status meldt |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Tot Telnyx de status meldt |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Tot Vonage de status meldt |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Tot Plivo de status meldt |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Tot Azure de status meldt |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Tot Sinch de status meldt |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Tot het gesprek werd opgenomen, of anders tot het eindigde |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Tot de gateway de status meldt |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Tot Telnyx de status meldt |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Tot Vonage de status meldt |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Tot Plivo de status meldt |
+| `call` | `azure_communication_services` | `not_answered`, `failed` | Tot Azure de status meldt |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Tot Sinch de status meldt |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Tot de SIP Voice Gateway de status meldt |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Niet getimed: een ontvangstbewijs zegt of Apple of Google de push heeft aangenomen, niet wanneer |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Tot Meta de status meldt |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Tot de maildienst het meldt |
 
-Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, een gelezen WhatsApp-bericht telt als bezorgd, en een e-mail die definitief onbestelbaar was, is `undelivered`. Een e-mail die als spam is gemarkeerd, telt alleen mee voor het klachtenpercentage: hij is aangekomen. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via het eigen Twilio-account van een project.
+Een gesprek dat onbeantwoord bleef, in gesprek was of werd geweigerd, is `not_answered`. Een push naar een app die er niet meer is, is `undelivered`, een gelezen WhatsApp-bericht telt als bezorgd, en een e-mail die definitief onbestelbaar was, is `undelivered`. Een e-mail die als spam is gemarkeerd, telt alleen mee voor het klachtenpercentage: hij is aangekomen. `notification.provider.config` is alleen `project` voor sms-berichten en gesprekken via de eigen sms- en belprovider van een project.
 
 Statussen komen alleen binnen waar de provider ze kan melden:
 
-- Sms-berichten en gesprekken: via Twilio, als Twilio uw server kan bereiken op de `HOST` ervan (zie [Twilio-integratie](/docs/self-hosted/twilio-integration#3-configureer-netwerktoegang)). De sms- en belgateway meldt er geen.
+- Sms-berichten en gesprekken: van de provider, als die uw server kan bereiken op de `HOST` ervan (voor Twilio, zie [Twilio-integratie](/docs/self-hosted/twilio-integration#3-configureer-netwerktoegang)), en van de SMPP-server over diens eigen verbinding. De providers HTTP-sjabloon, SNPP en Amazon SNS melden er geen, en de sms- en belgateway meldt ze alleen als de configuratie ervan `enableStatusCallback` op `true` zet.
 - WhatsApp: als de webhook van Meta voor uw installatie is ingesteld.
 - Push: uit de ontvangstbewijzen van Expo, die OneUptime ongeveer 15 minuten na de push leest, ook via de push-relay. De installatie die de push verstuurde, telt hem.
 - E-mail: voor een e-mail die via de eigen instellingen van de server is verstuurd, wanneer de server de gebeurtenissen van zijn maildienst leest (zie [Bounces en spamklachten lezen](/docs/emails/email-providers#bounces-en-spamklachten-lezen)).

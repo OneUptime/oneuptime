@@ -113,7 +113,7 @@ Geen enkel project op dit OneUptime biedt nog single sign-on voor het domein van
 :::
 
 :::details Een beveiligingssleutel is uw enige tweede factor
-De app kan geen beveiligingssleutel gebruiken. Meld u aan met een van uw back-upcodes, of voeg in het dashboard een authenticator-app aan uw account toe: zie [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen).
+De app kan geen beveiligingssleutel gebruiken. Meld u aan met een van uw back-upcodes, of voeg in het dashboard een authenticator-app aan uw account toe: zie [Tweefactorauthenticatie aanzetten](/docs/introduction/your-account#tweefactorauthenticatie-aanzetten).
 :::
 
 :::details Aanmelden met een passkey mislukt

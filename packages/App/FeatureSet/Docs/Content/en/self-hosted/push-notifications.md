@@ -135,7 +135,7 @@ While push is off:
 - A page through a push rule is not sent. The person's on-call log says `Push notification not sent: Push notifications are turned off on this server.`
 - On-call readiness counts push devices as unusable, and the fallback skips them. Someone whose only verified method is a push device shows as not reachable.
 
-To keep reaching people on their phones, add a [custom channel](/docs/self-hosted/custom-notification-channels) for your own app or gateway. Each OneUptime server reads the switch again within 10 seconds of a change. When push is turned back on, devices are registered again from the mobile app the next time it starts, or from the browser.
+To keep reaching people on their phones, add a [custom channel](/docs/self-hosted/custom-notification-channels) for your own app or gateway. Each OneUptime server reads the switch again within 10 seconds of a change. When push is turned back on, devices are registered again from the mobile app the next time it starts, or from the browser. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## Critical On-Call Alerts (Overriding Silent Mode)
 

@@ -256,11 +256,11 @@ Open de statuspagina, kies **Monitorgroepregels** in de sectie **Regels** van he
 
 Voeg op **Overeenkomst** minstens één voorwaarde toe op **Monitorgroeplabels** (een monitorgroep met een van die labels komt overeen) of **Naam van monitorgroep**. De naam accepteert een hoofdletterongevoelige reguliere expressie (`^team-.*`) of een jokerteken `*` (`*checkout*`); `.*` komt met elke monitorgroep overeen.
 
-### De groep kiezen
+### Kiezen waar de monitorgroepen komen
 
 Kies op **Groep** de groep bij **Monitorgroepen toevoegen aan**, of laat het leeg om de monitorgroepen bovenaan de pagina toe te voegen. De **Naam** van de regel wordt daaruit ingevuld, zoals "Monitorgroepen toevoegen aan Website". **Meer velden** bevat dezelfde weergaveopties als bij een monitorregel.
 
-### De regel opslaan
+### De monitorgroepregel opslaan
 
 De regel draait meteen tegen elke monitorgroep die al bestaat. Elke rij die hij toevoegt, krijgt de naam van zijn monitorgroep.
 :::

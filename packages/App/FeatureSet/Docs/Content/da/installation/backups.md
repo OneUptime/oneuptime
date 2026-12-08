@@ -151,7 +151,7 @@ Angiv **Lagerkonto** og **Container**, og vælg under **Log ind med**, hvordan d
 
 ### Andet S3-kompatibelt lager
 
-For Ceph, DigitalOcean Spaces, Hetzner Object Storage og alt lager med en S3 API angiver du dets S3-adresse som **Endpoint**, og derefter **Bucket** og en adgangsnøgle. **Region** under **Flere felter** skal kun angives, hvis lageret beder om en. Står den tom, læses den fra endpointet, ellers er den `us-east-1`.
+For Ceph, DigitalOcean Spaces, Hetzner Object Storage og alt lager med en S3 API angiver du dets S3-adresse som **Endpoint**, og derefter **Bucket** og en adgangsnøgle. **Region** under **Flere felter** skal kun angives, hvis lageret beder om en. Står den tom, læses den fra endpointet, ellers er den `us-east-1`. Når et internt Ceph RGW- eller MinIO-endepunkt bruger et HTTPS-certifikat signeret af en privat CA, skal du angive `ssl.trustedCaBundle` i Helm eller `TRUSTED_CA_CERTIFICATES_FILE` i Docker Compose, så både OneUptime og ClickHouse automatisk har tillid til det uden at deaktivere TLS-verifikation.
 
 ## Tidsplan og opbevaring
 

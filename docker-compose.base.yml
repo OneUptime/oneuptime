@@ -968,6 +968,11 @@ services:
       SIP_PASSWORD: ${SIP_PASSWORD:-}
       SIP_FROM_NUMBER: ${SIP_FROM_NUMBER:-}
       SIP_LOCAL_IP: ${SIP_LOCAL_IP:-}
+      SIP_SRTP_MODE: ${SIP_SRTP_MODE:-off}
+      SIP_REGISTER_ENABLED: ${SIP_REGISTER_ENABLED:-false}
+      SIP_REGISTER_EXPIRES: ${SIP_REGISTER_EXPIRES:-300}
+      SIP_AUTH_USERNAME: ${SIP_AUTH_USERNAME:-}
+      SIP_PUBLIC_HOST: ${SIP_PUBLIC_HOST:-}
       TTS_ENGINE: ${SIP_TTS_ENGINE:-auto}
       PIPER_VOICES_DIR: /voices
       RTP_PORT_MIN: ${SIP_RTP_PORT_MIN:-10000}
@@ -976,12 +981,17 @@ services:
       SIP_LISTEN_PORT: ${SIP_LISTEN_PORT:-5060}
       SIP_LISTEN_TRANSPORT: ${SIP_LISTEN_TRANSPORT:-both}
       SIP_INBOUND_ALLOWED_IPS: ${SIP_INBOUND_ALLOWED_IPS:-}
+      NODE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
     ports:
       - "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/udp"
       - "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/tcp"
       - "${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}:${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}/udp"
     volumes:
       - sip-voice-gateway-voices:/voices
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     logging:
       driver: "json-file"
       options:
@@ -1019,6 +1029,10 @@ services:
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE:-0}
       CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
       CLICKHOUSE_INDEX_MARK_CACHE_SIZE: ${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}
+      # Consumed via `from_env` in Clickhouse/config.d/trusted-ca.xml so
+      # ClickHouse trusts your internal PKI CA for S3/Ceph/MinIO backups
+      # and cold-tier storage when TRUSTED_CA_CERTIFICATES_FILE is set.
+      CLICKHOUSE_EXTRA_CA_CERTS: ${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}
     networks:
       - oneuptime
     volumes:
@@ -1055,6 +1069,13 @@ services:
       # disable the 8 GiB uncompressed cache, bound mark caches, and raise
       # max_concurrent_queries to 10000 (matching Helm).
       - ./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml
+      # Internal PKI CA drop-in: trusts TRUSTED_CA_CERTIFICATES_FILE when set
+      # for S3/Ceph/MinIO backups and cold-tier storage.
+      - ./Clickhouse/config.d/trusted-ca.xml:/etc/clickhouse-server/config.d/trusted-ca.xml
+      - type: bind
+        source: ${TRUSTED_CA_CERTIFICATES_FILE:-./certs/README.md}
+        target: /etc/oneuptime/trusted-ca-certificates.pem
+        read_only: true
     # The server's own /ping over HTTP, as Helm's probes ask it: no
     # clickhouse-client start, login or query every 10 s, and no rows in
     # system.query_log (#12143).

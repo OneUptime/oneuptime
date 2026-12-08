@@ -142,8 +142,9 @@ describe("AffectedResourceGroupingKey", () => {
       jest
         .spyOn(MonitorService, "findBy")
         .mockImplementation(async (args: FindBy<Monitor>) => {
-          const queryIds: unknown = (args.query as Record<string, unknown>)
-            ?._id;
+          const queryIds: unknown = (args.query as Record<string, unknown>)?.[
+            "_id"
+          ];
           const raw: string = JSON.stringify(queryIds);
           if (raw.includes(monitorIcmp.id!.toString())) {
             return [monitorIcmp];

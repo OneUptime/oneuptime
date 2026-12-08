@@ -1,6 +1,6 @@
 # OneUptime-gezondheid
 
-OneUptime controleert zichzelf elke 5 minuten: zijn databases, zijn achtergrondtaken, zijn sondes, zijn adres en zijn instellingen. Wat aandacht nodig heeft, staat bovenaan **OneUptime-gezondheid** in het Admin Dashboard, het ergste eerst. Op de server tonen `npm run doctor` bij Docker Compose, en `helm test` en `diagnose.sh` bij Kubernetes, dezelfde bevindingen. Elke bevinding linkt naar haar sectie op deze pagina, of naar de handleiding die haar volledig behandelt.
+OneUptime controleert zichzelf elke 5 minuten: zijn databases, zijn achtergrondtaken, zijn sondes, zijn adres en zijn instellingen. Wat aandacht nodig heeft, staat bovenaan **OneUptime-gezondheid** in het Admin Dashboard, het ergste eerst. Op de server tonen `npm run doctor` bij Docker Compose, `docker compose -f compose.quickstart.yml run --rm doctor` bij de zelfstandige snelstart, en `helm test` en `diagnose.sh` bij Kubernetes, dezelfde bevindingen. Elke bevinding linkt naar haar sectie op deze pagina, of naar de handleiding die haar volledig behandelt.
 
 :::cards
 - [Voordat u begint](#voordat-u-begint): Waar de bevindingen staan, en de opdrachten die deze pagina gebruikt.
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab Zelfstandige snelstart
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+Voer ze uit naast `compose.quickstart.yml`. De doctor draait op het eigen image van OneUptime en heeft dus de repository noch Node.js nodig: zie [Zelfstandige snelstart](/docs/installation/docker-compose#zelfstandige-snelstart-geen-clone-geen-nodejs).
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix
@@ -1122,7 +1133,7 @@ Corrigeer de waarde in uw Helm-waarden en voer `helm upgrade` uit, of start de a
 
 ### Tweefactorauthenticatie voor hoofdbeheerders
 
-Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen schakelt tweefactorauthenticatie in op het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie inschakelen](/docs/introduction/your-account#tweefactorauthenticatie-inschakelen) laat zien. Of zet **Tweefactorauthenticatie verplichten voor elke hoofdbeheerder** aan in **Admin Dashboard > Instellingen > Authenticatie**: elk van hen stelt dan bij de volgende aanmelding een authenticator-app of een beveiligingssleutel in. Tot ze dat allemaal hebben gedaan, noemt de bevinding niemand: ze zegt hoeveel er nog over zijn, en u hoeft niets te doen. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
+Een hoofdbeheerder kan elke instelling van deze server wijzigen en elk project en elke gebruiker beheren, dus een gestolen wachtwoord zou genoeg zijn om de server over te nemen. De bevinding noemt elke hoofdbeheerder die zich met alleen een wachtwoord aanmeldt. Elk van hen schakelt tweefactorauthenticatie in op het eigen profiel in het Dashboard, zoals [Tweefactorauthenticatie aanzetten](/docs/introduction/your-account#tweefactorauthenticatie-aanzetten) laat zien. Of zet **Tweefactorauthenticatie verplichten voor elke hoofdbeheerder** aan in **Admin Dashboard > Instellingen > Authenticatie**: elk van hen stelt dan bij de volgende aanmelding een authenticator-app of een beveiligingssleutel in. Tot ze dat allemaal hebben gedaan, noemt de bevinding niemand: ze zegt hoeveel er nog over zijn, en u hoeft niets te doen. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
 
 :::tabs
 @tab Docker Compose

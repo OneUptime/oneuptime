@@ -251,6 +251,9 @@ void describe("SipVoiceGateway unit tests", () => {
         codec: "PCMA",
         codecPayloadType: 8,
         telephoneEventPayloadType: 96,
+        mediaProtocol: "RTP/AVP",
+        isSrtp: false,
+        cryptoAttributes: [],
       });
 
       const noDtmfAnswer: ParsedSdpAnswer = parseSdpAnswer(
@@ -382,13 +385,26 @@ void describe("SipVoiceGateway unit tests", () => {
   });
 
   void describe("TtsEngine & HMAC helpers", () => {
-    void it("inspects Piper models and synthesizes offline synthetic PCM16 audio", async () => {
+    void it("inspects paired Piper models, resolves languages, and synthesizes offline synthetic PCM16 audio", async () => {
       const tmpDir: string = fs.mkdtempSync(
         path.join(os.tmpdir(), "sip-gw-voices-"),
       );
       try {
         fs.writeFileSync(path.join(tmpDir, "en_US-lessac-medium.onnx"), "mock");
+        fs.writeFileSync(
+          path.join(tmpDir, "en_US-lessac-medium.onnx.json"),
+          "{}",
+        );
         fs.writeFileSync(path.join(tmpDir, "de_DE-thorsten-low.onnx"), "mock");
+        fs.writeFileSync(
+          path.join(tmpDir, "de_DE-thorsten-low.onnx.json"),
+          "{}",
+        );
+        fs.writeFileSync(path.join(tmpDir, "fr_FR-siwis-medium.onnx"), "mock");
+        fs.writeFileSync(
+          path.join(tmpDir, "fr_FR-siwis-medium.onnx.json"),
+          "{}",
+        );
 
         const tts: TtsEngine = new TtsEngine({
           enginePreference: "synthetic",
@@ -399,7 +415,28 @@ void describe("SipVoiceGateway unit tests", () => {
         assert.deepEqual(info.piperVoices, [
           "de_DE-thorsten-low.onnx",
           "en_US-lessac-medium.onnx",
+          "fr_FR-siwis-medium.onnx",
         ]);
+        assert.deepEqual(info.orphanedPiperVoices, []);
+        assert.equal(info.warning, undefined);
+
+        // Language matching: exact locale, primary prefix, and fallback to first model.
+        assert.equal(
+          path.basename(tts.resolvePiperModel("fr-FR") || ""),
+          "fr_FR-siwis-medium.onnx",
+        );
+        assert.equal(
+          path.basename(tts.resolvePiperModel("fr") || ""),
+          "fr_FR-siwis-medium.onnx",
+        );
+        assert.equal(
+          path.basename(tts.resolvePiperModel("de-DE") || ""),
+          "de_DE-thorsten-low.onnx",
+        );
+        assert.equal(
+          path.basename(tts.resolvePiperModel("ja-JP") || ""),
+          "de_DE-thorsten-low.onnx",
+        );
 
         const pcm: Int16Array = await tts.synthesizeToPcm16Mono8k(
           "Critical database alert",
@@ -408,6 +445,99 @@ void describe("SipVoiceGateway unit tests", () => {
         assert.ok(pcm.length >= 1600);
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    void it("detects orphaned .onnx models missing .onnx.json, missing piper binary, and explicit TTS_ENGINE=piper fallback warnings", () => {
+      const tmpDir: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "sip-gw-voices-diag-"),
+      );
+      const fakeBinDir: string = fs.mkdtempSync(
+        path.join(os.tmpdir(), "sip-gw-fake-piper-"),
+      );
+      try {
+        const fakePiper: string = path.join(fakeBinDir, "piper");
+        fs.writeFileSync(fakePiper, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+        // 1. Orphaned .onnx without .onnx.json sidecar
+        fs.writeFileSync(path.join(tmpDir, "fr_FR-orphan.onnx"), "mock");
+        const orphanEngine: TtsEngine = new TtsEngine({
+          enginePreference: "auto",
+          piperBinary: fakePiper,
+          piperVoicesDir: tmpDir,
+          espeakBinary: "/nonexistent-espeak-binary",
+        });
+        const orphanInfo: TtsVoicesInfo = orphanEngine.inspect();
+        assert.equal(orphanInfo.piperBinaryAvailable, true);
+        assert.deepEqual(orphanInfo.piperVoices, []);
+        assert.deepEqual(orphanInfo.orphanedPiperVoices, ["fr_FR-orphan.onnx"]);
+        assert.equal(orphanInfo.activeEngine, "synthetic");
+        assert.match(orphanInfo.warning || "", /missing paired \.onnx\.json/i);
+
+        // 2. Explicit TTS_ENGINE=piper with no valid model pairs
+        const forcedEmpty: TtsEngine = new TtsEngine({
+          enginePreference: "piper",
+          piperBinary: fakePiper,
+          piperVoicesDir: tmpDir,
+          espeakBinary: "/nonexistent-espeak-binary",
+        });
+        const forcedEmptyInfo: TtsVoicesInfo = forcedEmpty.inspect();
+        assert.equal(forcedEmptyInfo.activeEngine, "synthetic");
+        assert.match(
+          forcedEmptyInfo.warning || "",
+          /TTS_ENGINE=piper requested.*no valid \.onnx/i,
+        );
+
+        // 3. Valid .onnx + .onnx.json pair with available piper binary -> activeEngine = "piper"
+        fs.writeFileSync(path.join(tmpDir, "fr_FR-siwis-medium.onnx"), "mock");
+        fs.writeFileSync(
+          path.join(tmpDir, "fr_FR-siwis-medium.onnx.json"),
+          "{}",
+        );
+        const readyEngine: TtsEngine = new TtsEngine({
+          enginePreference: "auto",
+          piperBinary: fakePiper,
+          piperVoicesDir: tmpDir,
+          espeakBinary: "/nonexistent-espeak-binary",
+        });
+        const readyInfo: TtsVoicesInfo = readyEngine.inspect();
+        assert.equal(readyInfo.activeEngine, "piper");
+        assert.equal(readyInfo.piperBinaryAvailable, true);
+        assert.deepEqual(readyInfo.piperVoices, ["fr_FR-siwis-medium.onnx"]);
+        assert.deepEqual(readyInfo.orphanedPiperVoices, ["fr_FR-orphan.onnx"]);
+        assert.match(readyInfo.warning || "", /fr_FR-orphan\.onnx/);
+
+        // 4. Valid models present, but piper binary is missing -> clear warning
+        const missingBinEngine: TtsEngine = new TtsEngine({
+          enginePreference: "auto",
+          piperBinary: "/nonexistent-piper-binary",
+          piperVoicesDir: tmpDir,
+          espeakBinary: "/nonexistent-espeak-binary",
+        });
+        const missingBinInfo: TtsVoicesInfo = missingBinEngine.inspect();
+        assert.equal(missingBinInfo.piperBinaryAvailable, false);
+        assert.equal(missingBinInfo.activeEngine, "synthetic");
+        assert.match(
+          missingBinInfo.warning || "",
+          /binary is not available on PATH/i,
+        );
+
+        // 5. Explicit TTS_ENGINE=piper with missing piper binary -> clear warning
+        const forcedMissingBin: TtsEngine = new TtsEngine({
+          enginePreference: "piper",
+          piperBinary: "/nonexistent-piper-binary",
+          piperVoicesDir: tmpDir,
+          espeakBinary: "/nonexistent-espeak-binary",
+        });
+        const forcedMissingBinInfo: TtsVoicesInfo = forcedMissingBin.inspect();
+        assert.equal(forcedMissingBinInfo.piperBinaryAvailable, false);
+        assert.match(
+          forcedMissingBinInfo.warning || "",
+          /TTS_ENGINE=piper requested.*binary is unavailable/i,
+        );
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.rmSync(fakeBinDir, { recursive: true, force: true });
       }
     });
 
@@ -495,12 +625,54 @@ void describe("SipVoiceGateway end-to-end live SIP + RTP + DTMF integration", ()
       (await healthRes.json()) as Record<string, unknown>;
     assert.equal(healthJson["ok"], true);
     assert.equal(healthJson["ttsEngine"], "synthetic");
+    assert.equal(typeof healthJson["piperBinaryAvailable"], "boolean");
 
     const voicesRes: Response = await fetch(`${gatewayUrl}/voices`);
     assert.equal(voicesRes.status, 200);
     const voicesJson: Record<string, unknown> =
       (await voicesRes.json()) as Record<string, unknown>;
     assert.equal(voicesJson["activeEngine"], "synthetic");
+    assert.equal(typeof voicesJson["piperBinaryAvailable"], "boolean");
+    assert.ok(Array.isArray(voicesJson["orphanedPiperVoices"]));
+
+    // Verify /voices and /healthz emit warning diagnostics for orphaned .onnx files.
+    const orphanVoicesDir: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "sip-gw-http-orphan-"),
+    );
+    try {
+      fs.writeFileSync(
+        path.join(orphanVoicesDir, "fr_FR-broken.onnx"),
+        "partial",
+      );
+      const diagGw: SipVoiceGatewayServer = new SipVoiceGatewayServer({
+        port: 0,
+        host: "127.0.0.1",
+        ttsEngine: "piper",
+        piperVoicesDir: orphanVoicesDir,
+      });
+      const diagPort: number = await diagGw.start();
+      try {
+        const diagVoices: Record<string, unknown> = (await (
+          await fetch(`http://127.0.0.1:${diagPort}/voices`)
+        ).json()) as Record<string, unknown>;
+        assert.deepEqual(diagVoices["orphanedPiperVoices"], [
+          "fr_FR-broken.onnx",
+        ]);
+        assert.match(String(diagVoices["warning"] || ""), /fr_FR-broken\.onnx/);
+
+        const diagHealth: Record<string, unknown> = (await (
+          await fetch(`http://127.0.0.1:${diagPort}/healthz`)
+        ).json()) as Record<string, unknown>;
+        assert.match(
+          String(diagHealth["ttsWarning"] || ""),
+          /fr_FR-broken\.onnx/,
+        );
+      } finally {
+        await diagGw.stop();
+      }
+    } finally {
+      fs.rmSync(orphanVoicesDir, { recursive: true, force: true });
+    }
 
     const unsignedRes: { status: number; json: Record<string, unknown> } =
       await postJson(`${gatewayUrl}/call`, {

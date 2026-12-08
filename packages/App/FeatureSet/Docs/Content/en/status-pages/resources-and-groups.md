@@ -256,11 +256,11 @@ Open the status page, pick **Monitor Group Rules** in the **Rules** section of i
 
 On **Match**, add at least one condition on **Monitor Group Labels** (a monitor group carrying any one of them matches) or **Monitor Group Name**. The name takes a case-insensitive regular expression (`^team-.*`) or a `*` wildcard (`*checkout*`); `.*` matches every monitor group.
 
-### Pick the group
+### Pick where the monitor groups go
 
 On **Group**, choose **Add Monitor Groups To**, or leave it empty to add the monitor groups at the top of the page. The rule's **Name** is filled in from it, such as "Add monitor groups to Website". **More fields** holds the same display options as a monitor rule.
 
-### Save the rule
+### Save the monitor group rule
 
 The rule runs at once against every monitor group that already exists. Each row it adds is named after its monitor group.
 :::

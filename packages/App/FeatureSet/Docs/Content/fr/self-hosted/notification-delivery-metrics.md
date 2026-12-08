@@ -101,8 +101,8 @@ Chaque attribut prend l'une de quelques valeurs fixes, jamais un projet, une per
 | Attribut | Valeurs |
 | --- | --- |
 | `notification.channel` | `email`, `sms`, `call`, `whatsapp`, `telegram`, `push`, `webhook`, `slack`, `microsoft_teams`, `mattermost`, `custom_channel` |
-| `notification.provider` | `twilio`, `sms_and_call_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, ou `none` quand rien n'a été remis à un fournisseur |
-| `notification.provider.config` | `global` pour le compte et les paramètres de l'installation ; `project` pour le propre compte Twilio, le serveur SMTP, le webhook ou la connexion à l'espace de travail d'un projet, dont les échecs relèvent du projet |
+| `notification.provider` | `twilio`, `sms_and_call_gateway`, `http_template`, `smpp`, `snpp`, `aws_end_user_messaging`, `amazon_sns`, `telnyx`, `vonage`, `plivo`, `azure_communication_services`, `sinch`, `sip_voice_gateway`, `smtp`, `sendgrid`, `amazon_ses`, `mailgun`, `postmark`, `resend`, `microsoft_graph`, `expo`, `push_relay`, `web_push`, `meta_whatsapp`, `telegram_bot_api`, `slack`, `microsoft_teams`, `mattermost`, `webhook`, `custom_channel`, ou `none` quand rien n'a été remis à un fournisseur |
+| `notification.provider.config` | `global` pour le compte et les paramètres de l'installation ; `project` pour le propre fournisseur de SMS et d'appels, le serveur SMTP, le webhook ou la connexion à l'espace de travail d'un projet, dont les échecs relèvent du projet |
 | `notification.on_call_page` | `true` pour une notification d'une alerte d'astreinte, sinon `false` |
 | `outcome` | `success`, `failure` ou `not_sent`, comme ci-dessous |
 | `notification.destination` | Slack, Microsoft Teams et Mattermost : `direct_message` vers une personne, `channel` pour une publication dans un canal ou une conversation de groupe Teams, `incoming_webhook` pour un webhook entrant, comme celui d'un abonné à une page de statut. Webhooks : `status_page_subscriber` pour le webhook propre d'un abonné à une page de statut. Absent pour le webhook d'une personne et pour tous les autres canaux |
@@ -121,16 +121,31 @@ Un message vers le webhook propre d'un abonné à une page de statut compte une 
 | Canal | Fournisseur | `outcome` | Durée |
 | --- | --- | --- | --- |
 | `sms` | `twilio` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que Twilio signale le statut |
+| `sms` | `sms_and_call_gateway` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que la passerelle signale le statut |
+| `sms` | `smpp` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que le serveur SMPP signale le statut |
+| `sms` | `aws_end_user_messaging` | `delivered`, `undelivered`, `failed` | Jusqu'à ce qu'AWS signale le statut |
+| `sms` | `telnyx` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que Telnyx signale le statut |
+| `sms` | `vonage` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que Vonage signale le statut |
+| `sms` | `plivo` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que Plivo signale le statut |
+| `sms` | `azure_communication_services` | `delivered`, `undelivered`, `failed` | Jusqu'à ce qu'Azure signale le statut |
+| `sms` | `sinch` | `delivered`, `undelivered`, `failed` | Jusqu'à ce que Sinch signale le statut |
 | `call` | `twilio` | `answered`, `not_answered`, `failed` | Jusqu'à ce que l'appel soit décroché, ou sinon terminé |
+| `call` | `sms_and_call_gateway` | `answered`, `not_answered`, `failed` | Jusqu'à ce que la passerelle signale le statut |
+| `call` | `telnyx` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Telnyx signale le statut |
+| `call` | `vonage` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Vonage signale le statut |
+| `call` | `plivo` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Plivo signale le statut |
+| `call` | `azure_communication_services` | `not_answered`, `failed` | Jusqu'à ce qu'Azure signale le statut |
+| `call` | `sinch` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Sinch signale le statut |
+| `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Jusqu'à ce que le SIP Voice Gateway signale le statut |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Non chronométré : un reçu dit si Apple ou Google a pris le push, pas quand |
 | `whatsapp` | `meta_whatsapp` | `delivered`, `failed` | Jusqu'à ce que Meta signale le statut |
 | `email` | `amazon_ses`, `mailgun`, `postmark`, `resend`, `sendgrid` | `delivered`, `undelivered` | Jusqu'à ce que le service de messagerie signale le statut |
 
-Un appel qui a sonné dans le vide, était occupé ou a été refusé est `not_answered`. Un push vers une application qui n'existe plus est `undelivered`, un message WhatsApp lu compte comme distribué, et un e-mail qui a rebondi définitivement est `undelivered`. Un e-mail signalé comme spam ne compte que pour le taux de plaintes : il est arrivé. `notification.provider.config` vaut `project` uniquement pour les SMS et les appels passés par le propre compte Twilio d'un projet.
+Un appel qui a sonné dans le vide, était occupé ou a été refusé est `not_answered`. Un push vers une application qui n'existe plus est `undelivered`, un message WhatsApp lu compte comme distribué, et un e-mail qui a rebondi définitivement est `undelivered`. Un e-mail signalé comme spam ne compte que pour le taux de plaintes : il est arrivé. `notification.provider.config` vaut `project` uniquement pour les SMS et les appels passés par le propre fournisseur de SMS et d'appels d'un projet.
 
 Les statuts n'arrivent que là où le fournisseur peut les signaler :
 
-- SMS et appels : par Twilio, quand Twilio peut joindre votre serveur à son `HOST` (voir [Intégration Twilio](/docs/self-hosted/twilio-integration#3-configurer-laccès-réseau)). La passerelle SMS et appels n'en signale aucun.
+- SMS et appels : par le fournisseur, quand il peut joindre votre serveur à son `HOST` (pour Twilio, voir [Intégration Twilio](/docs/self-hosted/twilio-integration#3-configurer-laccès-réseau)), et par le serveur SMPP sur sa propre connexion. Les fournisseurs Modèle HTTP, SNPP et Amazon SNS n'en signalent aucun, et la passerelle SMS et appels ne les signale que quand sa configuration met `enableStatusCallback` à `true`.
 - WhatsApp : quand le webhook de Meta est configuré pour votre installation.
 - Push : à partir des reçus d'Expo, que OneUptime lit environ 15 minutes après le push, y compris par le relais push. L'installation qui a envoyé le push le compte.
 - E-mail : pour un e-mail envoyé par les propres paramètres du serveur, quand le serveur lit les événements de son service de messagerie (voir [Lire les rebonds et les plaintes pour spam](/docs/emails/email-providers#lire-les-rebonds-et-les-plaintes-pour-spam)).

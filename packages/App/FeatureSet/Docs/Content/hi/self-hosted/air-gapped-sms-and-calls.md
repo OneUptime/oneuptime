@@ -123,7 +123,73 @@ callProvider:
 
 ### ऑफ़लाइन Piper न्यूरल वॉइस इंस्टॉल करें
 
-कंटेनर इमेज पहले से इंस्टॉल **eSpeak-NG** के साथ आती है ताकि बिना किसी अतिरिक्त फ़ाइल के वॉइस कॉल तुरंत काम करें। ऑफ़लाइन प्राकृतिक न्यूरल स्पीच के लिए, कोई भी Piper `.onnx` मॉडल फ़ाइल और उसकी मेल खाने वाली `.onnx.json` मेटाडेटा फ़ाइल `/voices` वॉल्यूम में रखें (उदाहरण के लिए `en_US-lessac-medium.onnx`)। गेटवे कंटेनर पर `GET /voices` अनुरोध करके खोजे गए मॉडलों की पुष्टि करें।
+कंटेनर इमेज में बिना किसी रनटाइम डाउनलोड के **Piper ONNX** न्यूरल TTS बाइनरी (`piper`) और **eSpeak-NG** दोनों पहले से शामिल हैं, ताकि वॉइस कॉल तुरंत ऑफ़लाइन काम करें। eSpeak-NG से प्राकृतिक बहुभाषी न्यूरल आवाज़ों (उदाहरण के लिए फ़्रेंच `fr_FR`, जर्मन `de_DE`, या अंग्रेज़ी `en_US`) पर जाने के लिए `/voices` में युग्मित `.onnx` और `.onnx.json` फ़ाइलें रखें:
+
+1. इंटरनेट से जुड़े स्टेजिंग होस्ट पर वॉइस पैक जोड़े डाउनलोड करें (प्रत्येक `.onnx` मॉडल के लिए उसकी मेल खाती `.onnx.json` साइडकार फ़ाइल आवश्यक है):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. `./piper-voices` को एयर-गैप नेटवर्क में स्थानांतरित करें और `sipVoiceGateway.tts.voicesPvcName` द्वारा संदर्भित Kubernetes PersistentVolumeClaim में रखें (या Docker Compose के `sip-voice-gateway-voices` वॉल्यूम में कॉपी करें; छोटे वॉइस पैक ConfigMap के माध्यम से भी माउंट किए जा सकते हैं):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. सत्यापित करें कि गेटवे कंटेनर पर `GET /voices` बिना किसी `warning` के `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, `piperVoices` में आपके मॉडल और खाली `orphanedPiperVoices` सूची लौटाता है। OneUptime प्रत्येक कॉल की भाषा (जैसे `fr-FR`, `de-DE`, या `en-US`) को स्वतः मेल खाने वाली वॉइस फ़ाइल पर रूट करता है।
+
+### SIP REGISTER ट्रंक पंजीकरण
+
+डिफ़ॉल्ट रूप से (`SIP_REGISTER_ENABLED=false`), SIP वॉइस गेटवे एक स्टैटिक IP-पीयर ट्रंक के रूप में काम करता है। **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM**, या **FreeSWITCH** जैसे PBX के लिए जिन्हें सक्रिय RFC 3261 `REGISTER` बाइंडिंग की आवश्यकता होती है (या जो NAT के पीछे पंजीकृत SIP खाते पर इनबाउंड DID रूट करते हैं), ट्रंक पंजीकरण सक्षम करें:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+Docker Compose के लिए `config.env` में `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300`, और वैकल्पिक रूप से `SIP_AUTH_USERNAME` तथा `SIP_PUBLIC_HOST` सेट करें। लाइव पंजीकरण स्थिति (`disabled`, `registering`, `registered`, `failed`), समाप्ति समय, और अवनत स्वास्थ्य `GET /healthz` तथा `POST /test` पर रिपोर्ट किए जाते हैं, और शटडाउन के समय गेटवे `Expires: 0` के साथ सुचारु डी-रजिस्ट्रेशन भेजता है।
+
+### एन्क्रिप्टेड वॉइस मीडिया (SDES-SRTP)
+
+TLS पर SIP (`transport: tls`) के साथ-साथ SIP वॉइस गेटवे **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` और `AES_CM_128_HMAC_SHA1_32`) का समर्थन करता है, जिससे आउटबाउंड कॉल और इनबाउंड B2BUA ब्रिज दोनों में G.711 वॉइस ऑडियो तथा RFC 4733 DTMF अंकों को एंड-टू-एंड एन्क्रिप्ट किया जाता है:
+
+- `off` (डिफ़ॉल्ट): अधिकतम बैकवर्ड संगतता के लिए सादा `RTP/AVP`।
+- `optional`: अवसर मिलने पर SDES-SRTP प्रस्तावित करता है और पीयर द्वारा SRTP समर्थित न होने पर `RTP/AVP` पर लौट आता है।
+- `required`: केवल `RTP/SAVP` प्रस्तावित करता है और अनएन्क्रिप्टेड पीयर को `488 Not Acceptable Here` के साथ अस्वीकार करता है।
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+Docker Compose के लिए `config.env` में `SIP_SRTP_MODE=required` (या `optional`) सेट करें। इनलाइन `a=crypto` मास्टर कुंजियाँ लॉग और त्रुटि संदेशों से स्वतः छिपा दी जाती हैं।
 
 ## अगले कदम
 

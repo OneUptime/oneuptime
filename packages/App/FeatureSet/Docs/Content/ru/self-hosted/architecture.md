@@ -60,6 +60,7 @@ flowchart TB
 | ClickHouse | `clickhouse` | `clickhouse` или `clickhouseOperator.altinity` | Логи, метрики, трассировки, исключения, профили и логи мониторов. |
 | Valkey | `valkey` | `valkey` | Кэш, очереди заданий и краткоживущее состояние, например ожидающие квитанции push. |
 | ClamAV | `clamav` | `clamav` (по умолчанию выключен) | Проверяет файлы, которые присылают люди, на вредоносное ПО до их сохранения. Работает, только если вы его включите: `COMPOSE_PROFILES=clamav` в Docker Compose, `clamav.enabled` в Helm. |
+| SIP Voice Gateway | `sip-voice-gateway` | `sipVoiceGateway` (по умолчанию выключен) | Совершает телефонные звонки OneUptime через вашу собственную SIP-АТС, синтезируя речь на сервере, — для установки, которой недоступен телефонный провайдер (см. [SMS и звонки в изолированной сети](/docs/self-hosted/air-gapped-sms-and-calls)). Работает, только если вы его включите: `COMPOSE_PROFILES=sip-voice-gateway` в Docker Compose, `sipVoiceGateway.enabled` в Helm. |
 
 Все роли приложения — один и тот же образ: Docker Compose запускает их в одном контейнере `app`, а чарт Helm может запускать worker и telemetry writer как отдельные развёртывания. О том, как подобрать размер каждого слоя, см. [Подбор размеров и планирование мощностей](/docs/installation/sizing).
 

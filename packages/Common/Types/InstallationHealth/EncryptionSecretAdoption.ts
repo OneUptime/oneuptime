@@ -1,4 +1,6 @@
+import { ServerInstallKind } from "../ServerSetup/ServerSetupChecklist";
 import { translationKey } from "../Translator";
+import { InstallKindWords, getInstallKindWords } from "./InstallKindWords";
 
 /*
  * MAKING THE KEY ONEUPTIME RUNS WITH THE DATABASE'S, WHEN THE ONE THE DATA
@@ -98,6 +100,48 @@ export const ENCRYPTION_SECRET_ADOPTION_WORDS: {
   hashedOnly: translationKey(
     "Passwords, API keys, the master API key, SCIM bearer tokens and blocklist feed secrets are kept only as a hash made with the key, so none of them is listed: those made before ENCRYPTION_SECRET changed no longer match. Users whose password is refused reset it, and you make new keys, tokens and feed secrets.",
   ),
+};
+
+/*
+ * The words of ENCRYPTION_SECRET_ADOPTION_WORDS whose steps the standalone
+ * quickstart (compose.quickstart.yml, #13405) does not have: no
+ * config.env, npm run adopt-encryption-secret or app pod. Its settings are
+ * in the .env beside compose.quickstart.yml, which
+ * docker compose -f compose.quickstart.yml up -d applies. Its app reads
+ * ENCRYPTION_SECRET and DATABASE_PASSWORD from the server-secrets volume
+ * as it starts, so a command run in it names their files
+ * (ENCRYPTION_SECRET_FILE, DATABASE_PASSWORD_FILE). Every other install
+ * reads the words for both (InstallKindWords).
+ */
+export const ENCRYPTION_SECRET_ADOPTION_WORDS_ON: {
+  adopted: InstallKindWords;
+  incomplete: InstallKindWords;
+} = {
+  adopted: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "ENCRYPTION_SECRET is now the key this database is encrypted with. Take ALLOW_ENCRYPTION_SECRET_MISMATCH out of .env beside compose.quickstart.yml and run docker compose -f compose.quickstart.yml up -d: from then on it checks this key at every start.",
+    ),
+  },
+  incomplete: {
+    [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+      "OneUptime stopped reading after {{seconds}} seconds, so there may be more. To list them all, run docker compose -f compose.quickstart.yml exec -e ENCRYPTION_SECRET_FILE=/run/oneuptime-secrets/ENCRYPTION_SECRET -e DATABASE_PASSWORD_FILE=/run/oneuptime-secrets/DATABASE_PASSWORD app node AdoptEncryptionSecret.js beside compose.quickstart.yml: it changes nothing.",
+    ),
+  },
+};
+
+// One of those words, for the install named: its own, or the words for both.
+export const getEncryptionSecretAdoptionWords: (data: {
+  words: keyof typeof ENCRYPTION_SECRET_ADOPTION_WORDS_ON;
+  installKind: ServerInstallKind | null | undefined;
+}) => string = (data: {
+  words: keyof typeof ENCRYPTION_SECRET_ADOPTION_WORDS_ON;
+  installKind: ServerInstallKind | null | undefined;
+}): string => {
+  return getInstallKindWords({
+    installKind: data.installKind,
+    both: ENCRYPTION_SECRET_ADOPTION_WORDS[data.words],
+    byInstallKind: ENCRYPTION_SECRET_ADOPTION_WORDS_ON[data.words],
+  });
 };
 
 const isObject: (value: unknown) => value is Record<string, unknown> = (

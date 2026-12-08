@@ -1,6 +1,6 @@
 # سلامت OneUptime
 
-OneUptime هر ۵ دقیقه خودش را بررسی می‌کند: پایگاه‌های داده‌اش، کارهای پس‌زمینه‌اش، پراب‌هایش، نشانی‌اش و تنظیماتش. آنچه نیاز به توجه دارد بالای **سلامت OneUptime** در داشبورد مدیریت فهرست می‌شود، بدترین اول. روی سرور، `npm run doctor` در Docker Compose، و `helm test` و `diagnose.sh` در Kubernetes، همین یافته‌ها را چاپ می‌کنند. هر یافته به بخش خودش در این صفحه پیوند می‌دهد، یا به راهنمایی که آن را به‌طور کامل پوشش می‌دهد.
+OneUptime هر ۵ دقیقه خودش را بررسی می‌کند: پایگاه‌های داده‌اش، کارهای پس‌زمینه‌اش، پراب‌هایش، نشانی‌اش و تنظیماتش. آنچه نیاز به توجه دارد بالای **سلامت OneUptime** در داشبورد مدیریت فهرست می‌شود، بدترین اول. روی سرور، `npm run doctor` در Docker Compose، `docker compose -f compose.quickstart.yml run --rm doctor` در شروع سریع مستقل، و `helm test` و `diagnose.sh` در Kubernetes، همین یافته‌ها را چاپ می‌کنند. هر یافته به بخش خودش در این صفحه پیوند می‌دهد، یا به راهنمایی که آن را به‌طور کامل پوشش می‌دهد.
 
 :::cards
 - [پیش از شروع](#پیش-از-شروع): جایی که یافته‌ها فهرست می‌شوند، و فرمان‌هایی که این صفحه به کار می‌برد.
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab شروع سریع مستقل
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+این دستورها را کنار `compose.quickstart.yml` اجرا کنید. doctor روی ایمیج خود OneUptime اجرا می‌شود، پس نه به مخزن نیاز دارد و نه به Node.js: [شروع سریع مستقل](/docs/installation/docker-compose#شروع-سریع-مستقل-بدون-کلون-بدون-nodejs) را ببینید.
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix

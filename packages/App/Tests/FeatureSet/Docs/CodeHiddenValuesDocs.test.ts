@@ -160,9 +160,12 @@ describe("the Ask AI page on a code change that writes placeholders where values
       "const files: Array<CodeHostFileWrite> = await writeHiddenValuesBack({",
     );
 
-    // In Auto-run what cannot be written back is not made, and the model is told why.
+    /*
+     * In Auto-run what cannot be written back is not made, and the model is
+     * told why - before what the policy gateway would say of it (#13298).
+     */
     expect(writeTools).toContain(
-      "notRunWithoutApproval: unseen.notRunWithoutApproval",
+      'const notRunWithoutApproval: PreparedMutation["notRunWithoutApproval"] = unseen?.notRunWithoutApproval ||',
     );
     expect(seen).toContain(
       "OneUptime writes a hidden value back only on a line you keep exactly as read_code_file showed it",

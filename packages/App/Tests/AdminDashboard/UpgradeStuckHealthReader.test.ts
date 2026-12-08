@@ -194,7 +194,17 @@ function readers(installKind: ServerInstallKind): InstallationHealthReaders {
   };
 }
 
+/*
+ * 18.3.0's pods are the chart's, which leave their migrations to its
+ * migrate Job (RUN_DATABASE_MIGRATIONS_ON_BOOT=false): the Job is what the
+ * fix runs again. A server with no Job is told to restart its pods instead
+ * (#13067).
+ */
+const RUN_DATABASE_MIGRATIONS_ON_BOOT: string | undefined =
+  process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"];
+
 beforeEach(() => {
+  process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"] = "false";
   jest
     .spyOn(SchemaMigrationList, "getNames")
     .mockResolvedValue(OLD_RELEASE_MIGRATIONS);
@@ -207,6 +217,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (RUN_DATABASE_MIGRATIONS_ON_BOOT === undefined) {
+    delete process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"];
+  } else {
+    process.env["RUN_DATABASE_MIGRATIONS_ON_BOOT"] =
+      RUN_DATABASE_MIGRATIONS_ON_BOOT;
+  }
   jest.restoreAllMocks();
 });
 

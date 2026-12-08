@@ -256,11 +256,11 @@ Aprite la pagina di stato, scegliete **Regole dei gruppi di monitor** nella sezi
 
 In **Corrispondenza**, aggiungete almeno una condizione su **Etichette del gruppo di monitor** (corrisponde un gruppo di monitor che ne porta una qualsiasi) o **Nome del gruppo di monitor**. Il nome accetta un'espressione regolare senza distinzione tra maiuscole e minuscole (`^team-.*`) o un carattere jolly `*` (`*checkout*`); `.*` corrisponde a ogni gruppo di monitor.
 
-### Scegliere il gruppo
+### Scegliere dove vanno i gruppi di monitor
 
 In **Gruppo**, scegliete **Aggiungi i gruppi di monitor a**, oppure lasciatelo vuoto per aggiungere i gruppi di monitor in cima alla pagina. Il **Nome** della regola viene compilato da qui, per esempio "Aggiungi gruppi di monitor a Sito web". **Altri campi** contiene le stesse opzioni di visualizzazione di una regola dei monitor.
 
-### Salvare la regola
+### Salvare la regola dei gruppi di monitor
 
 La regola viene eseguita subito su ogni gruppo di monitor già esistente. Ogni riga che aggiunge prende il nome del suo gruppo di monitor.
 :::

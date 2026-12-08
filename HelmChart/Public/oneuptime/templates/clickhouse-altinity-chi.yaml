@@ -18,6 +18,10 @@
 {{- if ($altinity.storage).enabled }}
 {{- $_ := set $altFiles "config.d/tiered-storage.xml" (printf "%s\n" (include "oneuptime.clickhouse.tieredStorageXml" (dict "Storage" $altinity.storage "ValuePrefix" "clickhouseOperator.altinity.storage") | trim)) }}
 {{- end }}
+{{- $trustedCa := include "oneuptime.trustedCa.source" $ | fromYaml }}
+{{- if and $trustedCa.name (not (hasKey $altFiles "config.d/trusted-ca.xml")) }}
+{{- $_ := set $altFiles "config.d/trusted-ca.xml" (printf "%s\n" (include "oneuptime.trustedCa.clickhouseXml" $ | trim)) }}
+{{- end }}
 {{- $altStorageEnv := "" }}
 {{- if ($altinity.storage).enabled }}
 {{- $altStorageEnv = include "oneuptime.clickhouse.tieredStorageEnv" (dict "Storage" $altinity.storage "Release" .Release "KeyPrefix" "clickhouse-altinity-storage" "ValuePrefix" "clickhouseOperator.altinity.storage") | trim }}
@@ -205,6 +209,14 @@ spec:
               resources:
                 {{- toYaml $altEffResources | nindent 16 }}
               {{- end }}
+              {{- if $trustedCa.name }}
+              volumeMounts:
+                {{- include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volumeMount") | nindent 16 }}
+              {{- end }}
+          {{- if $trustedCa.name }}
+          volumes:
+            {{- include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volume") | nindent 12 }}
+          {{- end }}
     serviceTemplates:
       # generateName has no operator macro ({chi}, {shard}, …), so the single root
       # CHI service is created with this exact, stable name — the drop-in target the

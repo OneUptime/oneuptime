@@ -10,7 +10,8 @@
  * development machine - so every compose file in this repository publishes
  * PostgreSQL, ClickHouse, Valkey and any other datastore on 127.0.0.1, and
  * nowhere else. The production stack publishes nothing else beyond the
- * server but its ingress.
+ * server but its ingress, and, where an installation turns it on, the SIP
+ * Voice Gateway's calls and their sound.
  *
  * ComposeDatabaseRuntime.test.js starts PostgreSQL from docker-compose.yml
  * for real and checks the same from the outside.
@@ -48,6 +49,19 @@ const INGRESS_PORTS = [
   "${ONEUPTIME_HTTP_PORT:-80}:7849",
   "${STATUS_PAGE_HTTPS_PORT:-443}:7850",
   "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317",
+];
+
+/*
+ * The SIP Voice Gateway, which runs only when COMPOSE_PROFILES names its
+ * profile, is the other way in where it runs: the installation's own phone
+ * system, on another machine, sends it calls (SIP) and their sound (RTP)
+ * (#13379, #13383). SIP_INBOUND_ALLOWED_IPS limits who may call it.
+ */
+const SIP_VOICE_GATEWAY = "sip-voice-gateway";
+const SIP_VOICE_GATEWAY_PORTS = [
+  "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/udp",
+  "${SIP_LISTEN_PORT:-5060}:${SIP_LISTEN_PORT:-5060}/tcp",
+  "${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}:${SIP_RTP_PORT_MIN:-10000}-${SIP_RTP_PORT_MAX:-10200}/udp",
 ];
 
 const RESTORE_ADD_HOST = /--add-host=host\.docker\.internal:(\S+)/;
@@ -310,7 +324,16 @@ describe("the production stack publishes nothing beyond the server but its ingre
     },
   );
 
-  test("every port docker-compose.yml and docker-compose.base.yml publish is the ingress's, or on 127.0.0.1", () => {
+  test.each(PRODUCTION_COMPOSE_FILES)(
+    "%s runs the SIP Voice Gateway only when its profile is on",
+    (file) => {
+      expect(readCompose(file).services[SIP_VOICE_GATEWAY].profiles).toEqual([
+        SIP_VOICE_GATEWAY,
+      ]);
+    },
+  );
+
+  test("every port docker-compose.yml and docker-compose.base.yml publish is the ingress's, the SIP Voice Gateway's, or on 127.0.0.1", () => {
     const beyondTheServer = [];
 
     for (const file of PRODUCTION_COMPOSE_FILES) {
@@ -329,11 +352,14 @@ describe("the production stack publishes nothing beyond the server but its ingre
       }
     }
 
-    expect(beyondTheServer).toEqual(
-      INGRESS_PORTS.map((entry) => {
+    expect(beyondTheServer).toEqual([
+      ...SIP_VOICE_GATEWAY_PORTS.map((entry) => {
+        return `docker-compose.base.yml#${SIP_VOICE_GATEWAY} ${entry}`;
+      }),
+      ...INGRESS_PORTS.map((entry) => {
         return `docker-compose.base.yml#ingress ${entry}`;
       }),
-    );
+    ]);
   });
 });
 

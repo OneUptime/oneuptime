@@ -1,10 +1,16 @@
 import Queue from "../../../Server/Infrastructure/Queue";
 import CustomNotificationChannelService, {
   ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB_NAME,
+  MQTT_TARGET_VALIDATION_OPTIONS,
   Service as CustomNotificationChannelServiceClass,
   isChangingDeliveryTarget,
   isPagingEveryone,
 } from "../../../Server/Services/CustomNotificationChannelService";
+import {
+  CustomChannelTransport,
+  DEFAULT_MQTT_QOS,
+  DEFAULT_MQTT_TOPIC_TEMPLATE,
+} from "../../../Types/CustomNotificationChannel/CustomChannelTransport";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
@@ -16,6 +22,7 @@ import {
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import SSRFProtection from "../../../Server/Utils/SSRFProtection";
 import CustomNotificationChannel from "../../../Models/DatabaseModels/CustomNotificationChannel";
+import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -698,5 +705,134 @@ describe("the channels people are offered", () => {
     expect(
       Object.keys(call["select"] as Record<string, unknown>),
     ).not.toContain("secret");
+  });
+});
+
+describe("MQTT custom channels (#13419)", () => {
+  test("creates an MQTT channel without webhookUrl, validates broker URL, and applies defaults", async () => {
+    const result: OnCreate<CustomNotificationChannel> =
+      await hooks().onBeforeCreate(
+        createBy({
+          name: "GovMQTT",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+        }),
+      );
+
+    expect(result.createBy.data.transport).toBe(CustomChannelTransport.Mqtt);
+    expect(result.createBy.data.mqttTopicTemplate).toBe(
+      DEFAULT_MQTT_TOPIC_TEMPLATE,
+    );
+    expect(result.createBy.data.mqttQos).toBe(DEFAULT_MQTT_QOS);
+    expect(result.createBy.data.secret).toMatch(/^[0-9a-f]{64}$/);
+    expect(ssrf).toHaveBeenCalledWith(
+      "mqtts://broker.example.com:8883",
+      MQTT_TARGET_VALIDATION_OPTIONS,
+    );
+  });
+
+  test("rejects missing broker URL, wildcard topic templates, invalid QoS, and partial mTLS pairs", async () => {
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad1",
+          transport: CustomChannelTransport.Mqtt,
+        }),
+      ),
+    ).rejects.toThrow("An MQTT broker URL is required.");
+
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad2",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+          mqttTopicTemplate: "oneuptime/+/pages",
+        }),
+      ),
+    ).rejects.toThrow(/wildcards/i);
+
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad3",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+          mqttQos: 3,
+        }),
+      ),
+    ).rejects.toThrow("MQTT QoS must be 0, 1, or 2.");
+
+    await expect(
+      hooks().onBeforeCreate(
+        createBy({
+          name: "Bad4",
+          transport: CustomChannelTransport.Mqtt,
+          mqttBrokerUrl: "mqtts://broker.example.com:8883",
+          mqttClientCertPem:
+            "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+        }),
+      ),
+    ).rejects.toThrow(
+      "Both a client certificate and a client private key are required for mTLS.",
+    );
+  });
+
+  test("isChangingDeliveryTarget detects changes to MQTT destination, auth, and TLS fields", () => {
+    const existing: CustomNotificationChannel = channel({
+      transport: CustomChannelTransport.Mqtt,
+      mqttBrokerUrl: "mqtts://broker-a.internal:8883",
+      mqttTopicTemplate: "oneuptime/pages/{{user.email}}",
+      mqttQos: 1,
+      mqttPassword: "old",
+    });
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { name: "Renamed Only" },
+      }),
+    ).toBe(false);
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { mqttBrokerUrl: "mqtts://broker-b.internal:8883" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { mqttPassword: "new" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isChangingDeliveryTarget({
+        rows: [existing],
+        updates: { mqttQos: 2 },
+      }),
+    ).toBe(true);
+  });
+
+  test("every MQTT secret and endpoint column is encrypted and unreadable by non-admin roles", () => {
+    const model: CustomNotificationChannel = new CustomNotificationChannel();
+    for (const col of [
+      "mqttBrokerUrl",
+      "mqttPassword",
+      "mqttClientCertPem",
+      "mqttClientKeyPem",
+      "mqttCaCertPem",
+    ]) {
+      expect(model.getColumnAccessControlFor(col)).toEqual({
+        create: [],
+        read: [],
+        update: [],
+      });
+      const meta: TableColumnMetadata = model.getTableColumnMetadata(col);
+      expect(meta.encrypted).toBe(true);
+      expect(meta.canReadOnRelationQuery).toBe(false);
+    }
   });
 });

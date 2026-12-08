@@ -2,8 +2,10 @@ import {
   SECRET_PATTERNS,
   SECRET_SETTING_NAME_EXCEPTIONS,
   SECRET_SETTING_NAME_PATTERN,
+  STATEMENT_SECRET_RULE_NAMES,
   SecretTextRule,
   getSecretTextPattern,
+  getStatementSecretPatterns,
 } from "../../../Server/Utils/SecretPatterns";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -50,10 +52,16 @@ describe("SecretPatterns.json", () => {
       "userPassword",
       "userPasswordInList",
       "s3SecretKey",
+      "s3SessionToken",
+      "azureAccountKey",
+      "tableFunctionPassword",
+      "databaseEnginePassword",
+      "remotePassword",
       "credentialSetting",
       "credentialNameSetting",
       "credentialNameValue",
       "awsAccessKey",
+      "azureConnectionStringKey",
       "connectionString",
       "authHeader",
       "bearerToken",
@@ -128,6 +136,50 @@ describe("SecretPatterns.json", () => {
     expect(() => {
       return getSecretTextPattern("noSuchRule");
     }).toThrow("SecretPatterns.json has no rule named noSuchRule");
+  });
+
+  test("the statement rules come first, each finds what it keeps, the spaces after that and a quoted value, and each holder gets patterns of its own (#13408)", () => {
+    expect(
+      SECRET_PATTERNS.secretsInText
+        .slice(0, STATEMENT_SECRET_RULE_NAMES.length)
+        .map((rule: SecretTextRule): string => {
+          return rule.name;
+        }),
+    ).toEqual(STATEMENT_SECRET_RULE_NAMES);
+
+    const first: Array<RegExp> = getStatementSecretPatterns();
+    const second: Array<RegExp> = getStatementSecretPatterns();
+
+    expect(first.length).toBe(STATEMENT_SECRET_RULE_NAMES.length);
+
+    STATEMENT_SECRET_RULE_NAMES.forEach((name: string, index: number): void => {
+      expect(first[index]).not.toBe(second[index]);
+      expect(first[index]!.source).toBe(getSecretTextPattern(name).source);
+
+      /*
+       * The App and an MCP event put a hidden value, in quotes, after the
+       * first two groups: they must be all the match holds before it.
+       */
+      const pattern: RegExp = new RegExp(first[index]!.source, "i");
+      const lines: Array<CorpusLine> = CORPUS.lines.filter(
+        (line: CorpusLine): boolean => {
+          return pattern.test(line.text);
+        },
+      );
+
+      expect(lines.length).toBeGreaterThan(0);
+
+      for (const line of lines) {
+        const match: RegExpExecArray = pattern.exec(line.text)!;
+
+        expect({
+          rule: name,
+          groups: match.length - 1,
+          parts: `${match[1]}${match[2]}${match[3]}`,
+          quoted: match[3]!.startsWith("'"),
+        }).toEqual({ rule: name, groups: 3, parts: match[0], quoted: true });
+      }
+    });
   });
 
   test("a setting whose name says it holds a secret is one; each exception is a name it would take for one", () => {

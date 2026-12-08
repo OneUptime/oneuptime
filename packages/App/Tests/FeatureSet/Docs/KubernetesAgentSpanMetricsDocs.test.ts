@@ -333,6 +333,10 @@ describe("OneUptime reads the eBPF span-metrics families only as Metrics AI's re
     PACKAGES_ROOT,
     "Common/Server/Utils/AI/SRE/Insights/Detectors/MetricProblemDetector.ts",
   );
+  const METRIC_FIX_WATCH: string = path.join(
+    PACKAGES_ROOT,
+    "Common/Server/Utils/AI/CodeFix/MetricFixWatch.ts",
+  );
   const STEP_PANEL: string = path.join(
     PACKAGES_ROOT,
     "App/FeatureSet/Dashboard/src/Components/TelemetryAi/SpanMetricsStepPanel.tsx",
@@ -574,11 +578,17 @@ describe("OneUptime reads the eBPF span-metrics families only as Metrics AI's re
 
     /*
      * The names a request metric goes by: the check of a service's metrics
-     * in the hour, and the metric catalog's question whether it ever sent
-     * one. Nothing charts, counts or alerts on them.
+     * in the hour, the metric catalog's question whether it ever sent one,
+     * and the watch of a fix for a service's missing request metrics, which
+     * asks whether the service sends them once the fix is out (#13279).
+     * Nothing charts or alerts on them.
      */
     expect(users("METRIC_INSIGHT_REQUEST_METRIC_PREFIXES")).toEqual(
-      repositoryPaths([METRIC_INSIGHT, METRIC_PROBLEM_DETECTOR]),
+      repositoryPaths([
+        METRIC_INSIGHT,
+        METRIC_PROBLEM_DETECTOR,
+        METRIC_FIX_WATCH,
+      ]),
     );
     expect(users("isRequestMetricName")).toEqual(
       repositoryPaths([METRIC_INSIGHT]),
@@ -586,6 +596,12 @@ describe("OneUptime reads the eBPF span-metrics families only as Metrics AI's re
 
     const insight: string = denseCodeOf(METRIC_INSIGHT);
     const detector: string = denseCodeOf(METRIC_PROBLEM_DETECTOR);
+    const fixWatch: string = denseCodeOf(METRIC_FIX_WATCH);
+
+    expect(countOf(fixWatch, "METRIC_INSIGHT_REQUEST_METRIC_PREFIXES")).toBe(2);
+    expect(fixWatch).toContain(
+      "...(data.kind===MetricHealthFixKind.MissingRequestMetrics?{namePrefixes:METRIC_INSIGHT_REQUEST_METRIC_PREFIXES}:{}),",
+    );
 
     expect(countOf(insight, "METRIC_INSIGHT_REQUEST_METRIC_PREFIXES")).toBe(2);
     expect(insight).toContain(

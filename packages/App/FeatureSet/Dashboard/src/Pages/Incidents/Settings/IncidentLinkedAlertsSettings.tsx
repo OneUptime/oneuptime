@@ -87,7 +87,7 @@ const IncidentLinkedAlertsSettings: FunctionComponent<ComponentProps> = (
           title: "Resolve Incident When All Linked Alerts Are Resolved",
           getDescription: (): string => {
             return translationKey(
-              "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.",
+              "Resolves the incident once all its linked alerts are resolved. Off by default, as that can update status pages and notify subscribers.",
             );
           },
           dataTestId: LINKED_ALERTS_AUTO_RESOLVE_INCIDENT_SWITCH_TEST_ID,

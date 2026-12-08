@@ -26,6 +26,7 @@ import { getGlobalChannelProviderConfig } from "../../Config";
 import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { loadPlivoAnswerXml } from "./PlivoOutboundCallProvider";
 import { verifyPlivoV3Signature } from "./PlivoWebhookSignature";
+import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
 
 const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
   SmsStatus.Delivered,
@@ -222,6 +223,7 @@ export async function processPlivoSmsStatusCallback(data: {
   body: JSONObject;
   signatureHeader?: string | undefined;
   nonce?: string | undefined;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let smsLogId: ObjectID;
 
@@ -311,6 +313,7 @@ export async function processPlivoSmsStatusCallback(data: {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Plivo,
+      providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
       status:
         nextStatus === SmsStatus.Delivered
@@ -353,6 +356,7 @@ export async function processPlivoCallStatusCallback(data: {
   body: JSONObject;
   signatureHeader?: string | undefined;
   nonce?: string | undefined;
+  query?: unknown;
 }): Promise<{ statusCode: number; message: string }> {
   let callLogId: ObjectID;
 
@@ -442,6 +446,7 @@ export async function processPlivoCallStatusCallback(data: {
   NotificationDeliveryMetrics.recordDelivery({
     channel: NotificationDeliveryChannel.Call,
     provider: NotificationDeliveryProvider.Plivo,
+    providerConfig: getProviderConfigOfCallback(data.query),
     isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
     status: mapped.deliveryStatus,
     timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(

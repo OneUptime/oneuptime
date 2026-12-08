@@ -181,6 +181,25 @@ function startProcess(installation: TestServer): Process {
           return false;
         }) as never);
 
+      /*
+       * An SMS or a call goes through the project's own SMS and call
+       * provider when it has one other than Twilio (#13346), which the
+       * service reads first. This project has none, and no database is here
+       * to say so.
+       */
+      const ProjectCallSMSConfigService: AnyModule = require_(
+        "Common/Server/Services/ProjectCallSMSConfigService",
+      ).default;
+
+      jest
+        .spyOn(
+          ProjectCallSMSConfigService,
+          "getProjectDefaultNonTwilioProviderConfig",
+        )
+        .mockImplementation((async () => {
+          return undefined;
+        }) as never);
+
       started = {
         logger: require_("Common/Server/Utils/Logger").default,
         IncidentService: IncidentService,
