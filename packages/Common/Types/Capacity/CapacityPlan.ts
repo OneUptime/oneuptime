@@ -451,8 +451,13 @@ export const CAPACITY_PLAN_CHANGE_WORDS: {
   growExternalDisk: translationKey(
     "Grow the disk of your ClickHouse, which the chart does not run, to at least {{size}}.",
   ),
+  /*
+   * The standalone quickstart has no config.env, npm script or Helm chart
+   * (#13405): the way to more is a full install, which the Docker
+   * Compose installer sets up.
+   */
   quickstart: translationKey(
-    "The quickstart runs one size. For more, install OneUptime with Docker Compose's npm start, or with the Helm chart.",
+    "The quickstart runs one size. For more, install OneUptime with the Docker Compose installer, which runs up to medium, or on Kubernetes, which runs every profile.",
   ),
   eitherHelm: translationKey("With the Helm chart:"),
   eitherCompose: translationKey("With Docker Compose:"),

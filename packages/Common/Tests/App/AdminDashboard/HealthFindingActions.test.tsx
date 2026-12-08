@@ -94,8 +94,10 @@ import {
   getInstallationHealthAction,
   InstallationHealthActionKind,
 } from "../../../Types/InstallationHealth/InstallationHealthActions";
+import { SERVER_INSTALL_KIND_ENVIRONMENT_KEY } from "../../../Types/InstallationHealth/InstallKindWords";
 import { PostgresLockWaitsAnswer } from "../../../Types/InstallationHealth/PostgresLockWaits";
 import { JSONObject } from "../../../Types/JSON";
+import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import Toast from "../../../UI/Utils/Toast";
 import UserUtil from "../../../UI/Utils/User";
 import { readAdminDashboardLocale } from "../../Helpers/AdminDashboardLocales";
@@ -545,6 +547,65 @@ describe("adopting ENCRYPTION_SECRET (#13026)", () => {
     expect(
       screen.queryByTestId("encryption-secret-adoption-incomplete"),
     ).not.toBeInTheDocument();
+  });
+
+  /*
+   * #13405: the standalone quickstart has no config.env, npm run
+   * adopt-encryption-secret or app pod. Its settings are in the .env
+   * beside compose.quickstart.yml, and its commands are
+   * compose.quickstart.yml's.
+   */
+  test("on the standalone quickstart, what to do next names the .env beside compose.quickstart.yml and its own docker compose commands", async () => {
+    answerAction({
+      kind: "adopt-encryption-secret",
+      isDone: true,
+      words: ADOPTED,
+      values: { seconds: "20" },
+      adoption: { isWritten: true, isComplete: false, undecryptable: [] },
+    });
+    process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY] =
+      ServerInstallKind.DockerComposeQuickstart;
+
+    try {
+      await renderIn(
+        <InstallationHealthActionButton
+          action={getInstallationHealthAction(
+            InstallationHealthActionKind.AdoptEncryptionSecret,
+          )}
+        />,
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Adopt ENCRYPTION_SECRET" }),
+      );
+      await flush();
+      fireEvent.change(
+        screen.getByTestId("delete-confirmation-type-to-confirm-input"),
+        { target: { value: "adopt" } },
+      );
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+      await flush();
+
+      const done: string = textOf(
+        await screen.findByTestId("encryption-secret-adoption-done", {}, WAIT),
+      );
+      const incomplete: string = textOf(
+        screen.getByTestId("encryption-secret-adoption-incomplete"),
+      ).replace(/\u00a0/g, " ");
+
+      expect(done).toBe(
+        "ENCRYPTION_SECRET is now the key this database is encrypted with. Take ALLOW_ENCRYPTION_SECRET_MISMATCH out of .env beside compose.quickstart.yml and run docker compose -f compose.quickstart.yml up -d: from then on it checks this key at every start.",
+      );
+      expect(incomplete).toBe(
+        "OneUptime stopped reading after 20 seconds, so there may be more. To list them all, run docker compose -f compose.quickstart.yml exec -e ENCRYPTION_SECRET_FILE=/run/oneuptime-secrets/ENCRYPTION_SECRET -e DATABASE_PASSWORD_FILE=/run/oneuptime-secrets/DATABASE_PASSWORD app node AdoptEncryptionSecret.js beside compose.quickstart.yml: it changes nothing.",
+      );
+
+      for (const words of [done, incomplete]) {
+        expect(words).not.toMatch(/config\.env|\bnpm\b|\bHelm\b|kubectl|pod/);
+      }
+    } finally {
+      delete process.env[SERVER_INSTALL_KIND_ENVIRONMENT_KEY];
+    }
   });
 });
 

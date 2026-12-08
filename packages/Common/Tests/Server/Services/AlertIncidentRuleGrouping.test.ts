@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import { Mock } from "jest-mock";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import AlertIncidentRule from "../../../Models/DatabaseModels/AlertIncidentRule";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -13,7 +14,7 @@ import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import AlertFeedService from "../../../Server/Services/AlertFeedService";
 import AlertIncidentRuleEngineService, {
-  AlertIncidentRuleApplyResult,
+  AlertIncidentRuleResult,
   AlertIncidentRuleOutcome,
   doesAlertIncidentRuleOutcomeEndCheck,
   getAlertIncidentRuleLinkedSentence,
@@ -236,11 +237,10 @@ describe("AlertIncidentRuleEngineService grouping into open incidents", () => {
       .mockResolvedValue(
         URL.fromString("https://oneuptime.com/dashboard/p/incidents/inc-42"),
       );
-    const updateLastLinkedExecute: jest.Mock<
-      () => Promise<{ affected: number }>
-    > = jest.fn(async () => {
-      return { affected: 1 };
-    });
+    const updateLastLinkedExecute: Mock<() => Promise<{ affected: number }>> =
+      jest.fn(async () => {
+        return { affected: 1 };
+      });
     jest.spyOn(IncidentService, "getRepository").mockReturnValue({
       createQueryBuilder: () => {
         return {
@@ -272,7 +272,7 @@ describe("AlertIncidentRuleEngineService grouping into open incidents", () => {
       .mockResolvedValue({} as never);
 
     // Alert 1 opens Incident INC-42.
-    const result1: AlertIncidentRuleApplyResult =
+    const result1: AlertIncidentRuleResult =
       await AlertIncidentRuleEngineService.applyRulesToAlert(alert1);
     expect(result1.outcome).toBe(AlertIncidentRuleOutcome.Declared);
     expect(createIncidentSpy).toHaveBeenCalledTimes(1);
@@ -284,7 +284,7 @@ describe("AlertIncidentRuleEngineService grouping into open incidents", () => {
     );
 
     // Alert 2 attaches to open Incident INC-42 instead of declaring a second incident.
-    const result2: AlertIncidentRuleApplyResult =
+    const result2: AlertIncidentRuleResult =
       await AlertIncidentRuleEngineService.applyRulesToAlert(alert2);
     expect(result2.outcome).toBe(
       AlertIncidentRuleOutcome.LinkedToExistingIncident,
@@ -390,7 +390,7 @@ describe("AlertIncidentRuleEngineService grouping into open incidents", () => {
       .spyOn(AlertFeedService, "createAlertFeedItem")
       .mockResolvedValue({} as never);
 
-    const result: AlertIncidentRuleApplyResult =
+    const result: AlertIncidentRuleResult =
       await AlertIncidentRuleEngineService.applyRulesToAlert(alert);
 
     expect(result.outcome).toBe(AlertIncidentRuleOutcome.Declared);

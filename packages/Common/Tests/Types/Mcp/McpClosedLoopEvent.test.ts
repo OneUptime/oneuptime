@@ -467,6 +467,64 @@ describe("McpClosedLoopEvent", () => {
       ).not.toContain(FAKE_GITHUB_PAT);
     });
 
+    it("scrubs the secrets a ClickHouse statement or an Azure connection string holds, with the support bundles' rules, and keeps the words around them (#13408)", () => {
+      const hidden: string = `'${MCP_EVENT_REDACTED_PLACEHOLDER}'`;
+      const scrubs: Array<[string, string]> = [
+        [
+          "Query failed: SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', 'mysql-pw-1') JOIN remoteSecure('ch-2:9440', shop.t, 'reader', 'remote-pw-2', rand()) USING (id)",
+          `Query failed: SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', ${hidden}) JOIN remoteSecure('ch-2:9440', shop.t, 'reader', ${hidden}, rand()) USING (id)`,
+        ],
+        [
+          `SELECT * FROM s3('https://b.s3.amazonaws.com/x.csv', '${FAKE_AWS_KEY}', 'secret-key-3', 'session/token+3=', 'CSV')`,
+          `SELECT * FROM s3('https://b.s3.amazonaws.com/x.csv', ${hidden}, ${hidden}, ${hidden}, 'CSV')`,
+        ],
+        [
+          "SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', 'account-key-4/Ab+Cd==', 'CSV')",
+          `SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', ${hidden}, 'CSV')`,
+        ],
+        [
+          "SELECT * FROM azureBlobStorage(azure_conf, account_key = 'account-key-5')",
+          `SELECT * FROM azureBlobStorage(azure_conf, account_key = ${MCP_EVENT_REDACTED_PLACEHOLDER})`,
+        ],
+        [
+          "CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', 'db-engine-pw-6', 'schema_name', 1)",
+          `CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', ${hidden}, 'schema_name', 1)`,
+        ],
+        [
+          "CREATE USER app IDENTIFIED WITH sha256_password BY 'user-pw-7'",
+          `CREATE USER app IDENTIFIED WITH sha256_password BY ${hidden}`,
+        ],
+        [
+          "storage refused DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=account-key-8/Ab+Cd==;EndpointSuffix=core.windows.net",
+          `storage refused DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=${MCP_EVENT_REDACTED_PLACEHOLDER};EndpointSuffix=core.windows.net`,
+        ],
+        [
+          "BlobEndpoint=https://acct.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&sig=sas-signature-9",
+          `BlobEndpoint=https://acct.blob.core.windows.net/;SharedAccessSignature=${MCP_EVENT_REDACTED_PLACEHOLDER}`,
+        ],
+      ];
+
+      for (const [text, scrubbed] of scrubs) {
+        expect(scrubSecretsFromText(text)).toBe(scrubbed);
+      }
+
+      // A statement with nothing to hide, and a sentence, keep every word.
+      const readable: Array<string> = [
+        "SELECT * FROM remote('ch-1:9000', shop.orders) JOIN mysql(mysql_creds, table = 'orders') USING (id)",
+        "The token is invalid and the password was rejected by mysql",
+      ];
+
+      for (const text of readable) {
+        expect(scrubSecretsFromText(text)).toBe(text);
+      }
+
+      expect(
+        scrubSecretsFromRecord({ storageAccountKey: "account-key-10" }),
+      ).toEqual({
+        storageAccountKey: MCP_EVENT_REDACTED_PLACEHOLDER,
+      });
+    });
+
     it("caps summary length, handles circular detail references, and bounds serialized details bytes", () => {
       const circular: Record<string, unknown> = { label: "ok" };
       circular["self"] = circular;

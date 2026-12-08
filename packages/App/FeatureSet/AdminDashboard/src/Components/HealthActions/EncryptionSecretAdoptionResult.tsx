@@ -3,11 +3,14 @@ import {
   EncryptionSecretAdoptionAnswer,
   UndecryptableColumn,
   UndecryptableRow,
+  getEncryptionSecretAdoptionWords,
 } from "Common/Types/InstallationHealth/EncryptionSecretAdoption";
 import { InstallationHealthActionAnswer } from "Common/Types/InstallationHealth/InstallationHealthActions";
+import { ServerInstallKind } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import { TemplateValues, translationKey } from "Common/Types/Translator";
 import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
+import { getPageServerInstallKind } from "Common/UI/Utils/ServerInstallKind";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
@@ -22,7 +25,9 @@ import React, { FunctionComponent, ReactElement } from "react";
  * table and column, with the first rows it is in - their name, ID and
  * project's ID - so they know which credentials to enter again; what the
  * reading did not reach in its time; and what is kept only as a hash, so
- * is never listed.
+ * is never listed. On the standalone quickstart, what to do next names the
+ * .env beside compose.quickstart.yml and its own docker compose commands
+ * (#13405).
  */
 
 export const ENCRYPTION_SECRET_ADOPTION_RESULT_COPY: {
@@ -147,6 +152,7 @@ const EncryptionSecretAdoptionResult: FunctionComponent<{
   const translator: Translator = useTranslator();
   const adoption: EncryptionSecretAdoptionAnswer = props.adoption;
   const values: TemplateValues = props.answer.values || {};
+  const installKind: ServerInstallKind | undefined = getPageServerInstallKind();
 
   return (
     <Modal
@@ -162,7 +168,10 @@ const EncryptionSecretAdoptionResult: FunctionComponent<{
             <span data-testid="encryption-secret-adoption-done">
               {translator.translateTemplate(
                 adoption.isWritten
-                  ? ENCRYPTION_SECRET_ADOPTION_WORDS.adopted
+                  ? getEncryptionSecretAdoptionWords({
+                      words: "adopted",
+                      installKind: installKind,
+                    })
                   : ENCRYPTION_SECRET_ADOPTION_WORDS.alreadyTheKey,
                 values,
               )}
@@ -211,7 +220,10 @@ const EncryptionSecretAdoptionResult: FunctionComponent<{
             data-testid="encryption-secret-adoption-incomplete"
           >
             {translator.translateTemplate(
-              ENCRYPTION_SECRET_ADOPTION_WORDS.incomplete,
+              getEncryptionSecretAdoptionWords({
+                words: "incomplete",
+                installKind: installKind,
+              }),
               values,
             )}
           </p>

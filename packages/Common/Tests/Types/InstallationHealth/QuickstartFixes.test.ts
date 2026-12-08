@@ -23,10 +23,17 @@ import {
 import { InstallationHealthQueue } from "../../../Types/InstallationHealth/QueueWorkersHealth";
 import { TwilioCallbackKey } from "../../../Types/InstallationHealth/TwilioCallbacks";
 import { InstallationHealthUpgradeState } from "../../../Types/InstallationHealth/UpgradeHealth";
+import InstanceCapacityUtil, {
+  InstanceCapacitySetting,
+  InstanceCapacitySettingSentence,
+} from "../../../Types/InstanceCapacity/InstanceCapacity";
 import { QueueJobsRunBy } from "../../../Types/InstanceCapacity/QueueWait";
 import { ProbeBehindWork } from "../../../Types/Probe/ProbeBehind";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
-import { getTemplatePlaceholders } from "../../../Types/Translator";
+import {
+  fillTemplate,
+  getTemplatePlaceholders,
+} from "../../../Types/Translator";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 import fs from "fs";
 import path from "path";
@@ -223,6 +230,8 @@ const MODULE_DIRECTORIES: Array<string> = [
   "packages/Common/Types/InstallationHealth",
   "packages/Common/Types/Probe",
   "packages/Common/Types/InstanceCapacity",
+  // The capacity plan's change on the quickstart (#13405).
+  "packages/Common/Types/Capacity",
 ];
 
 function quickstartWordsOfEveryModule(): Array<QuickstartWords> {
@@ -950,6 +959,49 @@ describe("what the quickstart's doctor prints of them", () => {
           ),
         }).toEqual({ id: finding.id, printed: true });
       }
+    },
+  );
+});
+
+/*
+ * THE CAPACITY PAGE AND ITS EMAIL ON THE QUICKSTART (#13405): each setting
+ * a capacity check names, filled in as they fill it, says the .env beside
+ * compose.quickstart.yml and the step that applies it, and none of what
+ * the quickstart does not have.
+ */
+describe("each setting the Capacity page and its email name on the quickstart", () => {
+  test.each(Object.values(InstanceCapacitySetting))(
+    "%s, filled in, names none of what the quickstart does not have, and only settings .env hands on",
+    (setting: InstanceCapacitySetting) => {
+      const sentence: InstanceCapacitySettingSentence =
+        InstanceCapacityUtil.getSettingSentence(setting, QUICKSTART);
+      const text: string = fillTemplate(sentence.template, sentence.slots);
+      const settings: Array<string> = settingsNamedIn(text);
+
+      expect({
+        setting,
+        names: namesWhatTheQuickstartLacks(text),
+        unfilled: text.includes("{{"),
+      }).toEqual({ setting, names: null, unfilled: false });
+
+      for (const name of settings) {
+        expect({
+          setting,
+          name,
+          read:
+            isReadFromDotEnv(name) ||
+            Boolean(NAMED_BUT_NOT_READ_FROM_DOT_ENV[name]),
+        }).toEqual({ setting, name, read: true });
+      }
+
+      // A setting to change: where it is, and the step that applies it.
+      expect({
+        setting,
+        saysWhereAndHow:
+          settings.length === 0 ||
+          (text.includes(".env beside compose.quickstart.yml") &&
+            text.includes("docker compose -f compose.quickstart.yml up -d")),
+      }).toEqual({ setting, saysWhereAndHow: true });
     },
   );
 });

@@ -1,6 +1,6 @@
 # OneUptime のヘルス
 
-OneUptime は 5 分ごとに自身を確認します: データベース、バックグラウンドジョブ、プローブ、アドレス、設定です。対応が必要なものは、Admin Dashboard の **OneUptime のヘルス** の一番上に、重要なものから順に一覧表示されます。サーバーでは、Docker Compose の `npm run doctor`、Kubernetes の `helm test` と `diagnose.sh` が同じ検出結果を出力します。各検出結果は、このページのそのセクション、またはそれを詳しく扱うガイドにリンクしています。
+OneUptime は 5 分ごとに自身を確認します: データベース、バックグラウンドジョブ、プローブ、アドレス、設定です。対応が必要なものは、Admin Dashboard の **OneUptime のヘルス** の一番上に、重要なものから順に一覧表示されます。サーバーでは、Docker Compose の `npm run doctor`、スタンドアロン・クイックスタートの `docker compose -f compose.quickstart.yml run --rm doctor`、Kubernetes の `helm test` と `diagnose.sh` が同じ検出結果を出力します。各検出結果は、このページのそのセクション、またはそれを詳しく扱うガイドにリンクしています。
 
 :::cards
 - [始める前に](#始める前に): 検出結果が表示される場所と、このページで使うコマンド。
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab スタンドアロン・クイックスタート
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+これらは `compose.quickstart.yml` の隣で実行します。doctor は OneUptime 自身のイメージで動くため、リポジトリも Node.js も必要ありません。詳しくは [スタンドアロン・クイックスタート](/docs/installation/docker-compose#スタンドアロンクイックスタートクローン不要nodejs-不要) を参照してください。
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix

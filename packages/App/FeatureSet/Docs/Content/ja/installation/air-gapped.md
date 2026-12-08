@@ -195,7 +195,7 @@ IMAGE_REGISTRY=registry.example.com
 | DNS モニターの DNSSEC チェック | 独自の DNS サーバーを指定していない DNS モニターは、`8.8.8.8` に対して DNSSEC をチェックします。 | 各 DNS モニターに自分の DNS サーバーを指定します。 |
 | ドメインモニター | IANA を通じて見つけたレジストリの RDAP サーバーから、登録データを読み取ります。 | ドメインモニターは使いません。 |
 | MCP のサインイン | アドレスでメタデータを示す MCP クライアントについて、そのアドレスからメタデータを読み取ります。 | `mcpOAuth.disableClientIdMetadataDocuments: true` を設定します。 |
-| 証明書 | `ssl.provision` をオンにすると、インストールは自身のアドレス用の証明書を Let's Encrypt に注文します。証明書をアップロードしていない、ステータスページ独自のドメイン用にも注文します。 | 自身のアドレスは `ssl.certificate.existingSecret` から自分の証明書で提供し ([独自の証明書を使う](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) を参照)、各ステータスページのドメイン用の証明書をアップロードします。 |
+| 証明書 | `ssl.provision` をオンにすると、インストールは自身のアドレス用の証明書を Let's Encrypt に注文します。証明書をアップロードしていない、ステータスページ独自のドメイン用にも注文します。 | 自身のアドレスは `ssl.certificate.existingSecret` から自分の証明書で提供し ([独自の証明書を使う](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) を参照)、各ステータスページのドメイン用の証明書をアップロードします。 TLS 検証を無効にすることなく、OneUptime、ClickHouse の S3/Ceph/MinIO バックアップとコールドティアリング、および SIP Voice Gateway 全体で内部 PKI CA を信頼するには、Helm で `ssl.trustedCaBundle` または Docker Compose で `TRUSTED_CA_CERTIFICATES_FILE` を設定します。 |
 | マルウェアスキャン | `clamav.enabled` のとき、チャートの ClamAV は起動時に `database.clamav.net` からシグネチャをダウンロードし、最新の状態に保ちます。 | チャートの ClamAV には、シグネチャのミラーを指定する設定がまだありません。エアギャップ内のミラーから最新の状態に保った自分の ClamAV デーモンを動かし、`clamav.host` にそのアドレスを設定します。 |
 | 連携 | メール、SMS と電話、Slack と Microsoft Teams、ホスト型の AI モデル: どれも設定したときだけです。 | 自分のメールサーバー、[SMS・通話ゲートウェイ](/docs/self-hosted/sms-and-call-gateway)、[自分で動かすモデル](/docs/ai/llm-provider) を使います。 |
 

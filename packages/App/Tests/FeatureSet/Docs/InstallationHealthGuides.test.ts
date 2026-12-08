@@ -11,6 +11,7 @@ import {
   DocsPageLink,
   NAV_PAGES,
   ScannedPage,
+  TRANSLATED_LANGUAGES,
   anchorsOf,
   hasPage,
   parseDocsLink,
@@ -335,5 +336,44 @@ describe("the guide of every finding of OneUptime Health", () => {
         return !targets.includes(guide);
       }),
     ).toEqual([]);
+  });
+
+  /*
+   * #13405: the standalone quickstart has neither npm run doctor nor helm
+   * test. The page's opening names its own doctor beside them, and Before
+   * you start gives it a tab of its own between Docker Compose's and
+   * Kubernetes', in English and in every translation.
+   */
+  test("the OneUptime Health page names the standalone quickstart's doctor, in every language", () => {
+    const doctor: string =
+      "docker compose -f compose.quickstart.yml run --rm doctor";
+    const anotherInstall: RegExp = /\bnpm\b|\bhelm\b|kubectl/;
+
+    for (const language of ["en", ...TRANSLATED_LANGUAGES]) {
+      const scanned: ScannedPage = scanPage(language, HEALTH_PAGE);
+      const before: DocsContainerUse = scanned.containers.find(
+        (use: DocsContainerUse): boolean => {
+          return use.name === "tabs";
+        },
+      )!;
+      const quickstart: string =
+        tabTextsOf(scanned, before)[before.tabs[1]!] || "";
+
+      expect({
+        language,
+        opening: scanned.lines[2]!.includes(doctor),
+        tabs: before.tabs.length,
+        others: [before.tabs[0], before.tabs[2]],
+        names: quickstart.includes(doctor),
+        namesAnotherInstall: anotherInstall.test(quickstart),
+      }).toEqual({
+        language,
+        opening: true,
+        tabs: 3,
+        others: ["Docker Compose", "Kubernetes"],
+        names: true,
+        namesAnotherInstall: false,
+      });
+    }
   });
 });

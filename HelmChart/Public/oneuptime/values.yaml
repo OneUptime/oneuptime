@@ -4940,6 +4940,15 @@ sipVoiceGateway:
     password: ""
     fromNumber: ""
     localIp: ""
+    # Encrypted voice media (RFC 3711 / RFC 4568 SDES-SRTP): "off", "optional", or "required".
+    srtpMode: "off"
+    # Optional RFC 3261 SIP REGISTER trunk registration for PBXs (Wazo, Asterisk,
+    # FreePBX, 3CX, Cisco CUCM, FreeSWITCH) that require an active registration binding.
+    register:
+      enabled: false
+      expiresSeconds: 300
+      authUsername: ""
+      contactHost: ""
   tts:
     # auto (Piper if .onnx models are mounted, else eSpeak-NG), piper, espeak-ng, or synthetic
     engine: auto
