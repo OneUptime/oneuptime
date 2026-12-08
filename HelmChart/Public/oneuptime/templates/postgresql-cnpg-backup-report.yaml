@@ -18,6 +18,12 @@
   Rendered with the ScheduledBackup, while the app runs, unless
   postgresOperator.cnpg.backup.reportToOneUptime.enabled is false. Tested in
   tests/cnpg-backup-report_test.yaml.
+
+  Its pod takes the chart's contexts as every pod does
+  (templates/_security-context.tpl): under platform.preset it runs as node,
+  and its container keeps its own hardening (a read-only root filesystem, no
+  capabilities, no privilege escalation) under the chart-wide container
+  context.
 */ -}}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
 {{- $backup := $cnpg.backup | default dict }}
@@ -132,10 +138,7 @@ spec:
           affinity:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with $podSecurityContext }}
-          securityContext:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+          {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "node" "Indent" 10) }}
           {{- if .Values.imagePullSecrets }}
           imagePullSecrets:
             {{- toYaml .Values.imagePullSecrets | nindent 12 }}
@@ -146,8 +149,7 @@ spec:
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               workingDir: /usr/src/app
               command: ["node", "scripts/backup-check-in.js", "cloudnativepg"]
-              securityContext:
-                {{- toYaml $containerSecurityContext | nindent 16 }}
+              {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $containerSecurityContext "Indent" 14) }}
               resources:
                 requests:
                   cpu: 10m
