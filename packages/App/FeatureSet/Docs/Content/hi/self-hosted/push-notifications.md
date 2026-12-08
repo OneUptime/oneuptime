@@ -135,7 +135,7 @@ Web Push के लिए, आपकी टीम जिन ब्राउज�
 - पुश नियम के ज़रिए जाने वाला पेज नहीं भेजा जाता। उस व्यक्ति के ऑन-कॉल लॉग में लिखा होता है `Push notification not sent: Push notifications are turned off on this server.`
 - ऑन-कॉल तैयारी पुश डिवाइस को अनुपयोगी मानती है, और फ़ॉलबैक उन्हें छोड़ देता है। जिस व्यक्ति की एकमात्र सत्यापित विधि कोई पुश डिवाइस है, वह पहुँच से बाहर दिखता है।
 
-फ़ोन पर लोगों तक पहुँचते रहने के लिए, अपने खुद के ऐप या गेटवे के लिए एक [कस्टम चैनल](/docs/self-hosted/custom-notification-channels) जोड़ें। हर OneUptime सर्वर किसी बदलाव के 10 सेकंड के भीतर स्विच को फिर से पढ़ता है। पुश फिर से चालू होने पर, डिवाइस अगली बार मोबाइल ऐप शुरू होने पर उससे, या ब्राउज़र से, फिर से पंजीकृत होते हैं।
+फ़ोन पर लोगों तक पहुँचते रहने के लिए, अपने खुद के ऐप या गेटवे के लिए एक [कस्टम चैनल](/docs/self-hosted/custom-notification-channels) जोड़ें। हर OneUptime सर्वर किसी बदलाव के 10 सेकंड के भीतर स्विच को फिर से पढ़ता है। पुश फिर से चालू होने पर, डिवाइस अगली बार मोबाइल ऐप शुरू होने पर उससे, या ब्राउज़र से, फिर से पंजीकृत होते हैं। Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## गंभीर ऑन-कॉल अलर्ट (साइलेंट मोड को ओवरराइड करना)
 

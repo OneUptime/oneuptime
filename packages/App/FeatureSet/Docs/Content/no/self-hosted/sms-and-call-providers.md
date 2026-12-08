@@ -48,7 +48,7 @@ Prioriteringsrekkefølge for hver kanal:
 | HTTP-mal (SMSEagle / Teltonika / Egendefinert) | Ja | Ja | Egendefinert | Nei | Ja |
 | Innebygd SMPP v3.4 | Ja | Nei | Nei | Nei | Ja |
 | Innebygd SNPP (RFC 1861) | Ja | Nei | Nei | Nei | Ja |
-| SIP Voice Gateway | Nei | Ja | Ja | Nei | Ja |
+| SIP Voice Gateway | Nei | Ja | Ja | Ja | Ja |
 | Egendefinert SMS- og anropsgateway | Ja | Ja | Via handlings-URL-er | Nei | Ja |
 
 ## Konfigurer i dashbordet

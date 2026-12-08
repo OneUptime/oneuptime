@@ -2,6 +2,10 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 import RumSession from "../../../../../Models/AnalyticsModels/RumSession";
 import Span from "../../../../../Models/AnalyticsModels/Span";
+import {
+  isKnownAIActionSentence,
+  isKnownAIActionTableWords,
+} from "../../../../../Types/AI/AIActionWords";
 import AIChatPermissionMode from "../../../../../Types/AI/AIChatPermissionMode";
 import { AIChatCitationTargetType } from "../../../../../Types/AI/AIChatTypes";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -233,6 +237,20 @@ describe("FeatureFlagTools — query_feature_flag_impact", () => {
     expect(result.dataForLlm).toContain("checkout-v2");
     expect(result.dataForLlm).toContain("error_rate");
     expect(result.widget).toBeDefined();
+
+    /*
+     * The chip and the table say their words, which the chat says in the
+     * reader's language; their English is what the model and the exports
+     * read (issues #7979, #7980).
+     */
+    expect(result.citationLabel).toBe(
+      "Feature flag impact (2 flags, 1 regression)",
+    );
+    expect(isKnownAIActionSentence(result.citationWords!)).toBe(true);
+    expect(result.widget!.title).toBe("Feature flag impact (2)");
+    expect(isKnownAIActionTableWords(result.widget!.data.tableWords!)).toBe(
+      true,
+    );
   });
 
   test("filters to onlyRegressions when requested and marks isTruncated when limit caps output", async () => {

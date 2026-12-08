@@ -1568,7 +1568,7 @@ const IncidentView: FunctionComponent<
                   { modelId: modelId },
                 )}
               >
-                {translator.translateText("View linked alerts")}
+                <span>{translator.translateText("View linked alerts")}</span>
               </AppLink>
             }
           />

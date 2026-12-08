@@ -1,4 +1,5 @@
 import { describe, expect, test } from "@jest/globals";
+import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import CallAndSmsProviderTypes, {
   AIR_GAPPED_PROVIDER_TYPES,
   CALL_AND_SMS_PROVIDER_CATALOG,
@@ -10,6 +11,11 @@ import CallAndSmsProviderTypes, {
   SMS_CAPABLE_PROVIDER_TYPES,
 } from "../../../Types/CallAndSMS/CallAndSmsProviderType";
 import { TwilioConfigUse } from "../../../Types/CallAndSMS/TwilioConfigUse";
+import {
+  getTableColumns,
+  TableColumnMetadata,
+} from "../../../Types/Database/TableColumn";
+import Dictionary from "../../../Types/Dictionary";
 import { TwilioMessageKind } from "../../../Utils/Project/TwilioAccount";
 
 describe("CallAndSmsProviderType catalog and helpers", () => {
@@ -64,6 +70,25 @@ describe("CallAndSmsProviderType catalog and helpers", () => {
       CallAndSmsProviderType.Smpp,
       CallAndSmsProviderType.Snpp,
       CallAndSmsProviderType.SipVoiceGateway,
+    ]);
+  });
+
+  /*
+   * The server's own SMS and call providers (GlobalConfig) list their values
+   * member by member, as a column that takes only some of its enum does
+   * (ColumnAllowedValues): exactly the providers that send SMS, and those
+   * that place calls.
+   */
+  test("the server's SMS and call provider settings take exactly the providers that send SMS and place calls", () => {
+    const columns: Dictionary<TableColumnMetadata> = getTableColumns(
+      new GlobalConfig(),
+    );
+
+    expect(columns["smsProvider"]?.allowedValues).toEqual([
+      ...SMS_CAPABLE_PROVIDER_TYPES,
+    ]);
+    expect(columns["callProvider"]?.allowedValues).toEqual([
+      ...CALL_CAPABLE_PROVIDER_TYPES,
     ]);
   });
 

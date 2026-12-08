@@ -127,6 +127,15 @@ export interface WebhookTargetValidationOptions {
    * false whatever its deployment.
    */
   includeResolutionDetailInError?: boolean | undefined;
+
+  /*
+   * Allowed URL schemes (lowercase, without trailing colon). Absent defaults
+   * to HTTP webhooks (`["http", "https"]`). Callers guarding non-HTTP targets
+   * such as MQTT custom notification channels (`["mqtt", "mqtts", "ws", "wss"]`)
+   * pass their own allowlist here so the same private-network policy,
+   * allowlist, and DNS address pinning apply uniformly.
+   */
+  allowedProtocols?: ReadonlyArray<string> | undefined;
 }
 
 export interface ValidatedWebhookTargetAddress {
@@ -248,6 +257,24 @@ export default class SSRFProtection {
         options?.includeResolutionDetailInError,
       );
 
+    const allowedProtocols: ReadonlyArray<string> =
+      options?.allowedProtocols && options.allowedProtocols.length > 0
+        ? options.allowedProtocols.map((protocol: string): string => {
+            return protocol.toLowerCase().replace(/:$/, "");
+          })
+        : ["http", "https"];
+    const usesCustomProtocols: boolean = Boolean(
+      options?.allowedProtocols && options.allowedProtocols.length > 0,
+    );
+    const protocolsLabel: string =
+      allowedProtocols.length === 2
+        ? `${allowedProtocols[0]} or ${allowedProtocols[1]}`
+        : allowedProtocols.length > 2
+          ? `${allowedProtocols.slice(0, -1).join(", ")}, or ${allowedProtocols[allowedProtocols.length - 1]}`
+          : allowedProtocols[0] || "http";
+
+    const rawText: string = rawUrl.toString().trim();
+
     /*
      * URL.fromString only knows http/https/ws/wss/mongodb/mailto/tel/sms and
      * silently DEFAULTS anything else to https - "file:///etc/passwd" comes
@@ -258,71 +285,119 @@ export default class SSRFProtection {
      * The ":" must be followed by "/" or this would treat the host in a
      * scheme-less "example.com:8080/hook" as a scheme and reject it.
      */
-    const schemeMatch: RegExpMatchArray | null = rawUrl
-      .toString()
-      .trim()
-      .match(/^([a-z][a-z0-9+.-]*):\//i);
+    const schemeMatch: RegExpMatchArray | null = rawText.match(
+      /^([a-z][a-z0-9+.-]*):\//i,
+    );
 
     if (
       schemeMatch &&
       schemeMatch[1] &&
-      !["http", "https"].includes(schemeMatch[1].toLowerCase())
+      !allowedProtocols.includes(schemeMatch[1].toLowerCase())
     ) {
-      throw new BadDataException(`${label} must use http or https protocol.`);
+      throw new BadDataException(
+        `${label} must use ${protocolsLabel} protocol.`,
+      );
     }
 
-    let parsed: URL;
-    try {
-      parsed = URL.fromString(rawUrl.toString());
-    } catch {
-      throw new BadDataException(`${label} is not a valid URL`);
-    }
-
-    const protocolValue: string = parsed.protocol.toString().toLowerCase();
-    if (protocolValue !== "http://" && protocolValue !== "https://") {
-      throw new BadDataException(`${label} must use http or https protocol.`);
-    }
-
-    const rawHost: string = parsed.hostname.hostname.toLowerCase();
-
-    if (!rawHost) {
-      throw new BadDataException(`${label} must include a host.`);
-    }
-
-    /*
-     * OneUptime's URL parser hands back the whole authority — userinfo, host
-     * and port glued together ("user:pw@169.254.169.254:80"). Reduce it to the
-     * bare host before the checks below: a literal-with-port otherwise slips
-     * past the IPv4 blocklist and, because it contains a ":", is mistaken for
-     * an IP literal and skips DNS resolution entirely, and userinfo otherwise
-     * gets to nominate the host outright.
-     */
-    const hostname: string = SSRFProtection.extractHost(rawHost);
-
-    if (!hostname) {
-      throw new BadDataException(`${label} must include a host.`);
-    }
-
-    /*
-     * Check the host BOTH parsers see, not just ours.
-     *
-     * A guard is only worth something if it reasons about the host the HTTP
-     * client will actually dial, and OneUptime's parser and WHATWG do not
-     * always agree on which substring that is — userinfo was one such
-     * disagreement, and treating it as the only one would be optimistic. So
-     * whenever the two answers differ, both are held to the blocklist and a
-     * verdict of "internal" from either one is enough to refuse. A legitimate
-     * public URL parses to a public host under both, and pays only a string
-     * comparison for the privilege.
-     */
-    const whatwgHostname: string = SSRFProtection.getBareHostname(rawUrl);
-
+    let hostname: string;
+    let whatwgHostname: string;
     let canonicalUrl: globalThis.URL | null = null;
-    if (returnValidatedTarget) {
+
+    if (usesCustomProtocols) {
+      const explicitSchemeMatch: RegExpMatchArray | null = rawText.match(
+        /^([a-z][a-z0-9+.-]*):\/\//i,
+      );
+
+      if (
+        !explicitSchemeMatch ||
+        !explicitSchemeMatch[1] ||
+        !allowedProtocols.includes(explicitSchemeMatch[1].toLowerCase())
+      ) {
+        throw new BadDataException(
+          `${label} must use ${protocolsLabel} protocol.`,
+        );
+      }
+
+      let whatwgParsed: globalThis.URL;
       try {
-        canonicalUrl = new globalThis.URL(rawUrl.toString());
+        whatwgParsed = new globalThis.URL(rawText);
       } catch {
         throw new BadDataException(`${label} is not a valid URL`);
+      }
+
+      const parsedScheme: string = whatwgParsed.protocol
+        .toLowerCase()
+        .replace(/:$/, "");
+
+      if (!allowedProtocols.includes(parsedScheme)) {
+        throw new BadDataException(
+          `${label} must use ${protocolsLabel} protocol.`,
+        );
+      }
+
+      hostname = SSRFProtection.extractHost(
+        whatwgParsed.hostname.toLowerCase(),
+      );
+
+      if (!hostname) {
+        throw new BadDataException(`${label} must include a host.`);
+      }
+
+      whatwgHostname = hostname;
+      canonicalUrl = whatwgParsed;
+    } else {
+      let parsed: URL;
+      try {
+        parsed = URL.fromString(rawUrl.toString());
+      } catch {
+        throw new BadDataException(`${label} is not a valid URL`);
+      }
+
+      const protocolValue: string = parsed.protocol.toString().toLowerCase();
+      if (protocolValue !== "http://" && protocolValue !== "https://") {
+        throw new BadDataException(`${label} must use http or https protocol.`);
+      }
+
+      const rawHost: string = parsed.hostname.hostname.toLowerCase();
+
+      if (!rawHost) {
+        throw new BadDataException(`${label} must include a host.`);
+      }
+
+      /*
+       * OneUptime's URL parser hands back the whole authority — userinfo, host
+       * and port glued together ("user:pw@169.254.169.254:80"). Reduce it to the
+       * bare host before the checks below: a literal-with-port otherwise slips
+       * past the IPv4 blocklist and, because it contains a ":", is mistaken for
+       * an IP literal and skips DNS resolution entirely, and userinfo otherwise
+       * gets to nominate the host outright.
+       */
+      hostname = SSRFProtection.extractHost(rawHost);
+
+      if (!hostname) {
+        throw new BadDataException(`${label} must include a host.`);
+      }
+
+      /*
+       * Check the host BOTH parsers see, not just ours.
+       *
+       * A guard is only worth something if it reasons about the host the HTTP
+       * client will actually dial, and OneUptime's parser and WHATWG do not
+       * always agree on which substring that is — userinfo was one such
+       * disagreement, and treating it as the only one would be optimistic. So
+       * whenever the two answers differ, both are held to the blocklist and a
+       * verdict of "internal" from either one is enough to refuse. A legitimate
+       * public URL parses to a public host under both, and pays only a string
+       * comparison for the privilege.
+       */
+      whatwgHostname = SSRFProtection.getBareHostname(rawUrl);
+
+      if (returnValidatedTarget) {
+        try {
+          canonicalUrl = new globalThis.URL(rawUrl.toString());
+        } catch {
+          throw new BadDataException(`${label} is not a valid URL`);
+        }
       }
     }
 

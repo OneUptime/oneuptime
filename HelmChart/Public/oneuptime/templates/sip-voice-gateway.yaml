@@ -132,6 +132,26 @@ spec:
         - name: SIP_LOCAL_IP
           value: {{ include "oneuptime.envValue" $sip.localIp }}
         {{- end }}
+        {{- $srtpMode := trim (toString (default "off" $sip.srtpMode)) | lower }}
+        {{- if and $srtpMode (ne $srtpMode "off") }}
+        - name: SIP_SRTP_MODE
+          value: {{ $srtpMode | quote }}
+        {{- end }}
+        {{- $register := $sip.register | default dict }}
+        {{- if $register.enabled }}
+        - name: SIP_REGISTER_ENABLED
+          value: "true"
+        - name: SIP_REGISTER_EXPIRES
+          value: {{ default 300 $register.expiresSeconds | toString | quote }}
+        {{- if trim (toString (default "" $register.authUsername)) }}
+        - name: SIP_AUTH_USERNAME
+          value: {{ include "oneuptime.envValue" $register.authUsername }}
+        {{- end }}
+        {{- if trim (toString (default "" $register.contactHost)) }}
+        - name: SIP_PUBLIC_HOST
+          value: {{ include "oneuptime.envValue" $register.contactHost }}
+        {{- end }}
+        {{- end }}
         {{- if or $secretName (trim (toString (default "" $gw.gatewaySecret))) }}
         - name: GATEWAY_SECRET
           {{- if $secretName }}
@@ -159,6 +179,9 @@ spec:
           {{- end }}
           {{- end }}
         {{- end }}
+        {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "env")) }}
+        {{- . | nindent 8 }}
+        {{- end }}
         readinessProbe:
           httpGet:
             path: /healthz
@@ -180,6 +203,9 @@ spec:
         volumeMounts:
         - name: voices
           mountPath: /voices
+        {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volumeMount")) }}
+        {{- . | nindent 8 }}
+        {{- end }}
       volumes:
       - name: voices
         {{- if trim (toString (default "" $tts.voicesPvcName)) }}
@@ -188,6 +214,9 @@ spec:
         {{- else }}
         emptyDir: {}
         {{- end }}
+      {{- with (include "oneuptime.trustedCa.entries" (dict "Root" $ "Kind" "volume")) }}
+      {{- . | nindent 6 }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service

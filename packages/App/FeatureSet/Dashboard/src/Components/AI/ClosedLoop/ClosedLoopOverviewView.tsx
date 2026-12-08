@@ -43,6 +43,7 @@ import {
   foldedSectionItem,
 } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
 import Icon from "Common/UI/Components/Icon/Icon";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Toggle from "Common/UI/Components/Toggle/Toggle";
@@ -684,7 +685,9 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                               lane.verifiedStreak,
                             )}
                           </span>
-                          <span aria-hidden="true">·</span>
+                          <span aria-hidden="true">
+                            <InlineSeparator markOnly />
+                          </span>
                           <span>
                             {translator.translatePlural(
                               CLOSED_LOOP_COPY.samplePullRequestsCount,
@@ -693,7 +696,9 @@ const ClosedLoopOverviewView: FunctionComponent<ComponentProps> = (
                           </span>
                           {lane.verifiedRatePercent !== null ? (
                             <>
-                              <span aria-hidden="true">·</span>
+                              <span aria-hidden="true">
+                                <InlineSeparator markOnly />
+                              </span>
                               <span>
                                 {translator.translateTemplate(
                                   CLOSED_LOOP_COPY.laneVerifiedRateTemplate,

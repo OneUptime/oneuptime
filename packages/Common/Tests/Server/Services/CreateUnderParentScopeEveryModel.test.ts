@@ -745,10 +745,19 @@ const relativeName: (file: string) => string = (file: string): string => {
  *     row's asset, store and service are the project's own, read by the run
  *     from the project's catalog, and the statement takes the project as its
  *     first parameter. DataAssetUsageService has no hooks to skip.
+ *   - a global probe put on the monitors there are already (Add to Existing
+ *     Monitors, GlobalProbeAddToMonitors, #12954): a server admin's step for
+ *     every project at once, naming only the probe, which must be a global
+ *     one. Each row's project and monitor are read from the Monitor row
+ *     itself, of a project that has global probes added to its monitors, and
+ *     no caller names either. Statements of 500 monitors each, under Move
+ *     Monitors' lock, so an install with tens of thousands is done in
+ *     seconds and no monitor gets the probe twice.
  */
 const RAW_INSERTS_BY_ONEUPTIME: Array<string> = [
   "packages/Common/Server/Utils/DataObservability/TableUsageDiscovery.ts: DataAssetUsage",
   "packages/Common/Server/Utils/Monitor/MonitorStatusTimelineReconciler.ts: MonitorStatusTimeline",
+  "packages/Common/Server/Utils/Probe/GlobalProbeAddToMonitors.ts: MonitorProbe",
   "packages/Common/Server/Utils/Slo/SloLegacyMonitorLabelAdoption.ts: ServiceLevelObjectiveMonitorRule",
 ];
 

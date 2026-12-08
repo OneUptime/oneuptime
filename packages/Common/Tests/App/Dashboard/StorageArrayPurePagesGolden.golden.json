@@ -858,7 +858,7 @@
           "kind": "FileSystem",
           "pageKey": "STORAGE_ARRAY_VIEW_FILE_SYSTEMS",
           "title": "File Systems",
-          "icon": "Folder",
+          "icon": "Layers",
           "countKey": "fileSystems"
         },
         {

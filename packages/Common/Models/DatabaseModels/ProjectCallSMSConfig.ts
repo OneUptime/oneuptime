@@ -29,7 +29,6 @@ import {
   USED_FOR_TITLE,
 } from "../../Types/CallAndSMS/TwilioConfigUse";
 import {
-  CALL_AND_SMS_PROVIDER_TYPES,
   CallAndSmsProviderType,
   DEFAULT_CALL_AND_SMS_PROVIDER_TYPE,
 } from "../../Types/CallAndSMS/CallAndSmsProviderType";
@@ -824,7 +823,7 @@ export default class ProjectCallSMSConfig extends BaseModel {
     isDefaultValueColumn: true,
     required: true,
     type: TableColumnType.ShortText,
-    allowedValues: [...CALL_AND_SMS_PROVIDER_TYPES],
+    allowedValues: Object.values(CallAndSmsProviderType),
     canReadOnRelationQuery: true,
     title: "Provider Type",
     description:

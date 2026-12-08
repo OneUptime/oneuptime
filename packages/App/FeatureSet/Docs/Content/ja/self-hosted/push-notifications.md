@@ -135,7 +135,7 @@ Expo、プッシュリレー、ブラウザーのプッシュサービスを通�
 - プッシュのルールによる呼び出しは送信されません。その人のオンコールログには `Push notification not sent: Push notifications are turned off on this server.` と記録されます。
 - オンコールの準備状況ではプッシュのデバイスが使用できないものとして数えられ、フォールバックもそれらを飛ばします。確認済みの通知方法がプッシュのデバイスだけの人は、到達不能と表示されます。
 
-引き続きスマートフォンで人に連絡するには、自社のアプリやゲートウェイ用の [カスタムチャネル](/docs/self-hosted/custom-notification-channels) を追加します。各 OneUptime サーバーは、変更から 10 秒以内にスイッチを読み直します。プッシュを再びオンにすると、デバイスはモバイルアプリの次回起動時に、またはブラウザーから再登録されます。
+引き続きスマートフォンで人に連絡するには、自社のアプリやゲートウェイ用の [カスタムチャネル](/docs/self-hosted/custom-notification-channels) を追加します。各 OneUptime サーバーは、変更から 10 秒以内にスイッチを読み直します。プッシュを再びオンにすると、デバイスはモバイルアプリの次回起動時に、またはブラウザーから再登録されます。 Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## 重大なオンコールアラート (サイレントモードを上書き)
 

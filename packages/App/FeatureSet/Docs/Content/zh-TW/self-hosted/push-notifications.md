@@ -135,7 +135,7 @@ vapid:
 - 透過推播規則進行的呼叫不會送出。此人的待命日誌會顯示 `Push notification not sent: Push notifications are turned off on this server.`
 - 待命就緒狀態會將推播裝置計為無法使用，備援傳送也會略過它們。唯一已驗證方式是推播裝置的人會顯示為無法連線。
 
-若要繼續透過手機聯絡到人員，請為你自己的應用程式或閘道新增一個 [自訂管道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 伺服器會在變更後 10 秒內重新讀取該開關。重新開啟推播後，裝置會在行動應用程式下次啟動時或從瀏覽器重新註冊。
+若要繼續透過手機聯絡到人員，請為你自己的應用程式或閘道新增一個 [自訂管道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 伺服器會在變更後 10 秒內重新讀取該開關。重新開啟推播後，裝置會在行動應用程式下次啟動時或從瀏覽器重新註冊。 Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
 
 ## 重大值班警示（穿透靜音模式）
 

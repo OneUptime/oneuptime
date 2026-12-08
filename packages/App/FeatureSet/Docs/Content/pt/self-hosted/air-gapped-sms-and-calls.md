@@ -123,7 +123,73 @@ callProvider:
 
 ### Instalar vozes neurais Piper offline
 
-A imagem do contêiner já vem com o **eSpeak-NG** pré-instalado para que as chamadas de voz funcionem imediatamente, sem arquivos extras. Para uma voz neural natural offline, coloque qualquer arquivo de modelo `.onnx` do Piper e o arquivo de metadados `.onnx.json` correspondente no volume `/voices` (por exemplo, `en_US-lessac-medium.onnx`). Confirme os modelos detectados fazendo uma solicitação `GET /voices` no contêiner do gateway.
+A imagem do contêiner traz tanto o binário neural **Piper ONNX** (`piper`) quanto o **eSpeak-NG** sem downloads em tempo de execução, garantindo que as chamadas de voz funcionem offline imediatamente. Para mudar do eSpeak-NG para vozes neurais multilíngues naturais (por exemplo francês `fr_FR`, alemão `de_DE` ou inglês `en_US`), coloque pares de arquivos `.onnx` e `.onnx.json` em `/voices`:
+
+1. Baixe os pares de pacotes de voz em um host de preparação com acesso à internet (cada modelo `.onnx` exige o arquivo complementar `.onnx.json` correspondente):
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. Transfira `./piper-voices` para o ambiente isolado e preencha um PersistentVolumeClaim do Kubernetes referenciado por `sipVoiceGateway.tts.voicesPvcName` (ou copie os arquivos para o volume `sip-voice-gateway-voices` do Docker Compose; pacotes pequenos também podem ser montados via ConfigMap):
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. Verifique se `GET /voices` no contêiner do gateway retorna `"activeEngine": "piper"`, `"piperBinaryAvailable": true`, seus modelos em `piperVoices` e uma lista `orphanedPiperVoices` vazia sem `warning`. O OneUptime direciona automaticamente o idioma de cada chamada (como `fr-FR`, `de-DE` ou `en-US`) para o arquivo de voz correspondente.
+
+### Registro de tronco SIP REGISTER
+
+Por padrão (`SIP_REGISTER_ENABLED=false`), o SIP Voice Gateway opera como um tronco IP estático. Para centrais PBX como **Wazo Platform**, **Asterisk / FreePBX**, **3CX**, **Cisco CUCM** ou **FreeSWITCH** que exigem um vínculo ativo RFC 3261 `REGISTER` (ou roteiam DIDs de entrada para uma conta SIP registrada atrás de NAT), ative o registro de tronco:
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+No Docker Compose, defina `SIP_REGISTER_ENABLED=true`, `SIP_REGISTER_EXPIRES=300` e opcionalmente `SIP_AUTH_USERNAME` e `SIP_PUBLIC_HOST` em `config.env`. O status de registro em tempo real (`disabled`, `registering`, `registered`, `failed`), a expiração e a saúde degradada são informados em `GET /healthz` e `POST /test`, e o gateway envia o cancelamento ordenado `Expires: 0` no desligamento.
+
+### Mídia de voz criptografada (SDES-SRTP)
+
+Junto com SIP sobre TLS (`transport: tls`), o SIP Voice Gateway suporta **RFC 3711 / RFC 4568 SDES-SRTP** (`AES_CM_128_HMAC_SHA1_80` e `AES_CM_128_HMAC_SHA1_32`) para criptografar de ponta a ponta áudio G.711 e dígitos DTMF RFC 4733 em chamadas de saída e pontes B2BUA de entrada:
+
+- `off` (padrão): `RTP/AVP` sem criptografia para máxima compatibilidade retroativa.
+- `optional`: oferece SDES-SRTP oportunisticamente e recua para `RTP/AVP` caso o par remoto não suporte SRTP.
+- `required`: oferece apenas `RTP/SAVP` e rejeita pares sem criptografia com `488 Not Acceptable Here`.
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+No Docker Compose, defina `SIP_SRTP_MODE=required` (ou `optional`) em `config.env`. Chaves mestras inline `a=crypto` são ocultadas automaticamente de logs e mensagens de erro.
 
 ## Próximos passos
 

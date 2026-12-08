@@ -374,6 +374,21 @@ const UI_LABELS: Record<string, Array<{ file: string; text: string }>> = {
       text: 'COMPARE_AS_LABEL: string = translationKey("Compare as")',
     },
   ],
+  // Where a step's rarely needed settings are folded (AI's, #13296).
+  "More fields": [
+    {
+      file: "Common/UI/Components/Workflow/ArgumentsForm.tsx",
+      text: 'getAdvancedFormSection<JSONObject>({ id: "workflow-step-more-fields" })',
+    },
+    {
+      file: "Common/UI/Components/Forms/Utils/AdvancedFormSection.ts",
+      text: "title: MORE_FIELDS_SECTION_TITLE,",
+    },
+    {
+      file: "Common/UI/Components/FoldedSection/FoldedSectionTitles.ts",
+      text: 'MORE_FIELDS_SECTION_TITLE: string = translationKey("More fields")',
+    },
+  ],
   "Project Settings → AI → LLM Providers": [
     {
       file: "App/FeatureSet/Dashboard/src/Pages/Settings/Layout.tsx",

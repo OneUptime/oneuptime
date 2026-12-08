@@ -1,5 +1,6 @@
 import Queue, { QueueName } from "../../Infrastructure/Queue";
 import { ClientType } from "../../Infrastructure/Redis";
+import AuditLogService from "../../Services/AuditLogService";
 import RunbookExecutionService from "../../Services/RunbookExecutionService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import JobDeadline from "../JobDeadline";
@@ -294,6 +295,38 @@ export default class RunbookLostRuns {
 
       // As every write that ends a run does (RunbookExecutionService.onUpdateSuccess).
       OwnChangeRecorder.recordRunbookExecutions([runbookExecutionId]);
+
+      /*
+       * In the audit log as OneUptime's, as a run Runbook:TimeoutStuckExecutions
+       * fails is: the write went round the hooks that record it.
+       */
+      const before: RunbookExecution = new RunbookExecution(runbookExecutionId);
+
+      if (data.run.projectId) {
+        before.projectId = data.run.projectId;
+      }
+
+      if (data.run.runbookId) {
+        before.runbookId = data.run.runbookId;
+      }
+
+      if (data.run.runbookNameSnapshot) {
+        before.runbookNameSnapshot = data.run.runbookNameSnapshot;
+      }
+
+      before.status = RunbookExecutionStatus.Scheduled;
+
+      await AuditLogService.recordUpdate({
+        model: new RunbookExecution(),
+        before: before,
+        updatedFields: {
+          status: RunbookExecutionStatus.Failed,
+          completedAt: data.now,
+          failureReason: failureReason,
+        },
+        itemId: runbookExecutionId,
+        props: { isRoot: true, tenantId: data.run.projectId },
+      });
 
       logger.warn(
         `Runbook:RequeueLostScheduledRuns: failed runbook execution ${runbookExecutionId.toString()} ("${data.run.runbookNameSnapshot || ""}"): its job in the Runbook queue was lost, after it was queued again ${requeueCount} times and ${Math.round(

@@ -151,7 +151,7 @@ Geben Sie das **Speicherkonto** und den **Container** ein und wählen Sie unter 
 
 ### Anderer S3-kompatibler Speicher
 
-Für Ceph, DigitalOcean Spaces, Hetzner Object Storage und jeden Speicher mit einer S3-API geben Sie seine S3-Adresse als **Endpunkt** ein, dann den **Bucket** und einen Zugriffsschlüssel. **Region** unter **Weitere Felder** ist nur nötig, wenn der Speicher eine verlangt. Bleibt sie leer, wird sie aus dem Endpunkt gelesen, sonst ist sie `us-east-1`.
+Für Ceph, DigitalOcean Spaces, Hetzner Object Storage und jeden Speicher mit einer S3-API geben Sie seine S3-Adresse als **Endpunkt** ein, dann den **Bucket** und einen Zugriffsschlüssel. **Region** unter **Weitere Felder** ist nur nötig, wenn der Speicher eine verlangt. Bleibt sie leer, wird sie aus dem Endpunkt gelesen, sonst ist sie `us-east-1`. Wenn ein interner Ceph-RGW- oder MinIO-Endpunkt ein von einer privaten CA signiertes HTTPS-Zertifikat verwendet, setzen Sie `ssl.trustedCaBundle` in Helm oder `TRUSTED_CA_CERTIFICATES_FILE` in Docker Compose, damit sowohl OneUptime als auch ClickHouse ihm automatisch vertrauen, ohne die TLS-Prüfung zu deaktivieren.
 
 ## Zeitplan und Aufbewahrung
 

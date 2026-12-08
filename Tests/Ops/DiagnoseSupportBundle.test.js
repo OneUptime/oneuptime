@@ -79,11 +79,19 @@ const SECRETS = {
 /*
  * A ClickHouse user's password and an S3 secret key, in the statements
  * ClickHouse logged (#13399): no Secret or setting holds them, so only the
- * patterns find them.
+ * patterns find them. So do the password of a table function and of a
+ * database engine, an S3 session token and an Azure storage account's key,
+ * as an argument and in a connection string (#13408).
  */
 const STATEMENT_SECRETS = {
   userPassword: "ch-User-Pa55word-13399",
   s3SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+  tableFunctionPassword: "mysql-Pa55word-13408",
+  remotePassword: "remote-Pa55word-13408",
+  databaseEnginePassword: "pg-Db-Pa55word-13408",
+  s3SessionToken: "IQoJb3JpZ2luX2VjEJr/Session+Token=13408",
+  azureAccountKey: "acct-Key-13408/AbCdEf+GhIj==",
+  azureConnectionStringKey: "conn-Key-13408/AbCd+Ef==",
 };
 
 // What a value given in the Helm values or the Deployment holds, as the chart writes them.
@@ -225,6 +233,10 @@ const releaseInTrouble = (options) => {
   cluster.logs["oneuptime-clickhouse-0"] = [
     `executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '${STATEMENT_SECRETS.userPassword}'`,
     `executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', 'AKIAIOSFODNN7EXAMPLE', '${STATEMENT_SECRETS.s3SecretKey}')`,
+    `executeQuery: SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', '${STATEMENT_SECRETS.tableFunctionPassword}') JOIN remoteSecure('ch-2:9440', shop.t, 'reader', '${STATEMENT_SECRETS.remotePassword}', rand()) USING (id)`,
+    `executeQuery: CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', '${STATEMENT_SECRETS.databaseEnginePassword}', 'schema_name', 1)`,
+    `executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/y.csv', 'AKIAIOSFODNN7EXAMPLE', '${STATEMENT_SECRETS.s3SecretKey}', '${STATEMENT_SECRETS.s3SessionToken}', 'CSV')`,
+    `executeQuery: SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', '${STATEMENT_SECRETS.azureAccountKey}', 'CSV') UNION ALL SELECT * FROM azureBlobStorage('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=${STATEMENT_SECRETS.azureConnectionStringKey};EndpointSuffix=core.windows.net', 'c', 'x.csv')`,
   ];
 
   for (const key of Object.keys(cluster.logs)) {
@@ -395,66 +407,102 @@ describe("diagnose.sh's copy of what is secret", () => {
     return entry[1] !== "";
   });
 
+  // What scrub_text makes of the lines under the awk given, with the values it would have read.
+  const scrubTextUnder = (awk, lines, values) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "scrub-text-"));
+    const bin = path.join(folder, "bin");
+
+    try {
+      fs.mkdirSync(bin);
+
+      if (awk === "busybox") {
+        fs.writeFileSync(
+          path.join(bin, "awk"),
+          `#!/bin/sh\nexec '${BUSYBOX}' awk "$@"\n`,
+          { mode: 0o755 },
+        );
+      } else {
+        fs.symlinkSync(awk, path.join(bin, "awk"));
+      }
+
+      fs.writeFileSync(path.join(folder, "lines.txt"), `${lines.join("\n")}\n`);
+
+      // Its functions alone (DIAGNOSE_SOURCE_ONLY).
+      const result = spawnSync(
+        "bash",
+        [
+          "--norc",
+          "-c",
+          'script="$1"; lines="$2"; set --; . "$script"; BUNDLE_SECRET_VALUES="$VALUES"; scrub_text < "$lines"',
+          "scrub",
+          F.DIAGNOSE,
+          path.join(folder, "lines.txt"),
+        ],
+        {
+          cwd: folder,
+          encoding: "utf8",
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            DIAGNOSE_SOURCE_ONLY: "1",
+            VALUES: values.join("\n"),
+            LC_ALL: "C",
+          },
+        },
+      );
+
+      return {
+        stderr: result.stderr,
+        lines: result.stdout.split("\n").slice(0, lines.length),
+      };
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  };
+
   test.each(AWKS)(
     "under %s, scrub_text gives each line of the corpus as the doctor's scrub does",
     (_label, awk) => {
-      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "scrub-text-"));
-      const bin = path.join(folder, "bin");
+      const result = scrubTextUnder(
+        awk,
+        CORPUS.lines.map((line) => {
+          return line.text;
+        }),
+        CORPUS.hidden,
+      );
 
-      try {
-        fs.mkdirSync(bin);
+      expect(result.stderr).toBe("");
+      expect(result.lines).toEqual(
+        CORPUS.lines.map((line) => {
+          return line.scrubbed;
+        }),
+      );
+    },
+  );
 
-        if (awk === "busybox") {
-          fs.writeFileSync(
-            path.join(bin, "awk"),
-            `#!/bin/sh\nexec '${BUSYBOX}' awk "$@"\n`,
-            { mode: 0o755 },
-          );
-        } else {
-          fs.symlinkSync(awk, path.join(bin, "awk"));
-        }
+  /*
+   * Its copies of awsAccessKey and jwt look for a key id and a JWT where
+   * JavaScript's do, at a word boundary, and not inside a token or a
+   * host's name (the corpus holds both), and also just after a URL-encoded
+   * character, where they found them before they had a boundary (#13408).
+   * The doctor and the App leave these two as they are.
+   */
+  test.each(AWKS)(
+    "under %s, scrub_text still hides a key id or a JWT just after a URL-encoded character (#13408)",
+    (_label, awk) => {
+      const result = scrubTextUnder(
+        awk,
+        [
+          "GET /cb?next=%2Fhome%3Ftoken%3DeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl 302",
+          "GET /x?u=https%3A%2F%2Fb.s3.amazonaws.com%2Fx%3FX-Amz-Credential%3DAKIAIOSFODNN7EXAMPLE%252F20261208 403",
+        ],
+        [],
+      );
 
-        fs.writeFileSync(
-          path.join(folder, "lines.txt"),
-          `${CORPUS.lines
-            .map((line) => {
-              return line.text;
-            })
-            .join("\n")}\n`,
-        );
-
-        // Its functions alone (DIAGNOSE_SOURCE_ONLY), with the values it would have read.
-        const result = spawnSync(
-          "bash",
-          [
-            "--norc",
-            "-c",
-            'script="$1"; lines="$2"; set --; . "$script"; BUNDLE_SECRET_VALUES="$VALUES"; scrub_text < "$lines"',
-            "scrub",
-            F.DIAGNOSE,
-            path.join(folder, "lines.txt"),
-          ],
-          {
-            cwd: folder,
-            encoding: "utf8",
-            env: {
-              PATH: `${bin}:${process.env.PATH}`,
-              DIAGNOSE_SOURCE_ONLY: "1",
-              VALUES: CORPUS.hidden.join("\n"),
-              LC_ALL: "C",
-            },
-          },
-        );
-
-        expect(result.stderr).toBe("");
-        expect(result.stdout.split("\n").slice(0, CORPUS.lines.length)).toEqual(
-          CORPUS.lines.map((line) => {
-            return line.scrubbed;
-          }),
-        );
-      } finally {
-        fs.rmSync(folder, { recursive: true, force: true });
-      }
+      expect(result.stderr).toBe("");
+      expect(result.lines).toEqual([
+        "GET /cb?next=%2Fhome%3Ftoken%3D***REDACTED-JWT*** 302",
+        "GET /x?u=https%3A%2F%2Fb.s3.amazonaws.com%2Fx%3FX-Amz-Credential%3D***REDACTED***%252F20261208 403",
+      ]);
     },
   );
 });
@@ -524,6 +572,11 @@ describe("./diagnose.sh --bundle", () => {
       [
         `${loggedAt} executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '***REDACTED***'`,
         `${loggedAt} executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', '***REDACTED***', '***REDACTED***')`,
+        // A table function's and a database engine's password, an S3 session token and an Azure key; the host, database and table kept (#13408).
+        `${loggedAt} executeQuery: SELECT * FROM mysql('db:3306', 'shop', 'orders', 'reader', '***REDACTED***') JOIN remoteSecure('ch-2:9440', shop.t, 'reader', '***REDACTED***', rand()) USING (id)`,
+        `${loggedAt} executeQuery: CREATE DATABASE pg_db ENGINE = PostgreSQL('pg:5432', 'shop', 'reader', '***REDACTED***', 'schema_name', 1)`,
+        `${loggedAt} executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/y.csv', '***REDACTED***', '***REDACTED***', '***REDACTED***', 'CSV')`,
+        `${loggedAt} executeQuery: SELECT * FROM azureBlobStorage('https://acct.blob.core.windows.net', 'c', 'x.csv', 'acct', '***REDACTED***', 'CSV') UNION ALL SELECT * FROM azureBlobStorage('DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=***REDACTED***;EndpointSuffix=core.windows.net', 'c', 'x.csv')`,
       ].join("\n"),
     );
     expect(files["containers/get.txt"]).toContain("$ kubectl get pods -o wide");

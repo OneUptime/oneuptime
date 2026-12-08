@@ -353,7 +353,7 @@ export const AirGappedSteps: Array<AirGappedStep> = [
     key: "mirror-images",
     title: "Mirror the images",
     description:
-      "Copy OneUptime's images, from Docker Hub or the GitHub Container Registry, into your own registry, with the PostgreSQL, ClickHouse and Valkey images the chart runs. On a connected machine, `air-gap.sh save` writes every image a release's chart runs and the signed chart into one folder, with checksums; carry it across, and `air-gap.sh push` loads it into your registry under the same names and tags. Pin `image.tag` to the release you mirrored. Anything you turn on later, such as PgBouncer or a database operator, needs its images mirrored too.",
+      "Copy OneUptime's images, from Docker Hub or the GitHub Container Registry, into your own registry, with the PostgreSQL, ClickHouse and Valkey images the chart runs. On a connected machine, `air-gap.sh save` writes every image a release's chart runs and the signed chart into one folder, with checksums; carry it across, and `air-gap.sh push` loads it into your registry under the same names and tags. Pin `image.tag` to the release you mirrored. Anything you turn on later, such as PgBouncer, a database operator or the SIP Voice Gateway, needs its images mirrored too.",
     settings: ["global.imageRegistry", "image.tag", "imagePullSecrets"],
     link: {
       label: "Air-gapped installation",

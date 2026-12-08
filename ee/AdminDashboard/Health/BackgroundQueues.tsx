@@ -1199,11 +1199,16 @@ const QueueFailedJobsModal: FunctionComponent<FailedJobsModalProps> = (
               </div>
 
               <div className="relative w-full sm:w-64">
-                <Icon
-                  icon={IconProp.Search}
-                  size={SizeProp.Small}
-                  className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400 dark:text-slate-500"
-                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 dark:text-slate-500"
+                >
+                  <Icon
+                    icon={IconProp.Search}
+                    size={SizeProp.Small}
+                    className="h-3.5 w-3.5"
+                  />
+                </span>
                 <input
                   type="search"
                   value={searchQuery}
@@ -2351,11 +2356,16 @@ const BackgroundQueues: FunctionComponent<ComponentProps> = (
             </div>
 
             <div className="relative w-full sm:w-64">
-              <Icon
-                icon={IconProp.Search}
-                size={SizeProp.Small}
-                className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400 dark:text-slate-500"
-              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400 dark:text-slate-500"
+              >
+                <Icon
+                  icon={IconProp.Search}
+                  size={SizeProp.Small}
+                  className="h-3.5 w-3.5"
+                />
+              </span>
               <input
                 type="search"
                 value={queueSearch}

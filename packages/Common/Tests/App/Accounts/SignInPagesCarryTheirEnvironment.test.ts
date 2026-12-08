@@ -7,10 +7,12 @@
  * script in its <head> that no browser or cache may keep, so every view
  * asked the App for it. The server that renders the page builds the same
  * script - with where the server sends its people for help, which the
- * sign-in pages' env.js carries (Types/HelpAndSupport/HelpAndSupport) - and
- * writes it into the page. The page of a form on its owner's domain is this
- * template too, and carries it the same way. A server that writes nothing -
- * a standalone sign-in server - gets the page as it always was.
+ * sign-in pages' env.js carries (Types/HelpAndSupport/HelpAndSupport) while
+ * the Enterprise Edition's Help and Support is active, and never on the
+ * Community Edition (#13153) - and writes it into the page. The page of a
+ * form on its owner's domain is this template too, and carries it the same
+ * way. A server that writes nothing - a standalone sign-in server - gets the
+ * page as it always was.
  *
  * The servers' half is App/Tests/Accounts/
  * SignInPagesCarryTheirEnvironment.test.ts.
@@ -26,6 +28,10 @@ import {
   toHelpAndSupportEnvironmentValue,
 } from "../../../Types/HelpAndSupport/HelpAndSupport";
 import { JSONObject } from "../../../Types/JSON";
+import {
+  installFakeEnterpriseModule,
+  uninstallEnterpriseModule,
+} from "../../Server/Enterprise/FakeEnterpriseModule";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import ejs from "ejs";
 import fs from "fs";
@@ -65,11 +71,14 @@ const HOSTILE_VALUE: string =
 let valueBefore: string | undefined;
 
 beforeEach(() => {
+  // The Enterprise Edition, on a license that covers Help and Support.
+  installFakeEnterpriseModule();
   valueBefore = process.env[OPERATOR_VARIABLE];
   process.env[OPERATOR_VARIABLE] = HOSTILE_VALUE;
 });
 
 afterEach(() => {
+  uninstallEnterpriseModule();
   if (valueBefore === undefined) {
     delete process.env[OPERATOR_VARIABLE];
   } else {
@@ -152,6 +161,20 @@ describe("the sign-in pages, as the combined App server renders them", () => {
     expect(pageEnvironment(page)[HELP_AND_SUPPORT_ENVIRONMENT_KEY]).toBe(
       toHelpAndSupportEnvironmentValue(HELP_AND_SUPPORT),
     );
+  });
+
+  it("on the Community Edition, without it, as their env.js is: OneUptime's own help", () => {
+    uninstallEnterpriseModule();
+
+    const page: JSDOM = open(
+      render(environmentVariables()),
+      "https://oneuptime.example/accounts/login",
+    );
+
+    expect(envScripts(page)).toEqual([]);
+    expect(
+      pageEnvironment(page)[HELP_AND_SUPPORT_ENVIRONMENT_KEY],
+    ).toBeUndefined();
   });
 
   it("an environment value cannot end its script: it is read whole, and runs nothing", () => {

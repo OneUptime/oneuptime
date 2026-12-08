@@ -48,7 +48,7 @@ Prioritetsordning för varje kanal:
 | HTTP-mall (SMSEagle / Teltonika / anpassad) | Ja | Ja | Anpassad | Nej | Ja |
 | Inbyggd SMPP v3.4 | Ja | Nej | Nej | Nej | Ja |
 | Inbyggd SNPP (RFC 1861) | Ja | Nej | Nej | Nej | Ja |
-| SIP Voice Gateway | Nej | Ja | Ja | Nej | Ja |
+| SIP Voice Gateway | Nej | Ja | Ja | Ja | Ja |
 | Anpassad SMS- och samtalsgateway | Ja | Ja | Via åtgärds-URL:er | Nej | Ja |
 
 ## Konfigurera i dashboarden

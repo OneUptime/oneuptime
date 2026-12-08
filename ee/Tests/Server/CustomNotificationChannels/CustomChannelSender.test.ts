@@ -360,10 +360,21 @@ describe("what is sent", () => {
     expect(call["select"]).toEqual({
       _id: true,
       name: true,
+      transport: true,
       webhookUrl: true,
       secret: true,
       isEnabled: true,
       deliveryHealth: true,
+      mqttBrokerUrl: true,
+      mqttTopicTemplate: true,
+      mqttQos: true,
+      mqttRetain: true,
+      mqttClientIdPrefix: true,
+      mqttUsername: true,
+      mqttPassword: true,
+      mqttClientCertPem: true,
+      mqttClientKeyPem: true,
+      mqttCaCertPem: true,
     });
     expect(call["props"]).toEqual({ isRoot: true });
   });

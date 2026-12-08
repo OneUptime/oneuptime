@@ -123,7 +123,73 @@ callProvider:
 
 ### 安装离线 Piper 神经语音
 
-容器镜像已预装 **eSpeak-NG**，因此无需额外文件即可开箱使用语音通话。如需更自然的离线神经语音，请将任意 Piper `.onnx` 模型文件及其对应的 `.onnx.json` 元数据文件放入 `/voices` 卷中（例如 `en_US-lessac-medium.onnx`）。通过在网关容器上请求 `GET /voices` 验证已发现的模型。
+容器镜像内置了 **Piper ONNX** 神经 TTS 二进制文件（`piper`）和 **eSpeak-NG**，运行时零下载，语音通话开箱即用。如需从 eSpeak-NG 切换为自然的多语言神经语音（例如法语 `fr_FR`、德语 `de_DE` 或英语 `en_US`），请将成对的 `.onnx` 与 `.onnx.json` 文件放入 `/voices`：
+
+1. 在联网的暂存主机上下载成对的语音包（每个 `.onnx` 模型都必须配有对应的 `.onnx.json` 元数据文件）：
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. 将 `./piper-voices` 传输至离线环境，并放入 `sipVoiceGateway.tts.voicesPvcName` 引用的 Kubernetes PersistentVolumeClaim 中（或复制到 Docker Compose 的 `sip-voice-gateway-voices` 卷中；较小的语音包也可通过 ConfigMap 挂载）：
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. 确认网关容器上的 `GET /voices` 返回 `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、`piperVoices` 中的模型列表以及空的 `orphanedPiperVoices` 列表且没有 `warning`。OneUptime 会自动将每次通话的语言（如 `fr-FR`、`de-DE` 或 `en-US`）路由到匹配的语音文件。
+
+### SIP REGISTER 中继注册
+
+默认情况下（`SIP_REGISTER_ENABLED=false`），SIP Voice Gateway 以静态 IP 对等中继模式运行。对于需要主动 RFC 3261 `REGISTER` 绑定的 PBX（如 **Wazo Platform**、**Asterisk / FreePBX**、**3CX**、**Cisco CUCM** 或 **FreeSWITCH**，或在 NAT 后将呼入 DID 路由到已注册 SIP 账号的场景），可启用中继注册：
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+在 Docker Compose 中，请在 `config.env` 中设置 `SIP_REGISTER_ENABLED=true`、`SIP_REGISTER_EXPIRES=300`，并按需设置 `SIP_AUTH_USERNAME` 和 `SIP_PUBLIC_HOST`。实时注册状态（`disabled`、`registering`、`registered`、`failed`）、到期时间及降级状态会在 `GET /healthz` 和 `POST /test` 中报告，且网关在关闭时会发送 `Expires: 0` 进行优雅注销。
+
+### 加密语音媒体（SDES-SRTP）
+
+除基于 TLS 的 SIP（`transport: tls`）外，SIP Voice Gateway 还支持 **RFC 3711 / RFC 4568 SDES-SRTP**（`AES_CM_128_HMAC_SHA1_80` 与 `AES_CM_128_HMAC_SHA1_32`），可在呼出通话和呼入 B2BUA 桥接中对 G.711 语音音频和 RFC 4733 DTMF 按键进行端到端加密：
+
+- `off`（默认）：明文 `RTP/AVP`，保持最佳向后兼容性。
+- `optional`：按需协商 SDES-SRTP，如果对端不支持 SRTP 则自动回退至 `RTP/AVP`。
+- `required`：仅提供 `RTP/SAVP`，并以 `488 Not Acceptable Here` 拒绝未加密的对端。
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+在 Docker Compose 中，请在 `config.env` 中设置 `SIP_SRTP_MODE=required`（或 `optional`）。内联 `a=crypto` 主密钥会自动从日志和错误消息中脱敏。
 
 ## 后续步骤
 

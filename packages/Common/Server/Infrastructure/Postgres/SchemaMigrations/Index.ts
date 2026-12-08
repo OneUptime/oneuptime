@@ -1377,6 +1377,7 @@ import { AddAlertIncidentGroupingIndexAndKey1809343010000 } from "./180934301000
 import { AddIncidentReminderTargetAndMessage1809344000000 } from "./1809344000000-AddIncidentReminderTargetAndMessage";
 import { AddStatusPageMonitorGroupRule1809345000000 } from "./1809345000000-AddStatusPageMonitorGroupRule";
 import { AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000 } from "./1809345010000-AddStatusPageMonitorGroupRuleResourceIndexAndKey";
+import { AddMqttToCustomNotificationChannel1809346000000 } from "./1809346000000-AddMqttToCustomNotificationChannel";
 
 export default [
   InitialMigration,
@@ -2758,4 +2759,5 @@ export default [
   AddIncidentReminderTargetAndMessage1809344000000,
   AddStatusPageMonitorGroupRule1809345000000,
   AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000,
+  AddMqttToCustomNotificationChannel1809346000000,
 ];

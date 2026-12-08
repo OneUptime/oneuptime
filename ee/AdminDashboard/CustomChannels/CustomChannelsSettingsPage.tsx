@@ -20,6 +20,14 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import CustomChannelHealthUtil from "Common/Types/CustomNotificationChannel/CustomChannelHealth";
+import {
+  CustomChannelTransport,
+  DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
+  DEFAULT_MQTT_CLIENT_ID_PREFIX,
+  DEFAULT_MQTT_QOS,
+  DEFAULT_MQTT_TOPIC_TEMPLATE,
+  normalizeCustomChannelTransport,
+} from "Common/Types/CustomNotificationChannel/CustomChannelTransport";
 import OneUptimeDate from "Common/Types/Date";
 import { ErrorFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -27,8 +35,15 @@ import { JSONObject } from "Common/Types/JSON";
 import Banner from "Common/UI/Components/Banner/Banner";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
+import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import {
+  getAdvancedFormSection,
+  normalizeFormValue,
+} from "Common/UI/Components/Forms/Utils/AdvancedFormSection";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import Page from "Common/UI/Components/Page/Page";
@@ -75,18 +90,67 @@ import { useTranslation } from "react-i18next";
  * (EditionPermissions, CustomChannelEdition).
  */
 
+const isMqttTransportFormValues: (
+  item: FormValues<CustomNotificationChannel>,
+) => boolean = (item: FormValues<CustomNotificationChannel>): boolean => {
+  return (
+    normalizeCustomChannelTransport(normalizeFormValue(item?.transport)) ===
+    CustomChannelTransport.Mqtt
+  );
+};
+
+const isHttpTransportFormValues: (
+  item: FormValues<CustomNotificationChannel>,
+) => boolean = (item: FormValues<CustomNotificationChannel>): boolean => {
+  return !isMqttTransportFormValues(item);
+};
+
+export const CUSTOM_CHANNEL_TRANSPORT_OPTIONS: Array<DropdownOption> = [
+  {
+    value: CustomChannelTransport.Http,
+    label: "HTTP Webhook",
+  },
+  {
+    value: CustomChannelTransport.Mqtt,
+    label: "MQTT Broker",
+  },
+];
+
+export const CUSTOM_CHANNEL_MQTT_QOS_OPTIONS: Array<DropdownOption> = [
+  {
+    value: 0,
+    label: "0 — At most once",
+  },
+  {
+    value: 1,
+    label: "1 — At least once (Recommended)",
+  },
+  {
+    value: 2,
+    label: "2 — Exactly once",
+  },
+];
+
 /*
- * Two steps, as every form of more than three fields walks them: the channel
- * itself - its name, its URL and the secret its service checks requests
- * with, set up together in that service - then how it delivers: whether it
- * is on (when editing) and whether it pages everyone.
+ * Two steps for HTTP channels (Channel -> Delivery), and an extra MQTT Broker
+ * step when MQTT transport is selected: keeps every step focused and under
+ * five fields while tucking QoS, Retain, Client ID prefix and mTLS/CA PEM
+ * fields behind More fields.
  */
 export const CUSTOM_CHANNEL_FORM_STEPS: Array<
   FormStep<CustomNotificationChannel>
 > = [
   { title: "Channel", id: "channel" },
+  {
+    title: "MQTT Broker",
+    id: "mqtt",
+    showIf: isMqttTransportFormValues,
+  },
   { title: "Delivery", id: "delivery" },
 ];
+
+const MQTT_MORE_FIELDS_SECTION: FormFieldCollapsibleSection<CustomNotificationChannel> =
+  getAdvancedFormSection<CustomNotificationChannel>();
 
 // A new signing secret: 32 random bytes as 64 hex digits, made in the browser.
 export const generateSigningSecret: () => string = (): string => {
@@ -296,12 +360,26 @@ const CustomChannelsSettingsPage: FunctionComponent = (): ReactElement => {
             },
             {
               field: {
+                transport: true,
+              },
+              stepId: "channel",
+              title: "Transport",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: CUSTOM_CHANNEL_TRANSPORT_OPTIONS,
+              defaultValue: DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
+              required: true,
+              description:
+                "Send each page as a signed HTTP POST request or publish it directly to an MQTT broker.",
+            },
+            {
+              field: {
                 webhookUrl: true,
               },
               stepId: "channel",
               title: "Webhook URL",
               fieldType: FormFieldSchemaType.URL,
-              required: true,
+              required: isHttpTransportFormValues,
+              showIf: isHttpTransportFormValues,
               placeholder: "https://push.example.com/oneuptime",
               description:
                 "OneUptime sends each page here as a JSON POST request. It can be on your private network.",
@@ -317,6 +395,159 @@ const CustomChannelsSettingsPage: FunctionComponent = (): ReactElement => {
               defaultValue: defaultSecret,
               description:
                 "Your service checks the X-OneUptime-Signature header of each request with this secret. Copy it into your service; editing the channel shows it again.",
+            },
+            {
+              field: {
+                mqttBrokerUrl: true,
+              },
+              stepId: "mqtt",
+              title: "Broker URL",
+              fieldType: FormFieldSchemaType.Text,
+              required: isMqttTransportFormValues,
+              showIf: isMqttTransportFormValues,
+              readsLeftToRight: true,
+              isPlaceholderIdentifier: true,
+              placeholder: "mqtts://broker.internal:8883",
+              description:
+                "MQTT broker address (mqtt://, mqtts://, ws://, or wss://). Can be on your private network.",
+            },
+            {
+              field: {
+                mqttTopicTemplate: true,
+              },
+              stepId: "mqtt",
+              title: "Topic Template",
+              fieldType: FormFieldSchemaType.Text,
+              required: isMqttTransportFormValues,
+              showIf: isMqttTransportFormValues,
+              readsLeftToRight: true,
+              isPlaceholderIdentifier: true,
+              defaultValue: DEFAULT_MQTT_TOPIC_TEMPLATE,
+              startsOnDefaultWhenEmpty: true,
+              placeholder: DEFAULT_MQTT_TOPIC_TEMPLATE,
+              description:
+                "Supports {{user.email}}, {{user.id}}, {{project.id}}, {{event}}, {{recordType}}, and {{channel.id}}.",
+            },
+            {
+              field: {
+                mqttUsername: true,
+              },
+              stepId: "mqtt",
+              title: "Username",
+              fieldType: FormFieldSchemaType.Text,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              readsLeftToRight: true,
+              isPlaceholderIdentifier: true,
+              placeholder: "oneuptime-notifier",
+              description:
+                "Optional username for authenticating to the MQTT broker.",
+            },
+            {
+              field: {
+                mqttPassword: true,
+              },
+              stepId: "mqtt",
+              title: "Password",
+              fieldType: FormFieldSchemaType.Password,
+              showPasswordToggle: true,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              description:
+                "Optional password for authenticating to the MQTT broker. Kept encrypted at rest.",
+            },
+            {
+              field: {
+                mqttQos: true,
+              },
+              stepId: "mqtt",
+              title: "QoS Level",
+              fieldType: FormFieldSchemaType.Dropdown,
+              dropdownOptions: CUSTOM_CHANNEL_MQTT_QOS_OPTIONS,
+              defaultValue: DEFAULT_MQTT_QOS,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              collapsibleSection: MQTT_MORE_FIELDS_SECTION,
+              description:
+                "MQTT delivery guarantee for each published page. Defaults to QoS 1.",
+            },
+            {
+              field: {
+                mqttRetain: true,
+              },
+              stepId: "mqtt",
+              title: "Retain Messages",
+              fieldType: FormFieldSchemaType.Toggle,
+              defaultValue: false,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              collapsibleSection: MQTT_MORE_FIELDS_SECTION,
+              description:
+                "Keep the last published message retained on the broker topic.",
+            },
+            {
+              field: {
+                mqttClientIdPrefix: true,
+              },
+              stepId: "mqtt",
+              title: "Client ID Prefix",
+              fieldType: FormFieldSchemaType.Text,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              readsLeftToRight: true,
+              isPlaceholderIdentifier: true,
+              placeholder: DEFAULT_MQTT_CLIENT_ID_PREFIX,
+              collapsibleSection: MQTT_MORE_FIELDS_SECTION,
+              description:
+                "Optional prefix for generated MQTT client identifiers.",
+            },
+            {
+              field: {
+                mqttClientCertPem: true,
+              },
+              stepId: "mqtt",
+              title: "Client Certificate (PEM)",
+              fieldType: FormFieldSchemaType.LongText,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              readsLeftToRight: true,
+              isPlaceholderIdentifier: true,
+              placeholder: "-----BEGIN CERTIFICATE-----",
+              collapsibleSection: MQTT_MORE_FIELDS_SECTION,
+              description:
+                "Optional client certificate for mutual TLS (mTLS) with the broker.",
+            },
+            {
+              field: {
+                mqttClientKeyPem: true,
+              },
+              stepId: "mqtt",
+              title: "Client Private Key (PEM)",
+              fieldType: FormFieldSchemaType.LongText,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              readsLeftToRight: true,
+              isPlaceholderIdentifier: true,
+              placeholder: "-----BEGIN PRIVATE KEY-----",
+              collapsibleSection: MQTT_MORE_FIELDS_SECTION,
+              description:
+                "Optional private key matching the mTLS client certificate. Kept encrypted at rest.",
+            },
+            {
+              field: {
+                mqttCaCertPem: true,
+              },
+              stepId: "mqtt",
+              title: "CA Certificate (PEM)",
+              fieldType: FormFieldSchemaType.LongText,
+              required: false,
+              showIf: isMqttTransportFormValues,
+              readsLeftToRight: true,
+              isPlaceholderIdentifier: true,
+              placeholder: "-----BEGIN CERTIFICATE-----",
+              collapsibleSection: MQTT_MORE_FIELDS_SECTION,
+              description:
+                "Optional CA certificate trusted for this broker in addition to the cluster trusted CA bundle.",
             },
             {
               field: {
@@ -345,6 +576,17 @@ const CustomChannelsSettingsPage: FunctionComponent = (): ReactElement => {
           ]}
           selectMoreFields={{
             secret: true,
+            transport: true,
+            mqttBrokerUrl: true,
+            mqttTopicTemplate: true,
+            mqttQos: true,
+            mqttRetain: true,
+            mqttClientIdPrefix: true,
+            mqttUsername: true,
+            mqttPassword: true,
+            mqttClientCertPem: true,
+            mqttClientKeyPem: true,
+            mqttCaCertPem: true,
           }}
           filters={[
             {
@@ -391,15 +633,18 @@ const CustomChannelsSettingsPage: FunctionComponent = (): ReactElement => {
               field: {
                 webhookUrl: true,
               },
-              title: "Webhook URL",
+              title: "Destination",
               type: FieldType.Text,
               hideOnMobile: true,
               getElement: (item: CustomNotificationChannel): ReactElement => {
-                return item.webhookUrl ? (
-                  <WebhookUrlCell url={item.webhookUrl.toString()} />
-                ) : (
-                  <></>
-                );
+                const isMqtt: boolean =
+                  normalizeCustomChannelTransport(item.transport) ===
+                  CustomChannelTransport.Mqtt;
+                const endpoint: string = isMqtt
+                  ? item.mqttBrokerUrl?.toString() || ""
+                  : item.webhookUrl?.toString() || "";
+
+                return endpoint ? <WebhookUrlCell url={endpoint} /> : <></>;
               },
             },
             {

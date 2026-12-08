@@ -243,12 +243,8 @@ const ProjectProviderConfigModal: FunctionComponent<
 
   return (
     <Modal
-      title={
-        isEditing
-          ? translator.translateText("Configure Provider") ||
-            "Configure Provider"
-          : translator.translateText("Add Provider") || "Add Provider"
-      }
+      // In English: Modal looks its title up itself.
+      title={isEditing ? "Configure Provider" : "Add Provider"}
       isLoading={isSaving}
       error={error}
       submitButtonText={translator.translateText("Save") || "Save"}

@@ -37,8 +37,9 @@ import React, {
  * tiers, what ClickHouse's disk settles at against its size, and the
  * capacity checks (Common/Types/Capacity/CapacityPlan, read by GET
  * /admin/health/capacity/plan). Then the change, ready to copy: a helm
- * upgrade, or config.env lines and npm start. And what it measured, over
- * which days. Every edition.
+ * upgrade, or config.env lines and npm start; on the standalone quickstart,
+ * which runs one size, the install that gives more (#13405). And what it
+ * measured, over which days. Every edition.
  */
 
 export const CAPACITY_PLAN_API_ROUTE: string = "/admin/health/capacity/plan";

@@ -123,7 +123,73 @@ callProvider:
 
 ### オフラインの Piper ニューラル音声をインストールする
 
-コンテナーイメージには **eSpeak-NG** がプリインストールされているため、追加ファイルなしですぐに音声通話が機能します。オフラインで自然なニューラル音声を使うには、任意の Piper `.onnx` モデルファイルと対応する `.onnx.json` メタデータファイルを `/voices` ボリュームに配置します（例: `en_US-lessac-medium.onnx`）。ゲートウェイコンテナーに対して `GET /voices` をリクエストすると、検出されたモデルを確認できます。
+コンテナイメージには **Piper ONNX** ニューラル TTS バイナリ（`piper`）と **eSpeak-NG** の両方が同梱されており、実行時のダウンロードなしでオフライン音声通話がすぐに動作します。eSpeak-NG から自然な多言語ニューラル音声（フランス語 `fr_FR`、ドイツ語 `de_DE`、英語 `en_US` など）に切り替えるには、ペアの `.onnx` と `.onnx.json` ファイルを `/voices` に配置します。
+
+1. インターネット接続されたステージングホストで音声パックのペアをダウンロードします（各 `.onnx` モデルには対応する `.onnx.json` サイドカーが必要です）。
+
+```bash title="Stage multilingual Piper voices"
+mkdir -p ./piper-voices
+# French (fr_FR), German (de_DE), and English (en_US) medium neural voices
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/de_DE-thorsten-medium.onnx.json
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx
+curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json
+```
+
+2. `./piper-voices` をエアギャップ環境へ転送し、`sipVoiceGateway.tts.voicesPvcName` で指定する Kubernetes PersistentVolumeClaim に配置します（Docker Compose の場合は `sip-voice-gateway-voices` ボリュームへコピーします。小規模な音声パックは ConfigMap でもマウントできます）。
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  tts:
+    engine: auto # or "piper" to emit a diagnostic warning if models are missing
+    voicesPvcName: oneuptime-piper-voices
+```
+
+3. ゲートウェイコンテナの `GET /voices` が `"activeEngine": "piper"`、`"piperBinaryAvailable": true`、配置した `piperVoices`、空の `orphanedPiperVoices` を返し、`warning` が出ないことを確認します。OneUptime は各通話の言語（`fr-FR`、`de-DE`、`en-US` など）を対応する音声ファイルへ自動的にルーティングします。
+
+### SIP REGISTER トランク登録
+
+デフォルト（`SIP_REGISTER_ENABLED=false`）では、SIP Voice Gateway は静的 IP ピアトランクとして動作します。**Wazo Platform**、**Asterisk / FreePBX**、**3CX**、**Cisco CUCM**、または **FreeSWITCH** など、アクティブな RFC 3261 `REGISTER` バインディングを必要とする PBX（または NAT 配下の登録済み SIP アカウントに着信 DID をルーティングする環境）では、トランク登録を有効にします。
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "wazo.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    username: "oneuptime-trunk"
+    register:
+      enabled: true
+      expiresSeconds: 300
+      authUsername: "oneuptime-trunk" # optional override when Auth ID differs from username
+      contactHost: "" # optional public/NodePort IP for inbound DID routing
+```
+
+Docker Compose では、`config.env` に `SIP_REGISTER_ENABLED=true`、`SIP_REGISTER_EXPIRES=300`、および必要に応じて `SIP_AUTH_USERNAME` と `SIP_PUBLIC_HOST` を設定します。現在の登録状態（`disabled`、`registering`、`registered`、`failed`）、有効期限、および劣化状態は `GET /healthz` と `POST /test` に報告され、シャットダウン時には `Expires: 0` で正常に登録解除されます。
+
+### 暗号化音声メディア（SDES-SRTP）
+
+SIP over TLS（`transport: tls`）に加えて、SIP Voice Gateway は **RFC 3711 / RFC 4568 SDES-SRTP**（`AES_CM_128_HMAC_SHA1_80` および `AES_CM_128_HMAC_SHA1_32`）をサポートし、発信通話および着信 B2BUA ブリッジの両方で G.711 音声と RFC 4733 DTMF 信号をエンドツーエンドで暗号化します。
+
+- `off`（デフォルト）：最大限の後方互換性を保つための非暗号化 `RTP/AVP`。
+- `optional`：機会的に SDES-SRTP を提示し、相手側が非対応の場合は `RTP/AVP` にフォールバックします。
+- `required`：`RTP/SAVP` のみを提示し、非暗号化のピアを `488 Not Acceptable Here` で拒否します。
+
+```yaml title="values.yaml"
+sipVoiceGateway:
+  enabled: true
+  sip:
+    pbxHost: "pbx.internal.gov"
+    pbxPort: 5061
+    transport: tls
+    srtpMode: required
+```
+
+Docker Compose では `config.env` に `SIP_SRTP_MODE=required`（または `optional`）を設定します。インラインの `a=crypto` マスターキーはログやエラーメッセージから自動的にマスクされます。
 
 ## 次のステップ
 

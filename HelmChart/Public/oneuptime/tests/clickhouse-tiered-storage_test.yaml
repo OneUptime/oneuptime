@@ -403,3 +403,79 @@ tests:
           content:
             name: CLICKHOUSE_S3_SECRET_ACCESS_KEY
           any: true
+
+  - it: wires ssl.trustedCaBundle alongside S3 tieredStorage in standalone ClickHouse for internal-CA Ceph RGW / MinIO
+    templates:
+      - templates/clickhouse-configmap.yaml
+      - templates/clickhouse-statefulset.yaml
+    set:
+      ssl.trustedCaBundle.existingConfigMap: internal-pki-ca
+      clickhouse.tieredStorage:
+        enabled: true
+        type: s3
+        s3:
+          endpoint: https://ceph-rgw.internal.gov/oneuptime-cold/
+          useEnvironmentCredentials: false
+          existingSecret:
+            name: ceph-s3-creds
+    asserts:
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["tiered-storage.xml"]
+          pattern: '<endpoint>https://ceph-rgw\.internal\.gov/oneuptime-cold/</endpoint>'
+      - template: templates/clickhouse-configmap.yaml
+        matchRegex:
+          path: data["trusted-ca.xml"]
+          pattern: '<caConfig>/etc/oneuptime/trusted-ca/ca-certificates\.pem</caConfig>'
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: clickhouse-config-template
+            mountPath: /etc/clickhouse-server/config.d/trusted-ca.xml
+            subPath: trusted-ca.xml
+      - template: templates/clickhouse-statefulset.yaml
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+
+  - it: wires ssl.trustedCaBundle alongside Altinity ClickHouse tiered storage without clobbering tiered-storage.xml
+    templates:
+      - templates/clickhouse-altinity-chi.yaml
+    set:
+      clickhouseOperator.altinity.enabled: true
+      ssl.trustedCaBundle.existingConfigMap: internal-pki-ca
+      clickhouseOperator.altinity.storage:
+        enabled: true
+        type: s3
+        s3:
+          endpoint: https://ceph-rgw.internal.gov/oneuptime-cold/
+          useEnvironmentCredentials: false
+          existingSecret:
+            name: ceph-s3-creds
+    asserts:
+      - matchRegex:
+          path: spec.configuration.files["config.d/tiered-storage.xml"]
+          pattern: '<endpoint>https://ceph-rgw\.internal\.gov/oneuptime-cold/</endpoint>'
+      - matchRegex:
+          path: spec.configuration.files["config.d/trusted-ca.xml"]
+          pattern: '<caConfig>/etc/oneuptime/trusted-ca/ca-certificates\.pem</caConfig>'
+      - contains:
+          path: spec.templates.podTemplates[0].spec.containers[0].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+      - contains:
+          path: spec.templates.podTemplates[0].spec.volumes
+          content:
+            name: oneuptime-trusted-ca-certificates
+            configMap:
+              name: internal-pki-ca
+              items:
+                - key: ca.crt
+                  path: ca-certificates.pem
+              optional: true

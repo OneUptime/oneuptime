@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import { EventFieldSet } from "../../../../Server/Utils/EventFieldChange";
 import IncidentStateTimeline from "../../../../Models/DatabaseModels/IncidentStateTimeline";
 import IncidentService from "../../../../Server/Services/IncidentService";
 import IncidentStateTimelineService from "../../../../Server/Services/IncidentStateTimelineService";
@@ -88,9 +89,10 @@ describe("Auto-starting video calls when an ongoing incident escalates or update
   });
 
   describe("WaitingRunsOnRecordChange.isRuleInputChanged gating", () => {
-    const NO_FIELD_CHANGES: { labels: boolean; textColumns: Array<string> } = {
+    const NO_FIELD_CHANGES: EventFieldSet = {
       labels: false,
       textColumns: [],
+      enableReminders: false,
     };
 
     test("treats severity, labels, title, description, and monitor changes as rule inputs", () => {
@@ -104,14 +106,22 @@ describe("Auto-starting video calls when an ongoing incident escalates or update
       expect(
         WaitingRunsOnRecordChange.isRuleInputChanged({
           isSeverityChanged: false,
-          fieldChanges: { labels: true, textColumns: [] },
+          fieldChanges: {
+            labels: true,
+            textColumns: [],
+            enableReminders: false,
+          },
           isMonitorChanged: false,
         }),
       ).toBe(true);
       expect(
         WaitingRunsOnRecordChange.isRuleInputChanged({
           isSeverityChanged: false,
-          fieldChanges: { labels: false, textColumns: ["title"] },
+          fieldChanges: {
+            labels: false,
+            textColumns: ["title"],
+            enableReminders: false,
+          },
           isMonitorChanged: false,
         }),
       ).toBe(true);
@@ -124,13 +134,14 @@ describe("Auto-starting video calls when an ongoing incident escalates or update
       ).toBe(true);
     });
 
-    test("does NOT treat non-rule column updates (such as reminder counters) as rule input changes", () => {
+    test("does NOT treat updates to what the rules do not read (the reminders switch, the root cause, remediation notes) as rule input changes", () => {
       expect(
         WaitingRunsOnRecordChange.isRuleInputChanged({
           isSeverityChanged: false,
           fieldChanges: {
             labels: false,
-            textColumns: ["nextReminderNotificationAt"],
+            textColumns: ["rootCause", "remediationNotes"],
+            enableReminders: true,
           },
           isMonitorChanged: false,
         }),

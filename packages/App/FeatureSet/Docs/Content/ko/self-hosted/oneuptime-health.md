@@ -1,6 +1,6 @@
 # OneUptime 상태
 
-OneUptime은 5분마다 데이터베이스, 백그라운드 작업, 프로브, 주소, 설정을 스스로 검사합니다. 확인이 필요한 것은 Admin Dashboard의 **OneUptime 상태** 맨 위에 가장 심각한 것부터 나열됩니다. 서버에서는 Docker Compose의 `npm run doctor`, Kubernetes의 `helm test`와 `diagnose.sh`가 같은 발견 사항을 출력합니다. 각 발견 사항은 이 페이지의 해당 섹션이나, 그 내용을 모두 다루는 가이드로 연결됩니다.
+OneUptime은 5분마다 데이터베이스, 백그라운드 작업, 프로브, 주소, 설정을 스스로 검사합니다. 확인이 필요한 것은 Admin Dashboard의 **OneUptime 상태** 맨 위에 가장 심각한 것부터 나열됩니다. 서버에서는 Docker Compose의 `npm run doctor`, 독립 실행 빠른 시작의 `docker compose -f compose.quickstart.yml run --rm doctor`, Kubernetes의 `helm test`와 `diagnose.sh`가 같은 발견 사항을 출력합니다. 각 발견 사항은 이 페이지의 해당 섹션이나, 그 내용을 모두 다루는 가이드로 연결됩니다.
 
 :::cards
 - [시작하기 전에](#시작하기-전에): 발견 사항이 나열되는 곳과 이 페이지에서 쓰는 명령.
@@ -31,6 +31,17 @@ npm run doctor
 npm run ps
 npm run logs --services=app
 ```
+@tab 독립 실행 빠른 시작
+```bash
+# What OneUptime says is wrong, with each fix
+docker compose -f compose.quickstart.yml run --rm doctor
+
+# The containers, and the last lines of one's log
+docker compose -f compose.quickstart.yml ps
+docker compose -f compose.quickstart.yml logs --tail=200 app
+```
+
+이 명령들은 `compose.quickstart.yml` 옆에서 실행하세요. doctor는 OneUptime 자체 이미지로 실행되므로 저장소도 Node.js도 필요 없습니다. 자세한 내용은 [독립 실행 빠른 시작](/docs/installation/docker-compose#독립-실행-빠른-시작-클론-없음-nodejs-없음)을 참고하세요.
 @tab Kubernetes
 ```bash
 # What OneUptime says is wrong, with each fix

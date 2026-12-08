@@ -151,7 +151,7 @@ Amazon S3 會加密它儲存的每個檔案，OneUptime 也會為寫入的每個
 
 ### 其他 S3 相容儲存空間
 
-對於 Ceph、DigitalOcean Spaces、Hetzner Object Storage 以及任何提供 S3 API 的儲存空間，在 **端點** 中輸入其 S3 位址，接著輸入 **儲存貯體** 和存取金鑰。位於 **更多欄位** 下的 **地區** 只在儲存空間要求時才需要。留空時會從端點讀取，否則為 `us-east-1`。
+對於 Ceph、DigitalOcean Spaces、Hetzner Object Storage 以及任何提供 S3 API 的儲存空間，在 **端點** 中輸入其 S3 位址，接著輸入 **儲存貯體** 和存取金鑰。位於 **更多欄位** 下的 **地區** 只在儲存空間要求時才需要。留空時會從端點讀取，否則為 `us-east-1`。 當內部 Ceph RGW 或 MinIO 端點使用由私有 CA 簽署的 HTTPS 憑證時，請在 Helm 中設定 `ssl.trustedCaBundle` 或在 Docker Compose 中設定 `TRUSTED_CA_CERTIFICATES_FILE`，讓 OneUptime 與 ClickHouse 在不停用 TLS 驗證的情況下自動信任它。
 
 ## 排程與保留
 
