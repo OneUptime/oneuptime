@@ -321,7 +321,7 @@ Une étape en attente de votre approbation vous arrive dans Slack ou Microsoft T
 
 ### Publier dans des canaux Slack, Microsoft Teams et Mattermost
 
-Pour publier dans un canal, ajoutez une règle sous **Produits → Événements de sécurité → Espace de travail → Slack** (ou **Microsoft Teams** ou **Mattermost**). Si aucun n'est connecté, la seule entrée de la section est **Connecter un espace de travail**. Une règle nomme les canaux où publier (et, dans Microsoft Teams, les conversations) et, si vous le souhaitez, les dossiers qu'elle concerne :
+Pour publier dans un canal, ajoutez une règle sous **Produits → Événements de sécurité → Espace de travail → Slack** (ou **Microsoft Teams**, **Mattermost** ou **Matrice**). Si aucun n'est connecté, la seule entrée de la section est **Connecter un espace de travail**. Une règle nomme les canaux où publier (et, dans Microsoft Teams, les conversations) et, si vous le souhaitez, les dossiers qu'elle concerne :
 
 | Condition | Correspond à |
 | --- | --- |

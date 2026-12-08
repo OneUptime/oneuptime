@@ -321,7 +321,7 @@ Ein Schritt, der auf Ihre Genehmigung wartet, erreicht Sie in Slack oder Microso
 
 ### In Kanäle von Slack, Microsoft Teams und Mattermost posten
 
-Um in einem Kanal zu posten, fügen Sie unter **Produkte → Sicherheitsereignisse → Arbeitsbereich → Slack** (oder **Microsoft Teams** oder **Mattermost**) eine Regel hinzu. Ist keiner verbunden, ist der einzige Eintrag des Bereichs **Arbeitsbereich verbinden**. Eine Regel nennt die Kanäle, in die gepostet wird (und in Microsoft Teams die Chats), und auf Wunsch die Fälle, für die sie gilt:
+Um in einem Kanal zu posten, fügen Sie unter **Produkte → Sicherheitsereignisse → Arbeitsbereich → Slack** (oder **Microsoft Teams**, **Mattermost** oder **Matrix**) eine Regel hinzu. Ist keiner verbunden, ist der einzige Eintrag des Bereichs **Arbeitsbereich verbinden**. Eine Regel nennt die Kanäle, in die gepostet wird (und in Microsoft Teams die Chats), und auf Wunsch die Fälle, für die sie gilt:
 
 | Bedingung | Trifft zu auf |
 | --- | --- |

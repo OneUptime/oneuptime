@@ -33,7 +33,7 @@ flowchart LR
 | セクション | ページ | 詳しい説明 |
 | --- | --- | --- |
 | **基本** | **プロジェクト**、**製品**、**ラベル**、**データソースを接続**、**メンバーのオンボーディング** | [プロジェクトの詳細](#プロジェクトの詳細)、[一意の名前](#一意の名前)、[製品](#製品)、[ラベル](#ラベル) |
-| **ワークスペース** | **Slack**、**Microsoft Teams**、**Mattermost**、**通知ルール**、**ビデオ通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[ビデオ通話](/docs/workspace-connections/video-calls) |
+| **ワークスペース** | **Slack**、**Microsoft Teams**、**Mattermost**、**マトリクス**、**通知ルール**、**ビデオ通話** | [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[Matrix](/docs/workspace-connections/matrix)、[ビデオ通話](/docs/workspace-connections/video-calls) |
 | **テレメトリと APM** | **取り込みキー**、**データ保持**、**プライバシーとスクラブ**、**使用量** | [取り込みキー](/docs/telemetry/ingestion-keys)、[データ保持](/docs/telemetry/data-retention)、[破棄フィルターとスクラブルール](/docs/telemetry/drop-filters-and-scrub-rules)、[テレメトリ使用量](/docs/telemetry/usage) |
 | **通知** | **通知チャネル**、**通知ログ**、**モバイルアプリ** | [通知](#通知) |
 | **AI** | **AI 機能**、**LLM プロバイダー**、**AI クレジット**、**MCP サーバー**、**外部 MCP サーバー**、**AI の成果**、**AI アクティビティ** | [LLM プロバイダー](/docs/ai/llm-provider)、[外部 MCP サーバー](/docs/ai/external-mcp-servers)、[MCP サーバー](/docs/ai/mcp-server)、[AI SRE](/docs/ai/ai-sre#コスト管理) |

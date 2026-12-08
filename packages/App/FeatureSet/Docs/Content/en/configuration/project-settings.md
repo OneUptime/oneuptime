@@ -33,7 +33,7 @@ flowchart LR
 | Section | Pages | Where to read more |
 | --- | --- | --- |
 | **Basic** | **Project**, **Products**, **Labels**, **Connect Data Sources**, **Member Onboarding** | [The project's details](#the-projects-details), [Unique names](#unique-names), [Products](#products), [Labels](#labels) |
-| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost**, **Notification Rules**, **Video Calls** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Video Calls](/docs/workspace-connections/video-calls) |
+| **Workspace** | **Slack**, **Microsoft Teams**, **Mattermost**, **Matrix**, **Notification Rules**, **Video Calls** | [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost), [Matrix](/docs/workspace-connections/matrix), [Video Calls](/docs/workspace-connections/video-calls) |
 | **Telemetry & APM** | **Ingestion Keys**, **Data Retention**, **Privacy & Scrubbing**, **Usage** | [Ingestion Keys](/docs/telemetry/ingestion-keys), [Data Retention](/docs/telemetry/data-retention), [Drop Filters & Scrub Rules](/docs/telemetry/drop-filters-and-scrub-rules), [Telemetry Usage](/docs/telemetry/usage) |
 | **Notifications** | **Notification Channels**, **Notification Logs**, **Mobile Apps** | [Notifications](#notifications) |
 | **AI** | **AI Features**, **LLM Providers**, **AI Credits**, **MCP Server**, **External MCP Servers**, **AI Results**, **AI Activity** | [LLM Providers](/docs/ai/llm-provider), [External MCP Servers](/docs/ai/external-mcp-servers), [MCP Server](/docs/ai/mcp-server), [AI SRE](/docs/ai/ai-sre#cost-controls) |
