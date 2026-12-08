@@ -359,6 +359,9 @@ describe("Upgrading: how to upgrade, held to what does it", () => {
       '"docker",\n  "compose",\n  "pull",',
     );
     // A pull that fails says where things stand, under Docker's own words (#13109).
+    expect(page).toContain(
+      "When the pull fails, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the new release's. Once Docker can pull, run `npm run update` again.",
+    );
     expect(source("Scripts/Install/PullImages.js")).toContain(
       "`${images} could not be pulled, so ${stands}${moved}. Once Docker can pull them (it says why above), ${next}.`",
     );
@@ -1327,11 +1330,17 @@ describe("Upgrading: rolling back, held to what does it (#12887)", () => {
      */
     const pull: string = source("Scripts/Install/PullImages.js");
 
+    expect(page).toContain(
+      "When the older release's images cannot be pulled, it says so under Docker's error: the release that ran still runs, and this folder's files and `config.env` are the older release's. Once Docker can pull, run `npm run rollback` again, or `npm start` when the older release has no `npm run rollback`.",
+    );
     expect(pull).toContain(
       "options.canRunAgain === false\n      ? `start ${to} with npm start`\n      : `run ${options.command} again`;",
     );
     expect(source("Scripts/Install/Update.js")).toContain(
       "canRunAgain: checkoutHasScript(cwd, scriptOf(command), fileSystem),",
+    );
+    expect(page).toContain(
+      "When that release's images cannot be pulled then, OneUptime stays stopped on the backup, as `npm run rollback` says: once Docker can pull, `npm start` starts the release on it.",
     );
     expect(pull).toContain(
       "and OneUptime is stopped. Once Docker can pull them (it says why above), start ${to} on it: npm start",

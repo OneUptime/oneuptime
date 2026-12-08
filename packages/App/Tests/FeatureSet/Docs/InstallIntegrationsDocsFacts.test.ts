@@ -3027,6 +3027,9 @@ describe("Docker Compose, against the compose files and scripts", () => {
      * What the pull needs, checked with npm start's own code before the
      * backup or anything else, and what a pull that fails leaves (#13109).
      */
+    expect(sectionOf(page, "## Update OneUptime")).toContain(
+      "`npm run update` also checks what the pull needs before it changes anything, as `npm start` does: it warns when this server sends through a proxy and the Docker daemon has none, and stops at an `IMAGE_REGISTRY` that Docker Compose refuses. `ONEUPTIME_SKIP_PREFLIGHT=true npm run update` skips these checks. When the pull fails, Docker says why, and `npm run update` says where that leaves you: the release that ran still runs, and this folder's files and `config.env` are the new release's. Once Docker can pull, run `npm run update` again.",
+    );
     expect(readSource("update").indexOf("!checkBeforePull({")).toBeGreaterThan(
       -1,
     );

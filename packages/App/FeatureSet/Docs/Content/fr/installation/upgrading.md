@@ -57,7 +57,7 @@ Les versions mineures apportent aussi des changements incompatibles : [Changemen
 git checkout release
 npm run update
 ```
-`npm run update` ajoute les nouveaux paramètres à votre `config.env` sans modifier les vôtres, chacun sous le commentaire de `config.example.env` qui l'explique, et affiche leurs noms. Il récupère les nouvelles images et redémarre OneUptime. Il met aussi à jour les fichiers de ce dossier, une fois qu'il a vérifié la version qui tourne : quand la mise à jour sauterait une version majeure, il s'arrête avant de rien changer et affiche la commande pour chaque version majeure, l'une après l'autre.
+`npm run update` ajoute les nouveaux paramètres à votre `config.env` sans modifier les vôtres, chacun sous le commentaire de `config.example.env` qui l'explique, et affiche leurs noms. Il récupère les nouvelles images et redémarre OneUptime. Il met aussi à jour les fichiers de ce dossier, une fois qu'il a vérifié la version qui tourne : quand la mise à jour sauterait une version majeure, il s'arrête avant de rien changer et affiche la commande pour chaque version majeure, l'une après l'autre. Quand le téléchargement échoue, il le dit sous l'erreur de Docker : la version qui tournait tourne toujours, et les fichiers de ce dossier et `config.env` sont ceux de la nouvelle version. Une fois que Docker peut télécharger les images, relancez `npm run update`.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -281,7 +281,7 @@ Revenir à la version que vous exécutiez avant une mise à niveau ramène le co
 npm run rollback
 ```
 
-`npm run rollback` revient à la version qui tournait avant celle-ci, que `npm start` et `npm run update` enregistrent. Pour revenir à une autre version, nommez-la, comme dans `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Il extrait le tag de la version et règle `APP_TAG` sur celle-ci dans `config.env`, avec le préfixe `enterprise-` sur l'édition Enterprise, puis tire les images de la version et les démarre avec les propres fichiers compose de la version. Avant de rien changer, il lit les migrations de schéma qui ont suivi cette version : quand l'une d'elles supprime ou modifie ce que la version utilise, il ne change rien, et nomme la sauvegarde la plus récente faite par la version.
+`npm run rollback` revient à la version qui tournait avant celle-ci, que `npm start` et `npm run update` enregistrent. Pour revenir à une autre version, nommez-la, comme dans `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`. Il extrait le tag de la version et règle `APP_TAG` sur celle-ci dans `config.env`, avec le préfixe `enterprise-` sur l'édition Enterprise, puis tire les images de la version et les démarre avec les propres fichiers compose de la version. Avant de rien changer, il lit les migrations de schéma qui ont suivi cette version : quand l'une d'elles supprime ou modifie ce que la version utilise, il ne change rien, et nomme la sauvegarde la plus récente faite par la version. Quand les images de la version plus ancienne ne peuvent pas être tirées, il le dit sous l'erreur de Docker : la version qui tournait tourne toujours, et les fichiers de ce dossier et `config.env` sont ceux de la version plus ancienne. Une fois que Docker peut tirer les images, relancez `npm run rollback`, ou `npm start` quand la version plus ancienne n'a pas de `npm run rollback`.
 
 Pour revenir en arrière sur une sauvegarde faite par la version plus ancienne, nommez la sauvegarde :
 
@@ -289,7 +289,7 @@ Pour revenir en arrière sur une sauvegarde faite par la version plus ancienne, 
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-Le nom d'une sauvegarde se termine par la version qui l'a faite, et `npm run restore` montre cette version avant de restaurer. `npm run rollback` met la sauvegarde à la place de la base de données avec `restore.sh --rollback`, qui enregistre d'abord la base de données qu'il remplace et garde le schéma de la sauvegarde tel quel, puis démarre dessus la version qui a fait la sauvegarde. Ce qui a été écrit depuis la sauvegarde est perdu.
+Le nom d'une sauvegarde se termine par la version qui l'a faite, et `npm run restore` montre cette version avant de restaurer. `npm run rollback` met la sauvegarde à la place de la base de données avec `restore.sh --rollback`, qui enregistre d'abord la base de données qu'il remplace et garde le schéma de la sauvegarde tel quel, puis démarre dessus la version qui a fait la sauvegarde. Ce qui a été écrit depuis la sauvegarde est perdu. Si les images de cette version ne peuvent alors pas être tirées, OneUptime reste arrêté sur la sauvegarde, comme le dit `npm run rollback` : une fois que Docker peut tirer les images, `npm start` démarre la version dessus.
 
 `npm run rollback` remonte jusqu'à la 14.0.94. Pour revenir à une version plus ancienne, extrayez son tag, réglez `APP_TAG` sur celle-ci, et exécutez `npm run pull` et `npm start`.
 

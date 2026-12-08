@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並重新啟動 OneUptime。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。
+`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並重新啟動 OneUptime。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。拉取失敗時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run update`。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -281,7 +281,7 @@ OneUptime 經常發布新版本，而次要版本也可能包含不相容的變�
 npm run rollback
 ```
 
-`npm run rollback` 會回到在目前版本之前執行的版本，這由 `npm start` 和 `npm run update` 記錄。若要回到其他版本，請指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它會簽出該版本的標籤，並將 `config.env` 中的 `APP_TAG` 設為該版本（在 Enterprise Edition 上加上 `enterprise-` 前置詞），然後拉取該版本的映像檔，並以該版本自己的 compose 檔案啟動它們。在變更任何內容之前，它會讀取自該版本以來的結構描述遷移：當其中某個遷移刪除或變更了該版本所使用的內容時，它不會做任何變更，並會指出該版本建立的最新備份。
+`npm run rollback` 會回到在目前版本之前執行的版本，這由 `npm start` 和 `npm run update` 記錄。若要回到其他版本，請指定它，例如 `ONEUPTIME_ROLLBACK_TO=17.3.0 npm run rollback`。它會簽出該版本的標籤，並將 `config.env` 中的 `APP_TAG` 設為該版本（在 Enterprise Edition 上加上 `enterprise-` 前置詞），然後拉取該版本的映像檔，並以該版本自己的 compose 檔案啟動它們。在變更任何內容之前，它會讀取自該版本以來的結構描述遷移：當其中某個遷移刪除或變更了該版本所使用的內容時，它不會做任何變更，並會指出該版本建立的最新備份。無法拉取較舊版本的映像檔時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是較舊版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run rollback`；若較舊版本沒有 `npm run rollback`，則執行 `npm start`。
 
 若要回到較舊版本建立的備份，請指定該備份：
 
@@ -289,7 +289,7 @@ npm run rollback
 ONEUPTIME_ROLLBACK_RESTORE=db-2026-12-01T0215Z-v17.3.0.backup npm run rollback
 ```
 
-備份的名稱以建立它的版本結尾，`npm run restore` 在還原之前也會顯示該版本。`npm run rollback` 會以 `restore.sh --rollback` 用備份取代資料庫：它會先保存被取代的資料庫，並保持備份的結構描述原樣，然後在其上啟動建立該備份的版本。備份之後寫入的內容會遺失。
+備份的名稱以建立它的版本結尾，`npm run restore` 在還原之前也會顯示該版本。`npm run rollback` 會以 `restore.sh --rollback` 用備份取代資料庫：它會先保存被取代的資料庫，並保持備份的結構描述原樣，然後在其上啟動建立該備份的版本。備份之後寫入的內容會遺失。若那時無法拉取該版本的映像檔，OneUptime 會如 `npm run rollback` 所說，停在該備份上：等 Docker 能夠拉取映像檔後，`npm start` 會在其上啟動該版本。
 
 `npm run rollback` 最遠可回到 14.0.94。若要回到更舊的版本，請簽出其標籤、將 `APP_TAG` 設為該版本，然後執行 `npm run pull` 和 `npm start`。
 
