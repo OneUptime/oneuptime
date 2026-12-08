@@ -1,4 +1,5 @@
 import Semaphore from "../../../Server/Infrastructure/Semaphore";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemberService";
 import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
 import AlertGroupingEngineService from "../../../Server/Services/AlertGroupingEngineService";
@@ -161,6 +162,7 @@ function stubEngine(
   engine: Engine,
   episodes: { open: boolean; recentlyResolved: boolean },
 ): void {
+  readEpisodesAgainAsFound(engine.engine);
   /*
    * The record is in no episode yet, so no episode keeps it out of the
    * others (EpisodeSingleMembership).

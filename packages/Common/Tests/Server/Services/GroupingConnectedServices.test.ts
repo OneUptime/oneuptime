@@ -1,4 +1,5 @@
 import Alert from "../../../Models/DatabaseModels/Alert";
+import readEpisodesAgainAsFound from "../TestingUtils/EpisodeReadAgainAsFound";
 import AlertEpisode from "../../../Models/DatabaseModels/AlertEpisode";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -154,6 +155,7 @@ let createEpisode: SpyInstance<AlertEngineInternals["createNewEpisode"]>;
 let findOne: SpyInstance<typeof AlertEpisodeService.findOneBy>;
 
 beforeEach(() => {
+  readEpisodesAgainAsFound(alertEngine);
   episodeReads = [];
   episodesFound = [];
   servicesByEpisode = new Map<string, Set<string>>();
@@ -424,6 +426,7 @@ describe("an incident on a service", () => {
   >;
 
   beforeEach(() => {
+    readEpisodesAgainAsFound(incidentEngine);
     incidentEpisodesFound = [];
 
     jest
