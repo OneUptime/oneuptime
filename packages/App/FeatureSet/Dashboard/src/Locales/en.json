@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "You do not have permission to connect this project to Matrix.",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.",
   "Send link again": "Send link again",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "MQTT Broker URL",
+  "MQTT CA Certificate (PEM)": "MQTT CA Certificate (PEM)",
+  "MQTT Client Certificate (PEM)": "MQTT Client Certificate (PEM)",
+  "MQTT Client ID Prefix": "MQTT Client ID Prefix",
+  "MQTT Client Private Key (PEM)": "MQTT Client Private Key (PEM)",
+  "MQTT Password": "MQTT Password",
+  "MQTT QoS": "MQTT QoS",
+  "MQTT Retain": "MQTT Retain",
+  "MQTT Topic Template": "MQTT Topic Template",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

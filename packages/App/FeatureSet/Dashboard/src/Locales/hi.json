@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "आपको इस प्रोजेक्ट को Matrix से कनेक्ट करने की अनुमति नहीं है।",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "यह प्रोजेक्ट अब उस Matrix होमसर्वर से कनेक्ट नहीं है जिससे लिंक भेजा गया था। कृपया स्वयं को एक नया लिंक भेजें और पुनः प्रयास करें।",
   "Send link again": "लिंक फिर से भेजें",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "अपना Matrix होमसर्वर URL और समर्पित OneUptime बॉट एक्सेस टोकन दर्ज करें। वैकल्पिक Appservice और वेब क्लाइंट सेटिंग्स अधिक फ़ील्ड के अंतर्गत उपलब्ध हैं।"
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "अपना Matrix होमसर्वर URL और समर्पित OneUptime बॉट एक्सेस टोकन दर्ज करें। वैकल्पिक Appservice और वेब क्लाइंट सेटिंग्स अधिक फ़ील्ड के अंतर्गत उपलब्ध हैं।",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "MQTT ब्रोकर का URL",
+  "MQTT CA Certificate (PEM)": "MQTT CA प्रमाणपत्र (PEM)",
+  "MQTT Client Certificate (PEM)": "MQTT क्लाइंट प्रमाणपत्र (PEM)",
+  "MQTT Client ID Prefix": "MQTT क्लाइंट ID उपसर्ग",
+  "MQTT Client Private Key (PEM)": "MQTT क्लाइंट निजी कुंजी (PEM)",
+  "MQTT Password": "MQTT पासवर्ड",
+  "MQTT QoS": "MQTT QoS स्तर",
+  "MQTT Retain": "MQTT संदेश सहेज कर रखें",
+  "MQTT Topic Template": "MQTT टॉपिक टेम्पलेट",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

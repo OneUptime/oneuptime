@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "您没有权限将此项目连接到 Matrix。",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "此项目已不再连接到发送该链接的 Matrix 主服务器。请向自己发送新链接后重试。",
   "Send link again": "重新发送链接",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "请输入您的 Matrix 主服务器 URL 和专用 OneUptime 机器人访问令牌。可选的 Appservice 和网页客户端设置折叠在“更多字段”下。"
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "请输入您的 Matrix 主服务器 URL 和专用 OneUptime 机器人访问令牌。可选的 Appservice 和网页客户端设置折叠在“更多字段”下。",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "MQTT Broker 地址",
+  "MQTT CA Certificate (PEM)": "MQTT CA 证书 (PEM)",
+  "MQTT Client Certificate (PEM)": "MQTT 客户端证书 (PEM)",
+  "MQTT Client ID Prefix": "MQTT 客户端 ID 前缀",
+  "MQTT Client Private Key (PEM)": "MQTT 客户端私钥 (PEM)",
+  "MQTT Password": "MQTT 密码",
+  "MQTT QoS": "MQTT QoS 级别",
+  "MQTT Retain": "MQTT 保留消息",
+  "MQTT Topic Template": "MQTT 主题模板",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

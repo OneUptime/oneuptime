@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "ليس لديك صلاحية لربط هذا المشروع بـ Matrix.",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "لم يعد هذا المشروع متصلاً بخادم Matrix الرئيسي الذي أُرسل منه الرابط. يُرجى إرسال رابط جديد لنفسك والمحاولة مرة أخرى.",
   "Send link again": "إرسال الرابط مرة أخرى",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "أدخل عنوان خادم Matrix الرئيسي ورمز وصول البوت المخصص لـ OneUptime. إعدادات Appservice وعميل الويب الاختيارية مطوية تحت المزيد من الحقول."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "أدخل عنوان خادم Matrix الرئيسي ورمز وصول البوت المخصص لـ OneUptime. إعدادات Appservice وعميل الويب الاختيارية مطوية تحت المزيد من الحقول.",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "عنوان URL لوسيط MQTT",
+  "MQTT CA Certificate (PEM)": "شهادة المرجع المصدق لـ MQTT (PEM)",
+  "MQTT Client Certificate (PEM)": "شهادة عميل MQTT (PEM)",
+  "MQTT Client ID Prefix": "بادئة معرّف عميل MQTT",
+  "MQTT Client Private Key (PEM)": "المفتاح الخاص لعميل MQTT (PEM)",
+  "MQTT Password": "كلمة مرور MQTT",
+  "MQTT QoS": "مستوى جودة الخدمة (QoS) لـ MQTT",
+  "MQTT Retain": "الاحتفاظ برسائل MQTT",
+  "MQTT Topic Template": "قالب موضوع MQTT",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

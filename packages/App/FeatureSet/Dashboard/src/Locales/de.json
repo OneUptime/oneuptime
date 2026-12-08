@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "Du hast keine Berechtigung, dieses Projekt mit Matrix zu verbinden.",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Dieses Projekt ist nicht mehr mit dem Matrix-Homeserver verbunden, von dem der Link gesendet wurde. Sende dir einen neuen Link und versuche es erneut.",
   "Send link again": "Link erneut senden",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Gib die URL deines Matrix-Homeservers und das Zugriffstoken deines dedizierten OneUptime-Bots ein. Optionale Appservice- und Web-Client-Einstellungen findest du unter Weitere Felder."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Gib die URL deines Matrix-Homeservers und das Zugriffstoken deines dedizierten OneUptime-Bots ein. Optionale Appservice- und Web-Client-Einstellungen findest du unter Weitere Felder.",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "MQTT-Broker-URL",
+  "MQTT CA Certificate (PEM)": "MQTT-CA-Zertifikat (PEM)",
+  "MQTT Client Certificate (PEM)": "MQTT-Client-Zertifikat (PEM)",
+  "MQTT Client ID Prefix": "MQTT-Client-ID-Präfix",
+  "MQTT Client Private Key (PEM)": "Privater MQTT-Client-Schlüssel (PEM)",
+  "MQTT Password": "MQTT-Passwort",
+  "MQTT QoS": "MQTT-QoS-Stufe",
+  "MQTT Retain": "MQTT-Nachrichten beibehalten",
+  "MQTT Topic Template": "MQTT-Topic-Vorlage",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "您沒有權限將此專案連線至 Matrix。",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "此專案已不再連線至傳送此連結的 Matrix 主伺服器。請寄送新連結給自己後重試。",
   "Send link again": "重新傳送連結",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "請輸入您的 Matrix 主伺服器 URL 與專用 OneUptime 機器人存取權杖。選用的 Appservice 與網頁用戶端設定摺疊於「更多欄位」中。"
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "請輸入您的 Matrix 主伺服器 URL 與專用 OneUptime 機器人存取權杖。選用的 Appservice 與網頁用戶端設定摺疊於「更多欄位」中。",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "MQTT Broker 網址",
+  "MQTT CA Certificate (PEM)": "MQTT CA 憑證 (PEM)",
+  "MQTT Client Certificate (PEM)": "MQTT 用戶端憑證 (PEM)",
+  "MQTT Client ID Prefix": "MQTT 用戶端 ID 前綴",
+  "MQTT Client Private Key (PEM)": "MQTT 用戶端私密金鑰 (PEM)",
+  "MQTT Password": "MQTT 密碼",
+  "MQTT QoS": "MQTT QoS 等級",
+  "MQTT Retain": "MQTT 保留訊息",
+  "MQTT Topic Template": "MQTT 主題範本",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "شما مجوز اتصال این پروژه به Matrix را ندارید.",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "این پروژه دیگر به سرور اصلی Matrix که پیوند از آن ارسال شده بود متصل نیست. لطفاً پیوند جدیدی برای خود ارسال کنید و دوباره تلاش کنید.",
   "Send link again": "ارسال دوباره پیوند",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "نشانی سرور اصلی Matrix و توکن دسترسی ربات اختصاصی OneUptime را وارد کنید. تنظیمات اختیاری Appservice و کلاینت وب در بخش فیلدهای بیشتر قرار دارند."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "نشانی سرور اصلی Matrix و توکن دسترسی ربات اختصاصی OneUptime را وارد کنید. تنظیمات اختیاری Appservice و کلاینت وب در بخش فیلدهای بیشتر قرار دارند.",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "نشانی بروکر MQTT",
+  "MQTT CA Certificate (PEM)": "گواهی CA برای بروکر MQTT (PEM)",
+  "MQTT Client Certificate (PEM)": "گواهی کلاینت MQTT (PEM)",
+  "MQTT Client ID Prefix": "پیشوند شناسه کلاینت MQTT",
+  "MQTT Client Private Key (PEM)": "کلید خصوصی کلاینت MQTT (PEM)",
+  "MQTT Password": "گذرواژه MQTT",
+  "MQTT QoS": "سطح QoS پیام‌های MQTT",
+  "MQTT Retain": "نگهداری پیام‌های MQTT",
+  "MQTT Topic Template": "قالب موضوع MQTT",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

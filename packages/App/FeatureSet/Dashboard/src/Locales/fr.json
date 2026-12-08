@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "Vous n'avez pas l'autorisation de connecter ce projet à Matrix.",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "Ce projet n'est plus connecté au serveur Matrix depuis lequel le lien a été envoyé. Envoyez-vous un nouveau lien et réessayez.",
   "Send link again": "Renvoyer le lien",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Saisissez l'URL de votre serveur Matrix et le jeton d'accès de votre bot dédié OneUptime. Les paramètres optionnels d'Appservice et de client web se trouvent sous Plus de champs."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Saisissez l'URL de votre serveur Matrix et le jeton d'accès de votre bot dédié OneUptime. Les paramètres optionnels d'Appservice et de client web se trouvent sous Plus de champs.",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "URL du broker MQTT",
+  "MQTT CA Certificate (PEM)": "Certificat CA MQTT (PEM)",
+  "MQTT Client Certificate (PEM)": "Certificat client MQTT (PEM)",
+  "MQTT Client ID Prefix": "Préfixe d'ID client MQTT",
+  "MQTT Client Private Key (PEM)": "Clé privée client MQTT (PEM)",
+  "MQTT Password": "Mot de passe MQTT",
+  "MQTT QoS": "Niveau QoS MQTT",
+  "MQTT Retain": "Conserver les messages MQTT",
+  "MQTT Topic Template": "Modèle de topic MQTT",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }

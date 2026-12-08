@@ -69903,5 +69903,17 @@
   "You do not have permission to connect this project to Matrix.": "이 프로젝트를 Matrix에 연결할 권한이 없습니다.",
   "This project is no longer connected to the Matrix homeserver the link was sent from. Please send yourself a new link and try again.": "이 프로젝트는 링크가 전송된 Matrix 홈서버에 더 이상 연결되어 있지 않습니다. 새 링크를 보내고 다시 시도하세요.",
   "Send link again": "링크 다시 보내기",
-  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Matrix 홈서버 URL과 전용 OneUptime 봇 액세스 토큰을 입력하세요. 선택 사항인 Appservice 및 웹 클라이언트 설정은 추가 필드 아래에 접혀 있습니다."
+  "Enter your Matrix homeserver URL and bot access token. Optional Appservice and web client settings are folded under More fields.": "Matrix 홈서버 URL과 전용 OneUptime 봇 액세스 토큰을 입력하세요. 선택 사항인 Appservice 및 웹 클라이언트 설정은 추가 필드 아래에 접혀 있습니다.",
+  "@alice:matrix.internal.gov": "@alice:matrix.internal.gov",
+  "MQTT Broker URL": "MQTT 브로커 URL",
+  "MQTT CA Certificate (PEM)": "MQTT CA 인증서 (PEM)",
+  "MQTT Client Certificate (PEM)": "MQTT 클라이언트 인증서 (PEM)",
+  "MQTT Client ID Prefix": "MQTT 클라이언트 ID 접두사",
+  "MQTT Client Private Key (PEM)": "MQTT 클라이언트 개인 키 (PEM)",
+  "MQTT Password": "MQTT 비밀번호",
+  "MQTT QoS": "MQTT QoS 수준",
+  "MQTT Retain": "MQTT 메시지 유지",
+  "MQTT Topic Template": "MQTT 토픽 템플릿",
+  "application/json": "application/json",
+  "application/x-www-form-urlencoded": "application/x-www-form-urlencoded"
 }
