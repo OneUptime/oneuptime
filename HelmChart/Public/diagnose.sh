@@ -5512,10 +5512,35 @@ SECRET_SETTING_EXCEPTIONS='ON_CALL_CALENDAR_FEED_RATE_LIMIT_PER_TOKEN_PER_WINDOW
 # place of the rest.
 secret_text_rules() {
   cat <<'RULES'
+userPassword
+((^|[^a-z0-9_])(identified( +with +[a-z0-9_]+)?|[a-z0-9_]+_(password|hash)) +by)( *)('([^']|'')*'|'[^ ,)]*)
+((^|[^a-z0-9_])(identified( +with +[a-z0-9_]+)?|[a-z0-9_]+_(password|hash)) +by)
+( *)
+'***REDACTED***'
+userPasswordInList
+(, *by)( *)('([^']|'')*'|'[^ ,)]*)
+(, *by)
+( *)
+'***REDACTED***'
+s3SecretKey
+((^|[^a-z0-9_])((s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi) *[(] *'([^']|'')*' *, *'([^']|'')*' *,|(s3cluster|icebergs3cluster|deltalakecluster|hudicluster) *[(] *('([^']|'')*'|[^ ,()']+) *, *'([^']|'')*' *, *'([^']|'')*' *,))( *)('([^']|'')*'|'[^ ,)]*)
+((^|[^a-z0-9_])((s3|s3queue|gcs|cosn|oss|icebergs3|iceberg|deltalake|hudi) *[(] *'([^']|'')*' *, *'([^']|'')*' *,|(s3cluster|icebergs3cluster|deltalakecluster|hudicluster) *[(] *('([^']|'')*'|[^ ,()']+) *, *'([^']|'')*' *, *'([^']|'')*' *,))
+( *)
+'***REDACTED***'
 credentialSetting
-(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
-(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
-( *= *| +)
+(^|[^a-z0-9_])(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)(( *= *| +)((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
+(^|[^a-z0-9_])(password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
+(( *= *| +)((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
+'***REDACTED***'
+credentialNameSetting
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^ ,)]+)
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
+( *= *((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
+'***REDACTED***'
+credentialNameValue
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( +((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)('([^']|'')*'|"[^"]*"|`[^`]*`|[^b= ,)][^ ,)]*|b[^y ,)][^ ,)]*|by[^ ,)]+)
+[a-z0-9_](password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)
+( +((password|secret_access_key|aws_secret_access_key|secret_key|access_key_id|aws_access_key_id|private_key|auth_token|api_key|apikey|secret|token|credential)( *= *| +))*)
 '***REDACTED***'
 awsAccessKey
 akia[0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z][0-9a-z]
@@ -5732,7 +5757,10 @@ scrub_text() {
           kept = RLENGTH
         }
         between = ""
-        if (separator != "" && match(substr(lower, start + kept, len - kept), "^(" separator ")")) {
+        # The separator ends before the last character of the value: a
+        # value that reads as a separator too (token secret=) is the
+        # value, as JavaScript reads the rule (#13399).
+        if (separator != "" && match(substr(lower, start + kept, len - kept - 1), "^(" separator ")")) {
           between = index(substr(lower, start + kept, RLENGTH), "=") > 0 ? " = " : " "
           # A value in quotes ends where they close (a doubled single quote
           # within it), as JavaScript reads the rule.

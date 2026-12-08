@@ -42,7 +42,7 @@ scp you@old-server:oneuptime/config.env oneuptime/config.env
 chmod 600 oneuptime/config.env
 ```
 
-先不要运行 `npm start`：首次启动会用 `config.env` 中的密码创建数据库。保持 `HOST` 不变：邮件中的链接、状态页面、探测器和代理都使用它。OneUptime 从文件读取的密钥（请参阅 [Read secrets from files](/docs/self-hosted/hardening#read-secrets-from-files)）不在 `config.env` 中：请把该文件和你的 `docker-compose.override.yml` 也复制到相同的路径。
+先不要运行 `npm start`：首次启动会用 `config.env` 中的密码创建数据库。保持 `HOST` 不变：邮件中的链接、状态页面、探测器和代理都使用它。OneUptime 从文件读取的密钥（请参阅 [从文件读取密钥](/docs/self-hosted/hardening#从文件读取密钥)）不在 `config.env` 中：请把该文件和你的 `docker-compose.override.yml` 也复制到相同的路径。
 
 ### 更新旧服务器
 

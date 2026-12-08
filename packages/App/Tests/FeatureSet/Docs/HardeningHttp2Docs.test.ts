@@ -21,9 +21,9 @@ import path from "path";
  * nginx.http2 (the Helm chart), and the guide says:
  *
  *   - the setting, written as config.env and values.yaml take it, and the
- *     commands that apply a change to them, the same in every language (the
- *     guide is in English in every language today; a translation would
- *     translate the words around the code, not the code);
+ *     commands that apply a change to them, the same in every language (a
+ *     translation translates the words around the code, not the code, and
+ *     its heading: the section is found by the English heading's place);
  *   - that docker-compose.base.yml and the chart hand it to the gateway under
  *     the name envsubst-on-templates.sh reads, which turns HTTP/2 off for it;
  *   - the line the gateway's log prints then, as the script prints it;
@@ -57,13 +57,24 @@ function read(relativePath: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");
 }
 
+/*
+ * Where the section starts: a translation keeps the English page's lines, so
+ * the heading is on the English heading's line in every language, in that
+ * language's words.
+ */
+const HEADING_LINE: number = readPage("en", HARDENING)
+  .split("\n")
+  .indexOf(`### ${HEADING}`);
+
 // The section in a language: its heading, up to the next section's.
 function section(language: string): string {
   const lines: Array<string> = readPage(language, HARDENING).split("\n");
-  const start: number = lines.indexOf(`### ${HEADING}`);
+  const start: number = HEADING_LINE;
 
-  if (start < 0) {
-    throw new Error(`${language}/${HARDENING} has no "${HEADING}" section`);
+  if (start < 0 || !lines[start]?.startsWith("### ")) {
+    throw new Error(
+      `${language}/${HARDENING} has no section heading where English has "${HEADING}"`,
+    );
   }
 
   const end: number = lines.findIndex(

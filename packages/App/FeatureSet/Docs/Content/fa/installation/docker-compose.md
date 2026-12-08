@@ -239,7 +239,7 @@ cd oneuptime
 cp config.example.env config.env
 ```
 
-`config.env` همهٔ گذرواژه‌ها و کلیدهای نصب شما را نگه خواهد داشت. `npm start` پیش از نوشتن آن‌ها، این فایل را فقط برای شما خواندنی و نوشتنی می‌کند (حالت دسترسی `600`)، و وقتی کاربران دیگر سرور بتوانند `config.env` را بخوانند هشدار می‌دهد. [رازها را در انبار رازهای خود نگه دارید](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store) را ببینید.
+`config.env` همهٔ گذرواژه‌ها و کلیدهای نصب شما را نگه خواهد داشت. `npm start` پیش از نوشتن آن‌ها، این فایل را فقط برای شما خواندنی و نوشتنی می‌کند (حالت دسترسی `600`)، و وقتی کاربران دیگر سرور بتوانند `config.env` را بخوانند هشدار می‌دهد. [رازها را در انبار رازهای خود نگه دارید](/docs/self-hosted/hardening#رازها-را-در-انبار-رازهای-خود-نگه-دارید) را ببینید.
 
 `config.example.env` تنظیماتی را فهرست می‌کند که بیشتر نصب‌ها تغییر می‌دهند. هر تنظیم دیگری که سرور OneUptime می‌خواند هم در `config.env` کار می‌کند، مانند `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` برای محدودیت نرخ ورود: `npm start` آن را به OneUptime می‌دهد، و تنظیمی که مقداری برایش نگذارید پیش‌فرض خودش را نگه می‌دارد.
 
@@ -1118,7 +1118,7 @@ Docker Compose از هر سرویس فقط یک نسخه را روی یک سرو
 
 | حوزه | چه باید کرد |
 | --- | --- |
-| **رازها** | هیچ مقداری در `config.env` هنوز جای‌نگهدار `please-change-this-to-random-value` نیست. [رازهای تصادفی بسازید](#رازهای-تصادفی-بسازید) را ببینید، و برای نصبی که با جای‌نگهدار در `DATABASE_PASSWORD` اجرا شده، [گذرواژهٔ پایگاه داده را عوض کنید](#گذرواژهٔ-پایگاه-داده-را-عوض-کنید) را هم ببینید. فقط شما می‌توانید `config.env` را بخوانید: `npm run doctor` می‌گوید چه وقت کاربران دیگر سرور هم می‌توانند، و `npm run doctor -- --fix` این را تغییر می‌دهد. [رازها را در انبار رازهای خود نگه دارید](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store) را ببینید. |
+| **رازها** | هیچ مقداری در `config.env` هنوز جای‌نگهدار `please-change-this-to-random-value` نیست. [رازهای تصادفی بسازید](#رازهای-تصادفی-بسازید) را ببینید، و برای نصبی که با جای‌نگهدار در `DATABASE_PASSWORD` اجرا شده، [گذرواژهٔ پایگاه داده را عوض کنید](#گذرواژهٔ-پایگاه-داده-را-عوض-کنید) را هم ببینید. فقط شما می‌توانید `config.env` را بخوانید: `npm run doctor` می‌گوید چه وقت کاربران دیگر سرور هم می‌توانند، و `npm run doctor -- --fix` این را تغییر می‌دهد. [رازها را در انبار رازهای خود نگه دارید](/docs/self-hosted/hardening#رازها-را-در-انبار-رازهای-خود-نگه-دارید) را ببینید. |
 | **HTTPS** | همه از راه HTTPS به OneUptime می‌رسند و `HTTP_PROTOCOL=https` تنظیم شده است. [راه‌اندازی HTTPS](#راهاندازی-https) را ببینید. |
 | **ثبت‌نام‌ها** | وقتی همهٔ اعضای تیم حساب گرفتند، **اجازه ثبت‌نام** را زیر **تنظیمات** > **احراز هویت** در Admin Dashboard خاموش کنید. |
 | **لینک‌های ورود** | صفحه ورود پیشنهاد می‌دهد لینکی به ایمیل افراد فرستاده شود که آن‌ها را وارد می‌کند، و این کار به سرور ایمیل نیاز دارد. اگر این را نمی‌خواهید، **اجازه ورود با لینک ارسال‌شده به ایمیل** را زیر **تنظیمات** > **احراز هویت** در Admin Dashboard خاموش کنید. [با لینک ارسال‌شده به ایمیل وارد شوید](/docs/introduction/your-account#با-لینک-ارسالشده-به-ایمیل-وارد-شوید) را ببینید. |
@@ -1640,7 +1640,7 @@ docker compose -f compose.quickstart.yml up -d
 
 فایل را هر بار دانلود کنید: تنظیمات هر نسخه و پیش‌فرض‌های آن‌ها در آن است و ایمیج‌های تازه به آن‌ها نیاز دارند. پیش از رفتن به یک نسخهٔ اصلی تازه، [ارتقای OneUptime](/docs/installation/upgrading) را بخوانید.
 
-The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#تنظیماتی-که-پیشفرضشان-تغییر-کرد) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+فایل تازه همچنین هر پیش‌فرضی را که تغییر کرده، برای هر تنظیمی که `.env` شما ندارد، با خود می‌آورد، بدون هشدارهایی که `npm run update` پیش از آن می‌دهد: [تنظیماتی که پیش‌فرضشان تغییر کرد](/docs/installation/upgrading#تنظیماتی-که-پیشفرضشان-تغییر-کرد) آن‌ها را فهرست می‌کند. اگر `.env` شما شروع سریع را از راه TLS به یک PostgreSQL متعلق به خودتان وصل می‌کند، OneUptime از نسخهٔ پس از 18.4.0 گواهی پایگاه داده را بررسی می‌کند (`DATABASE_SSL_REJECT_UNAUTHORIZED` برابر `true` است) و اگر گواهی از بررسی نگذرد وصل نمی‌شود. پیش از به‌روزرسانی، CA‌ای را که آن را امضا کرده در `DATABASE_SSL_CA` در `.env` بگذارید، مگر آنکه یک CA عمومی امضایش کرده باشد، یا `DATABASE_SSL_REJECT_UNAUTHORIZED=false` را همان‌جا تنظیم کنید تا مانند قبل بدون بررسی آن وصل شود.
 
 مانند `npm run update`، مهاجرت‌های پایگاه دادهٔ نسخهٔ تازه هنگام شروع برنامه اجرا می‌شوند: `up -d` تا ۲۰ دقیقه منتظر آن‌ها می‌ماند، و وقتی برنامه آماده شد `ingress`، `probe-1` و `global-runner` را اجرا می‌کند. اگر با `dependency failed to start` متوقف شد در حالی که `docker compose -f compose.quickstart.yml logs app` هنوز `Still applying` می‌گوید، بگذارید مهاجرت تمام شود، سپس `docker compose -f compose.quickstart.yml up -d` را دوباره اجرا کنید.
 

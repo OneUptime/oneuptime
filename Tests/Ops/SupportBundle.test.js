@@ -115,6 +115,21 @@ const APP_LOG = [
   "",
 ].join("\n");
 
+/*
+ * What ClickHouse logged of two statements it ran (#13399): a user's
+ * password and an S3 secret key that no setting names, so only the
+ * patterns find them.
+ */
+const STATEMENT_SECRETS = {
+  userPassword: "ch-User-Pa55word-13399",
+  s3SecretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+};
+const CLICKHOUSE_LOG = [
+  `2026-12-04T09:59:00.000Z clickhouse  | executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '${STATEMENT_SECRETS.userPassword}'`,
+  `2026-12-04T09:59:00.500Z clickhouse  | executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', 'AKIAIOSFODNN7EXAMPLE', '${STATEMENT_SECRETS.s3SecretKey}')`,
+  "",
+].join("\n");
+
 const running = (service) => {
   return {
     ID: `${service}-id-0123456789`,
@@ -243,6 +258,10 @@ const fakeDocker = (appStopped) => {
 
     if (args[0] === "compose" && args[1] === "logs") {
       const service = args[args.length - 1];
+
+      if (service === "clickhouse") {
+        return ok(CLICKHOUSE_LOG);
+      }
 
       return ok(
         service === "app"
@@ -442,8 +461,11 @@ const pathsOf = (archive) => {
   });
 };
 
-// Every secret of config.env, and the file-held one, each in each form a file could write it.
-const SECRET_VALUES = Object.values(SECRETS).concat([FILE_HELD_SECRET]);
+// Every secret of config.env, the file-held one and ClickHouse's statements', each in each form a file could write it.
+const SECRET_VALUES = Object.values(SECRETS).concat(
+  [FILE_HELD_SECRET],
+  Object.values(STATEMENT_SECRETS),
+);
 
 const leaksOf = (archive) => {
   const leaks = [];
@@ -698,6 +720,13 @@ describe("npm run doctor -- --bundle", () => {
     );
     expect(entryOf(archive, "containers/app.log").text).toContain(
       "Error: connect ECONNREFUSED 172.18.0.2:5432; exiting",
+    );
+    // A ClickHouse user's password and an S3 secret key, which only the patterns find (#13399).
+    expect(entryOf(archive, "containers/clickhouse.log").text).toContain(
+      [
+        "executeQuery: CREATE USER app IDENTIFIED WITH sha256_password BY '***REDACTED***'",
+        "2026-12-04T09:59:00.500Z clickhouse  | executeQuery: SELECT * FROM s3('https://bucket.s3.amazonaws.com/x.csv', '***REDACTED***', '***REDACTED***')",
+      ].join("\n"),
     );
     expect(entryOf(archive, "versions.txt").text).toContain(
       "Server: Docker Engine 29.0.1",
