@@ -239,7 +239,7 @@ Alle OneUptimes indstillinger ligger i `config.env`. Start ud fra eksemplet:
 cp config.example.env config.env
 ```
 
-`config.env` kommer til at indeholde alle din installations adgangskoder og nøgler. `npm start` gør den læsbar og skrivbar for dig alene (tilstand `600`), før den skriver dem, og advarer om en `config.env`, som andre brugere af serveren kan læse. Se [Opbevar hemmeligheder i dit hemmelighedslager](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store).
+`config.env` kommer til at indeholde alle din installations adgangskoder og nøgler. `npm start` gør den læsbar og skrivbar for dig alene (tilstand `600`), før den skriver dem, og advarer om en `config.env`, som andre brugere af serveren kan læse. Se [Opbevar hemmeligheder i dit hemmelighedslager](/docs/self-hosted/hardening#opbevar-hemmeligheder-i-dit-hemmelighedslager).
 
 `config.example.env` viser de indstillinger, de fleste installationer ændrer. Alle andre indstillinger, OneUptimes server læser, virker også i `config.env`, f.eks. `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50` til grænsen for loginforsøg: `npm start` giver den videre til OneUptime, og en indstilling, du ikke sætter, beholder sin standardværdi.
 
@@ -1118,7 +1118,7 @@ Docker Compose kører én kopi af hver tjeneste på én server, hvilket passer t
 
 | Område | Hvad du gør |
 | --- | --- |
-| **Hemmeligheder** | Ingen værdi i `config.env` er stadig en pladsholder `please-change-this-to-random-value`. Se [Generér tilfældige hemmeligheder](#generér-tilfældige-hemmeligheder), og [Skift databasens adgangskode](#skift-databasens-adgangskode) for en installation, der startede med pladsholderen i `DATABASE_PASSWORD`. Kun du kan læse `config.env`: `npm run doctor` siger, når andre brugere af serveren kan, og `npm run doctor -- --fix` ændrer det. Se [Opbevar hemmeligheder i dit hemmelighedslager](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store). |
+| **Hemmeligheder** | Ingen værdi i `config.env` er stadig en pladsholder `please-change-this-to-random-value`. Se [Generér tilfældige hemmeligheder](#generér-tilfældige-hemmeligheder), og [Skift databasens adgangskode](#skift-databasens-adgangskode) for en installation, der startede med pladsholderen i `DATABASE_PASSWORD`. Kun du kan læse `config.env`: `npm run doctor` siger, når andre brugere af serveren kan, og `npm run doctor -- --fix` ændrer det. Se [Opbevar hemmeligheder i dit hemmelighedslager](/docs/self-hosted/hardening#opbevar-hemmeligheder-i-dit-hemmelighedslager). |
 | **HTTPS** | Folk når OneUptime over HTTPS, og `HTTP_PROTOCOL=https` er angivet. Se [Opsæt HTTPS](#opsæt-https). |
 | **Tilmeldinger** | Når dit team har konti, så slå **Tillad tilmelding** fra under **Indstillinger > Godkendelse** i Admin Dashboard. |
 | **Login-links** | Loginsiden tilbyder at sende folk et link på e-mail, der logger dem ind, og det kræver en mailserver. Hvis du ikke ønsker det, så slå **Lad folk logge ind med et link sendt på e-mail** fra under **Indstillinger > Godkendelse** i Admin Dashboard. Se [Log ind med et link sendt på e-mail](/docs/introduction/your-account#log-ind-med-et-link-sendt-på-e-mail). |
@@ -1640,7 +1640,7 @@ docker compose -f compose.quickstart.yml up -d
 
 Hent filen hver gang: den bærer hver udgivelses indstillinger og deres standardværdier, som de nye images har brug for. Før du skifter til en ny hovedversion, så læs [Opgradering](/docs/installation/upgrading).
 
-The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#indstillinger-hvis-standardværdi-er-ændret) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+Den nye fil medbringer også hver ændret standardværdi for hver indstilling, din `.env` udelader, uden de advarsler, `npm run update` giver først: [Indstillinger, hvis standardværdi er ændret](/docs/installation/upgrading#indstillinger-hvis-standardværdi-er-ændret) oplister dem. Hvis din `.env` peger hurtigstarten mod din egen PostgreSQL over TLS, tjekker OneUptime databasens certifikat fra udgivelsen efter 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` er `true`) og forbinder ikke, når certifikatet ikke godkendes. Før du opdaterer, så læg den CA, der signerede det, i `DATABASE_SSL_CA` i `.env`, medmindre en offentlig CA gjorde det, eller sæt `DATABASE_SSL_REJECT_UNAUTHORIZED=false` der for at forbinde uden at tjekke det, som før.
 
 Ligesom med `npm run update` kører den nye udgivelses databasemigreringer, når appen starter: `up -d` venter op til 20 minutter på dem og starter `ingress`, `probe-1` og `global-runner`, når appen er klar. Hvis den stopper med `dependency failed to start`, mens `docker compose -f compose.quickstart.yml logs app` stadig siger `Still applying`, så lad migreringen blive færdig, og kør derefter `docker compose -f compose.quickstart.yml up -d` igen.
 
