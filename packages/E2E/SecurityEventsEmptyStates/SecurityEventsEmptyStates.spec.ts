@@ -957,6 +957,39 @@ function requirementsSection(page: Page): Locator {
   return page.locator(`#${CONNECTIONS_ID}-requirements`);
 }
 
+/*
+ * The category filters between the products' heading and their tiles
+ * (#13161): All, then each category in the catalog's order, each a toggle
+ * button with how many products it holds.
+ */
+const CATEGORIES: ReadonlyArray<string> = [
+  "SIEM",
+  "EDR / XDR",
+  "Cloud security",
+  "Network security",
+  "Identity",
+];
+
+function categoryFilters(page: Page): Locator {
+  return providersSection(page)
+    .getByRole("group", { name: "Filter by category", exact: true })
+    .getByRole("button");
+}
+
+// Each filter as focusedStop reads it: its words, then its count ("button:SIEM4").
+function categoryFilterStops(): Array<string> {
+  return [
+    `button:All${PROVIDERS.length}`,
+    ...CATEGORIES.map((category: string): string => {
+      const count: number = PROVIDERS.filter((item: Provider): boolean => {
+        return item.category === category;
+      }).length;
+
+      return `button:${category}${count}`;
+    }),
+  ];
+}
+
 function tiles(page: Page): Locator {
   return connectionsEmptyState(page).locator(
     `li[data-testid^='${CONNECTIONS_ID}-provider-']`,
@@ -3817,13 +3850,17 @@ test.describe("connections empty state accessibility", () => {
         `${item.title} Setup guide (opens in a new tab)`,
       );
 
-      // Decoration stays out of the accessibility tree.
+      /*
+       * Decoration stays out of the accessibility tree: the badge, and the
+       * plus beside it on the tile's top row (#13161) - not the name block
+       * under them, which holds the tile's button.
+       */
       await expect(tileBadge(page, item)).toHaveAttribute(
         "aria-hidden",
         "true",
       );
       await expect(
-        tile(page, item).locator(":scope > div").nth(1),
+        tile(page, item).locator("[data-provider-plus]"),
       ).toHaveAttribute("aria-hidden", "true");
 
       // The two controls are siblings, never one inside the other.
@@ -3845,7 +3882,9 @@ test.describe("connections empty state accessibility", () => {
     await heroAddConnection(page).focus();
     expect(await focusedStop(page)).toBe("button:Add connection");
 
-    const expected: Array<string> = [];
+    // The category filters above the tiles come first (#13161).
+    const filters: Array<string> = categoryFilterStops();
+    const expected: Array<string> = [...filters];
     for (const item of PROVIDERS) {
       expected.push(`tile:${item.value}`, `link:${docsUrl(item)}`);
     }
@@ -3857,8 +3896,14 @@ test.describe("connections empty state accessibility", () => {
     }
     expect(visited).toEqual(expected);
 
-    // And back: the first tile's Shift+Tab lands on the hero button.
+    /*
+     * And back: the first tile's Shift+Tab lands on the last filter, and
+     * the first filter's on the hero button.
+     */
     await tileButton(page, SENTINEL).focus();
+    await page.keyboard.press("Shift+Tab");
+    expect(await focusedStop(page)).toBe(filters[filters.length - 1]);
+    await categoryFilters(page).first().focus();
     await page.keyboard.press("Shift+Tab");
     expect(await focusedStop(page)).toBe("button:Add connection");
   });
@@ -3874,7 +3919,8 @@ test.describe("connections empty state accessibility", () => {
       expect(await overlayRing(tileButton(page, item))).toBe("none");
     }
 
-    await heroAddConnection(page).focus();
+    // The keyboard arrives from the last category filter above the tiles (#13161).
+    await categoryFilters(page).last().focus();
     await page.keyboard.press("Tab");
     await expect(tileButton(page, SENTINEL)).toBeFocused();
     /*
