@@ -122,15 +122,26 @@ const APP_BUNDLE_SCRIPT_FILE = path.join(
 const APP_BUNDLE_COMMAND_TIMEOUT_MS = BUNDLE_TIMEOUT_MS + 30 * 1000;
 
 /*
+ * A credential's value, in place of what follows what a rule keeps: " = "
+ * after an equals sign, " " after anything else, then the mask.
+ */
+const credentialValueReplacement = (_match, kept, separator) => {
+  return `${kept}${separator.indexOf("=") !== -1 ? " = " : " "}'***REDACTED***'`;
+};
+
+/*
  * What each rule of SecretPatterns.json's secretsInText puts in place of
  * what it matches: App/API/AdminHealthProbes.ts's scrubSecretsFromText's
  * replacements, which Tests/Ops/SupportBundle.test.js runs beside the app's
  * over one corpus.
  */
 const TEXT_REPLACEMENTS = {
-  credentialSetting: (_match, keyword, separator) => {
-    return `${keyword}${separator.indexOf("=") !== -1 ? " = " : " "}'***REDACTED***'`;
-  },
+  userPassword: credentialValueReplacement,
+  userPasswordInList: credentialValueReplacement,
+  s3SecretKey: credentialValueReplacement,
+  credentialSetting: credentialValueReplacement,
+  credentialNameSetting: credentialValueReplacement,
+  credentialNameValue: credentialValueReplacement,
   awsAccessKey: () => {
     return "***REDACTED***";
   },
