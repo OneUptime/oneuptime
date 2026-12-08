@@ -329,10 +329,14 @@ describe("a Scheduled run whose job was lost", () => {
       recordUpdate.mock.calls[0]![0];
 
     expect(recorded.model).toBeInstanceOf(RunbookExecution);
+    expect(recorded.before).toBeInstanceOf(RunbookExecution);
     expect(recorded.itemId.toString()).toBe(run._id!.toString());
-    expect(recorded.before.status).toBe(RunbookExecutionStatus.Scheduled);
-    expect(recorded.before.projectId?.toString()).toBe(PROJECT_ID);
-    expect(recorded.before.runbookNameSnapshot).toBe("Nightly restore drill");
+
+    const before: RunbookExecution = recorded.before as RunbookExecution;
+
+    expect(before.status).toBe(RunbookExecutionStatus.Scheduled);
+    expect(before.projectId?.toString()).toBe(PROJECT_ID);
+    expect(before.runbookNameSnapshot).toBe("Nightly restore drill");
     expect(recorded.updatedFields).toEqual({
       status: RunbookExecutionStatus.Failed,
       completedAt: NOW,
