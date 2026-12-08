@@ -145,6 +145,8 @@ På Kubernetes vises en indstilling, der er sat forskelligt for forskellige dele
 | `IS_ENTERPRISE_EDITION` | No longer read: the image APP_TAG picks decides the edition. | true or false | `false` | `image.type` | npm start / helm upgrade |
 | `IMAGE_REGISTRY` | The registry every image is pulled from instead of Docker Hub, each under its own name: for a server that cannot reach Docker Hub. | text |  | `global.imageRegistry` | npm start / helm upgrade |
 | `ENTERPRISE_LICENSE_SERVER_URL` | Where the Enterprise Edition checks its license. | text |  |  | npm start / helm upgrade |
+| `ENTERPRISE_LICENSE_TOKEN` | A signed Ed25519 offline Enterprise license token supplied declaratively via environment variable instead of the Admin Dashboard. | a secret |  |  | npm start / helm upgrade |
+| `ENTERPRISE_LICENSE_TOKEN_FILE` | Path to a mounted file holding a signed Ed25519 offline Enterprise license token; re-read every 60 seconds for zero-downtime secret rotation. | a secret |  | `enterpriseLicense.offlineToken.existingSecret.name` | npm start / helm upgrade |
 | `ONEUPTIME_ALLOW_MAJOR_SKIP` | Lets npm run update skip a major release. | text |  |  | set in the shell, for one run of npm run update |
 | `SKIP_PRE_UPGRADE_BACKUP` | Lets an upgrade migrate without the backup the Enterprise Edition's backups take before its migrations. | true or false | `false` | `migrate.preUpgradeBackup.skip` | npm start / helm upgrade |
 

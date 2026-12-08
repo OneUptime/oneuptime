@@ -1362,21 +1362,37 @@ export default class GlobalConfigAPI extends BaseAPI<
      */
     const licenseConfig: GlobalConfig | null = snapshot ? config : null;
 
-    const licenseToken: string | null =
-      licenseConfig?.enterpriseLicenseToken || null;
-    const licenseKey: string | null =
-      licenseConfig?.enterpriseLicenseKey || null;
+    const tokenSource: "database" | "env" | "file" =
+      snapshot?.tokenSource || "database";
+    const isDeclarativeToken: boolean =
+      tokenSource === "file" || tokenSource === "env";
+
+    const licenseToken: string | null = isDeclarativeToken
+      ? null
+      : licenseConfig?.enterpriseLicenseToken || null;
+    const licenseKey: string | null = isDeclarativeToken
+      ? null
+      : licenseConfig?.enterpriseLicenseKey || null;
 
     return {
       ...publicFields,
       message: snapshot?.message || null,
       licenseKey: licenseKey,
       token: licenseToken,
+      tokenSource: tokenSource,
+      environment: snapshot?.environment || null,
       /*
-       * "offline" when the license was activated by pasting a signed token:
-       * such an installation holds no license key and never calls home.
+       * "offline" when the license was activated by pasting a signed token or
+       * injected declaratively via ENTERPRISE_LICENSE_TOKEN(_FILE): such an
+       * installation holds no license key and never calls home.
        */
-      activationMode: licenseToken ? (licenseKey ? "online" : "offline") : null,
+      activationMode: isDeclarativeToken
+        ? "offline"
+        : licenseToken
+          ? licenseKey
+            ? "online"
+            : "offline"
+          : null,
       // From the signed claims for a verified license, else the stored column.
       userLimit:
         typeof snapshot?.userLimit === "number" ? snapshot.userLimit : null,

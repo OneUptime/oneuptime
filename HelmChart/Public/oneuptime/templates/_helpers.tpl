@@ -2627,6 +2627,49 @@ comes from no Secret.
 {{- end }}
 
 {{/*
+Declarative offline Enterprise license token mounted from a Kubernetes Secret
+(ENTERPRISE_LICENSE_TOKEN_FILE). OneUptime re-reads the file on its 60-second
+cache refresh cycle so Secret rotations update all replicas with zero pod
+restarts. All helpers render nothing when enterpriseLicense.offlineToken.existingSecret.name
+is empty.
+*/}}
+{{- define "oneuptime.enterpriseLicense.offlineToken.secret" -}}
+{{- $license := .Values.enterpriseLicense | default dict -}}
+{{- $offline := $license.offlineToken | default dict -}}
+{{- $existing := $offline.existingSecret | default dict -}}
+{{- $name := trim (toString (default "" $existing.name)) -}}
+{{- if $name -}}
+name: {{ $name | quote }}
+key: {{ trim (toString (default "" $existing.key)) | default "token" | quote }}
+{{- end -}}
+{{- end }}
+
+{{- define "oneuptime.enterpriseLicense.offlineToken.path" -}}
+/etc/oneuptime/license/token
+{{- end }}
+
+{{- define "oneuptime.enterpriseLicense.offlineToken.volume" -}}
+{{- $secret := include "oneuptime.enterpriseLicense.offlineToken.secret" . | fromYaml -}}
+{{- if $secret.name -}}
+- name: oneuptime-enterprise-license-token
+  secret:
+    secretName: {{ $secret.name }}
+    items:
+      - key: {{ $secret.key }}
+        path: {{ base (include "oneuptime.enterpriseLicense.offlineToken.path" .) }}
+{{- end -}}
+{{- end }}
+
+{{- define "oneuptime.enterpriseLicense.offlineToken.volumeMount" -}}
+{{- $secret := include "oneuptime.enterpriseLicense.offlineToken.secret" . | fromYaml -}}
+{{- if $secret.name -}}
+- name: oneuptime-enterprise-license-token
+  mountPath: {{ dir (include "oneuptime.enterpriseLicense.offlineToken.path" .) }}
+  readOnly: true
+{{- end -}}
+{{- end }}
+
+{{/*
 letsEncrypt.existingSecret.name, or nothing when letsEncrypt.accountKey is set
 inline (or left empty). Refuses setting both so the account private key stays
 out of plain-text Helm values and GitOps repositories.
@@ -4231,6 +4274,13 @@ project's owners about its custom domains' certificates (#12983).
 # rotated password is used without a restart.
 - name: DATABASE_PASSWORD_FILE
   value: {{ include "oneuptime.postgres.passwordFile.path" $ | quote }}
+{{- end }}
+{{- if and .EnterpriseLicenseTokenFile (include "oneuptime.enterpriseLicense.offlineToken.secret" $) }}
+# Declarative offline Enterprise license token mounted from a Kubernetes Secret
+# (oneuptime.enterpriseLicense.offlineToken.volume): re-read on the 60s cache
+# refresh cycle so Secret updates rotate or renew the license without restarts.
+- name: ENTERPRISE_LICENSE_TOKEN_FILE
+  value: {{ include "oneuptime.enterpriseLicense.offlineToken.path" $ | quote }}
 {{- end }}
 - name: DATABASE_NAME
   {{- if $cnpg.enabled }}

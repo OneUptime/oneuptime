@@ -278,7 +278,7 @@ describe("Settings > License's words", () => {
     expect(Object.values(LicenseSettingsCopy).length).toBeGreaterThan(30);
     expect(Object.values(LicenseStatusCopy).length).toBeGreaterThan(30);
     expect(ENTRIES.length).toBeGreaterThan(65);
-    expect(NEW_KEYS.length).toBe(31);
+    expect(NEW_KEYS.length).toBe(36);
     expect(ENTRIES).toEqual(
       expect.arrayContaining([
         { key: "Refresh license", english: "Refresh license" },

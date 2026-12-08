@@ -158,6 +158,14 @@ En kopi på serverens egen disk går tabt med den disk. Opbevar disse et andet s
 - **Backupdestinationen.** På Enterprise Edition bucketen, dens region eller endpoint og en nøgle, der må læse den. OneUptime gemmer dem i den database, backupperne gendanner, så en ny installation skal have dem fra et andet sted for at finde backupperne.
 - **Licensen.** Behold din licensnøgle: en gendannet database bringer sin licens tilbage, og en ny, tom database skal bruge nøglen for at aktivere. Et offline-licenstoken virker kun på den installation, det blev udstedt til. Se [Licenser](/docs/self-hosted/enterprise#licenser).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Hvornår du skal slå VALKEY_APPEND_ONLY til
 
 Valkey indeholder OneUptimes køer: de job, der venter på at køre, og det, de læser, f.eks. telemetri, der allerede er modtaget fra afsenderen, bidder af sessionsafspilninger og indgående anmodninger, der venter på at blive evalueret. Som den leveres, gemmer Valkey intet på disk, så en genstart af den, ved en genstart af serveren, en opdatering af dens image eller et nedbrud, mister dem. Gentagne job kommer selv tilbage.

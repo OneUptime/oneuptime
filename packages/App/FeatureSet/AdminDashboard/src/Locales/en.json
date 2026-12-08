@@ -208,7 +208,12 @@
       "offlineTokenIssued": "An offline license token was downloaded for instance {{instanceId}}.",
       "offlineTokenModalTitle": "Download Offline License Token",
       "offlineTokenModalDescription": "Enter the instance ID of the customer's installation. The token works only on that installation.",
-      "offlineTokenSubmitButton": "Download Token"
+      "offlineTokenSubmitButton": "Download Token",
+      "offlineTokenEnvironmentTitle": "Environment",
+      "offlineTokenEnvironmentDescription": "Optional environment tag embedded in the signed token. Leave at Standard to keep the canonical token format.",
+      "offlineTokenEnvironmentDefault": "Standard (omit environment claim)",
+      "offlineTokenEnvironmentProduction": "Production",
+      "offlineTokenEnvironmentNonProduction": "Non-production (Dev / Staging)"
     },
     "userView": {
       "title": "User",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "Evaluation license active",
   "Enterprise features are on for this installation.": "Enterprise features are on for this installation.",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.",
+  "Managed via license token file": "Managed via license token file",
+  "Managed via environment variable": "Managed via environment variable",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.",
+  "Environment": "Environment",
+  "Non-production": "Non-production",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.",
   "{{count}} breaking changes between them: read them before you update.": "{{count}} breaking changes between them: read them before you update.",
   "{{count}} breaking changes between them: read them before you update._one": "{{count}} breaking change between them: read it before you update.",

@@ -208,7 +208,12 @@
       "offlineTokenIssued": "インスタンス {{instanceId}} のオフラインライセンストークンをダウンロードしました。",
       "offlineTokenModalTitle": "オフラインライセンストークンをダウンロード",
       "offlineTokenModalDescription": "お客様のインストールのインスタンス ID を入力してください。トークンはそのインストールでのみ有効です。",
-      "offlineTokenSubmitButton": "トークンをダウンロード"
+      "offlineTokenSubmitButton": "トークンをダウンロード",
+      "offlineTokenEnvironmentTitle": "環境",
+      "offlineTokenEnvironmentDescription": "署名済みトークンに埋め込む任意の環境タグ。標準のままにすると標準形式のトークンが維持されます。",
+      "offlineTokenEnvironmentDefault": "標準（環境クレームを省略）",
+      "offlineTokenEnvironmentProduction": "本番",
+      "offlineTokenEnvironmentNonProduction": "非本番（開発 / ステージング）"
     },
     "userView": {
       "title": "ユーザー",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "評価版ライセンス有効",
   "Enterprise features are on for this installation.": "このインストールではエンタープライズ機能が有効です。",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "ライセンスは保存されましたが、このインストールでは最新であることを確認できないため、このライセンスではエンタープライズ機能が有効になりません。ライセンスを再読み込みするか、oneuptime.com で確認してください。",
+  "Managed via license token file": "ライセンストークンファイルで管理",
+  "Managed via environment variable": "環境変数で管理",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "このライセンスはデプロイ設定によって宣言的に管理されています。ローテーションまたは置換するには、設定済みのシークレットまたは環境変数を更新してください。",
+  "Environment": "環境",
+  "Non-production": "非本番",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "バージョン {{latest}} が最新の stable リリースです。このインストールは {{current}} を実行しており、stable チャネルに従っています。",
   "{{count}} breaking changes between them: read them before you update.": "その間に {{count}} 件の破壊的な変更があります。アップデートする前に読んでください。",
   "{{count}} breaking changes between them: read them before you update._one": "その間に {{count}} 件の破壊的な変更があります。アップデートする前に読んでください。",

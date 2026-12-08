@@ -158,6 +158,14 @@ Enterprise Edition को किसी दूसरे सर्वर या �
 - **बैकअप गंतव्य।** Enterprise Edition पर, बकेट, उसका क्षेत्र या एंडपॉइंट, और ऐसी कुंजी जो उसे पढ़ सके। OneUptime इन्हें उसी डेटाबेस में रखता है जिसे बैकअप रीस्टोर करते हैं, इसलिए बैकअप ढूँढने के लिए नए इंस्टॉलेशन को ये कहीं और से चाहिए।
 - **लाइसेंस।** अपनी लाइसेंस कुंजी रखें: रीस्टोर किया गया डेटाबेस अपना लाइसेंस वापस लाता है, और नए, खाली डेटाबेस को सक्रिय करने के लिए कुंजी चाहिए। ऑफ़लाइन लाइसेंस टोकन केवल उसी इंस्टॉलेशन पर काम करता है जिसके लिए वह जारी किया गया था। [लाइसेंसिंग](/docs/self-hosted/enterprise#लाइसेंसिंग) देखें।
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## VALKEY_APPEND_ONLY कब चालू करें
 
 Valkey में OneUptime की क्यू होती हैं: चलने की प्रतीक्षा कर रहे जॉब, और वे जो पढ़ते हैं, जैसे भेजने वाले से पहले ही स्वीकार की गई टेलीमेट्री, सेशन रीप्ले के हिस्से, और मूल्यांकन की प्रतीक्षा कर रहे आने वाले अनुरोध। जैसा यह आता है, Valkey डिस्क पर कुछ नहीं रखता, इसलिए उसका रीस्टार्ट, चाहे रीबूट से, उसकी इमेज के अपडेट से या क्रैश से, उन्हें खो देता है। दोहराए जाने वाले जॉब अपने आप वापस आ जाते हैं।

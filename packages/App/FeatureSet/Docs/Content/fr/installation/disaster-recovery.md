@@ -158,6 +158,14 @@ Une copie sur le propre disque du serveur est perdue avec ce disque. Gardez ceci
 - **La destination des sauvegardes.** Sur l'édition Enterprise, le bucket, sa région ou son point de terminaison, et une clé qui peut le lire. OneUptime les stocke dans la base de données que restaurent les sauvegardes : une nouvelle installation en a donc besoin d'ailleurs pour trouver les sauvegardes.
 - **La licence.** Gardez votre clé de licence : une base de données restaurée ramène sa licence, et une nouvelle, vide, a besoin de la clé pour s'activer. Un jeton de licence hors ligne ne fonctionne que sur l'installation pour laquelle il a été émis. Voir [Licences](/docs/self-hosted/enterprise#licences).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Quand activer VALKEY_APPEND_ONLY
 
 Valkey contient les files d'attente de OneUptime : les tâches en attente d'exécution, et ce qu'elles lisent, comme la télémétrie déjà acceptée de son expéditeur, les fragments de relecture de session et les requêtes entrantes en attente d'évaluation. Tel qu'il est livré, Valkey ne garde rien sur disque : un redémarrage, par un reboot, une mise à jour de son image ou un plantage, les perd donc. Les tâches répétitives reviennent d'elles-mêmes.

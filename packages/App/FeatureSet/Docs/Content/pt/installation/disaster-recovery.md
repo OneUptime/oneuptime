@@ -158,6 +158,14 @@ Uma cópia no próprio disco do servidor se perde com esse disco. Guarde isto em
 - **O destino dos backups.** Na Enterprise Edition, o bucket, a região ou o endpoint dele, e uma chave que possa lê-lo. O OneUptime os guarda no banco de dados que os backups restauram, então uma instalação nova precisa deles de outro lugar para encontrar os backups.
 - **A licença.** Guarde a sua chave de licença: um banco de dados restaurado traz a licença dele de volta, e um novo, vazio, precisa da chave para ativar. Um token de licença offline só funciona na instalação para a qual foi emitido. Veja [Licenciamento](/docs/self-hosted/enterprise#licenciamento).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Quando ativar o VALKEY_APPEND_ONLY
 
 O Valkey guarda as filas do OneUptime: as tarefas esperando para rodar, e o que elas leem, como a telemetria já aceita do remetente dela, os pedaços das reproduções de sessão e as requisições recebidas esperando para ser avaliadas. Como vem de fábrica, o Valkey não guarda nada em disco, então um reinício dele, por uma reinicialização, uma atualização da imagem ou uma falha, as perde. As tarefas recorrentes voltam sozinhas.

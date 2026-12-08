@@ -158,6 +158,14 @@ echo 'DROP DATABASE "oneuptimedb_rehearsal"' | sh Scripts/Install/WithConfig.sh 
 - **백업 대상.** 엔터프라이즈 에디션에서는 버킷, 그 지역이나 엔드포인트, 그리고 버킷을 읽을 수 있는 키입니다. OneUptime은 이것들을 백업이 복원하는 데이터베이스에 저장하므로, 새 설치가 백업을 찾으려면 다른 곳에서 이 정보를 가져와야 합니다.
 - **라이선스.** 라이선스 키를 보관하세요. 복원된 데이터베이스는 라이선스를 되살리지만, 비어 있는 새 데이터베이스는 활성화하려면 키가 필요합니다. 오프라인 라이선스 토큰은 발급된 설치에서만 작동합니다. [라이선싱](/docs/self-hosted/enterprise#라이선싱)을 참고하세요.
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## VALKEY_APPEND_ONLY를 켜야 할 때
 
 Valkey에는 OneUptime의 큐가 들어 있습니다. 실행을 기다리는 작업과 그 작업이 읽는 것, 예를 들어 보낸 쪽에서 이미 받은 텔레메트리, 세션 리플레이 청크, 평가를 기다리는 수신 요청입니다. 기본 설정의 Valkey는 디스크에 아무것도 보관하지 않으므로, 재부팅, 이미지 업데이트, 충돌 등으로 Valkey가 다시 시작되면 이것들을 잃습니다. 반복 작업은 저절로 돌아옵니다.

@@ -53,6 +53,24 @@ const VersionSettings: SettingGroupDefinition = {
       description: "Where the Enterprise Edition checks its license.",
     },
     {
+      name: "ENTERPRISE_LICENSE_TOKEN",
+      type: SettingType.String,
+      isSecret: true,
+      description:
+        "A signed Ed25519 offline Enterprise license token supplied declaratively via environment variable instead of the Admin Dashboard.",
+      guide:
+        "/docs/self-hosted/enterprise#declarative-gitops-offline-licensing",
+    },
+    {
+      name: "ENTERPRISE_LICENSE_TOKEN_FILE",
+      type: SettingType.String,
+      description:
+        "Path to a mounted file holding a signed Ed25519 offline Enterprise license token; re-read every 60 seconds for zero-downtime secret rotation.",
+      helm: "enterpriseLicense.offlineToken.existingSecret.name",
+      guide:
+        "/docs/self-hosted/enterprise#declarative-gitops-offline-licensing",
+    },
+    {
       name: "ONEUPTIME_ALLOW_MAJOR_SKIP",
       type: SettingType.String,
       description: "Lets npm run update skip a major release.",

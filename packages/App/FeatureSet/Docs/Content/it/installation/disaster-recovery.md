@@ -158,6 +158,14 @@ Una copia sul disco del server stesso si perde con quel disco. Tieni queste cose
 - **La destinazione dei backup.** Nell'Enterprise Edition, il bucket, la sua regione o il suo endpoint, e una chiave che possa leggerlo. OneUptime li conserva nel database che i backup ripristinano, quindi una nuova installazione deve averli da un'altra parte per trovare i backup.
 - **La licenza.** Conserva la tua chiave di licenza: un database ripristinato riporta la sua licenza, e uno nuovo e vuoto ha bisogno della chiave per attivarsi. Un token di licenza offline funziona solo sull'installazione per cui è stato emesso. Vedi [Licenze](/docs/self-hosted/enterprise#licenze).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Quando attivare VALKEY_APPEND_ONLY
 
 Valkey contiene le code di OneUptime: i job in attesa di esecuzione, e ciò che leggono, come la telemetria già accettata dal suo mittente, i blocchi delle registrazioni di sessione e le richieste in arrivo in attesa di essere valutate. Così come viene fornito, Valkey non tiene nulla su disco, quindi un suo riavvio, per un reboot, un aggiornamento della sua immagine o un crash, li perde. I job ricorrenti tornano da soli.

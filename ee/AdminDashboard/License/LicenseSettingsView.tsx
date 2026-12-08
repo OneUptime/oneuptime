@@ -35,6 +35,8 @@ import { LicenseSnapshot } from "Common/UI/Components/EditionLabel/LicenseDetail
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import HiddenText from "Common/UI/Components/HiddenText/HiddenText";
 import Icon from "Common/UI/Components/Icon/Icon";
+import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import IsolatedLine, {
   getIsolatedLine,
 } from "Common/UI/Components/IsolatedText/IsolatedLine";
@@ -363,10 +365,19 @@ const LicenseSettingsView: FunctionComponent = (): ReactElement => {
   const hasLicense: boolean = isLicensed(payload);
   const isMarketplaceLicense: boolean = Boolean(payload["marketplace"]);
   const isOfflineLicense: boolean = payload["activationMode"] === "offline";
+  const tokenSource: string =
+    typeof payload["tokenSource"] === "string" ? payload["tokenSource"] : "";
+  const isDeclarativelyManaged: boolean =
+    tokenSource === "file" || tokenSource === "env";
+  const licenseEnvironment: string =
+    typeof payload["environment"] === "string" ? payload["environment"] : "";
+  const isNonProductionLicense: boolean =
+    licenseEnvironment === "non-production";
   const instanceId: string =
     typeof payload["instanceId"] === "string" ? payload["instanceId"] : "";
 
-  const showActivationForm: boolean = !hasLicense || isChangingLicense;
+  const showActivationForm: boolean =
+    !isDeclarativelyManaged && (!hasLicense || isChangingLicense);
 
   /*
    * What is in place. The company and the expiry only mean something for a
@@ -411,13 +422,25 @@ const LicenseSettingsView: FunctionComponent = (): ReactElement => {
           },
         ]
       : []),
-    ...(hasLicense && isOfflineLicense
+    ...((hasLicense && isOfflineLicense) || isDeclarativelyManaged
       ? [
           {
             label: LicenseSettingsCopy.activation,
             value: translator.translateText(
-              LicenseSettingsCopy.activatedOffline,
+              tokenSource === "file"
+                ? LicenseSettingsCopy.managedByFile
+                : tokenSource === "env"
+                  ? LicenseSettingsCopy.managedByEnv
+                  : LicenseSettingsCopy.activatedOffline,
             ),
+          },
+        ]
+      : []),
+    ...(hasLicense && isNonProductionLicense
+      ? [
+          {
+            label: LicenseSettingsCopy.environment,
+            value: translator.translateText(LicenseSettingsCopy.nonProduction),
           },
         ]
       : []),
@@ -451,7 +474,7 @@ const LicenseSettingsView: FunctionComponent = (): ReactElement => {
    * accepts: a new token, or a new key, replaces either.
    */
   const cardButtons: Array<ReactElement> =
-    hasLicense && !isChangingLicense
+    hasLicense && !isChangingLicense && !isDeclarativelyManaged
       ? [
           ...(!isOfflineLicense && !isMarketplaceLicense
             ? [
@@ -525,6 +548,16 @@ const LicenseSettingsView: FunctionComponent = (): ReactElement => {
             </div>
           )}
 
+          {isDeclarativelyManaged && (
+            <div className="mb-5">
+              <Alert
+                type={AlertType.INFO}
+                title={LicenseSettingsCopy.managedDeclarativelyNotice}
+                dataTestId="declarative-license-notice"
+              />
+            </div>
+          )}
+
           <div
             className="flex items-start gap-3"
             data-testid="license-status"
@@ -536,9 +569,20 @@ const LicenseSettingsView: FunctionComponent = (): ReactElement => {
               <Icon icon={STATUS_ICON[status.tone]} className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-gray-900">
-                {status.title}
-              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-gray-900">
+                  {status.title}
+                </h3>
+                {hasLicense && isNonProductionLicense && (
+                  <span data-testid="license-non-production-badge">
+                    <Pill
+                      text={LicenseSettingsCopy.nonProduction}
+                      tone={PillTone.Warning}
+                      isDotHidden={true}
+                    />
+                  </span>
+                )}
+              </div>
               {status.description && (
                 <p className="mt-1 max-w-3xl text-sm leading-relaxed text-gray-600">
                   {status.description}

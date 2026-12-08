@@ -208,7 +208,12 @@
       "offlineTokenIssued": "已為執行個體 {{instanceId}} 下載離線授權權杖。",
       "offlineTokenModalTitle": "下載離線授權權杖",
       "offlineTokenModalDescription": "輸入客戶安裝的執行個體 ID。此權杖僅在該安裝上有效。",
-      "offlineTokenSubmitButton": "下載權杖"
+      "offlineTokenSubmitButton": "下載權杖",
+      "offlineTokenEnvironmentTitle": "環境",
+      "offlineTokenEnvironmentDescription": "嵌入於簽章權杖中的選用環境標籤。維持標準以保留規範權杖格式。",
+      "offlineTokenEnvironmentDefault": "標準（省略環境欄位）",
+      "offlineTokenEnvironmentProduction": "正式環境",
+      "offlineTokenEnvironmentNonProduction": "非正式環境（開發 / 預備）"
     },
     "userView": {
       "title": "使用者",
@@ -2539,6 +2544,11 @@
   "Evaluation license active": "評估授權有效",
   "Enterprise features are on for this installation.": "此安裝已啟用企業功能。",
   "The license was stored, but this installation cannot confirm that it is current, so enterprise features are not being licensed by it. Refresh the license, or check it on oneuptime.com.": "授權已儲存，但此安裝無法確認它是否有效，因此它不為企業功能提供授權。請重新整理授權，或在 oneuptime.com 上查看。",
+  "Managed via license token file": "透過授權權杖檔案管理",
+  "Managed via environment variable": "透過環境變數管理",
+  "This license is managed declaratively via deployment configuration. Update the configured secret or environment variable to rotate or replace it.": "此授權透過部署設定以宣告式方式管理。請更新設定的機密或環境變數以輪替或取代它。",
+  "Environment": "環境",
+  "Non-production": "非正式環境",
   "Version {{latest}} is the newest stable release. This installation runs {{current}}, and follows the stable channel.": "版本 {{latest}} 是最新的穩定版本。此安裝執行的是 {{current}}，並跟隨穩定通道。",
   "{{count}} breaking changes between them: read them before you update.": "兩者之間有 {{count}} 項不相容的變更：請在更新之前閱讀它們。",
   "{{count}} breaking changes between them: read them before you update._one": "兩者之間有 {{count}} 項不相容的變更：請在更新之前閱讀它。",

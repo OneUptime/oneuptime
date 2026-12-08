@@ -158,6 +158,14 @@ Eine Kopie auf dem eigenen Datenträger des Servers geht mit diesem Datenträger
 - **Das Backup-Ziel.** Bei der Enterprise Edition der Bucket, seine Region oder sein Endpunkt und ein Schlüssel, der ihn lesen darf. OneUptime speichert sie in der Datenbank, die die Backups wiederherstellen, daher braucht eine neue Installation sie von anderswo, um die Backups zu finden.
 - **Die Lizenz.** Bewahren Sie Ihren Lizenzschlüssel auf: Eine wiederhergestellte Datenbank bringt ihre Lizenz zurück, und eine neue, leere braucht den Schlüssel zur Aktivierung. Ein Offline-Lizenztoken funktioniert nur auf der Installation, für die es ausgestellt wurde. Siehe [Lizenzierung](/docs/self-hosted/enterprise#lizenzierung).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## Wann Sie VALKEY_APPEND_ONLY einschalten
 
 Valkey enthält die Warteschlangen von OneUptime: die Jobs, die auf ihre Ausführung warten, und was sie lesen, etwa bereits von ihrem Absender angenommene Telemetrie, Teile von Sitzungswiedergaben und eingehende Anfragen, die auf ihre Auswertung warten. Im Auslieferungszustand speichert Valkey nichts auf dem Datenträger, daher verliert ein Neustart von Valkey, durch einen Reboot, ein Update seines Images oder einen Absturz, all das. Wiederkehrende Jobs kommen von selbst zurück.

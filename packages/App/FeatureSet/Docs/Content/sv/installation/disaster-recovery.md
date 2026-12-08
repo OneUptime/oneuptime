@@ -158,6 +158,14 @@ En kopia på serverns egen disk går förlorad med den disken. Förvara de här 
 - **Målet för säkerhetskopiorna.** I Enterprise Edition är det bucketen, dess region eller slutpunkt och en nyckel som får läsa den. OneUptime lagrar dem i databasen som säkerhetskopiorna återställer, så en ny installation behöver få dem från något annat ställe för att hitta säkerhetskopiorna.
 - **Licensen.** Spara din licensnyckel: en återställd databas tar med sig sin licens tillbaka, och en ny, tom databas behöver nyckeln för att kunna aktiveras. En offline-licenstoken fungerar bara på installationen som den utfärdades för. Se [Licensiering](/docs/self-hosted/enterprise#licensiering).
 
+### Offline Enterprise license continuity during DR
+
+An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), and every signed offline license token is bound to that `instanceId`:
+
+- Cold restore (PostgreSQL backup or snapshot): restoring PostgreSQL onto a replacement server or cluster restores the original `instanceId`. The production offline license token (whether restored in PostgreSQL or mounted via `enterpriseLicense.offlineToken.existingSecret` / `ENTERPRISE_LICENSE_TOKEN_FILE`) stays valid immediately after restore.
+- Warm standby (separate empty PostgreSQL database): a standby initialized from scratch generates a different `instanceId`. Give a warm standby its own offline token if it runs before failover, or point it at a replicated/restored copy of production PostgreSQL so it inherits production's `instanceId` on promotion.
+- See [Declarative GitOps offline licensing](/docs/self-hosted/enterprise#declarative-gitops-offline-licensing) for Kubernetes Secret rotation and non-production tokens.
+
 ## När du ska slå på VALKEY_APPEND_ONLY
 
 Valkey innehåller OneUptimes köer: jobben som väntar på att köras, och det de läser, till exempel telemetri som redan tagits emot från sin avsändare, delar av sessionsuppspelningar och inkommande begäranden som väntar på att utvärderas. Som Valkey levereras sparar det inget på disk, så när det startas om, vid en omstart av servern, en uppdatering av dess avbildning eller en krasch, går de förlorade. Återkommande jobb kommer tillbaka av sig själva.
