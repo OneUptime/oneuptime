@@ -40775,6 +40775,7 @@
   "Require TLS": "Kräv TLS",
   "Require TLS for every connection to the store.": "Kräv TLS för varje anslutning till datalagret.",
   "Require Two Approvals for Riskier Fixes": "Kräv två godkännanden för riskablare åtgärder",
+  "Require Two-Factor Authentication for Master Admins": "Kräv tvåfaktorsautentisering för huvudadministratörer",
   "Require Unique Names": "Kräv unika namn",
   "Require a Secret": "Kräv en hemlighet",
   "Require a Secret on Every Request?": "Kräva en hemlighet vid varje begäran?",

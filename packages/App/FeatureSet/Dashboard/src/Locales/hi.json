@@ -40775,6 +40775,7 @@
   "Require TLS": "TLS आवश्यक करें",
   "Require TLS for every connection to the store.": "स्टोर से हर कनेक्शन के लिए TLS अनिवार्य करें।",
   "Require Two Approvals for Riskier Fixes": "ज़्यादा जोखिम वाले सुधारों के लिए दो अनुमोदन आवश्यक करें",
+  "Require Two-Factor Authentication for Master Admins": "मास्टर एडमिन के लिए दो-कारक प्रमाणीकरण अनिवार्य करें",
   "Require Unique Names": "अलग-अलग नाम ज़रूरी करें",
   "Require a Secret": "सीक्रेट अनिवार्य करें",
   "Require a Secret on Every Request?": "हर अनुरोध पर सीक्रेट अनिवार्य करें?",

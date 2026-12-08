@@ -40775,6 +40775,7 @@
   "Require TLS": "TLS erzwingen",
   "Require TLS for every connection to the store.": "Erzwingen Sie TLS für jede Verbindung zum Datenspeicher.",
   "Require Two Approvals for Riskier Fixes": "Zwei Genehmigungen für riskantere Korrekturen verlangen",
+  "Require Two-Factor Authentication for Master Admins": "Zwei-Faktor-Authentifizierung für Master-Administratoren erzwingen",
   "Require Unique Names": "Eindeutige Namen verlangen",
   "Require a Secret": "Geheimnis verlangen",
   "Require a Secret on Every Request?": "Bei jeder Anfrage ein Geheimnis verlangen?",

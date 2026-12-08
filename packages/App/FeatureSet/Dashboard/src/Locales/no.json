@@ -40775,6 +40775,7 @@
   "Require TLS": "Krev TLS",
   "Require TLS for every connection to the store.": "Krev TLS for alle tilkoblinger til datalageret.",
   "Require Two Approvals for Riskier Fixes": "Krev to godkjenninger for mer risikable rettinger",
+  "Require Two-Factor Authentication for Master Admins": "Krev tofaktorautentisering for hovedadministratorer",
   "Require Unique Names": "Krev unike navn",
   "Require a Secret": "Krev en hemmelighet",
   "Require a Secret on Every Request?": "Krev en hemmelighet ved hver forespørsel?",
