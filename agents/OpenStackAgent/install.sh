@@ -713,10 +713,13 @@ fi
 # The releases an install without Docker runs: the same versions
 # docker-compose.yml pins, each archive held to a sha256 kept here rather than
 # one fetched from the same release. Tests/Ops/OpenStackAgentWithoutDocker.test.js
-# holds these to docker-compose.yml, so bump them together.
+# holds these to docker-compose.yml, so bump them together. A new version needs
+# its own checksums, the ones upstream publishes beside each archive
+# (<archive>.sha256): the tests here serve archives of their own, and only the
+# OpenStack E2E downloads the real ones.
 COLLECTOR_VERSION="0.166.0"
-COLLECTOR_SHA256_AMD64="bd6e73d94bf3359ad6fac25529a8ee308adb9b0b8a0e8af034ed3891fbe5aa33"
-COLLECTOR_SHA256_ARM64="376420729c862230807bc89811d07d10031eaeca3f6481fe371a2bdcefd2c8fa"
+COLLECTOR_SHA256_AMD64="928cb39c115d428c53211818b7e33cd8b26810b8896dc74e0bd13b8d1457c391"
+COLLECTOR_SHA256_ARM64="595e0f99e24d6e161f6fb4a0deea28ac18c4b93c5a4ee482fd3c0f85cbf15582"
 EXPORTER_VERSION="2.0.0-alpha"
 EXPORTER_SHA256_AMD64="20c42022773fd2e8a41a609b698d3fe97843098ad81479c5e9decf58f349d002"
 EXPORTER_SHA256_ARM64="d41800fc6170a5d44027f8fc6a0037e915b6ea3887076e6b96b78e06ebfba9f2"
