@@ -228,6 +228,7 @@ async function runUpdate(directory, options) {
   const git = gitScript(given.rules || upToDate());
   const out = logger();
   const backups = [];
+  const pulls = [];
   const code = await run({
     cwd: directory,
     log: out.log,
@@ -235,6 +236,21 @@ async function runUpdate(directory, options) {
     getRunningVersion: () => {
       return given.running === undefined ? null : given.running;
     },
+    /*
+     * The pull, on the terminal (PullImages.js, #13109): when, what and
+     * where, refused when a case says so; and docker info, a case's own.
+     */
+    pull: given.pull,
+    runOnTerminal: (command, args, inFolder) => {
+      pulls.push({
+        at: git.calls.length,
+        line: [command].concat(args).join(" "),
+        cwd: inFolder.cwd,
+        env: inFolder.env,
+      });
+      return { status: given.pullFails ? 1 : 0 };
+    },
+    runCommand: given.runCommand,
     // The disk and the images have their own suite (OldImages.test.js).
     checkBeforeUpdate:
       given.checkBeforeUpdate ||
@@ -279,7 +295,7 @@ async function runUpdate(directory, options) {
     },
   });
 
-  return { code: code, git: git, out: out, backups: backups };
+  return { code: code, git: git, out: out, backups: backups, pulls: pulls };
 }
 
 const moved = (git) => {
@@ -2618,6 +2634,307 @@ describe("what npm run upgrade is told to run again (#13098)", () => {
   });
 });
 
+/*
+ * The pull (PullImages.js, #13109). npm run update's chain ran it after
+ * Update.js, and a pull that failed ended the update with Docker's words
+ * alone, though the checkout and config.env were the new release's by then
+ * and the old release still ran. Update.js runs it now, last, says where
+ * things stand when it fails, and runs npm start's checks of what it needs
+ * before anything changes.
+ */
+describe("the pull, and what one that fails leaves (#13109)", () => {
+  const PULL = "sh ./Scripts/Install/WithConfig.sh docker compose pull";
+  const DAEMON_PROXY = "docker info --format {{.HTTPProxy}}|{{.HTTPSProxy}}";
+  const PROXY = "http://proxy.corp.example:3128";
+  const PROXY_DOCS =
+    "https://oneuptime.com/docs/installation/docker-compose#behind-an-outbound-proxy";
+
+  // docker info as a Docker daemon answers it: with `proxies` ("|" for none), or, given null, not at all.
+  const dockerAnswering = (proxies, asked) => {
+    return (command, args, options) => {
+      asked.push({
+        line: [command].concat(args).join(" "),
+        cwd: options.cwd,
+        env: options.env,
+      });
+
+      return proxies === null
+        ? {
+            status: 1,
+            stdout: "",
+            stderr:
+              "Cannot connect to the Docker daemon at unix:///var/run/docker.sock.",
+          }
+        : { status: 0, stdout: `${proxies}\n`, stderr: "" };
+    };
+  };
+
+  test("one that works comes last, through WithConfig.sh in this folder, and adds nothing to what the update says", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+      });
+
+      expect(result.code).toBe(0);
+      // Once git and config.env are done, in the shell's environment, as the chain ran it.
+      expect(result.pulls).toEqual([
+        {
+          at: result.git.calls.length,
+          line: PULL,
+          cwd: directory,
+          env: { ONEUPTIME_SKIP_BACKUP: "true" },
+        },
+      ]);
+      expect(moved(result.git)).toEqual([`merge --ff-only --quiet ${LATEST}`]);
+      expect(result.out.lines.slice(-3)).toEqual([
+        "  ✓ Pulled the latest release.",
+        ADDED_SETTINGS,
+        BACKUP_KEPT,
+      ]);
+    });
+  });
+
+  test("one that fails says the release that ran still runs, the checkout and config.env are the new one's, and to run npm run update again", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true" },
+        pullFails: true,
+      });
+
+      expect(result.code).toBe(1);
+      expect(result.pulls).toHaveLength(1);
+      expect(result.out.lines.slice(-4)).toEqual([
+        "  ✓ Pulled the latest release.",
+        ADDED_SETTINGS,
+        BACKUP_KEPT,
+        "  ✗ 18.3.0's images could not be pulled, so OneUptime 18.2.1 still runs as it was; this checkout and config.env are 18.3.0's now. Once Docker can pull them (it says why above), run npm run update again.",
+      ]);
+      // As it says: config.env has the new settings, and npm start will know which release ran.
+      expect(
+        readSettings(
+          fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+        ).has("ONEUPTIME_HTTP_PORT"),
+      ).toBe(true);
+      expect(
+        fs.readFileSync(
+          path.join(directory, ".oneuptime", "running-version"),
+          "utf8",
+        ),
+      ).toBe("18.2.1\n");
+    });
+  });
+
+  test.each([
+    [
+      "with nothing running: nothing was started",
+      { running: null, rules: behindUpstream("18.3.0") },
+      "18.2.1",
+      "  ✗ 18.3.0's images could not be pulled, so nothing was started or restarted; this checkout and config.env are 18.3.0's now. Once Docker can pull them (it says why above), run npm run update again.",
+    ],
+    [
+      "with the release that runs already the newest: nothing else moved",
+      { running: "18.2.1" },
+      "18.2.1",
+      "  ✗ 18.2.1's images could not be pulled, so OneUptime 18.2.1 still runs as it was. Once Docker can pull them (it says why above), run npm run update again.",
+    ],
+    [
+      "in a folder that is no git checkout: its files",
+      {
+        running: "18.2.1",
+        rules: [["rev-parse --is-inside-work-tree", failure(128)]],
+      },
+      "18.3.0",
+      "  ✗ 18.3.0's images could not be pulled, so OneUptime 18.2.1 still runs as it was; the files in this folder and config.env are 18.3.0's now. Once Docker can pull them (it says why above), run npm run update again.",
+    ],
+  ])("one that fails %s", (_case, given, version, said) => {
+    return inWorkspace(version, undefined, async (directory) => {
+      const result = await runUpdate(
+        directory,
+        Object.assign(
+          { env: { ONEUPTIME_SKIP_BACKUP: "true" }, pullFails: true },
+          given,
+        ),
+      );
+
+      expect(result.code).toBe(1);
+      expect(result.out.lines.slice(-1)).toEqual([said]);
+    });
+  });
+
+  test("npm run upgrade's own run checks what the pull needs, and leaves the pull to it", () => {
+    return inWorkspace("18.2.1", undefined, async (directory) => {
+      const asked = [];
+      const result = await runUpdate(directory, {
+        running: "18.2.1",
+        rules: behindUpstream("18.3.0"),
+        env: { ONEUPTIME_SKIP_BACKUP: "true", HTTPS_PROXY: PROXY },
+        command: "npm run upgrade",
+        pull: false,
+        runCommand: dockerAnswering("|", asked),
+      });
+
+      expect(result.code).toBe(0);
+      expect(result.pulls).toEqual([]);
+      expect(asked.map((call) => call.line)).toEqual([DAEMON_PROXY]);
+      expect(result.out.text()).toContain(
+        "restart Docker, then run npm run upgrade again.",
+      );
+    });
+  });
+
+  describe("what it needs, checked before anything changes", () => {
+    test("a proxy the Docker daemon lacks is said before the backup and the checkout's move, naming npm run update, and the update goes on", () => {
+      return inWorkspace("18.2.1", undefined, async (directory) => {
+        const events = [];
+        const asked = [];
+        const daemon = dockerAnswering("|", asked);
+        const result = await runUpdate(directory, {
+          running: "18.2.1",
+          rules: behindUpstream("18.3.0", [
+            [
+              `merge --ff-only --quiet ${LATEST}`,
+              () => {
+                events.push("merge");
+                return answer("");
+              },
+            ],
+          ]),
+          argv: ["--run-backup"],
+          onBackup: () => {
+            events.push("backup");
+          },
+          env: { HTTPS_PROXY: PROXY },
+          runCommand: (command, args, options) => {
+            events.push("docker info");
+            return daemon(command, args, options);
+          },
+        });
+
+        expect(result.code).toBe(0);
+        expect(events).toEqual(["docker info", "backup", "merge"]);
+        expect(result.pulls).toHaveLength(1);
+        // Docker as the pull reaches it: in this folder, with config.env's settings.
+        expect(asked).toEqual([
+          {
+            line: DAEMON_PROXY,
+            cwd: directory,
+            env: expect.objectContaining({
+              HTTPS_PROXY: PROXY,
+              HOST: "oneuptime.example.com",
+            }),
+          },
+        ]);
+        expect(result.out.lines.slice(0, 3)).toEqual([
+          "Updating OneUptime:",
+          "  ✓ Updating OneUptime 18.2.1 to 18.3.0.",
+          `  ! This server sends through a proxy (proxy.corp.example:3128), but the Docker daemon has none (docker info), and it is the daemon that pulls OneUptime's images: the pulls will time out. Give the daemon your proxy (sudo systemctl edit docker, as ${PROXY_DOCS} shows), restart Docker, then run npm run update again. If Docker reaches its registry another way, such as a registry mirror, ignore this.`,
+        ]);
+      });
+    });
+
+    test("a Docker that does not answer docker info is said, and never taken for a daemon with the proxy", () => {
+      return inWorkspace("18.2.1", undefined, async (directory) => {
+        const asked = [];
+        const result = await runUpdate(directory, {
+          running: "18.2.1",
+          rules: behindUpstream("18.3.0"),
+          env: { ONEUPTIME_SKIP_BACKUP: "true", HTTPS_PROXY: PROXY },
+          runCommand: dockerAnswering(null, asked),
+        });
+
+        expect(result.code).toBe(0);
+        expect(result.out.lines).toContain(
+          `  ! Could not read the Docker daemon's proxy (docker info). If pulling OneUptime's images times out, give the daemon your proxy as ${PROXY_DOCS} shows, restart Docker, then run npm run update again.`,
+        );
+      });
+    });
+
+    test("with no proxy, Docker is not asked, and nothing is said", () => {
+      return inWorkspace("18.2.1", undefined, async (directory) => {
+        const asked = [];
+        const result = await runUpdate(directory, {
+          running: "18.2.1",
+          rules: behindUpstream("18.3.0"),
+          env: { ONEUPTIME_SKIP_BACKUP: "true" },
+          runCommand: dockerAnswering("|", asked),
+        });
+
+        expect(result.code).toBe(0);
+        expect(asked).toEqual([]);
+        expect(result.out.text()).not.toContain("docker info");
+        expect(result.out.text()).not.toContain("Docker daemon");
+        expect(result.pulls).toHaveLength(1);
+      });
+    });
+
+    test("an IMAGE_REGISTRY Docker Compose refuses stops the update before the backup, the checkout or config.env change, with the fix", () => {
+      return inWorkspace(
+        "18.2.1",
+        "HOST=oneuptime.example.com\nIMAGE_REGISTRY=https://registry.example.com/\n",
+        async (directory) => {
+          const before = fs.readFileSync(
+            path.join(directory, "config.env"),
+            "utf8",
+          );
+          const result = await runUpdate(directory, {
+            running: "18.2.1",
+            rules: behindUpstream("18.3.0"),
+            argv: ["--run-backup"],
+          });
+
+          expect(result.code).toBe(1);
+          expect(result.out.lines.slice(-2)).toEqual([
+            "  ✗ IMAGE_REGISTRY in config.env is https://registry.example.com/. Write the registry alone, without https://, as images name it: IMAGE_REGISTRY=registry.example.com. https://oneuptime.com/docs/installation/air-gapped#use-your-own-registry",
+            "    Nothing was updated or restarted, and the checkout is where it was. Fix what is marked ✗, then run npm run update again. To run it without these checks: ONEUPTIME_SKIP_PREFLIGHT=true npm run update",
+          ]);
+          expect(result.backups).toEqual([]);
+          expect(moved(result.git)).toEqual([]);
+          expect(result.pulls).toEqual([]);
+          expect(
+            fs.readFileSync(path.join(directory, "config.env"), "utf8"),
+          ).toBe(before);
+          expect(backupsIn(directory)).toEqual([]);
+        },
+      );
+    });
+
+    test.each([
+      ["for this update", { ONEUPTIME_SKIP_PREFLIGHT: "true" }, ""],
+      // As npm start reads it: "on" too.
+      ["in config.env", {}, "ONEUPTIME_SKIP_PREFLIGHT=on\n"],
+    ])(
+      "ONEUPTIME_SKIP_PREFLIGHT %s skips them, as it skips npm start's",
+      (_case, env, setting) => {
+        return inWorkspace(
+          "18.2.1",
+          `HOST=oneuptime.example.com\nIMAGE_REGISTRY=https://registry.example.com/\n${setting}`,
+          async (directory) => {
+            const asked = [];
+            const result = await runUpdate(directory, {
+              running: "18.2.1",
+              rules: behindUpstream("18.3.0"),
+              env: Object.assign(
+                { ONEUPTIME_SKIP_BACKUP: "true", HTTPS_PROXY: PROXY },
+                env,
+              ),
+              runCommand: dockerAnswering("|", asked),
+            });
+
+            expect(result.code).toBe(0);
+            expect(asked).toEqual([]);
+            expect(result.out.text()).not.toContain("IMAGE_REGISTRY");
+            expect(result.pulls).toHaveLength(1);
+          },
+        );
+      },
+    );
+  });
+});
+
 describe("merging config.env", () => {
   test("adds what config.example.env gained, with its defaults, and keeps the operator's values", () => {
     return inWorkspace(
@@ -3291,9 +3608,13 @@ describe("npm run update", () => {
   test("pulls, merges and starts, as the user who runs it: no sudo, no developer setup", () => {
     const update = ROOT_PACKAGE.scripts.update;
 
-    // No docker compose pull with a release bundle, whose images Update.js loads (#12978).
+    /*
+     * Update.js pulls the images itself, last, and says where things stand
+     * when it cannot (#13109); nothing with a release bundle, whose images
+     * it loads (#12978).
+     */
     expect(update).toBe(
-      'node ./Scripts/Install/Update.js && { [ -n "$ONEUPTIME_UPDATE_BUNDLE" ] || sh ./Scripts/Install/WithConfig.sh docker compose pull; } && npm run start && node ./Scripts/Install/OldImages.js --after-update',
+      "node ./Scripts/Install/Update.js && npm run start && node ./Scripts/Install/OldImages.js --after-update",
     );
     expect(update).not.toContain("prerun");
     expect(update).not.toContain("configure.sh");
@@ -4174,6 +4495,39 @@ describe("ONEUPTIME_UPDATE_BUNDLE: a release from a bundle, with no network (#12
             fs.readFileSync(path.join(directory, "config.env"), "utf8"),
           ).get("APP_TAG"),
         ).toBe("18.4.0");
+        // Loaded, so nothing is pulled (#13109).
+        expect(result.pulls).toEqual([]);
+      },
+    );
+  });
+
+  test("pulls nothing, and asks Docker nothing a pull would need, even behind a proxy the daemon lacks (#13109)", () => {
+    const bundle = bundleOf();
+
+    return inWorkspace(
+      "18.3.0",
+      "HOST=oneuptime.example.com\nAPP_TAG=18.3.0\n",
+      async (directory) => {
+        const asked = [];
+        const result = await runUpdate(directory, {
+          running: "18.3.0",
+          rules: fromBundle("18.4.0"),
+          env: {
+            ONEUPTIME_UPDATE_BUNDLE: bundle,
+            ONEUPTIME_SKIP_BACKUP: "true",
+            HTTPS_PROXY: "http://proxy.corp.example:3128",
+          },
+          runCommand: (command, args) => {
+            asked.push([command].concat(args).join(" "));
+            return { status: 0, stdout: "|\n", stderr: "" };
+          },
+        });
+
+        expect(result.code).toBe(0);
+        expect(result.backups.loaded).toHaveLength(1);
+        expect(result.pulls).toEqual([]);
+        expect(asked).toEqual([]);
+        expect(result.out.text()).not.toContain("Docker daemon");
       },
     );
   });
