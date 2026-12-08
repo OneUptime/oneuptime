@@ -676,6 +676,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         selectMoreFields={{
           incidentNumberWithPrefix: true,
           isPrivate: true,
+          linkedAlertCount: true,
           /*
            * The Resources Affected column lists several M2M relations under one
            * `field` block, but BaseModelTable only auto-selects the FIRST key
@@ -821,6 +822,29 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
                       {translator.translateText("Private")}
                     </span>
                   )}
+                  {typeof item.linkedAlertCount === "number" &&
+                    item.linkedAlertCount > 0 &&
+                    item._id && (
+                      <AppLink
+                        to={RouteUtil.populateRouteParams(
+                          RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route,
+                          {
+                            modelId: new ObjectID(item._id as string),
+                          },
+                        )}
+                        className="inline-flex items-center gap-1 ml-2 px-1.5 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 align-middle"
+                        title={translator.translateText(
+                          "View alerts linked to this incident",
+                        )}
+                      >
+                        <Icon icon={IconProp.Link} className="w-3 h-3" />
+                        {item.linkedAlertCount === 1
+                          ? translator.translateText("1 Alert")
+                          : translator.translateTemplate("{{count}} Alerts", {
+                              count: item.linkedAlertCount,
+                            })}
+                      </AppLink>
+                    )}
                 </span>
               );
             },

@@ -171,6 +171,14 @@ const SOURCE_STRINGS: Array<SourceString> = [
     text: "Resolving the incident resolves its linked alerts, unless an alert is linked to another open incident.",
     sources: [SETTINGS_PAGE],
   },
+  {
+    text: "Resolve Incident When All Linked Alerts Are Resolved",
+    sources: [SETTINGS_PAGE],
+  },
+  {
+    text: "Automatically resolve an open incident once every alert linked to it is resolved. This is opt-in because resolving an incident can also update status pages and notify subscribers.",
+    sources: [SETTINGS_PAGE],
+  },
 ];
 
 /*
@@ -240,6 +248,9 @@ const REUSED_KEYS: Array<string> = [
   "Incident #",
   "Title",
   "Current State",
+  "Severity",
+  "Monitor",
+  "Alert Created",
   "Linked At",
   "View Alert",
   "View Incident",
@@ -379,7 +390,7 @@ function neighboursOf(
 describe("Linking alerts to incidents: Dashboard translations", () => {
   test("the lists are well formed", () => {
     expect(new Set<string>(NEW_KEYS).size).toBe(NEW_KEYS.length);
-    expect(NEW_KEYS.length).toBe(35);
+    expect(NEW_KEYS.length).toBe(37);
 
     for (const key of [...REUSED_KEYS, ...RETIRED_KEYS]) {
       expect(NEW_KEYS).not.toContain(key);

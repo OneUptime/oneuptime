@@ -61,8 +61,8 @@ Een statuspagina trekt de meeste bezoekers terwijl er iets plat ligt, wanneer de
 ## Bepalen wie zich aanmeldt
 
 - **Single sign-on.** Meld mensen aan met SAML of OpenID Connect tegen uw identiteitsprovider, in elke editie: zie [SSO](/docs/identity/sso) en, voor alle projecten tegelijk, [Globale SSO](/docs/identity/global-sso). Een identiteitsprovider die PIV- of CAC-inloggegevens accepteert, brengt ze zo naar OneUptime.
-- **Require it.** Zet **SSO vereisen om aan te melden** aan voor de hele server in **Admin Dashboard > Instellingen > Single sign-on**: elk project vereist dan SSO van iedereen behalve hoofdbeheerders, en de aanmeldpagina biedt alleen SSO aan.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#inloggen-met-een-gemailde-link).
+- **Verplicht stellen.** Zet **SSO vereisen om aan te melden** aan voor de hele server in **Admin Dashboard > Instellingen > Single sign-on**: elk project vereist dan SSO van iedereen behalve hoofdbeheerders, en de aanmeldpagina biedt alleen SSO aan.
+- **Inloglinks.** De inlogpagina biedt aan mensen een link te e-mailen die hen zonder hun wachtwoord aanmeldt; tweefactorauthenticatie blijft gelden. Zet **Inloggen met een gemailde link toestaan** uit onder **Admin Dashboard > Instellingen > Authenticatie** om de optie van de pagina te halen en al verstuurde links te stoppen. Zie [Inloggen met een gemailde link](/docs/introduction/your-account#inloggen-met-een-gemailde-link).
 - **Twee factoren.** Wie zich met een wachtwoord aanmeldt, kan een authenticator-app of een beveiligingssleutel als tweede factor toevoegen.
 - **Twee factoren voor hoofdbeheerders.** Zet **Tweefactorauthenticatie verplichten voor elke hoofdbeheerder** aan in **Admin Dashboard > Instellingen > Authenticatie**, en elke hoofdbeheerder die zich aanmeldt met een wachtwoord of een gemailde link, moet daarnaast een tweede stap doorlopen, ook wie later hoofdbeheerder wordt. Aanzetten meldt de hoofdbeheerders zonder tweede factor af, behalve in de sessie waarin het werd aangezet, en elk van hen stelt bij de volgende aanmelding een authenticator-app of een beveiligingssleutel in. Zolang het aanstaat, kan geen hoofdbeheerder die van zichzelf uitzetten. Hoofdbeheerders van wie het account door single sign-on is aangemaakt, worden overgeslagen: hun identiteitsprovider vraagt om de tweede factor.
 - **Accounts.** Maak accounts aan en verwijder ze vanuit uw identiteitsprovider met [SCIM](/docs/identity/scim) (Enterprise Edition), zodat iemand die vertrekt de toegang verliest wanneer zijn account verdwijnt.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Zet HTTP/2 uit totdat u kunt upgraden
 
 De gateway spreekt HTTP/2 op de HTTPS-poort van het eigen adres van uw installatie alleen wanneer hij TLS voor dat adres zelf beëindigt, met een certificaat van Let's Encrypt (`PROVISION_SSL=true` bij Docker Compose, `ssl.provision: true` bij Kubernetes) of uw eigen certificaat (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), en zonder TLS op zijn poort voor OTLP via gRPC, 4317. Wanneer een eigen load balancer of ingress TLS ervoor beëindigt, spreekt de gateway op de HTTPS-poort alleen HTTP/1.1.
 

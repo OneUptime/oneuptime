@@ -1,70 +1,70 @@
-# Air-Gapped Installation
+# Instalação air-gapped
 
-Install OneUptime on a Kubernetes cluster that has no route to the internet, or on a server of its own with [Docker Compose](#docker-compose). You carry a release's images and its signed Helm chart across, point the chart at your own registry, and license the Enterprise Edition offline. The images and the chart are the same as every other install's: there is no separate air-gapped edition.
+Instale o OneUptime em um cluster Kubernetes sem rota para a internet, ou em um servidor próprio com o [Docker Compose](#docker-compose). Você leva para a rede isolada as imagens de uma versão e o chart do Helm assinado dela, aponta o chart para o seu próprio registry e licencia a Enterprise Edition offline. As imagens e o chart são os mesmos de qualquer outra instalação: não existe uma edição air-gapped separada.
 
 :::cards
-- [Bring the release across](#bring-the-release-across): One script saves every image and the chart, and loads them into your registry.
-- [Install from your registry](#install-from-your-registry): The values that point the chart inward.
-- [License the Enterprise Edition offline](#license-the-enterprise-edition-offline): A signed token, verified inside the install.
-- [What still reaches out](#what-still-reaches-out): Every connection left, and what to use instead.
-- [Docker Compose](#docker-compose): Install and update a single server from a bundle, or from your own registry.
+- [Levar a versão para a rede isolada](#levar-a-versão-para-a-rede-isolada): Um script salva cada imagem e o chart, e os carrega no seu registry.
+- [Instalar a partir do seu registry](#instalar-a-partir-do-seu-registry): Os values que apontam o chart para dentro.
+- [Licenciar a Enterprise Edition offline](#licenciar-a-enterprise-edition-offline): Um token assinado, verificado dentro da instalação.
+- [O que ainda sai da rede](#o-que-ainda-sai-da-rede): Cada conexão que resta, e o que usar no lugar.
+- [Docker Compose](#docker-compose): Instale e atualize um único servidor a partir de um pacote, ou do seu próprio registry.
 :::
 
-## Before you begin
+## Antes de começar
 
-- **A connected machine** that reaches the internet, with [Helm 3](https://helm.sh/docs/intro/install/) and one of `crane`, `skopeo` or `docker` to copy images.
-- **A registry inside the gap** that your cluster pulls from, and a Kubernetes pull secret for it if it asks for credentials.
-- **A machine inside the gap** that reaches that registry, with the same image tool, and `helm` and `kubectl` for the cluster.
+- **Uma máquina conectada** que alcance a internet, com o [Helm 3](https://helm.sh/docs/intro/install/) e uma das ferramentas `crane`, `skopeo` ou `docker` para copiar imagens.
+- **Um registry dentro da rede isolada** do qual o seu cluster baixa as imagens, e um pull secret do Kubernetes para ele, se ele pedir credenciais.
+- **Uma máquina dentro da rede isolada** que alcance esse registry, com a mesma ferramenta de imagens, e `helm` e `kubectl` para o cluster.
 
-## Bring the release across
+## Levar a versão para a rede isolada
 
 :::steps
-### Download the script
+### Baixar o script
 
-On the connected machine, download the script every OneUptime serves, OneUptime Cloud among them:
+Na máquina conectada, baixe o script que todo OneUptime serve, inclusive o OneUptime Cloud:
 
 ```bash
 curl -fsSL https://oneuptime.com/install/air-gapped -o air-gap.sh
 ```
 
-### See what the release runs
+### Ver o que a versão executa
 
 ```bash
 bash air-gap.sh images --version 14.0.102
 ```
 
-It downloads the release's chart and prints every image it runs: OneUptime's own, and the PostgreSQL, ClickHouse and Valkey images the chart deploys. Add `--values values.yaml` so the images of anything your values turn on, such as PgBouncer, vLLM or the database operators, are listed too, and `--edition enterprise` for the Enterprise Edition.
+Ele baixa o chart da versão e imprime cada imagem que ela executa: as do próprio OneUptime, e as imagens do PostgreSQL, do ClickHouse e do Valkey que o chart implanta. Adicione `--values values.yaml` para que as imagens de tudo o que os seus values ativam, como o PgBouncer, o vLLM ou os operadores de banco de dados, também sejam listadas, e `--edition enterprise` para a Enterprise Edition.
 
-### Check the signatures
+### Verificar as assinaturas
 
-While Sigstore can still be reached, check that each image and the chart are the ones OneUptime published: see [Supply Chain Security](/docs/self-hosted/supply-chain-security).
+Enquanto o Sigstore ainda puder ser alcançado, verifique se cada imagem e o chart são os que o OneUptime publicou: veja [Segurança da cadeia de suprimentos](/docs/self-hosted/supply-chain-security).
 
-### Save the bundle
+### Salvar o pacote
 
 ```bash
 bash air-gap.sh save --version 14.0.102 --values values.yaml
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the chart with its signature, `diagnose.sh`, which checks the install once it runs, and `SHA256SUMS`, a checksum for every file. It saves `linux/amd64` images; add `--platform linux/arm64` for an Arm cluster.
+Ele grava a pasta `oneuptime-air-gap-14.0.102`: cada imagem como um arquivo, o chart com a assinatura dele, o `diagnose.sh`, que verifica a instalação depois que ela estiver rodando, e o `SHA256SUMS`, uma soma de verificação de cada arquivo. Ele salva imagens `linux/amd64`; adicione `--platform linux/arm64` para um cluster Arm.
 
-### Carry the folder across
+### Levar a pasta para o outro lado
 
-Copy the whole folder into the gap, the way your network allows. Nothing in it needs the internet on the other side.
+Copie a pasta inteira para dentro da rede isolada, do jeito que a sua rede permitir. Nada nela precisa de internet do outro lado.
 
-### Push it into your registry
+### Enviar o pacote para o seu registry
 
-On the machine inside the gap:
+Na máquina dentro da rede isolada:
 
 ```bash
 bash air-gap.sh push --bundle oneuptime-air-gap-14.0.102 --registry registry.example.com
 ```
 
-It checks every file against `SHA256SUMS` first and stops, pushing nothing, if one differs. Then it pushes every image under your registry with the same name and tag, and prints the values that point the chart at it. Add `--insecure` if `crane` or `skopeo` should reach a registry with a certificate they do not trust.
+Ele primeiro verifica cada arquivo com o `SHA256SUMS` e para, sem enviar nada, se algum não bater. Depois envia cada imagem para o seu registry com o mesmo nome e a mesma tag, e imprime os values que apontam o chart para ele. Adicione `--insecure` se o `crane` ou o `skopeo` precisarem alcançar um registry com um certificado em que eles não confiam.
 :::
 
-## Install from your registry
+## Instalar a partir do seu registry
 
-These values move every image to your registry with one setting, `global.imageRegistry`, and turn off each connection OneUptime makes on its own:
+Estes values levam cada imagem para o seu registry com uma única configuração, `global.imageRegistry`, e desligam cada conexão que o OneUptime faz por conta própria:
 
 ```yaml title="values.yaml"
 global:
@@ -86,17 +86,17 @@ webhooks:
   allowPrivateNetwork: true
 ```
 
-| Setting | What it does |
+| Configuração | O que faz |
 | --- | --- |
-| `global.imageRegistry` | Takes OneUptime's images (the Runner's among them, which the chart's kubectl Jobs also run), and the PostgreSQL, ClickHouse, Valkey, PgBouncer and vLLM images, from your registry under the names `air-gap.sh push` used. |
-| `image.tag` | Pins the release you carried across. |
-| `imagePullSecrets` | Gives every pod the chart runs the pull secret for your registry. |
-| `updateCheck.disabled` | Stops the daily check for new releases and security advisories against GitHub's API. See [Update and Security Checks](/docs/self-hosted/update-checks). |
-| `instanceCheckIn.disabled` | Stops the daily check-in with `oneuptime.com`, and the sign-up form's offer of release emails from it. |
-| `dnsConfig.nameservers` | Leaves out the public resolvers probes fall back to, so every lookup stays on your own DNS. |
-| `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Lets monitors and webhooks reach private addresses, which every address inside the gap is. See [Private Network Access](/docs/self-hosted/private-network-access). |
+| `global.imageRegistry` | Pega do seu registry as imagens do OneUptime (inclusive a do Runner, que os Jobs de kubectl do chart também executam) e as imagens do PostgreSQL, do ClickHouse, do Valkey, do PgBouncer e do vLLM, com os nomes que o `air-gap.sh push` usou. |
+| `image.tag` | Fixa a versão que você levou para a rede isolada. |
+| `imagePullSecrets` | Dá a cada pod que o chart executa o pull secret do seu registry. |
+| `updateCheck.disabled` | Interrompe a verificação diária de novas versões e de avisos de segurança na API do GitHub. Veja [Verificações de atualização e segurança](/docs/self-hosted/update-checks). |
+| `instanceCheckIn.disabled` | Interrompe o check-in diário com o `oneuptime.com`, e a oferta, no formulário de cadastro, de receber dele e-mails sobre novas versões. |
+| `dnsConfig.nameservers` | Deixa de fora os resolvedores públicos que as sondas usam como alternativa, para que cada consulta fique no seu próprio DNS. |
+| `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Deixa os monitores e os webhooks alcançarem endereços privados, que é o que todo endereço dentro da rede isolada é. Veja [Acesso à rede privada](/docs/self-hosted/private-network-access). |
 
-For the Enterprise Edition, add `type: enterprise-edition` under `image`. Then install from the chart in the bundle:
+Para a Enterprise Edition, adicione `type: enterprise-edition` em `image`. Depois instale a partir do chart que está no pacote:
 
 ```bash
 helm install oneuptime oneuptime-air-gap-14.0.102/chart/oneuptime-14.0.102.tgz \
@@ -104,47 +104,47 @@ helm install oneuptime oneuptime-air-gap-14.0.102/chart/oneuptime-14.0.102.tgz \
 ```
 
 > [!NOTE]
-> `global.imageRegistry` leaves an image whose name already includes a registry as it is, such as CloudNativePG's `ghcr.io/cloudnative-pg/postgresql`. `air-gap.sh push` lists those images: set the value that names each one, such as `postgresOperator.cnpg.imageName`, to its copy in your registry. The operators the chart can install (KEDA, CloudNativePG and Altinity's ClickHouse operator) take their registry from their own values.
+> O `global.imageRegistry` deixa como está uma imagem cujo nome já inclui um registry, como a `ghcr.io/cloudnative-pg/postgresql` do CloudNativePG. O `air-gap.sh push` lista essas imagens: defina o value que nomeia cada uma, como `postgresOperator.cnpg.imageName`, com a cópia dela no seu registry. Os operadores que o chart pode instalar (KEDA, CloudNativePG e o operador de ClickHouse da Altinity) pegam o registry deles dos seus próprios values.
 
-## License the Enterprise Edition offline
+## Licenciar a Enterprise Edition offline
 
-An Enterprise Edition install with no route out activates with a signed license token instead of a license key. A master admin reads the **instance ID** on **Admin Dashboard > Settings > License**, and OneUptime issues a token for that instance. The install verifies the token against the signing keys built into the release and never contacts OneUptime. See [Offline activation](/docs/self-hosted/enterprise#ativação-offline-instalações-isoladas-da-rede).
+Uma instalação da Enterprise Edition sem rota para fora é ativada com um token de licença assinado em vez de uma chave de licença. Um administrador mestre lê o **ID da instância** em **Admin Dashboard > Configurações > Licença**, e o OneUptime emite um token para essa instância. A instalação verifica o token com as chaves de assinatura embutidas na versão e nunca contata o OneUptime. Veja [Ativação offline](/docs/self-hosted/enterprise#ativação-offline-instalações-isoladas-da-rede).
 
-## Upgrade
+## Atualizar
 
-Upgrades take the same path. Save the next release's bundle with `air-gap.sh save --version`, carry it across, push it, change `image.tag`, and read that release's notes in [Upgrading](/docs/installation/upgrading) before you run `helm upgrade` with the new chart. The chart runs the database migrations in a job of its own, inside your cluster.
+As atualizações seguem o mesmo caminho. Salve o pacote da próxima versão com `air-gap.sh save --version`, leve-o para a rede isolada, envie-o, mude `image.tag` e leia as notas dessa versão em [Atualização](/docs/installation/upgrading) antes de executar `helm upgrade` com o novo chart. O chart executa as migrações do banco de dados em um Job próprio, dentro do seu cluster.
 
 ## Docker Compose
 
-A server that runs OneUptime with [Docker Compose](/docs/installation/docker-compose) takes each release across in a bundle of its own: every image its compose files run, the databases' and the backups' among them, and the release's files, which `npm start` and `npm run update` run. The same script saves it on the connected machine and loads it on the server. On the connected machine it needs git and an image tool, not Helm; the server needs what every Docker Compose install needs: Docker with Docker Compose, git and Node.js.
+Um servidor que executa o OneUptime com o [Docker Compose](/docs/installation/docker-compose) recebe cada versão em um pacote próprio: cada imagem que os arquivos compose dele executam, inclusive as dos bancos de dados e as dos backups, e os arquivos da versão, que o `npm start` e o `npm run update` executam. O mesmo script o salva na máquina conectada e o carrega no servidor. Na máquina conectada, ele precisa do git e de uma ferramenta de imagens, não do Helm; o servidor precisa do mesmo que toda instalação com Docker Compose: Docker com Docker Compose, git e Node.js.
 
 :::steps
-### Save the release
+### Salvar a versão
 
-On the connected machine:
+Na máquina conectada:
 
 ```bash
 bash air-gap.sh save --compose --version 14.0.102
 ```
 
-It writes the folder `oneuptime-air-gap-14.0.102`: every image as a file, the release's files as a git repository that holds that one release, and `SHA256SUMS`. Add `--edition enterprise` for the Enterprise Edition, and `--platform linux/arm64` for an Arm server. `--source` takes the release's files from your own copy of the OneUptime repository instead of GitHub.
+Ele grava a pasta `oneuptime-air-gap-14.0.102`: cada imagem como um arquivo, os arquivos da versão como um repositório git que contém só essa versão, e o `SHA256SUMS`. Adicione `--edition enterprise` para a Enterprise Edition, e `--platform linux/arm64` para um servidor Arm. `--source` pega os arquivos da versão da sua própria cópia do repositório do OneUptime em vez do GitHub.
 
-### Carry it across
+### Levar a versão até o servidor
 
-Copy the whole folder to the server, the way your network allows.
+Copie a pasta inteira para o servidor, do jeito que a sua rede permitir.
 
-### Install it
+### Instalar a versão
 
-On the server:
+No servidor:
 
 ```bash
 bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```
 
-It checks every file against `SHA256SUMS` first, and stops, changing nothing, if one differs. Then it loads every image into Docker under the name the compose files run it by, checks the release's files out into the new folder `oneuptime`, and writes its `config.env`, with `APP_TAG` set to the release. Set `HOST` there and the settings below, then start OneUptime: `cd oneuptime && npm start`.
+Ele primeiro verifica cada arquivo com o `SHA256SUMS`, e para, sem mudar nada, se algum não bater. Depois carrega cada imagem no Docker com o nome pelo qual os arquivos compose a executam, faz o checkout dos arquivos da versão na nova pasta `oneuptime` e grava o `config.env` dela, com `APP_TAG` definido para a versão. Defina ali o `HOST` e as configurações abaixo, depois inicie o OneUptime: `cd oneuptime && npm start`.
 :::
 
-These settings in `config.env` turn off each connection OneUptime makes on its own, as the chart's values above do:
+Estas configurações no `config.env` desligam cada conexão que o OneUptime faz por conta própria, como fazem os values do chart acima:
 
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
@@ -153,73 +153,73 @@ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-The connections that are left are the ones under [What still reaches out](#what-still-reaches-out). Their settings are in `config.env` too: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` for MCP sign-in, and `CLAMAV_HOST` for a ClamAV daemon of your own.
+As conexões que restam são as de [O que ainda sai da rede](#o-que-ainda-sai-da-rede). As configurações delas também estão no `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` para o login do MCP, e `CLAMAV_HOST` para um daemon do ClamAV seu.
 
-### Update from a bundle
+### Atualizar a partir de um pacote
 
-Save the next release the same way, carry its folder across, and run in the install's folder:
+Salve a próxima versão do mesmo jeito, leve a pasta dela para o outro lado e execute na pasta da instalação:
 
 ```bash
 ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.103 npm run update
 ```
 
-Before it changes anything, `npm run update` checks every file of the bundle against `SHA256SUMS`, and that the bundle holds the edition this install runs, for this server's processor. It then takes the release's files from the bundle instead of GitHub, through the checks every update makes: the major-version guard, the backup and the room on the disk. It loads the images into Docker before the files move, skips `docker compose pull`, sets `APP_TAG` to the release and starts it. Read the release's notes in [Upgrading](/docs/installation/upgrading) first, and move one major version at a time, with a bundle for each. `npm run rollback` goes back the same way, from the bundle of the release it goes back to: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.102 npm run rollback`.
+Antes de mudar qualquer coisa, o `npm run update` verifica cada arquivo do pacote com o `SHA256SUMS`, e se o pacote contém a edição que esta instalação executa, para o processador deste servidor. Depois pega os arquivos da versão do pacote em vez do GitHub, passando pelas verificações que toda atualização faz: a proteção de versão principal, o backup e o espaço em disco. Ele carrega as imagens no Docker antes de os arquivos mudarem, pula o `docker compose pull`, define `APP_TAG` para a versão e a inicia. Leia antes as notas da versão em [Atualização](/docs/installation/upgrading), e avance uma versão principal por vez, com um pacote para cada uma. O `npm run rollback` volta do mesmo jeito, a partir do pacote da versão para a qual ele volta: `ONEUPTIME_UPDATE_BUNDLE=/path/to/oneuptime-air-gap-14.0.102 npm run rollback`.
 
-When `npm run update` cannot reach GitHub and has no bundle, it says so, and how to update from one, and changes nothing.
+Quando o `npm run update` não consegue alcançar o GitHub e não tem pacote, ele diz isso, explica como atualizar a partir de um e não muda nada.
 
-### Use your own registry
+### Usar o seu próprio registry
 
-To pull from a registry inside the gap instead, push the bundle into it, as for the chart:
+Para baixar de um registry dentro da rede isolada em vez disso, envie o pacote para ele, como para o chart:
 
 ```bash
 bash air-gap.sh push --bundle oneuptime-air-gap-14.0.102 --registry registry.example.com
 ```
 
-Then set `IMAGE_REGISTRY` in `config.env` to the registry, as `push` prints it:
+Depois defina `IMAGE_REGISTRY` no `config.env` com o registry, do jeito que o `push` o imprime:
 
 ```bash title="config.env"
 IMAGE_REGISTRY=registry.example.com
 ```
 
-Docker Compose then pulls every image from it, the databases' too, under the names Docker Hub gives them, such as `registry.example.com/oneuptime/app:14.0.102` and `registry.example.com/postgres:15`. `backup.sh`, `restore.sh` and the off-site backup copy take theirs from it as well. A registry with a path, such as `registry.example.com:5000/oneuptime`, works the same way. Empty, the images come from Docker Hub.
+O Docker Compose então baixa dele cada imagem, inclusive as dos bancos de dados, com os nomes que o Docker Hub dá a elas, como `registry.example.com/oneuptime/app:14.0.102` e `registry.example.com/postgres:15`. O `backup.sh`, o `restore.sh` e a cópia dos backups para fora do servidor também pegam dele as imagens deles. Um registry com um caminho, como `registry.example.com:5000/oneuptime`, funciona do mesmo jeito. Vazio, as imagens vêm do Docker Hub.
 
-The release's files still come across in its bundle: `ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update` takes them from it and loads its images under your registry's names too, so nothing is pulled. With a mirror of the OneUptime repository inside the gap as the install's `origin`, `npm run update` takes the files from the mirror and pulls the images from your registry, once you have pushed the release there.
+Os arquivos da versão continuam chegando no pacote dela: `ONEUPTIME_UPDATE_BUNDLE=<folder> npm run update` os pega dele e também carrega as imagens dele com os nomes do seu registry, então nada é baixado. Com um espelho do repositório do OneUptime dentro da rede isolada como o `origin` da instalação, o `npm run update` pega os arquivos do espelho e baixa as imagens do seu registry, depois que você tiver enviado a versão para lá.
 
-## What still reaches out
+## O que ainda sai da rede
 
-With the values above, OneUptime makes no connection out of your network on its own. What is left reaches out only when someone sets it up or uses it:
+Com os values acima, o OneUptime não faz nenhuma conexão para fora da sua rede por conta própria. O que resta só sai quando alguém o configura ou o usa:
 
-| Connection | When | Inside the gap |
+| Conexão | Quando | Dentro da rede isolada |
 | --- | --- | --- |
-| Mobile app push | Someone signs in to the OneUptime mobile app on this server: push goes through OneUptime's push relay at `oneuptime.com`, or Expo with your own token. | Page people by email, webhook or a chat server on your network instead. See [Push Notifications](/docs/self-hosted/push-notifications). |
-| DNSSEC checks of DNS monitors | A DNS monitor with no DNS server of its own checks DNSSEC against `8.8.8.8`. | Give each DNS monitor your own DNS server. |
-| Domain monitors | They read registration data from the registries' RDAP servers, found through IANA. | Leave domain monitors out. |
-| MCP sign-in | An MCP client that names its metadata by an address is read from that address. | Set `mcpOAuth.disableClientIdMetadataDocuments: true`. |
-| Certificates | The install orders a certificate from Let's Encrypt for its own address when you turn on `ssl.provision`, and for a status page's own domain that has none uploaded. | Serve its own address with your own certificate, from `ssl.certificate.existingSecret` (see [Use your own certificate](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)), and upload a certificate for each status page's domain. |
-| Malware scanning | With `clamav.enabled`, the chart's ClamAV downloads its signatures from `database.clamav.net` when it starts, and keeps them up to date. | The chart's ClamAV has no setting for a signature mirror yet. Run a ClamAV daemon of your own, kept up to date from a mirror inside the gap, and set `clamav.host` to its address. |
-| Integrations | Email, SMS and calls, Slack and Microsoft Teams, hosted AI models: each only once you set it up. | Use your own mail server, an [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway) and a [model you run](/docs/ai/llm-provider). |
+| Push do app móvel | Alguém entra no app móvel do OneUptime neste servidor: o push passa pelo relay de push do OneUptime em `oneuptime.com`, ou pelo Expo com o seu próprio token. | Acione as pessoas por e-mail, por webhook ou por um servidor de chat na sua rede em vez disso. Veja [Notificações push](/docs/self-hosted/push-notifications). |
+| Verificações DNSSEC dos monitores DNS | Um monitor DNS sem um servidor DNS próprio verifica o DNSSEC contra `8.8.8.8`. | Dê a cada monitor DNS o seu próprio servidor DNS. |
+| Monitores de domínio | Eles leem os dados de registro dos servidores RDAP dos registros de domínio, encontrados pela IANA. | Deixe os monitores de domínio de fora. |
+| Login do MCP | Os metadados de um cliente MCP que os nomeia por um endereço são lidos desse endereço. | Defina `mcpOAuth.disableClientIdMetadataDocuments: true`. |
+| Certificados | A instalação pede um certificado ao Let's Encrypt para o próprio endereço quando você ativa `ssl.provision`, e para o domínio próprio de uma página de status que não tem nenhum enviado. | Sirva o próprio endereço da instalação com o seu próprio certificado, a partir de `ssl.certificate.existingSecret` (veja [Usar o seu próprio certificado](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)), e envie um certificado para o domínio de cada página de status. |
+| Verificação de malware | Com `clamav.enabled`, o ClamAV do chart baixa as assinaturas dele de `database.clamav.net` ao iniciar, e as mantém atualizadas. | O ClamAV do chart ainda não tem uma configuração para um espelho de assinaturas. Execute um daemon do ClamAV seu, mantido atualizado a partir de um espelho dentro da rede isolada, e defina `clamav.host` com o endereço dele. |
+| Integrações | E-mail, SMS e chamadas, Slack e Microsoft Teams, modelos de IA hospedados: cada uma só depois que você a configura. | Use o seu próprio servidor de e-mail, um [Gateway de SMS e chamadas](/docs/self-hosted/sms-and-call-gateway) e um [modelo que você executa](/docs/ai/llm-provider). |
 
-[Connections out of your network](/docs/self-hosted/architecture#conexões-que-saem-da-sua-rede) lists every connection a self-hosted install makes, with the page for each.
+[Conexões que saem da sua rede](/docs/self-hosted/architecture#conexões-que-saem-da-sua-rede) lista cada conexão que uma instalação auto-hospedada faz, com a página de cada uma.
 
-## Troubleshooting
+## Solução de problemas
 
-:::details push stops with "does not match SHA256SUMS"
-A file changed on its way across. Copy the folder again; `push` pushes nothing until every file matches. `load` and `npm run update` stop the same way, before they load an image or change a file.
+:::details O push se interrompe com "does not match SHA256SUMS"
+Um arquivo mudou no caminho. Copie a pasta de novo; o `push` não envia nada até que todos os arquivos batam. O `load` e o `npm run update` param do mesmo jeito, antes de carregar uma imagem ou mudar um arquivo.
 :::
 
-:::details Pods stay in ImagePullBackOff
-Check that `imagePullSecrets` names a secret that exists in the release's namespace, and that `kubectl describe pod` shows an image under your registry. An image that still names another registry is one `global.imageRegistry` leaves as written: see the note under [Install from your registry](#install-from-your-registry).
+:::details Os pods ficam em ImagePullBackOff
+Verifique se `imagePullSecrets` nomeia um secret que existe no namespace do release, e se `kubectl describe pod` mostra uma imagem do seu registry. Uma imagem que ainda nomeia outro registry é uma que o `global.imageRegistry` deixa como foi escrita: veja a nota em [Instalar a partir do seu registry](#instalar-a-partir-do-seu-registry).
 :::
 
-:::details Something else does not work
-Run the bundle's `diagnose.sh` on a computer whose `kubectl` reaches the cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. It checks the pods, the databases and the address people open, and says what to fix. See [Check your installation](/docs/installation/kubernetes#verificar-a-sua-instalação).
+:::details Outra coisa não funciona
+Execute o `diagnose.sh` do pacote em um computador cujo `kubectl` alcance o cluster: `bash oneuptime-air-gap-14.0.102/diagnose.sh --namespace oneuptime`. Ele verifica os pods, os bancos de dados e o endereço que as pessoas abrem, e diz o que corrigir. Veja [Verificar a sua instalação](/docs/installation/kubernetes#verificar-a-sua-instalação).
 :::
 
-## Next steps
+## Próximos passos
 
 :::cards
-- [Supply Chain Security](/docs/self-hosted/supply-chain-security): Check every image and the chart before they cross.
-- [Hardening Guide](/docs/self-hosted/hardening): Lock the install down for a regulated network.
-- [NIST SP 800-53 Control Mapping](/docs/self-hosted/nist-800-53): What OneUptime covers, and what stays yours.
-- [Enterprise Edition](/docs/self-hosted/enterprise): Editions, licensing and offline activation.
+- [Segurança da cadeia de suprimentos](/docs/self-hosted/supply-chain-security): Verifique cada imagem e o chart antes que eles atravessem.
+- [Guia de hardening](/docs/self-hosted/hardening): Proteja a instalação para uma rede regulada.
+- [Mapeamento NIST SP 800-53](/docs/self-hosted/nist-800-53): O que o OneUptime cobre, e o que continua com você.
+- [Edição Enterprise](/docs/self-hosted/enterprise): Edições, licenciamento e ativação offline.
 :::

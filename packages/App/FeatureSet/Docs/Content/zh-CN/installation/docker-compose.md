@@ -239,7 +239,7 @@ OneUptime 的所有设置都在 `config.env` 中。从示例文件开始：
 cp config.example.env config.env
 ```
 
-`config.env` 将保存你的安装的每个密码和密钥。`npm start` 会在写入它们之前，把该文件设为只有你能读写（模式 `600`），并在服务器的其他用户能够读取 `config.env` 时发出警告。请参阅 [Keep secrets in your secret store](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store)。
+`config.env` 将保存你的安装的每个密码和密钥。`npm start` 会在写入它们之前，把该文件设为只有你能读写（模式 `600`），并在服务器的其他用户能够读取 `config.env` 时发出警告。请参阅 [将密钥保存在你的密钥存储中](/docs/self-hosted/hardening#将密钥保存在你的密钥存储中)。
 
 `config.example.env` 列出了大多数安装会更改的设置。OneUptime 服务器读取的其他每项设置在 `config.env` 中同样有效，例如用于登录速率限制的 `IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW=50`：`npm start` 会把它传给 OneUptime，你没有设置的项保持其默认值。
 
@@ -1118,7 +1118,7 @@ Docker Compose 在一台服务器上为每个服务只运行一个副本，适�
 
 | 方面 | 要做的事 |
 | --- | --- |
-| **密钥** | `config.env` 中没有任何值仍是 `please-change-this-to-random-value` 占位值。请参阅[生成随机密钥](#生成随机密钥)；对于以占位值 `DATABASE_PASSWORD` 启动过的安装，请参阅[更改数据库密码](#更改数据库密码)。只有你能读取 `config.env`：当服务器的其他用户能够读取它时，`npm run doctor` 会指出这一点，`npm run doctor -- --fix` 会纠正它。请参阅 [Keep secrets in your secret store](/docs/self-hosted/hardening#keep-secrets-in-your-secret-store)。 |
+| **密钥** | `config.env` 中没有任何值仍是 `please-change-this-to-random-value` 占位值。请参阅[生成随机密钥](#生成随机密钥)；对于以占位值 `DATABASE_PASSWORD` 启动过的安装，请参阅[更改数据库密码](#更改数据库密码)。只有你能读取 `config.env`：当服务器的其他用户能够读取它时，`npm run doctor` 会指出这一点，`npm run doctor -- --fix` 会纠正它。请参阅 [将密钥保存在你的密钥存储中](/docs/self-hosted/hardening#将密钥保存在你的密钥存储中)。 |
 | **HTTPS** | 人们通过 HTTPS 访问 OneUptime，并且已设置 `HTTP_PROTOCOL=https`。请参阅 [设置 HTTPS](#设置-https)。 |
 | **注册** | 团队成员都有账号后，在 Admin Dashboard 的 **设置 > 认证** 下关闭 **允许注册**。 |
 | **登录链接** | 登录页面可以通过电子邮件发送登录链接，这需要邮件服务器。如果不需要，请在 Admin Dashboard 的 **设置 > 认证** 下关闭 **允许使用电子邮件链接登录**。请参阅 [使用电子邮件链接登录](/docs/introduction/your-account#使用电子邮件链接登录)。 |
@@ -1640,7 +1640,7 @@ docker compose -f compose.quickstart.yml up -d
 
 每次都要重新下载文件：其中包含每个版本的设置及其默认值，新镜像需要它们。在升级到新的主版本之前，请阅读[升级](/docs/installation/upgrading)。
 
-The new file also brings each default that changed, for every setting your `.env` leaves out, without the warnings `npm run update` gives first: [Settings whose default changed](/docs/installation/upgrading#默认值已更改的设置) lists them. If your `.env` points the quickstart at a PostgreSQL of yours over TLS, OneUptime checks the database's certificate from the release after 18.4.0 (`DATABASE_SSL_REJECT_UNAUTHORIZED` is `true`), and does not connect when it does not pass. Before you update, put the CA that signed it in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
+对于你的 `.env` 中没有写明的每个设置，新文件也会带来已更改的默认值，而不会像 `npm run update` 那样先发出警告：[默认值已更改的设置](/docs/installation/upgrading#默认值已更改的设置)列出了它们。如果你的 `.env` 让快速开始通过 TLS 连接你自己的 PostgreSQL，那么从 18.4.0 之后的版本起，OneUptime 会检查数据库的证书（`DATABASE_SSL_REJECT_UNAUTHORIZED` 为 `true`），证书未通过检查时就不会连接。更新之前，请把签发该证书的 CA 写入 `.env` 中的 `DATABASE_SSL_CA`（由公共 CA 签发的除外），或者在那里设置 `DATABASE_SSL_REJECT_UNAUTHORIZED=false`，像以前一样不检查证书就连接。
 
 与 `npm run update` 一样，新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
 

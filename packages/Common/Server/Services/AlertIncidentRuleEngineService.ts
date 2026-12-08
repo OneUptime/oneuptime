@@ -3,7 +3,9 @@ import AlertIncidentRule from "../../Models/DatabaseModels/AlertIncidentRule";
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../Models/DatabaseModels/Incident";
+import IncidentAlert from "../../Models/DatabaseModels/IncidentAlert";
 import IncidentSeverity from "../../Models/DatabaseModels/IncidentSeverity";
+import IncidentState from "../../Models/DatabaseModels/IncidentState";
 import Label from "../../Models/DatabaseModels/Label";
 import Monitor from "../../Models/DatabaseModels/Monitor";
 import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
@@ -15,6 +17,13 @@ import AlertStateService from "./AlertStateService";
 import IncidentAlertService from "./IncidentAlertService";
 import IncidentService from "./IncidentService";
 import IncidentSeverityService from "./IncidentSeverityService";
+import IncidentStateService from "./IncidentStateService";
+import MonitorService from "./MonitorService";
+import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
+import ResolvedStateUtil from "../../Utils/ResolvedState";
+import { StateListType } from "../../Utils/StateOrder";
+import AffectedResourceGroupingKey from "../Utils/Rules/AffectedResourceGroupingKey";
+import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   ALERT_INCIDENT_RULE_KIND,
   INCIDENT_ALERT_IDS_TO_LINK_KEY,
@@ -126,6 +135,15 @@ const RULE_SELECT: Select<AlertIncidentRule> = {
   incidentSeverityId: true,
   declareAfterInMinutes: true,
   showIncidentOnStatusPage: true,
+  groupAlertsIntoExistingIncident: true,
+  groupByMonitor: true,
+  groupByAffectedResource: true,
+  groupBySeverity: true,
+  groupByAlertTitle: true,
+  groupByAlertLabels: true,
+  groupByMonitorLabels: true,
+  enableGroupingTimeWindow: true,
+  groupingTimeWindowMinutes: true,
 };
 
 // The list as people put it in order; the older first on a tie.
@@ -204,6 +222,31 @@ export function getAlertIncidentRuleDeclaredSentence(data: {
   )}.`;
 }
 
+/*
+ * What the alert's feed says when a grouping Alert Incident Rule attaches
+ * this alert to an already-open incident instead of declaring a duplicate.
+ */
+export function getAlertIncidentRuleLinkedSentence(data: {
+  incidentLabel: string;
+  incidentLink: string;
+  declareAfterInMinutes: unknown;
+}): MarkdownText {
+  const linked: MarkdownText = mdText`Linked this alert to open **[${data.incidentLabel}](${data.incidentLink})** instead of declaring a new incident`;
+
+  if (doesAlertIncidentRuleDeclareRightAway(data.declareAfterInMinutes)) {
+    return mdText`${linked}.`;
+  }
+
+  return mdText`${linked}: it had stayed unresolved for ${formatAlertIncidentRuleWait(
+    getAlertIncidentRuleWaitInMinutes(data.declareAfterInMinutes),
+  )}.`;
+}
+
+const DEFAULT_GROUPING_TIME_WINDOW_MINUTES: number = 60;
+const GROUPING_MUTEX_NAMESPACE: string = "AlertIncidentRuleGrouping";
+const GROUPING_MUTEX_TIMEOUT_MS: number = 30000;
+const MAX_CANDIDATE_OPEN_INCIDENTS: number = 50;
+
 // What the engine did with an alert, for the logs and the tests.
 export enum AlertIncidentRuleOutcome {
   // No enabled rule, or none matched: the alert stays an alert.
@@ -216,6 +259,8 @@ export enum AlertIncidentRuleOutcome {
   Waiting = "Waiting",
   // An incident was declared from the alert.
   Declared = "Declared",
+  // The alert was linked to an existing open incident matched by this rule.
+  LinkedToExistingIncident = "LinkedToExistingIncident",
   // The check was not due, or another run of the worker claimed it.
   NotDue = "NotDue",
   // The alert is gone: deleted since its check was scheduled.
@@ -266,6 +311,7 @@ export function doesAlertIncidentRuleOutcomeEndCheck(
 ): boolean {
   return (
     outcome === AlertIncidentRuleOutcome.Declared ||
+    outcome === AlertIncidentRuleOutcome.LinkedToExistingIncident ||
     outcome === AlertIncidentRuleOutcome.Resolved ||
     outcome === AlertIncidentRuleOutcome.AlreadyLinked ||
     outcome === AlertIncidentRuleOutcome.NoRuleMatched ||
@@ -617,6 +663,14 @@ class AlertIncidentRuleEngineServiceClass {
       }
     }
 
+    if (rule.groupAlertsIntoExistingIncident) {
+      return await this.declareOrLinkWithGrouping({
+        alert: alert,
+        rule: rule,
+        now: now,
+      });
+    }
+
     const incidentId: ObjectID | null = await this.declareIncident({
       alert: alert,
       rule: rule,
@@ -634,6 +688,426 @@ class AlertIncidentRuleEngineServiceClass {
       ruleId: rule.id || undefined,
       incidentId: incidentId,
     };
+  }
+
+  /*
+   * Build the grouping key for an alert under a rule that coalesces matching
+   * alerts into an existing open incident. Mirrors AlertGroupingEngineService
+   * so the same concepts behave identically across Alert Episodes and
+   * Alert Incident Rules.
+   */
+  @CaptureSpan()
+  public async buildGroupingKey(
+    alert: Alert,
+    rule: AlertIncidentRule,
+  ): Promise<string> {
+    const parts: Array<string> = [];
+
+    if (rule.groupByMonitor && alert.monitorId) {
+      parts.push(`monitor:${alert.monitorId.toString()}`);
+    }
+
+    if (rule.groupByAffectedResource) {
+      parts.push(
+        await AffectedResourceGroupingKey.getKeyPartForAlert({
+          alert: alert,
+          groupsByMonitor: Boolean(rule.groupByMonitor),
+        }),
+      );
+    }
+
+    if (rule.groupBySeverity && alert.alertSeverityId) {
+      parts.push(`severity:${alert.alertSeverityId.toString()}`);
+    }
+
+    if (rule.groupByAlertTitle && alert.title) {
+      parts.push(EpisodeGroupingKey.getTitlePart(alert.title));
+    }
+
+    if (rule.groupByAlertLabels) {
+      const alertLabels: Array<Label> = Array.isArray(alert.labels)
+        ? alert.labels
+        : [];
+      const sortedLabelIds: Array<string> = alertLabels
+        .map((label: Label): string => {
+          return label.id?.toString() || "";
+        })
+        .filter((id: string): boolean => {
+          return id.length > 0;
+        })
+        .sort();
+      parts.push(`alertLabels:${sortedLabelIds.join(",")}`);
+    }
+
+    if (rule.groupByMonitorLabels && alert.monitorId) {
+      const monitor: Monitor | null = await MonitorService.findOneById({
+        id: alert.monitorId,
+        select: {
+          labels: {
+            _id: true,
+          },
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+      const sortedLabelIds: Array<string> = (monitor?.labels || [])
+        .map((label: Label): string => {
+          return label.id?.toString() || "";
+        })
+        .filter((id: string): boolean => {
+          return id.length > 0;
+        })
+        .sort();
+      parts.push(`monitorLabels:${sortedLabelIds.join(",")}`);
+    }
+
+    return parts.join("|") || "default";
+  }
+
+  private getGroupingKeysToMatch(
+    alert: Alert,
+    rule: AlertIncidentRule,
+    groupingKey: string,
+  ): Array<string> {
+    if (!rule.groupByAlertTitle || !alert.title || !alert.projectId) {
+      return [groupingKey];
+    }
+
+    const hashedKey: string = EpisodeGroupingKey.hashTitle({
+      groupingKey: groupingKey,
+      projectId: alert.projectId,
+      title: alert.title,
+    });
+
+    if (hashedKey === groupingKey) {
+      return [groupingKey];
+    }
+
+    return [groupingKey, hashedKey];
+  }
+
+  private getGroupingKeyToStore(
+    alert: Alert,
+    rule: AlertIncidentRule,
+    groupingKey: string,
+  ): string {
+    if (
+      alert.isPrivate &&
+      rule.groupByAlertTitle &&
+      alert.title &&
+      alert.projectId
+    ) {
+      return EpisodeGroupingKey.hashTitle({
+        groupingKey: groupingKey,
+        projectId: alert.projectId,
+        title: alert.title,
+      });
+    }
+
+    return groupingKey;
+  }
+
+  /*
+   * When groupAlertsIntoExistingIncident is enabled: take a per-(project,
+   * rule, key) lock so simultaneous alerts from the same failure coalesce
+   * cleanly into one open incident instead of racing into duplicates.
+   */
+  private async declareOrLinkWithGrouping(data: {
+    alert: Alert;
+    rule: AlertIncidentRule;
+    now: Date;
+  }): Promise<AlertIncidentRuleResult> {
+    const { alert, rule, now } = data;
+    const logAttributes: LogAttributes = {
+      projectId: alert.projectId?.toString(),
+      alertId: alert.id?.toString(),
+    } as LogAttributes;
+
+    const groupingKey: string = await this.buildGroupingKey(alert, rule);
+    const groupingKeysToMatch: Array<string> = this.getGroupingKeysToMatch(
+      alert,
+      rule,
+      groupingKey,
+    );
+    const groupingKeyToStore: string = this.getGroupingKeyToStore(
+      alert,
+      rule,
+      groupingKey,
+    );
+
+    const mutexKey: string = `${alert.projectId?.toString()}-${rule.id?.toString()}-${groupingKey}`;
+    let mutex: SemaphoreMutex | null = null;
+
+    try {
+      try {
+        mutex = await Semaphore.lock({
+          key: mutexKey,
+          namespace: GROUPING_MUTEX_NAMESPACE,
+          lockTimeout: GROUPING_MUTEX_TIMEOUT_MS,
+          acquireAttemptsLimit: 10,
+        });
+      } catch (lockError) {
+        logger.warn(
+          `AlertIncidentRuleEngine: could not acquire grouping lock ${mutexKey}, continuing without lock: ${
+            lockError instanceof Error ? lockError.message : String(lockError)
+          }`,
+          logAttributes,
+        );
+      }
+
+      // Re-check inside lock in case another worker linked this alert first.
+      if (await this.isLinkedToAnIncident(alert)) {
+        return { outcome: AlertIncidentRuleOutcome.AlreadyLinked };
+      }
+
+      const enableTimeWindow: boolean = rule.enableGroupingTimeWindow !== false;
+      const windowMinutes: number =
+        typeof rule.groupingTimeWindowMinutes === "number" &&
+        Number.isFinite(rule.groupingTimeWindowMinutes) &&
+        rule.groupingTimeWindowMinutes > 0
+          ? rule.groupingTimeWindowMinutes
+          : DEFAULT_GROUPING_TIME_WINDOW_MINUTES;
+
+      const timeWindowCutoff: Date | null = enableTimeWindow
+        ? OneUptimeDate.addRemoveMinutes(now, -windowMinutes)
+        : null;
+
+      const openIncident: Incident | null =
+        rule.id && alert.projectId
+          ? await this.findMatchingOpenIncident({
+              projectId: alert.projectId,
+              ruleId: rule.id,
+              groupingKeys: groupingKeysToMatch,
+              isPrivate: Boolean(alert.isPrivate),
+              timeWindowCutoff: timeWindowCutoff,
+            })
+          : null;
+
+      if (openIncident?.id) {
+        const linked: boolean = await this.linkAlertToExistingIncident({
+          alert: alert,
+          rule: rule,
+          incident: openIncident,
+          linkedAt: now,
+        });
+
+        if (!linked) {
+          return {
+            outcome: AlertIncidentRuleOutcome.Failed,
+            ruleId: rule.id || undefined,
+          };
+        }
+
+        return {
+          outcome: AlertIncidentRuleOutcome.LinkedToExistingIncident,
+          ruleId: rule.id || undefined,
+          incidentId: openIncident.id,
+        };
+      }
+
+      const incidentId: ObjectID | null = await this.declareIncident({
+        alert: alert,
+        rule: rule,
+        groupingKey: groupingKeyToStore,
+        linkedAt: now,
+      });
+
+      if (!incidentId) {
+        return {
+          outcome: AlertIncidentRuleOutcome.Failed,
+          ruleId: rule.id || undefined,
+        };
+      }
+
+      return {
+        outcome: AlertIncidentRuleOutcome.Declared,
+        ruleId: rule.id || undefined,
+        incidentId: incidentId,
+      };
+    } finally {
+      if (mutex) {
+        try {
+          await Semaphore.release(mutex);
+        } catch (releaseError) {
+          logger.error(
+            `AlertIncidentRuleEngine: failed to release grouping lock ${mutexKey}: ${
+              releaseError instanceof Error
+                ? releaseError.message
+                : String(releaseError)
+            }`,
+            logAttributes,
+          );
+        }
+      }
+    }
+  }
+
+  /*
+   * Finds the most recently active open incident declared by `ruleId` with a
+   * matching grouping key and privacy visibility, optionally bounded by
+   * `timeWindowCutoff` against lastAlertLinkedAt (falling back to createdAt
+   * for any row without lastAlertLinkedAt).
+   */
+  private async findMatchingOpenIncident(data: {
+    projectId: ObjectID;
+    ruleId: ObjectID;
+    groupingKeys: Array<string>;
+    isPrivate: boolean;
+    timeWindowCutoff: Date | null;
+  }): Promise<Incident | null> {
+    const incidentStates: Array<IncidentState> =
+      await IncidentStateService.getAllIncidentStates({
+        projectId: data.projectId,
+        props: {
+          isRoot: true,
+        },
+      });
+
+    const resolvedState: IncidentState | null =
+      ResolvedStateUtil.getResolvedState({
+        list: StateListType.IncidentState,
+        states: incidentStates,
+      });
+    const resolvedOrder: number | undefined = resolvedState?.order;
+
+    const stateOrderById: Map<string, number> = new Map<string, number>();
+
+    for (const state of incidentStates) {
+      if (state._id && typeof state.order === "number") {
+        stateOrderById.set(state._id.toString().toLowerCase(), state.order);
+      }
+    }
+
+    const candidates: Array<Incident> = await IncidentService.findBy({
+      query: {
+        projectId: data.projectId,
+        alertIncidentRuleId: data.ruleId,
+        alertIncidentGroupingKey: QueryHelper.any(data.groupingKeys),
+        isPrivate: data.isPrivate,
+      },
+      select: {
+        _id: true,
+        currentIncidentStateId: true,
+        incidentNumber: true,
+        incidentNumberWithPrefix: true,
+        lastAlertLinkedAt: true,
+        createdAt: true,
+      },
+      sort: {
+        createdAt: SortOrder.Descending,
+      },
+      limit: MAX_CANDIDATE_OPEN_INCIDENTS,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    // Pick the most recently active open candidate within the time window.
+    let best: Incident | null = null;
+    let bestActivityTime: number = -Infinity;
+
+    for (const candidate of candidates) {
+      if (!candidate.id) {
+        continue;
+      }
+
+      if (resolvedOrder !== undefined && candidate.currentIncidentStateId) {
+        const candidateOrder: number | undefined = stateOrderById.get(
+          candidate.currentIncidentStateId.toString().toLowerCase(),
+        );
+
+        if (candidateOrder !== undefined && candidateOrder >= resolvedOrder) {
+          continue;
+        }
+      }
+
+      const activityDate: Date | undefined = candidate.lastAlertLinkedAt
+        ? OneUptimeDate.fromString(candidate.lastAlertLinkedAt)
+        : candidate.createdAt
+          ? OneUptimeDate.fromString(candidate.createdAt)
+          : undefined;
+      const activityTime: number = activityDate ? activityDate.getTime() : 0;
+
+      if (
+        data.timeWindowCutoff &&
+        activityTime < data.timeWindowCutoff.getTime()
+      ) {
+        continue;
+      }
+
+      if (activityTime > bestActivityTime) {
+        best = candidate;
+        bestActivityTime = activityTime;
+      }
+    }
+
+    return best;
+  }
+
+  /*
+   * Attaches `alert` to `incident` via IncidentAlert, updates the incident's
+   * lastAlertLinkedAt timestamp, and logs the rule execution on the alert's
+   * feed.
+   */
+  private async linkAlertToExistingIncident(data: {
+    alert: Alert;
+    rule: AlertIncidentRule;
+    incident: Incident;
+    linkedAt: Date;
+  }): Promise<boolean> {
+    const { alert, rule, incident, linkedAt } = data;
+    const logAttributes: LogAttributes = {
+      projectId: alert.projectId?.toString(),
+      alertId: alert.id?.toString(),
+      incidentId: incident.id?.toString(),
+    } as LogAttributes;
+
+    try {
+      const link: IncidentAlert = new IncidentAlert();
+      link.projectId = alert.projectId!;
+      link.incidentId = incident.id!;
+      link.alertId = alert.id!;
+
+      await IncidentAlertService.create({
+        data: link,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      await IncidentService.getRepository()
+        .createQueryBuilder()
+        .update(Incident)
+        .set({
+          lastAlertLinkedAt: linkedAt,
+        } as QueryDeepPartialEntity<Incident>)
+        .where('"_id" = :id', { id: incident.id!.toString() })
+        .execute();
+
+      await this.createRuleLinkedFeedItem({
+        alert: alert,
+        rule: rule,
+        incident: incident,
+      });
+
+      logger.debug(
+        `AlertIncidentRuleEngine linked alert ${alert.id?.toString()} to open incident ${incident.id?.toString()} by rule ${rule.id?.toString()}`,
+        logAttributes,
+      );
+
+      return true;
+    } catch (error) {
+      logger.error(
+        `AlertIncidentRuleEngine: linking alert ${alert.id?.toString()} to incident ${incident.id?.toString()} by rule ${rule.id?.toString()} failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        logAttributes,
+      );
+
+      return false;
+    }
   }
 
   /*
@@ -887,6 +1361,8 @@ class AlertIncidentRuleEngineServiceClass {
   private async declareIncident(data: {
     alert: Alert;
     rule: AlertIncidentRule;
+    groupingKey?: string | undefined;
+    linkedAt?: Date | undefined;
   }): Promise<ObjectID | null> {
     const { alert, rule } = data;
 
@@ -907,6 +1383,18 @@ class AlertIncidentRuleEngineServiceClass {
           logAttributes,
         );
         return null;
+      }
+
+      if (rule.id) {
+        incident.alertIncidentRuleId = rule.id;
+      }
+
+      if (data.groupingKey) {
+        incident.alertIncidentGroupingKey = data.groupingKey;
+      }
+
+      if (data.linkedAt) {
+        incident.lastAlertLinkedAt = data.linkedAt;
       }
 
       const miscDataProps: JSONObject = {
@@ -1199,6 +1687,64 @@ class AlertIncidentRuleEngineServiceClass {
         {
           projectId: alert.projectId?.toString(),
           alertId: alert.id?.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  private async createRuleLinkedFeedItem(data: {
+    alert: Alert;
+    rule: AlertIncidentRule;
+    incident: Incident;
+  }): Promise<void> {
+    const { alert, rule, incident } = data;
+
+    try {
+      const incidentNumber: string =
+        incident.incidentNumberWithPrefix ||
+        (typeof incident.incidentNumber === "number"
+          ? `#${incident.incidentNumber}`
+          : "");
+
+      const incidentLabel: string = incidentNumber
+        ? `Incident ${incidentNumber}`
+        : "An incident";
+
+      const incidentLink: string = (
+        await IncidentService.getIncidentLinkInDashboard(
+          alert.projectId!,
+          incident.id!,
+        )
+      ).toString();
+
+      const feedInfoInMarkdown: MarkdownText = mdText`${RuleFeedMarkdown.executedLine(
+        {
+          emoji: "🔗",
+          ruleKind: ALERT_INCIDENT_RULE_KIND,
+          ruleNames: [rule.name?.toString() || "Unnamed Rule"],
+        },
+      )}\n\n${getAlertIncidentRuleLinkedSentence({
+        incidentLabel: incidentLabel,
+        incidentLink: incidentLink,
+        declareAfterInMinutes: rule.declareAfterInMinutes,
+      })}`;
+
+      await AlertFeedService.createAlertFeedItem({
+        alertId: alert.id!,
+        projectId: alert.projectId!,
+        alertFeedEventType: AlertFeedEventType.IncidentRuleExecuted,
+        displayColor: Red500,
+        feedInfoInMarkdown: feedInfoInMarkdown.toString(),
+      });
+    } catch (error) {
+      logger.error(
+        `AlertIncidentRuleEngine: failed to create rule-linked feed item: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        {
+          projectId: alert.projectId?.toString(),
+          alertId: alert.id?.toString(),
+          incidentId: incident.id?.toString(),
         } as LogAttributes,
       );
     }

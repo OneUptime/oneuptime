@@ -129,10 +129,12 @@ const makeState: StateFunction = <
 
 type OpenPageFunction = (
   page: React.FunctionComponent<PageComponentProps>,
+  expectedLookupCalls?: number,
 ) => Promise<CapturedTableProps>;
 
 const openPage: OpenPageFunction = async (
   page: React.FunctionComponent<PageComponentProps>,
+  expectedLookupCalls: number = 1,
 ): Promise<CapturedTableProps> => {
   const Page: React.FunctionComponent<PageComponentProps> = page;
 
@@ -146,9 +148,9 @@ const openPage: OpenPageFunction = async (
     </MemoryRouter>,
   );
 
-  // The state list lands after the first render.
+  // The lookup lists land after the first render.
   await waitFor(() => {
-    expect(getListMock).toHaveBeenCalledTimes(1);
+    expect(getListMock).toHaveBeenCalledTimes(expectedLookupCalls);
   });
   await waitFor(() => {
     expect(capturedTables.length).toBeGreaterThan(1);
@@ -288,12 +290,17 @@ describe("the linked alerts and incidents pages", () => {
   });
 
   describe("an incident's Linked Alerts", () => {
+    const openIncidentAlertsPage: () => Promise<CapturedTableProps> =
+      async (): Promise<CapturedTableProps> => {
+        return openPage(IncidentViewAlerts, 2);
+      };
+
     beforeEach(() => {
       getListMock.mockResolvedValue(listResult([makeState(AlertState)]));
     });
 
     test("lists only this incident's links", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
 
       expect(Navigation.getLastParamAsObjectID).toHaveBeenCalledWith(1);
       expect(table["modelType"]).toBe(IncidentAlert);
@@ -306,7 +313,7 @@ describe("the linked alerts and incidents pages", () => {
     });
 
     test("reads the alert states once, for this project", async () => {
-      await openPage(IncidentViewAlerts);
+      await openIncidentAlertsPage();
 
       const request: any = getListMock.mock.calls[0]![0];
 
@@ -320,7 +327,7 @@ describe("the linked alerts and incidents pages", () => {
      * dialog listing them by number instead.
      */
     test("links an alert from a card button, not the table's create form", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
       const button: CardButtonSchema | undefined = cardButton(
         table,
         "Link Alert",
@@ -343,7 +350,7 @@ describe("the linked alerts and incidents pages", () => {
       const linkButton: LinkButtonFunction = async (): Promise<
         CardButtonSchema | undefined
       > => {
-        return cardButton(await openPage(IncidentViewAlerts), "Link Alert");
+        return cardButton(await openIncidentAlertsPage(), "Link Alert");
       };
 
       test("is locked for a viewer, naming the link permission", async () => {
@@ -399,7 +406,7 @@ describe("the linked alerts and incidents pages", () => {
     });
 
     test("unlinks rather than deletes", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
 
       expect(table["isDeleteable"]).toBe(true);
       expect(table["deleteButtonText"]).toBe("Unlink");
@@ -423,12 +430,15 @@ describe("the linked alerts and incidents pages", () => {
     });
 
     test("shows the alert, its current state and who linked it", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
 
       expect(columnTitles(table)).toEqual([
         "Alert #",
         "Title",
         "Current State",
+        "Severity",
+        "Monitor",
+        "Alert Created",
         "Linked At",
         "Linked By",
       ]);
@@ -465,7 +475,7 @@ describe("the linked alerts and incidents pages", () => {
      * without an export value of its own each one exported the alert's title.
      */
     test("exports the number, title, state and linker to CSV", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
 
       const alert: Alert = new Alert();
       alert._id = OTHER_ID;
@@ -505,7 +515,7 @@ describe("the linked alerts and incidents pages", () => {
     });
 
     test("gives every relation column an export value of its own", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
 
       for (const column of table["columns"] as Array<Record<string, any>>) {
         if (column["type"] === FieldType.DateTime) {
@@ -517,7 +527,7 @@ describe("the linked alerts and incidents pages", () => {
     });
 
     test("opens the alert from a row", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
       const action: Record<string, any> = table["actionButtons"][0];
       const onComplete: MockFunction = getJestMockFunction();
       const link: IncidentAlert = new IncidentAlert();
@@ -535,7 +545,7 @@ describe("the linked alerts and incidents pages", () => {
     });
 
     test("has only the Link Alert card button", async () => {
-      const table: CapturedTableProps = await openPage(IncidentViewAlerts);
+      const table: CapturedTableProps = await openIncidentAlertsPage();
 
       expect(table["cardProps"]["title"]).toBe("Linked Alerts");
       expect(
