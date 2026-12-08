@@ -61,8 +61,8 @@ Uma página de status recebe o seu maior público enquanto algo está fora do ar
 ## Controlar quem entra
 
 - **Login único.** Faça as pessoas entrarem com SAML ou OpenID Connect pelo seu provedor de identidade, em todas as edições: veja [SSO](/docs/identity/sso) e, para todos os projetos de uma vez, [SSO global](/docs/identity/global-sso). Um provedor de identidade que aceita credenciais PIV ou CAC as traz para o OneUptime desse jeito.
-- **Require it.** Ative **Exigir SSO para entrar** para o servidor inteiro em **Admin Dashboard > Configurações > Login único**: todos os projetos passam então a exigir SSO de todos, exceto dos administradores mestres, e a página de login oferece só o SSO.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#entrar-com-um-link-enviado-por-e-mail).
+- **Exija.** Ative **Exigir SSO para entrar** para o servidor inteiro em **Admin Dashboard > Configurações > Login único**: todos os projetos passam então a exigir SSO de todos, exceto dos administradores mestres, e a página de login oferece só o SSO.
+- **Links de acesso.** A página de login oferece enviar às pessoas por e-mail um link que as faz entrar sem a senha; a autenticação de dois fatores continua valendo. Desative **Permitir entrar com um link enviado por e-mail** em **Admin Dashboard > Configurações > Autenticação** para tirar a opção da página e invalidar os links já enviados. Consulte [Entrar com um link enviado por e-mail](/docs/introduction/your-account#entrar-com-um-link-enviado-por-e-mail).
 - **Dois fatores.** Quem entra com uma senha pode adicionar um app autenticador ou uma chave de segurança como segundo fator.
 - **Dois fatores para administradores mestres.** Ative **Exigir autenticação de dois fatores de todos os administradores mestres** em **Admin Dashboard > Configurações > Autenticação**, e todo administrador mestre que entra com uma senha ou com um link enviado por e-mail passa também por uma segunda etapa, inclusive quem se torna administrador mestre depois. Ativá-la desconecta os administradores mestres que não têm nenhum, exceto na sessão que a ativou, e cada um deles configura um app autenticador ou uma chave de segurança no próximo login. Enquanto estiver ativada, nenhum administrador mestre pode desativar a sua. Ficam de fora os administradores mestres cujas contas foram criadas pelo login único: o provedor de identidade deles pede o segundo fator.
 - **Contas.** Crie e remova contas a partir do seu provedor de identidade com [SCIM](/docs/identity/scim) (Enterprise Edition), para que quem sai perca o acesso quando a conta dele for removida.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Desative o HTTP/2 até poder atualizar
 
 O gateway só fala HTTP/2 na porta HTTPS do próprio endereço da sua instalação quando ele mesmo encerra o TLS desse endereço, com um certificado do Let's Encrypt (`PROVISION_SSL=true` no Docker Compose, `ssl.provision: true` no Kubernetes) ou um seu (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), e sem TLS na porta dele de OTLP sobre gRPC, a 4317. Quando um balanceador de carga ou um ingress seu encerra o TLS na frente dele, o gateway fala só HTTP/1.1 na porta HTTPS.
 

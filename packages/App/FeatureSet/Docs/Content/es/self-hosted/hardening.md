@@ -61,8 +61,8 @@ Una página de estado recibe más visitas que nunca mientras algo está caído, 
 ## Controlar quién inicia sesión
 
 - **Inicio de sesión único.** Haz que las personas inicien sesión con SAML u OpenID Connect contra tu proveedor de identidad, en todas las ediciones: consulta [SSO](/docs/identity/sso) y, para todos los proyectos a la vez, [SSO global](/docs/identity/global-sso). Un proveedor de identidad que acepta credenciales PIV o CAC las lleva así a OneUptime.
-- **Require it.** Activa **Exigir SSO para iniciar sesión** para todo el servidor en **Admin Dashboard > Ajustes > Inicio de sesión único**: entonces todos los proyectos exigen SSO a todos salvo a los administradores maestros, y la página de inicio de sesión solo ofrece SSO.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#iniciar-sesión-con-un-enlace-enviado-por-correo).
+- **Exígelo.** Activa **Exigir SSO para iniciar sesión** para todo el servidor en **Admin Dashboard > Ajustes > Inicio de sesión único**: entonces todos los proyectos exigen SSO a todos salvo a los administradores maestros, y la página de inicio de sesión solo ofrece SSO.
+- **Enlaces de inicio de sesión.** La página de inicio de sesión ofrece enviar a las personas por correo un enlace que inicia su sesión sin su contraseña; la autenticación de dos factores sigue aplicándose. Desactiva **Permitir iniciar sesión con un enlace enviado por correo** en **Admin Dashboard > Ajustes > Autenticación** para quitar la opción de la página y detener los enlaces ya enviados. Consulta [Iniciar sesión con un enlace enviado por correo](/docs/introduction/your-account#iniciar-sesión-con-un-enlace-enviado-por-correo).
 - **Dos factores.** Quienes inician sesión con una contraseña pueden añadir una aplicación de autenticación o una llave de seguridad como segundo factor.
 - **Dos factores para los administradores maestros.** Activa **Exigir la autenticación de dos factores a todos los administradores maestros** en **Admin Dashboard > Ajustes > Autenticación**, y todo administrador maestro que inicie sesión con una contraseña o con un enlace enviado por correo dará también un segundo paso, incluido quien se convierta en administrador maestro más adelante. Al activarlo se cierra la sesión de los administradores maestros que no tienen ninguno, salvo en la sesión que lo activó, y cada uno configura una aplicación de autenticación o una llave de seguridad en su siguiente inicio de sesión. Mientras esté activado, ningún administrador maestro puede desactivar la suya. Quedan fuera los administradores maestros cuyas cuentas creó el inicio de sesión único: su proveedor de identidad pide el segundo factor.
 - **Cuentas.** Crea y elimina cuentas desde tu proveedor de identidad con [SCIM](/docs/identity/scim) (Edición Enterprise), para que quien se marche pierda el acceso cuando desaparezca su cuenta.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Desactiva HTTP/2 hasta que puedas actualizar
 
 El gateway habla HTTP/2 en el puerto HTTPS de la propia dirección de tu instalación solo cuando termina él mismo TLS para esa dirección, con un certificado de Let's Encrypt (`PROVISION_SSL=true` en Docker Compose, `ssl.provision: true` en Kubernetes) o con uno tuyo (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), y sin TLS en su puerto de OTLP sobre gRPC, el 4317. Cuando un balanceador de carga o un ingress tuyo termina TLS delante de él, el gateway solo habla HTTP/1.1 en el puerto HTTPS.
 

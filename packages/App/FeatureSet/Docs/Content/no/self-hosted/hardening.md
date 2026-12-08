@@ -61,8 +61,8 @@ En statusside får flest besøkende mens noe er nede, akkurat når appen har mes
 ## Styr hvem som logger på
 
 - **Enkel pålogging.** La folk logge på med SAML eller OpenID Connect mot identitetsleverandøren din, i alle utgaver: se [SSO](/docs/identity/sso) og, for alle prosjekter på én gang, [Global SSO](/docs/identity/global-sso). En identitetsleverandør som godtar PIV- eller CAC-legitimasjon, bringer den inn i OneUptime på denne måten.
-- **Require it.** Slå på **Krev SSO for å logge på** for hele serveren under **Admin Dashboard > Innstillinger > Enkel pålogging**: Da krever hvert prosjekt SSO av alle unntatt hovedadministratorer, og påloggingssiden tilbyr bare SSO.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#logg-inn-med-en-lenke-på-e-post).
+- **Krev det.** Slå på **Krev SSO for å logge på** for hele serveren under **Admin Dashboard > Innstillinger > Enkel pålogging**: Da krever hvert prosjekt SSO av alle unntatt hovedadministratorer, og påloggingssiden tilbyr bare SSO.
+- **Innloggingslenker.** Innloggingssiden tilbyr å sende folk en lenke på e-post som logger dem inn uten passordet; tofaktorautentisering gjelder fortsatt. Slå av **La folk logge inn med en lenke på e-post** under **Admin Dashboard > Innstillinger > Autentisering** for å fjerne tilbudet fra siden og stoppe lenker som allerede er sendt. Se [Logg inn med en lenke på e-post](/docs/introduction/your-account#logg-inn-med-en-lenke-på-e-post).
 - **To faktorer.** Folk som logger på med et passord, kan legge til en autentiseringsapp eller en sikkerhetsnøkkel som andre faktor.
 - **To faktorer for hovedadministratorer.** Slå på **Krev tofaktorautentisering av alle hovedadministratorer** under **Admin Dashboard > Innstillinger > Autentisering**, så må hver hovedadministrator som logger på med et passord eller en lenke sendt på e-post, gjennomføre et andre trinn, også den som blir hovedadministrator senere. Når den slås på, logges hovedadministratorene uten en andre faktor ut, unntatt i økten som slo den på, og hver av dem setter opp en autentiseringsapp eller en sikkerhetsnøkkel neste gang de logger på. Så lenge den er på, kan ingen hovedadministrator slå av sin egen. Hovedadministratorer med kontoer som single sign-on har opprettet, utelates: Identitetsleverandøren deres ber om den andre faktoren.
 - **Kontoer.** Opprett og fjern kontoer fra identitetsleverandøren din med [SCIM](/docs/identity/scim) (Enterprise Edition), så den som slutter, mister tilgangen når kontoen forsvinner.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Slå av HTTP/2 til du kan oppgradere
 
 Gatewayen snakker HTTP/2 på HTTPS-porten til installasjonens egen adresse bare når den selv terminerer TLS for den adressen, med et Let's Encrypt-sertifikat (`PROVISION_SSL=true` på Docker Compose, `ssl.provision: true` på Kubernetes) eller ditt eget (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), og uten TLS på porten for OTLP over gRPC, 4317. Når en egen lastbalanserer eller ingress terminerer TLS foran den, snakker gatewayen bare HTTP/1.1 på HTTPS-porten.
 

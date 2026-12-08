@@ -61,8 +61,8 @@ Eine Statusseite zieht den größten Ansturm an, während etwas ausgefallen ist,
 ## Steuern, wer sich anmeldet
 
 - **Single Sign-On.** Melden Sie Personen in jeder Edition mit SAML oder OpenID Connect über Ihren Identitätsanbieter an: siehe [SSO](/docs/identity/sso) und, für alle Projekte auf einmal, [Globales SSO](/docs/identity/global-sso). Ein Identitätsanbieter, der PIV- oder CAC-Anmeldedaten akzeptiert, bringt sie auf diesem Weg zu OneUptime.
-- **Require it.** Schalten Sie **SSO für die Anmeldung erfordern** für den ganzen Server unter **Admin Dashboard > Einstellungen > Single Sign-On** ein: Dann verlangt jedes Projekt SSO von allen außer den Master-Admins, und die Anmeldeseite bietet nur noch SSO an.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#mit-einem-per-e-mail-gesendeten-link-anmelden).
+- **SSO erzwingen.** Schalten Sie **SSO für die Anmeldung erfordern** für den ganzen Server unter **Admin Dashboard > Einstellungen > Single Sign-On** ein: Dann verlangt jedes Projekt SSO von allen außer den Master-Admins, und die Anmeldeseite bietet nur noch SSO an.
+- **Anmeldelinks.** Die Anmeldeseite bietet an, Personen per E-Mail einen Link zu senden, der sie ohne ihr Passwort anmeldet; die Zwei-Faktor-Authentifizierung gilt weiterhin. Schalten Sie **Anmeldung mit einem per E-Mail gesendeten Link erlauben** unter **Admin Dashboard > Einstellungen > Authentifizierung** aus, um das Angebot von der Seite zu nehmen und bereits gesendete Links ungültig zu machen. Siehe [Mit einem per E-Mail gesendeten Link anmelden](/docs/introduction/your-account#mit-einem-per-e-mail-gesendeten-link-anmelden).
 - **Zwei Faktoren.** Wer sich mit einem Passwort anmeldet, kann eine Authenticator-App oder einen Sicherheitsschlüssel als zweiten Faktor hinzufügen.
 - **Zwei Faktoren für Master-Admins.** Schalten Sie **Zwei-Faktor-Authentifizierung für jeden Master-Administrator vorschreiben** unter **Admin Dashboard > Einstellungen > Authentifizierung** ein: Dann muss jeder Master-Admin, der sich mit einem Passwort oder einem per E-Mail gesendeten Link anmeldet, zusätzlich einen zweiten Schritt ausführen, auch wer erst später Master-Admin wird. Das Einschalten meldet die Master-Admins ab, die keinen zweiten Faktor haben, außer in der Sitzung, in der es eingeschaltet wurde, und jeder von ihnen richtet bei der nächsten Anmeldung eine Authenticator-App oder einen Sicherheitsschlüssel ein. Solange es eingeschaltet ist, kann kein Master-Admin seine eigene Zwei-Faktor-Authentifizierung ausschalten. Master-Admins, deren Konten über Single Sign-On angelegt wurden, sind ausgenommen: Deren Identitätsanbieter verlangt den zweiten Faktor.
 - **Konten.** Legen Sie Konten mit [SCIM](/docs/identity/scim) (Enterprise Edition) über Ihren Identitätsanbieter an und entfernen Sie sie dort, sodass jemand, der geht, den Zugang verliert, sobald sein Konto verschwindet.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### HTTP/2 ausschalten, bis Sie aktualisieren können
 
 Das Gateway spricht HTTP/2 auf dem HTTPS-Port der eigenen Adresse Ihrer Installation nur, wenn es TLS für diese Adresse selbst terminiert, mit einem Let's-Encrypt-Zertifikat (`PROVISION_SSL=true` bei Docker Compose, `ssl.provision: true` bei Kubernetes) oder Ihrem eigenen (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), und ohne TLS auf seinem Port für OTLP über gRPC, 4317. Wenn ein eigener Load Balancer oder Ingress TLS davor terminiert, spricht das Gateway auf dem HTTPS-Port nur HTTP/1.1.
 

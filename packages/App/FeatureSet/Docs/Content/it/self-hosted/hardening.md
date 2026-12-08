@@ -61,8 +61,8 @@ Una pagina di stato attira più visitatori quando qualcosa non funziona, proprio
 ## Controllare chi accede
 
 - **Single sign-on.** Fai accedere le persone con SAML o OpenID Connect tramite il tuo provider di identità, in ogni edizione: vedi [SSO](/docs/identity/sso) e, per tutti i progetti in una volta, [SSO globale](/docs/identity/global-sso). Un provider di identità che accetta credenziali PIV o CAC le porta così in OneUptime.
-- **Require it.** Attiva **Richiedi l'SSO per l'accesso** per l'intero server in **Admin Dashboard > Impostazioni > Single sign-on**: ogni progetto richiede allora l'SSO a tutti tranne che agli amministratori principali, e la pagina di accesso offre solo l'SSO.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#accedere-con-un-link-inviato-via-e-mail).
+- **Rendilo obbligatorio.** Attiva **Richiedi l'SSO per l'accesso** per l'intero server in **Admin Dashboard > Impostazioni > Single sign-on**: ogni progetto richiede allora l'SSO a tutti tranne che agli amministratori principali, e la pagina di accesso offre solo l'SSO.
+- **Link di accesso.** La pagina di accesso offre di inviare alle persone via e-mail un link che le fa accedere senza password; l'autenticazione a due fattori resta valida. Disattiva **Consenti l'accesso con un link inviato via e-mail** in **Admin Dashboard > Impostazioni > Autenticazione** per togliere l'opzione dalla pagina e fermare i link già inviati. Vedi [Accedere con un link inviato via e-mail](/docs/introduction/your-account#accedere-con-un-link-inviato-via-e-mail).
 - **Due fattori.** Chi accede con una password può aggiungere un'app di autenticazione o una chiave di sicurezza come secondo fattore.
 - **Due fattori per gli amministratori principali.** Attiva **Richiedi l'autenticazione a due fattori a ogni amministratore master** in **Admin Dashboard > Impostazioni > Autenticazione**, e ogni amministratore principale che accede con una password o con un link inviato per email compie anche un secondo passaggio, compreso chi diventa amministratore principale in seguito. Attivarla disconnette gli amministratori principali che non ne hanno uno, tranne nella sessione che l'ha attivata, e ognuno di loro configura un'app di autenticazione o una chiave di sicurezza al prossimo accesso. Finché è attiva, nessun amministratore principale può disattivare la propria. Gli amministratori principali i cui account sono stati creati dal single sign-on sono esclusi: il loro provider di identità chiede il secondo fattore.
 - **Account.** Crea e rimuovi gli account dal tuo provider di identità con [SCIM](/docs/identity/scim) (Enterprise Edition), così chi se ne va perde l'accesso quando il suo account viene rimosso.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Disattiva HTTP/2 finché non puoi aggiornare
 
 Il gateway parla HTTP/2 sulla porta HTTPS dell'indirizzo della tua installazione solo quando termina da sé TLS per quell'indirizzo, con un certificato Let's Encrypt (`PROVISION_SSL=true` su Docker Compose, `ssl.provision: true` su Kubernetes) o con il tuo (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), e senza TLS sulla sua porta OTLP su gRPC, 4317. Quando un tuo load balancer o ingress termina TLS davanti a lui, il gateway parla solo HTTP/1.1 sulla porta HTTPS.
 

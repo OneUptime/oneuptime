@@ -61,8 +61,8 @@ Une page de statut attire le plus de monde quand quelque chose est en panne, au 
 ## Contrôler qui se connecte
 
 - **Authentification unique.** Connectez les gens avec SAML ou OpenID Connect auprès de votre fournisseur d'identité, dans chaque édition : voir [SSO](/docs/identity/sso) et, pour tous les projets à la fois, [SSO global](/docs/identity/global-sso). Un fournisseur d'identité qui accepte les identifiants PIV ou CAC les apporte ainsi à OneUptime.
-- **Require it.** Activez **Exiger le SSO pour la connexion** pour tout le serveur dans **Admin Dashboard > Paramètres > Authentification unique** : chaque projet exige alors le SSO de tous, sauf des administrateurs principaux, et la page de connexion ne propose que le SSO.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#se-connecter-avec-un-lien-envoyé-par-e-mail).
+- **Exigez-le.** Activez **Exiger le SSO pour la connexion** pour tout le serveur dans **Admin Dashboard > Paramètres > Authentification unique** : chaque projet exige alors le SSO de tous, sauf des administrateurs principaux, et la page de connexion ne propose que le SSO.
+- **Liens de connexion.** La page de connexion propose d'envoyer par e-mail aux personnes un lien qui les connecte sans leur mot de passe ; l'authentification à deux facteurs s'applique toujours. Désactivez **Autoriser la connexion avec un lien envoyé par e-mail** sous **Admin Dashboard > Paramètres > Authentification** pour retirer cette option de la page et arrêter les liens déjà envoyés. Consultez [Se connecter avec un lien envoyé par e-mail](/docs/introduction/your-account#se-connecter-avec-un-lien-envoyé-par-e-mail).
 - **Deux facteurs.** Les personnes qui se connectent avec un mot de passe peuvent ajouter une application d'authentification ou une clé de sécurité comme second facteur.
 - **Deux facteurs pour les administrateurs principaux.** Activez **Exiger l'authentification à deux facteurs de chaque administrateur principal** dans **Admin Dashboard > Paramètres > Authentification**, et chaque administrateur principal qui se connecte avec un mot de passe ou un lien envoyé par e-mail passe aussi par une seconde étape, y compris celui qui devient administrateur principal plus tard. L'activer déconnecte les administrateurs principaux qui n'en ont pas, sauf dans la session qui l'a activé, et chacun d'eux configure une application d'authentification ou une clé de sécurité à sa prochaine connexion. Tant qu'il est activé, aucun administrateur principal ne peut désactiver la sienne. Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur.
 - **Comptes.** Créez et supprimez les comptes depuis votre fournisseur d'identité avec [SCIM](/docs/identity/scim) (édition Enterprise), pour que la personne qui part perde l'accès quand son compte disparaît.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Désactivez HTTP/2 jusqu'à ce que vous puissiez mettre à niveau
 
 La passerelle ne parle HTTP/2 sur le port HTTPS de l'adresse propre de votre installation que lorsqu'elle termine elle-même TLS pour cette adresse, avec un certificat Let's Encrypt (`PROVISION_SSL=true` avec Docker Compose, `ssl.provision: true` avec Kubernetes) ou le vôtre (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), et sans TLS sur son port OTLP sur gRPC, 4317. Quand un équilibreur de charge ou un ingress à vous termine TLS devant elle, la passerelle ne parle que HTTP/1.1 sur le port HTTPS.
 

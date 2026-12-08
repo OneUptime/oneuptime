@@ -61,8 +61,8 @@ app:
 ## 로그인할 수 있는 사람 제어하기
 
 - **싱글 사인온.** 모든 에디션에서 SAML 또는 OpenID Connect로 ID 공급자를 통해 로그인하게 하세요. [SSO](/docs/identity/sso)를 참조하고, 모든 프로젝트에 한 번에 적용하려면 [글로벌 SSO](/docs/identity/global-sso)를 참조하세요. PIV 또는 CAC 자격 증명을 받는 ID 공급자라면 이 방식으로 OneUptime에서도 그 자격 증명을 쓸 수 있습니다.
-- **Require it.** **Admin Dashboard > 설정 > SSO**에서 서버 전체에 **로그인에 SSO 필수**를 켜세요. 그러면 모든 프로젝트가 마스터 관리자를 제외한 모든 사람에게 SSO를 요구하고, 로그인 페이지에는 SSO만 표시됩니다.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#이메일로-받은-링크로-로그인).
+- **필수로 설정.** **Admin Dashboard > 설정 > SSO**에서 서버 전체에 **로그인에 SSO 필수**를 켜세요. 그러면 모든 프로젝트가 마스터 관리자를 제외한 모든 사람에게 SSO를 요구하고, 로그인 페이지에는 SSO만 표시됩니다.
+- **로그인 링크.** 로그인 페이지는 비밀번호 없이 로그인하게 해 주는 링크를 이메일로 보내 줍니다. 2단계 인증은 그대로 적용됩니다. 이 옵션을 페이지에서 없애고 이미 보낸 링크를 막으려면 **Admin Dashboard > 설정 > 인증**에서 **이메일로 보낸 링크로 로그인 허용**을 끄세요. [이메일로 받은 링크로 로그인](/docs/introduction/your-account#이메일로-받은-링크로-로그인)을 참고하세요.
 - **2단계 인증.** 비밀번호로 로그인하는 사람은 두 번째 단계로 인증 앱이나 보안 키를 추가할 수 있습니다.
 - **마스터 관리자의 2단계 인증.** **Admin Dashboard > 설정 > 인증**에서 **모든 마스터 관리자에게 2단계 인증 필수**를 켜면, 비밀번호나 이메일로 받은 링크로 로그인하는 모든 마스터 관리자가 두 번째 단계도 거칩니다. 나중에 마스터 관리자가 된 사람도 마찬가지입니다. 켜면 두 번째 인증 요소가 없는 마스터 관리자는 로그아웃되고(켠 세션은 제외), 각자 다음 로그인 때 인증 앱이나 보안 키를 설정합니다. 켜져 있는 동안에는 어떤 마스터 관리자도 자기 2단계 인증을 끌 수 없습니다. SSO로 계정이 만들어진 마스터 관리자는 제외됩니다. 그들의 ID 공급자가 두 번째 인증 요소를 요구하기 때문입니다.
 - **계정.** [SCIM](/docs/identity/scim)(Enterprise Edition)으로 ID 공급자에서 계정을 만들고 제거하세요. 그러면 퇴사한 사람은 계정이 사라질 때 접근 권한도 잃습니다.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### 업그레이드할 수 있을 때까지 HTTP/2 끄기
 
 게이트웨이가 설치 자체 주소의 HTTPS 포트에서 HTTP/2로 통신하는 것은 그 주소의 TLS를 직접 종료할 때뿐입니다. 인증서는 Let's Encrypt 인증서(Docker Compose에서는 `PROVISION_SSL=true`, Kubernetes에서는 `ssl.provision: true`)든 자체 인증서(`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`)든 상관없습니다. gRPC를 통한 OTLP 포트 4317에서는 TLS 없이 HTTP/2로 통신합니다. 자체 로드 밸런서나 인그레스가 앞에서 TLS를 종료하면, 게이트웨이는 HTTPS 포트에서 HTTP/1.1로만 통신합니다.
 

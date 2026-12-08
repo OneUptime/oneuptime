@@ -61,8 +61,8 @@ En statusside får flest besøgende, mens noget er nede, når appen har allermes
 ## Styr, hvem der logger ind
 
 - **Single sign-on.** Log folk ind med SAML eller OpenID Connect mod din identitetsudbyder, i alle udgaver: se [SSO](/docs/identity/sso) og, for alle projekter på én gang, [Global SSO](/docs/identity/global-sso). En identitetsudbyder, der accepterer PIV- eller CAC-legitimationer, bringer dem til OneUptime på denne måde.
-- **Require it.** Slå **Kræv SSO for at logge ind** til for hele serveren under **Admin Dashboard > Indstillinger > Single sign-on**: hvert projekt kræver så SSO af alle undtagen masteradministratorer, og loginsiden tilbyder kun SSO.
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#log-ind-med-et-link-sendt-på-e-mail).
+- **Kræv det.** Slå **Kræv SSO for at logge ind** til for hele serveren under **Admin Dashboard > Indstillinger > Single sign-on**: hvert projekt kræver så SSO af alle undtagen masteradministratorer, og loginsiden tilbyder kun SSO.
+- **Login-links.** Loginsiden tilbyder at sende folk et link på e-mail, der logger dem ind uden deres adgangskode; tofaktorgodkendelse gælder stadig. Slå **Lad folk logge ind med et link sendt på e-mail** fra under **Admin Dashboard > Indstillinger > Godkendelse** for at fjerne tilbuddet fra siden og stoppe links, der allerede er sendt. Se [Log ind med et link sendt på e-mail](/docs/introduction/your-account#log-ind-med-et-link-sendt-på-e-mail).
 - **To faktorer.** Folk, der logger ind med en adgangskode, kan tilføje en godkendelsesapp eller en sikkerhedsnøgle som anden faktor.
 - **To faktorer for masteradministratorer.** Slå **Kræv tofaktorgodkendelse af alle masteradministratorer** til under **Admin Dashboard > Indstillinger > Godkendelse**, så skal hver masteradministrator, der logger ind med en adgangskode eller et link sendt på e-mail, gennemføre et andet trin, også en, der først bliver masteradministrator senere. Når den slås til, logges de masteradministratorer ud, der ikke har nogen, undtagen i den session, der slog den til, og hver af dem opsætter en godkendelsesapp eller en sikkerhedsnøgle, næste gang de logger ind. Mens den er slået til, kan ingen masteradministrator slå sin egen fra. Masteradministratorer, hvis konti blev oprettet med single sign-on, er udeladt: deres identitetsudbyder beder om den anden faktor.
 - **Konti.** Opret og fjern konti fra din identitetsudbyder med [SCIM](/docs/identity/scim) (Enterprise Edition), så en, der stopper, mister adgangen, når kontoen forsvinder.
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### Slå HTTP/2 fra, indtil du kan opgradere
 
 Gatewayen taler kun HTTP/2 på HTTPS-porten til din installations egen adresse, når den selv afslutter TLS for den adresse, med et certifikat fra Let's Encrypt (`PROVISION_SSL=true` på Docker Compose, `ssl.provision: true` på Kubernetes) eller dit eget (`SSL_CERTIFICATE_FILE`, `ssl.certificate.existingSecret`), og uden TLS på sin port til OTLP over gRPC, 4317. Når din egen load balancer eller ingress afslutter TLS foran den, taler gatewayen kun HTTP/1.1 på HTTPS-porten.
 

@@ -61,8 +61,8 @@ app:
 ## 控制誰可以登入
 
 - **單一登入。** 在每個版別中，都可以透過你的身分提供者以 SAML 或 OpenID Connect 讓人員登入：請參閱 [SSO](/docs/identity/sso)，以及一次套用到所有專案的[全域 SSO](/docs/identity/global-sso)。接受 PIV 或 CAC 認證資訊的身分提供者，會以這種方式把它們帶到 OneUptime。
-- **Require it.** 在 **Admin Dashboard > 設定 > 單一登入** 中為整個伺服器開啟 **登入時要求使用 SSO**：此後每個專案都會要求主管理員以外的所有人使用 SSO，登入頁面也只提供 SSO。
-- **Sign-in links.** The sign-in page offers to email people a link that signs them in without their password; two-factor authentication still applies. Turn off **Let people sign in with an emailed link** in **Admin Dashboard > Settings > Authentication** to take it off the page and stop links already sent. See [Sign in with an emailed link](/docs/introduction/your-account#使用電子郵件連結登入).
+- **強制使用。** 在 **Admin Dashboard > 設定 > 單一登入** 中為整個伺服器開啟 **登入時要求使用 SSO**：此後每個專案都會要求主管理員以外的所有人使用 SSO，登入頁面也只提供 SSO。
+- **登入連結。** 登入頁面會提供以電子郵件寄送連結給使用者，不需密碼即可登入；雙重驗證仍然適用。在 **Admin Dashboard > 設定 > 驗證** 中關閉 **允許使用電子郵件連結登入**，即可將其從頁面上移除，並讓已寄出的連結失效。請參閱 [使用電子郵件連結登入](/docs/introduction/your-account#使用電子郵件連結登入)。
 - **雙重驗證。** 以密碼登入的人可以新增驗證器應用程式或安全金鑰作為第二個驗證因素。
 - **主管理員的雙重驗證。** 在 **Admin Dashboard > 設定 > 驗證** 中開啟 **要求每位主管理員使用雙重驗證** 後，每位用密碼或電子郵件中的連結登入的主管理員也要完成第二步，之後才成為主管理員的人也一樣。開啟時，沒有第二個驗證因素的主管理員會被登出（開啟它的工作階段除外），他們每個人會在下次登入時設定驗證器應用程式或安全金鑰。開啟期間，任何主管理員都不能關閉自己的雙重驗證。帳戶由單一登入建立的主管理員不列入：他們的身分提供者會要求第二個驗證因素。
 - **帳戶。** 透過 [SCIM](/docs/identity/scim)（Enterprise Edition）從你的身分提供者建立和移除帳戶，這樣離開的人會在其帳戶被移除時失去存取權。
@@ -227,7 +227,7 @@ kubectl exec -n <namespace> deploy/<release>-nginx -- nginx -v
 ```
 :::
 
-### Turn HTTP/2 off until you can upgrade
+### 在可以升級之前關閉 HTTP/2
 
 只有當閘道自己為你的安裝位址終止 TLS 時，它才會在該位址的 HTTPS 連接埠上使用 HTTP/2，所用憑證可以是 Let's Encrypt 憑證（Docker Compose 上為 `PROVISION_SSL=true`，Kubernetes 上為 `ssl.provision: true`），也可以是你自己的憑證（`SSL_CERTIFICATE_FILE`、`ssl.certificate.existingSecret`）；此外，它也會在 OTLP over gRPC 連接埠 4317 上不經 TLS 使用 HTTP/2。當你自己的負載平衡器或 Ingress 在它前方終止 TLS 時，閘道在 HTTPS 連接埠上只使用 HTTP/1.1。
 
