@@ -369,7 +369,12 @@
     "stopped": "You no longer follow this request.",
     "stopFailed": "You could not be taken off this request. Please try again in a few minutes.",
     "loadFailed": "This request could not be loaded. Please try again in a few minutes.",
-    "backToForm": "Back to the form"
+    "backToForm": "Back to the form",
+    "allRequests": "All requests",
+    "filterAll": "All ({{count}})",
+    "filterOpen": "Open ({{count}})",
+    "filterClosed": "Closed ({{count}})",
+    "noMatchingRequests": "No requests match this filter."
   },
   "formFollowUpStates": {
     "identified": "Identified",

@@ -708,12 +708,15 @@ export class Service extends DatabaseService<Model> {
     shareKey: string | undefined;
     clientIp: string | undefined;
     formSession?: FormSessionReader | undefined;
+    // Verified email from an authenticated StatusPagePrivateUser session when loaded inside a status page.
+    verifiedVisitorEmail?: string | null | undefined;
   }): Promise<PublicForm> {
     const form: Model = await this.getFormForPublicRequest({
       shareKey: data.shareKey,
       clientIp: data.clientIp,
       includeBranding: true,
       formSession: data.formSession,
+      verifiedVisitorEmail: data.verifiedVisitorEmail,
     });
     const built: BuiltPublicForm = await this.buildPublicFormFor(form);
 
@@ -864,11 +867,19 @@ export class Service extends DatabaseService<Model> {
      * without one of its private users', such a form takes nothing.
      */
     formSession?: FormSessionReader | undefined;
+    /*
+     * Verified email from an authenticated StatusPagePrivateUser session when
+     * submitted through a private status page that attaches this form.
+     */
+    verifiedVisitorEmail?: string | null | undefined;
+    // The status page this submission came through, when submitted from one.
+    statusPageId?: ObjectID | undefined;
   }): Promise<PublicFormSubmissionResult> {
     const form: Model = await this.getFormForPublicRequest({
       shareKey: data.shareKey,
       clientIp: data.clientIp,
       formSession: data.formSession,
+      verifiedVisitorEmail: data.verifiedVisitorEmail,
     });
 
     if (CaptchaUtil.isCaptchaEnabled()) {
@@ -993,6 +1004,7 @@ export class Service extends DatabaseService<Model> {
       created,
       context: safeContext,
       sorted,
+      statusPageId: data.statusPageId,
     });
 
     await this.addSubmissionNote({
@@ -1028,6 +1040,15 @@ export class Service extends DatabaseService<Model> {
      * thrown: the record exists, and the submitter must not send it again.
      */
     if (submissionId && form.enableFollowUps) {
+      const signedInEmail: string | null = data.verifiedVisitorEmail
+        ? data.verifiedVisitorEmail
+        : form.requireSignIn
+          ? await this.findSignedInEmail({
+              form: form,
+              formSession: data.formSession,
+            })
+          : null;
+
       const followUp: PublicFormSubmissionFollowUp | undefined =
         await FormFollowUp.startAfterSubmission({
           form: form,
@@ -1036,12 +1057,8 @@ export class Service extends DatabaseService<Model> {
           reference: created.reference,
           submitterName: sorted.submitterName,
           submitterEmail: sorted.submitterEmail,
-          signedInEmail: form.requireSignIn
-            ? await this.findSignedInEmail({
-                form: form,
-                formSession: data.formSession,
-              })
-            : null,
+          signedInEmail: signedInEmail,
+          statusPageId: data.statusPageId,
         });
 
       if (followUp) {
@@ -1152,6 +1169,7 @@ export class Service extends DatabaseService<Model> {
           requireSignIn: true,
           requireSsoForLogin: true,
           enableFollowUps: true,
+          allowSignedInVisitorsToSeeAllRequests: true,
           logoAltText: true,
           logoFile: {
             file: true,
@@ -1717,6 +1735,7 @@ export class Service extends DatabaseService<Model> {
     clientIp: string | undefined;
     includeBranding?: boolean | undefined;
     formSession?: FormSessionReader | undefined;
+    verifiedVisitorEmail?: string | null | undefined;
   }): Promise<Model> {
     // In the one lookup: nothing of it is used before every check below.
     const form: Model = await this.assertPubliclyReachable({
@@ -1757,8 +1776,13 @@ export class Service extends DatabaseService<Model> {
       clientIp: data.clientIp,
     });
 
+    const hasVerifiedVisitor: boolean = Boolean(
+      data.verifiedVisitorEmail && data.verifiedVisitorEmail.trim(),
+    );
+
     if (
       form.requireSignIn &&
+      !hasVerifiedVisitor &&
       !(await this.findSignedInSession({
         formSession: data.formSession,
         form: form,
@@ -2040,12 +2064,17 @@ export class Service extends DatabaseService<Model> {
     created: FormSubmissionCreated;
     context: FormSubmissionContext;
     sorted: SortedFormAnswers;
+    statusPageId?: ObjectID | undefined;
   }): Promise<ObjectID | null> {
     try {
       const submission: FormSubmission = new FormSubmission();
       submission.projectId = data.form.projectId!;
       submission.formId = data.form.id!;
       submission.targetType = readFormTargetType(data.form.targetType);
+
+      if (data.statusPageId) {
+        submission.statusPageId = data.statusPageId;
+      }
 
       if (data.created.title) {
         submission.title = data.created.title;

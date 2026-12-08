@@ -1378,6 +1378,8 @@ import { AddIncidentReminderTargetAndMessage1809344000000 } from "./180934400000
 import { AddStatusPageMonitorGroupRule1809345000000 } from "./1809345000000-AddStatusPageMonitorGroupRule";
 import { AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000 } from "./1809345010000-AddStatusPageMonitorGroupRuleResourceIndexAndKey";
 import { AddMqttToCustomNotificationChannel1809346000000 } from "./1809346000000-AddMqttToCustomNotificationChannel";
+import { AddStatusPageFormsAndAllRequestsVisibility1809347000000 } from "./1809347000000-AddStatusPageFormsAndAllRequestsVisibility";
+import { AddFormSubmissionStatusPageIndexAndKey1809347010000 } from "./1809347010000-AddFormSubmissionStatusPageIndexAndKey";
 
 export default [
   InitialMigration,
@@ -2760,4 +2762,6 @@ export default [
   AddStatusPageMonitorGroupRule1809345000000,
   AddStatusPageMonitorGroupRuleResourceIndexAndKey1809345010000,
   AddMqttToCustomNotificationChannel1809346000000,
+  AddStatusPageFormsAndAllRequestsVisibility1809347000000,
+  AddFormSubmissionStatusPageIndexAndKey1809347010000,
 ];

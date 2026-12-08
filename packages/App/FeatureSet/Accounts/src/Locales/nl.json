@@ -369,7 +369,12 @@
     "stopped": "U volgt deze aanvraag niet meer.",
     "stopFailed": "U kon niet van deze aanvraag worden gehaald. Probeer het over een paar minuten opnieuw.",
     "loadFailed": "Deze aanvraag kon niet worden geladen. Probeer het over een paar minuten opnieuw.",
-    "backToForm": "Terug naar het formulier"
+    "backToForm": "Terug naar het formulier",
+    "allRequests": "Alle verzoeken",
+    "filterAll": "Alle ({{count}})",
+    "filterOpen": "Openstaand ({{count}})",
+    "filterClosed": "Gesloten ({{count}})",
+    "noMatchingRequests": "Geen verzoeken komen overeen met dit filter."
   },
   "formFollowUpStates": {
     "identified": "Geïdentificeerd",

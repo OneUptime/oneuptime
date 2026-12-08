@@ -69923,5 +69923,16 @@
   "Supported ({{group}})": "Unterstützt ({{group}})",
   "Supports Post-Quantum Key Exchange": "Unterstützt Post-Quanten-Schlüsselaustausch",
   "TLS Cipher Suite": "TLS-Cipher-Suite",
-  "TLS Version": "TLS-Version"
+  "TLS Version": "TLS-Version",
+  "Let signed-in visitors see all requests": "Angemeldeten Besuchern erlauben, alle Anfragen zu sehen",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "Angemeldete Besucher dieses Formulars oder einer privaten Statusseite, die es anzeigt, können alle über dieses Formular eingereichten Anfragen ansehen und beantworten, nicht nur die, denen sie folgen.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "Angemeldete Besucher sehen nur Anfragen, die sie eingereicht haben oder zu denen sie hinzugefügt wurden. Aktivieren Sie dies für ein gemeinsames Team- oder Kundenportal, damit Kollegen keine doppelten Anfragen erstellen.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "Verknüpfen Sie Formulare mit dieser Statusseite, damit Besucher über den Tab Anfragen Anfragen einreichen und verfolgen können. Auf einer privaten Statusseite nutzen Besucher ihre bestehende Anmelde- und SSO-Sitzung weiter.",
+  "Attached Forms": "Verknüpfte Formulare",
+  "Select forms to show on this status page": "Formulare auswählen, die auf dieser Statusseite angezeigt werden",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "Wenn mindestens ein aktiviertes Formular verknüpft ist, zeigt die Statusseite den Tab Anfragen an, in dem Besucher neue Anfragen einreichen und auf offene antworten können.",
+  "No forms have been created in this project yet.": "In diesem Projekt wurden noch keine Formulare erstellt.",
+  "Create a form in Forms": "Ein Formular unter Formulare erstellen",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "Formulare, die eine Anmeldung erfordern, werden nur angemeldeten Besuchern auf privaten Statusseiten angezeigt.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "Deaktivierte Formulare bleiben verknüpft, werden Besuchern aber erst wieder angezeigt, wenn Einreichungen annehmen wieder aktiviert wird."
 }

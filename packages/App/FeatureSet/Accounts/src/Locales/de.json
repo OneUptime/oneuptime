@@ -369,7 +369,12 @@
     "stopped": "Sie folgen dieser Anfrage nicht mehr.",
     "stopFailed": "Sie konnten nicht von dieser Anfrage entfernt werden. Bitte versuchen Sie es in ein paar Minuten erneut.",
     "loadFailed": "Diese Anfrage konnte nicht geladen werden. Bitte versuchen Sie es in ein paar Minuten erneut.",
-    "backToForm": "Zurück zum Formular"
+    "backToForm": "Zurück zum Formular",
+    "allRequests": "Alle Anfragen",
+    "filterAll": "Alle ({{count}})",
+    "filterOpen": "Offen ({{count}})",
+    "filterClosed": "Geschlossen ({{count}})",
+    "noMatchingRequests": "Keine Anfragen entsprechen diesem Filter."
   },
   "formFollowUpStates": {
     "identified": "Identifiziert",

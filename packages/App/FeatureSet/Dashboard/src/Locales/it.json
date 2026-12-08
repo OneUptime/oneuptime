@@ -69923,5 +69923,16 @@
   "Supported ({{group}})": "Supportato ({{group}})",
   "Supports Post-Quantum Key Exchange": "Supporta lo scambio di chiavi post-quantistico",
   "TLS Cipher Suite": "Suite di cifratura TLS",
-  "TLS Version": "Versione TLS"
+  "TLS Version": "Versione TLS",
+  "Let signed-in visitors see all requests": "Consenti ai visitatori autenticati di vedere tutte le richieste",
+  "Signed-in visitors on this form, or on a private status page showing it, can view and reply to all requests submitted to this form, not only the ones they follow.": "I visitatori autenticati su questo modulo, o su una pagina di stato privata che lo mostra, possono visualizzare e rispondere a tutte le richieste inviate tramite questo modulo, non solo a quelle che seguono.",
+  "Signed-in visitors only see requests they submitted or were added to. Turn this on for a shared team or client portal so colleagues do not file duplicate requests.": "I visitatori autenticati vedono solo le richieste che hanno inviato o a cui sono stati aggiunti. Attiva questa opzione per un portale condiviso del team o dei clienti, così i colleghi non aprono richieste duplicate.",
+  "Attach forms to this status page so visitors can submit requests and follow up on them in a Requests tab. On a private status page, visitors reuse their existing sign-in and SSO session.": "Collega moduli a questa pagina di stato affinché i visitatori possano inviare richieste e seguirle nella scheda Richieste. Su una pagina di stato privata, i visitatori riutilizzano la sessione di accesso e SSO esistente.",
+  "Attached Forms": "Moduli collegati",
+  "Select forms to show on this status page": "Seleziona i moduli da mostrare su questa pagina di stato",
+  "When at least one enabled form is attached, the status page shows a Requests tab where visitors can submit new requests and reply to open ones.": "Quando è collegato almeno un modulo attivo, la pagina di stato mostra la scheda Richieste in cui i visitatori possono inviare nuove richieste e rispondere a quelle aperte.",
+  "No forms have been created in this project yet.": "Non è ancora stato creato alcun modulo in questo progetto.",
+  "Create a form in Forms": "Crea un modulo in Moduli",
+  "Forms that require sign-in only appear to signed-in visitors on private status pages.": "I moduli che richiedono l'accesso vengono mostrati solo ai visitatori autenticati sulle pagine di stato private.",
+  "Disabled forms stay attached but do not appear to visitors until Accepting Submissions is turned back on.": "I moduli disattivati restano collegati ma non compaiono ai visitatori finché non viene riattivata l'accettazione degli invii."
 }

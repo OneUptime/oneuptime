@@ -369,7 +369,12 @@
     "stopped": "このリクエストのフォローをやめました。",
     "stopFailed": "このリクエストから外れることができませんでした。数分後にもう一度お試しください。",
     "loadFailed": "このリクエストを読み込めませんでした。数分後にもう一度お試しください。",
-    "backToForm": "フォームに戻る"
+    "backToForm": "フォームに戻る",
+    "allRequests": "すべてのリクエスト",
+    "filterAll": "すべて ({{count}})",
+    "filterOpen": "オープン ({{count}})",
+    "filterClosed": "クローズ ({{count}})",
+    "noMatchingRequests": "このフィルターに一致するリクエストはありません。"
   },
   "formFollowUpStates": {
     "identified": "原因特定",
