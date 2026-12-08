@@ -102,20 +102,16 @@ const MULTI_WORD_SAME_AS_ENGLISH_ALLOWLIST = new Set([
 
 /*
  * Shrinking baseline of Docs pages whose non-English copies are currently
- * English stand-ins (installation/air-gapped, self-hosted/hardening,
- * self-hosted/nist-800-53, self-hosted/supply-chain-security).
+ * English stand-ins. It is empty: the last four (installation/air-gapped,
+ * self-hosted/hardening, self-hosted/nist-800-53 and
+ * self-hosted/supply-chain-security) were translated in #13406.
  *
  * This list ONLY shrinks:
- *   - Any OTHER docs page left untranslated in any language fails CI immediately.
- *   - When one of these 4 pages is translated, CI fails with a reminder to
+ *   - Any docs page left untranslated in any language fails CI immediately.
+ *   - When a page listed here is translated, CI fails with a reminder to
  *     delete its entry here so it can never regress back to English.
  */
-const KNOWN_UNTRANSLATED_DOCS_PAGES = new Set([
-  "installation/air-gapped.md",
-  "self-hosted/hardening.md",
-  "self-hosted/nist-800-53.md",
-  "self-hosted/supply-chain-security.md",
-]);
+const KNOWN_UNTRANSLATED_DOCS_PAGES = new Set([]);
 
 const FRONTEND_APPS = [
   "Dashboard",
@@ -282,7 +278,11 @@ function flatten(node, prefix, out) {
 function collectLeafEntries(node, prefix, out) {
   if (isPlainObject(node)) {
     for (const key of Object.keys(node)) {
-      collectLeafEntries(node[key], prefix ? `${prefix}\u0000${key}` : key, out);
+      collectLeafEntries(
+        node[key],
+        prefix ? `${prefix}\u0000${key}` : key,
+        out,
+      );
     }
   } else {
     out.push({ key: prefix, value: node });
@@ -858,9 +858,7 @@ function validateLocaleDirectory({
     try {
       locData = readJsonStrict(locPath);
     } catch (e) {
-      errors.push(
-        `${name}/${locale}: invalid or missing JSON (${e.message})`,
-      );
+      errors.push(`${name}/${locale}: invalid or missing JSON (${e.message})`);
       continue;
     }
 
@@ -1227,7 +1225,9 @@ function analyzeDocsMarkdown(markdown) {
     unclosedContainer = true;
   }
 
-  const placeholders = [...new Set(markdown.match(DOCS_PLACEHOLDER) || [])].sort();
+  const placeholders = [
+    ...new Set(markdown.match(DOCS_PLACEHOLDER) || []),
+  ].sort();
 
   return {
     hasH1OnLine1,
@@ -1337,7 +1337,9 @@ function validateDocsTranslations(repoRoot, options = {}) {
       });
       for (const file of ejsFiles) {
         const src = fs.readFileSync(file, "utf8");
-        for (const match of src.matchAll(/\bt\(\s*["'](ui\.[^"']+)["']\s*[,)]/g)) {
+        for (const match of src.matchAll(
+          /\bt\(\s*["'](ui\.[^"']+)["']\s*[,)]/g,
+        )) {
           const uiKey = match[1].slice(3);
           if (!Object.prototype.hasOwnProperty.call(enLocale.ui || {}, uiKey)) {
             missingUiKeys.push(`${path.relative(docsRoot, file)}: ${match[1]}`);
@@ -1381,7 +1383,9 @@ function validateDocsTranslations(repoRoot, options = {}) {
   const expectedDirs = new Set(["en", ...DOCS_TRANSLATED_LOCALES]);
   for (const entry of fs.readdirSync(contentDir, { withFileTypes: true })) {
     if (entry.isDirectory() && !expectedDirs.has(entry.name)) {
-      errors.push(`Docs Content/: unexpected language directory '${entry.name}'`);
+      errors.push(
+        `Docs Content/: unexpected language directory '${entry.name}'`,
+      );
     }
   }
 
@@ -1499,7 +1503,11 @@ function validateDocsTranslations(repoRoot, options = {}) {
         pageProblems.push("transliterated 'OneUptime' brand name");
       }
 
-      const badScript = findForbiddenScript(lang, info.prose, enEntry.info.prose);
+      const badScript = findForbiddenScript(
+        lang,
+        info.prose,
+        enEntry.info.prose,
+      );
       if (badScript) {
         pageProblems.push(`unexpected ${badScript} script in ${lang} prose`);
       }
@@ -1632,7 +1640,9 @@ function validateApiReferenceTranslations(repoRoot) {
 
   const allLocales = ["en", ...DOCS_TRANSLATED_LOCALES].map((code) => {
     const flat = flatten(
-      JSON.parse(fs.readFileSync(path.join(localesDir, `${code}.json`), "utf8")),
+      JSON.parse(
+        fs.readFileSync(path.join(localesDir, `${code}.json`), "utf8"),
+      ),
       "",
       {},
     );
@@ -1853,7 +1863,12 @@ function validateSetupGuideTranslations(repoRoot) {
 
 function validateAll({ repoRoot = REPO_ROOT, only = null } = {}) {
   const scopes = only
-    ? new Set(only.split(",").map((s) => s.trim()).filter(Boolean))
+    ? new Set(
+        only
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      )
     : new Set([
         "locales",
         "frontend-keys",
@@ -1935,7 +1950,9 @@ function main() {
     );
   }
   if (result.stats.frontendNestedCalls !== undefined) {
-    summaryParts.push(`${result.stats.frontendNestedCalls} frontend nested keys`);
+    summaryParts.push(
+      `${result.stats.frontendNestedCalls} frontend nested keys`,
+    );
   }
   if (result.stats.docsPagesChecked !== undefined) {
     summaryParts.push(`${result.stats.docsPagesChecked} docs translations`);

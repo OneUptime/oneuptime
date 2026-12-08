@@ -2190,16 +2190,20 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
       "12: pool",
     ]);
 
-    // A copy the docs serve in English says one, and is not read.
-    const copy: string = "self-hosted/hardening.md";
+    /*
+     * A copy the docs serve in English says one, and is not read. No Persian
+     * page is such a copy any more (#13406 translated the last four), so the
+     * English Hardening Guide stands in for one.
+     */
+    const englishCopy: string = englishPageOf("self-hosted/hardening.md");
 
-    expect(isEnglishCopy(englishPageOf(copy), persianPage(copy))).toBe(true);
-    expect(latinNounsOnPage(persianPage(copy)).length).toBeGreaterThan(0);
+    expect(isEnglishCopy(englishCopy, englishCopy)).toBe(true);
+    expect(latinNounsOnPage(englishCopy).length).toBeGreaterThan(0);
     expect(
-      PERSIAN_PAGES.map(([page]: [string, string]): string => {
-        return page;
+      PERSIAN_PAGES.filter(([page, markdown]: [string, string]): boolean => {
+        return isEnglishCopy(englishPageOf(page), markdown);
       }),
-    ).not.toContain(copy);
+    ).toEqual([]);
   });
 
   /*
