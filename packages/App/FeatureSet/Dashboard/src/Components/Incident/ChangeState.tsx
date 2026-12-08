@@ -16,7 +16,11 @@ import {
 } from "Common/UI/Utils/PrivateRecordScope";
 import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import IncidentAlert from "Common/Models/DatabaseModels/IncidentAlert";
 import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalNote";
+import AlertState from "Common/Models/DatabaseModels/AlertState";
+import Project from "Common/Models/DatabaseModels/Project";
+import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import React, {
   FunctionComponent,
   MutableRefObject,
@@ -88,6 +92,7 @@ import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 
 export interface ComponentProps {
   incidentId: ObjectID;
+  linkedAlertCount?: number | undefined;
   /*
    * What the page does after a state action. Awaited: when the page hands
    * the header its states and timeline, this is the page reading the
@@ -239,6 +244,15 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
    */
   const [noteTemplateVariables, setNoteTemplateVariables] =
     useState<NoteTemplateVariables>({});
+
+  /*
+   * Non-blocking soft warning in the Resolve dialog when linked alerts are
+   * still active: fetched lazily only when the responder opens Resolve.
+   */
+  const [openLinkedAlertWarning, setOpenLinkedAlertWarning] = useState<{
+    openCount: number;
+    willResolveLinkedAlerts: boolean;
+  } | null>(null);
 
   const fetchIncidentStates: PromiseVoidFunction = async (): Promise<void> => {
     const projectId: ObjectID | undefined | null =
@@ -591,6 +605,123 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
     if (incidentNoteTemplates.length > 0) {
       loadNoteTemplateVariables();
     }
+
+    setOpenLinkedAlertWarning(null);
+
+    if (
+      incidentState &&
+      isResolvedStateId(incidentState.id?.toString()) &&
+      !isResolvedStateId(currentStateId) &&
+      typeof props.linkedAlertCount === "number" &&
+      props.linkedAlertCount > 0 &&
+      typeof ModelAPI.getItem === "function"
+    ) {
+      const projectId: ObjectID | undefined | null =
+        ProjectUtil.getCurrentProject()?.id;
+
+      if (projectId) {
+        try {
+          Promise.all([
+            ModelAPI.getList<IncidentAlert>({
+              modelType: IncidentAlert,
+              query: {
+                projectId: projectId,
+                incidentId: props.incidentId,
+              },
+              select: {
+                _id: true,
+                alert: {
+                  currentAlertStateId: true,
+                },
+              },
+              limit: LIMIT_PER_PROJECT,
+              skip: 0,
+              sort: {},
+            }),
+            ModelAPI.getList<AlertState>({
+              modelType: AlertState,
+              query: {
+                projectId: projectId,
+              },
+              select: {
+                _id: true,
+                order: true,
+                isResolvedState: true,
+              },
+              limit: LIMIT_PER_PROJECT,
+              skip: 0,
+              sort: {
+                order: SortOrder.Ascending,
+              },
+            }),
+            ModelAPI.getItem<Project>({
+              modelType: Project,
+              id: projectId,
+              select: {
+                resolveLinkedAlertsWhenIncidentResolved: true,
+              },
+            }),
+          ])
+            .then(
+              ([linksResult, alertStatesResult, projectResult]: [
+                ListResult<IncidentAlert>,
+                ListResult<AlertState>,
+                Project | null,
+              ]) => {
+                const resolvedAlertState: AlertState | null =
+                  ResolvedStateUtil.getResolvedState({
+                    list: StateListType.AlertState,
+                    states: alertStatesResult.data,
+                  });
+                const resolvedOrder: number | undefined =
+                  resolvedAlertState?.order;
+
+                const orderById: Map<string, number> = new Map();
+                for (const state of alertStatesResult.data) {
+                  if (state._id && typeof state.order === "number") {
+                    orderById.set(
+                      state._id.toString().toLowerCase(),
+                      state.order,
+                    );
+                  }
+                }
+
+                let openCount: number = 0;
+
+                for (const link of linksResult.data) {
+                  const stateIdStr: string | undefined =
+                    link.alert?.currentAlertStateId?.toString().toLowerCase();
+                  const order: number | undefined = stateIdStr
+                    ? orderById.get(stateIdStr)
+                    : undefined;
+
+                  if (
+                    resolvedOrder === undefined ||
+                    order === undefined ||
+                    order < resolvedOrder
+                  ) {
+                    openCount += 1;
+                  }
+                }
+
+                if (openCount > 0) {
+                  setOpenLinkedAlertWarning({
+                    openCount: openCount,
+                    willResolveLinkedAlerts:
+                      projectResult?.resolveLinkedAlertsWhenIncidentResolved !==
+                      false,
+                  });
+                }
+              },
+            )
+            .catch(() => {
+              // Never block or fail resolving if linked alerts cannot be checked.
+            });
+        } catch {
+          // Never block or fail resolving if linked alerts cannot be checked.
+        }
+      }
+    }
   };
 
   useEventTriageShortcuts({
@@ -766,9 +897,34 @@ const ChangeIncidentState: FunctionComponent<ComponentProps> = (
   } else if (isResolveTarget) {
     modalTitle = translator.translateText("Resolve Incident") as string;
     modalSubmitButtonText = translationKey("Resolve");
-    modalDescription = translationKey(
-      "This marks the incident as resolved on the incident timeline.",
-    );
+    if (openLinkedAlertWarning && openLinkedAlertWarning.openCount > 0) {
+      const count: number = openLinkedAlertWarning.openCount;
+      if (openLinkedAlertWarning.willResolveLinkedAlerts) {
+        modalDescription =
+          count === 1
+            ? (translator.translateText(
+                "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will also be resolved.",
+              ) as string)
+            : translator.translateTemplate(
+                "This marks the incident as resolved on the incident timeline. {{count}} linked alerts are still active and will also be resolved.",
+                { count },
+              );
+      } else {
+        modalDescription =
+          count === 1
+            ? (translator.translateText(
+                "This marks the incident as resolved on the incident timeline. 1 linked alert is still active and will stay open.",
+              ) as string)
+            : translator.translateTemplate(
+                "This marks the incident as resolved on the incident timeline. {{count}} linked alerts are still active and will stay open.",
+                { count },
+              );
+      }
+    } else {
+      modalDescription = translationKey(
+        "This marks the incident as resolved on the incident timeline.",
+      );
+    }
   }
 
   return (

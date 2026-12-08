@@ -58,7 +58,10 @@ import EventWhatHappenedCard from "../../../Components/EventView/EventWhatHappen
 import useEventOwners, {
   EventOwnersState,
 } from "../../../Components/EventView/useEventOwners";
-import { EventStatusFact } from "../../../Components/EventView/EventStatusPanel";
+import {
+  EventPanelAction,
+  EventStatusFact,
+} from "../../../Components/EventView/EventStatusPanel";
 import { getEventStartedByText } from "../../../Utils/EventOverview";
 import EventStartTileValue from "../../../Components/EventView/EventStartTileValue";
 import { getOwnersFact } from "../../../Components/EventView/EventPeopleFacts";
@@ -93,6 +96,7 @@ import usePassOnPage, {
 import useHeroPostUpdate, {
   HeroPostUpdateControls,
 } from "../../../Components/EventNotes/useHeroPostUpdate";
+import { getDeclareIncidentFromAlertEpisodeAction } from "../../../Components/AlertEpisode/DeclareIncidentFromAlertEpisode";
 import { getAlertEpisodePrivateNoteKind } from "../../../Components/EventNotes/NoteKinds/AlertEpisodeNoteKinds";
 import { OnCallPageRecordType } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
 import RecordChannelMembersCard from "../../../Components/Workspace/RecordChannelMembersCard";
@@ -476,12 +480,16 @@ const AlertEpisodeView: FunctionComponent<
     peopleFacts.push(ownersFact);
   }
 
+  const declareIncidentAction: EventPanelAction | null =
+    getDeclareIncidentFromAlertEpisodeAction(modelId);
+
   return (
     <div className="space-y-5">
       <ChangeEpisodeState
         episodeId={modelId}
         peopleFacts={peopleFacts}
         secondaryActions={[
+          ...(declareIncidentAction ? [declareIncidentAction] : []),
           ...passOn.actions,
           ...heroPostUpdate.actions,
           ...getOpenInChatActions(channelLinks),

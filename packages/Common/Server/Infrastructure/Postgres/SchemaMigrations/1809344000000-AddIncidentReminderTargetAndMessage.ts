@@ -10,10 +10,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * only, or to both, with an optional custom prompt. Both columns are added
  * without rewriting existing rows.
  */
-export class AddIncidentReminderTargetAndMessage1809343000000
+export class AddIncidentReminderTargetAndMessage1809344000000
   implements MigrationInterface
 {
-  public name: string = "AddIncidentReminderTargetAndMessage1809343000000";
+  public name: string = "AddIncidentReminderTargetAndMessage1809344000000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(

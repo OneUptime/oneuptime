@@ -46,6 +46,7 @@ import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import { GroupingOptions } from "../../Utils/StartingStage";
 import MonitorRuleCriteriaCache from "../Utils/Rules/MonitorRuleCriteriaCache";
 import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
+import AffectedResourceGroupingKey from "../Utils/Rules/AffectedResourceGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
@@ -149,6 +150,7 @@ const GROUPING_RULE_SELECT: Select<IncidentGroupingRule> = {
   groupByIncidentLabels: true,
   groupByMonitorLabels: true,
   groupByConnectedServices: true,
+  groupByAffectedResource: true,
   // Time settings
   enableTimeWindow: true,
   timeWindowMinutes: true,
@@ -1050,6 +1052,15 @@ class IncidentGroupingEngineServiceClass {
       );
     }
 
+    if (rule.groupByAffectedResource) {
+      parts.push(
+        await AffectedResourceGroupingKey.getKeyPartForIncident({
+          incident: incident,
+          groupsByMonitor: Boolean(rule.groupByMonitor),
+        }),
+      );
+    }
+
     // If no group by options are enabled, all matching incidents go into a single episode
     return parts.join("|") || "default";
   }
@@ -1742,6 +1753,9 @@ class IncidentGroupingEngineServiceClass {
     }
     if (rule.groupByConnectedServices) {
       groupByParts.push("Connected Services");
+    }
+    if (rule.groupByAffectedResource) {
+      groupByParts.push("Affected Resource");
     }
 
     const groupByDescription: string =
