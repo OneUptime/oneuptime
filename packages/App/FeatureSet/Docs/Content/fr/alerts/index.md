@@ -59,7 +59,7 @@ Ouvrez **Alertes** depuis le menu **Produits** de la barre supérieure. La liste
 | **Alertes**           | **Toutes les alertes** et **Alertes actives**, dont le badge rouge compte les alertes pas encore résolues.                  |
 | **Épisodes** | **Tous les épisodes** et **Épisodes actifs** : les alertes liées, regroupées en un seul problème à traiter. |
 | **IA**                | **Analyses**, **Activité** et **Paramètres** : ce que OneUptime AI a appris de vos alertes, tout ce qu'il a fait et ce qu'il a le droit de faire. |
-| **Espace de travail** | **Slack**, **Microsoft Teams** et **Mattermost**, selon ce que le projet a connecté, ou **Connecter un espace de travail** s'il n'en a aucun. |
+| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrice**, selon ce que le projet a connecté, ou **Connecter un espace de travail** s'il n'en a aucun. |
 | **Règles** | **Toutes les règles**, **Règles de regroupement**, **Règles d'astreinte**, **Règles d'incident**, **Règles de propriétaire**, **Règles de runbook**, **Règles de confidentialité**, **Règles d'étiquettes**, **Règles de rappel**, **Journaux d'audit**. |
 | **Paramètres** | **États et gravités**, **Modèles et champs**, **Numérotation**, **Rétention des données**. |
 

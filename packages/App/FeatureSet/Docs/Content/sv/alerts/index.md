@@ -59,7 +59,7 @@ Utlös ett larm när ditt team bör titta innan någon utanför märker något, 
 | **Larm**     | **Alla larm** och **Aktiva larm**, där det röda märket räknar larmen som inte är lösta ännu.                     |
 | **Episoder** | **Alla episoder** och **Aktiva episoder**: relaterade larm samlade i ett problem att arbeta med. |
 | **AI**            | **Insikter**, **Aktivitet** och **Inställningar**: vad OneUptime AI har lärt sig av dina larm, allt den har gjort och vad den får göra. |
-| **Arbetsyta**     | **Slack**, **Microsoft Teams** och **Mattermost**, beroende på vad projektet har anslutit, eller **Anslut en arbetsyta** när det inte har någon av dem. |
+| **Arbetsyta**     | **Slack**, **Microsoft Teams**, **Mattermost** och **Matris**, beroende på vad projektet har anslutit, eller **Anslut en arbetsyta** när det inte har någon av dem. |
 | **Regler** | **Alla regler**, **Grupperingsregler**, **Jourregler**, **Incidentregler**, **Ägarregler**, **Runbook-regler**, **Sekretessregler**, **Etikettregler**, **Påminnelseregler**, **Granskningsloggar**. |
 | **Inställningar** | **Statusar och allvarlighetsgrad**, **Mallar och fält**, **Numrering**, **Datalagring**. |
 

@@ -59,7 +59,7 @@ Utløs et varsel når teamet ditt bør se på noe før noen utenfor merker det, 
 | **Varsler**       | **Alle varsler** og **Aktive varsler**, der det røde merket teller varslene som ikke er løst ennå.                          |
 | **Episoder** | **Alle episoder** og **Aktive episoder**: relaterte varsler samlet i ett problem å jobbe med. |
 | **KI**            | **Innsikt**, **Aktivitet** og **Innstillinger**: hva OneUptime AI har lært av varslene dine, alt den har gjort, og hva den har lov til. |
-| **Arbeidsområde** | **Slack**, **Microsoft Teams** og **Mattermost**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
+| **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrise**, avhengig av hva prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen av dem. |
 | **Regler** | **Alle regler**, **Grupperingsregler**, **Vaktregler**, **Hendelsesregler**, **Eierregler**, **Runbook-regler**, **Personvernregler**, **Etikettregler**, **Påminnelsesregler**, **Revisjonslogger**. |
 | **Innstillinger** | **Tilstander og alvorlighetsgrad**, **Maler og felt**, **Nummerering**, **Dataoppbevaring**. |
 

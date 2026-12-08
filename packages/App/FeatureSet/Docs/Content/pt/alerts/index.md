@@ -59,7 +59,7 @@ Abra **Alertas** no menu **Produtos** da barra superior. A lista de alertas fica
 | **Alertas**            | **Todos os alertas** e **Alertas ativos**, cujo selo vermelho conta os alertas que ainda não foram resolvidos.              |
 | **Episódios** | **Todos os episódios** e **Episódios ativos**: alertas relacionados, agrupados em um único problema para trabalhar. |
 | **IA**                 | **Insights**, **Atividade** e **Configurações**: o que o OneUptime AI aprendeu com seus alertas, tudo o que fez e o que pode fazer. |
-| **Espaço de trabalho** | **Slack**, **Microsoft Teams** e **Mattermost**, conforme o que o projeto conectou, ou **Conectar um espaço de trabalho** quando não tem nenhum. |
+| **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matriz**, conforme o que o projeto conectou, ou **Conectar um espaço de trabalho** quando não tem nenhum. |
 | **Regras** | **Todas as regras**, **Regras de agrupamento**, **Regras de plantão**, **Regras de incidentes**, **Regras de proprietário**, **Regras de runbook**, **Regras de privacidade**, **Regras de Rótulos**, **Regras de lembrete**, **Registros de auditoria**. |
 | **Configurações** | **Estados e gravidades**, **Modelos e campos**, **Numeração**, **Retenção de dados**. |
 

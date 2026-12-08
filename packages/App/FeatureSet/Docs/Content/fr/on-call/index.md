@@ -90,7 +90,7 @@ Ouvrez **Astreinte** depuis le menu **Produits** de la barre supérieure. Il s'o
 | **Plannings** | **Plannings d'astreinte**, **Chronologie des astreintes**, **Remplacements d'utilisateur** : qui remplace quelqu'un pendant son absence, **Calendriers de jours fériés** : les jours fériés, enregistrés une seule fois pour les couches et les heures ouvrées qui les excluent, et **Flux de calendrier** |
 | **Avancé** | **Journaux d'exécution** et **Politiques archivées** |
 | **Rapports** | **Temps d'astreinte de l'utilisateur** : combien de temps chaque personne a été d'astreinte |
-| **Espace de travail** | **Slack**, **Microsoft Teams** et **Mattermost** : des règles qui publient les événements d'astreinte dans un canal |
+| **Espace de travail** | **Slack**, **Microsoft Teams**, **Mattermost** et **Matrice** : des règles qui publient les événements d'astreinte dans un canal |
 | **Paramètres** | **Champs personnalisés**, **Règles d'étiquettes** et **Règles de propriétaire** |
 | **Développeurs** | **Terraform**, **Crossplane**, **API**, **CLI** et **Assistants IA** : l'astreinte configurée par le code |
 
