@@ -49,6 +49,7 @@ const countMock: MockFunction = getJestMockFunction();
 const countByGroupMock: MockFunction = getJestMockFunction();
 const postMock: MockFunction = getJestMockFunction();
 const analyticsGetListMock: MockFunction = getJestMockFunction();
+const updateByIdMock: MockFunction = getJestMockFunction();
 
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
@@ -66,8 +67,8 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       getCommonHeaders: () => {
         return {};
       },
-      updateById: () => {
-        return Promise.resolve();
+      updateById: (...args: Array<any>) => {
+        return updateByIdMock(...args);
       },
     },
   };
@@ -111,6 +112,7 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
 });
 
 import ExceptionsViewer from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionsViewer";
+import { EXCEPTION_LIST_SELECT } from "../../../../App/FeatureSet/Dashboard/src/Components/Exceptions/ExceptionListRead";
 import TelemetryFirstStepsEmptyState from "../../../../App/FeatureSet/Dashboard/src/Components/Telemetry/TelemetryFirstStepsEmptyState";
 import { NO_MATCH_FINGERPRINT } from "../../../../App/FeatureSet/Dashboard/src/Utils/ExceptionsAttributeScope";
 import { NO_MATCH_ENTITY_ID } from "../../../../App/FeatureSet/Dashboard/src/Utils/ExceptionsSearchQuery";
@@ -155,6 +157,7 @@ type ModelType = { new (): unknown };
 interface ListArgs {
   modelType: ModelType;
   query: Record<string, unknown>;
+  select?: unknown;
   skip: number;
   limit: number;
 }
@@ -308,6 +311,10 @@ beforeEach(() => {
   countByGroupMock.mockReset();
   postMock.mockReset();
   analyticsGetListMock.mockReset();
+  updateByIdMock.mockReset();
+  updateByIdMock.mockImplementation(async () => {
+    return undefined;
+  });
 
   getListMock.mockImplementation(async (args: unknown) => {
     const modelType: ModelType = (args as ListArgs).modelType;
@@ -928,5 +935,276 @@ describe("the Unresolved page asks whether the project has any exception only of
 
     expect(listReads()).toHaveLength(3);
     expect(projectWideCounts()).toHaveLength(1);
+  });
+});
+
+describe("REGRESSION #13476: only the newest read of the list shown lands on it", () => {
+  /*
+   * Two quick filter changes put two reads of the list out at once, and
+   * each landed as it came back: the older one, back last, put its rows -
+   * for a filter no longer selected - and their total over the newer
+   * list's, or put its error in their place. The Split toggle's count and
+   * the Error Class counts already dropped an answer for a list no longer
+   * shown (isCancelled); now the list's own read does too.
+   */
+
+  // A read of the list's page, out until the test answers it.
+  interface HeldListRead {
+    query: Record<string, unknown>;
+    answer: (rows: Array<TelemetryException>, count: number) => Promise<void>;
+    fail: (message: string) => Promise<void>;
+  }
+
+  /*
+   * From now on each read of the list's page waits for the test to answer
+   * it, in whatever order it likes. Every other read answers as before.
+   */
+  function holdListReads(): Array<HeldListRead> {
+    const held: Array<HeldListRead> = [];
+    const fallback: ((...args: Array<any>) => any) | undefined =
+      getListMock.getMockImplementation();
+
+    getListMock.mockImplementation((args: unknown): Promise<unknown> => {
+      const read: ListArgs = args as ListArgs;
+
+      if (
+        read.modelType !== TelemetryException ||
+        read.select !== EXCEPTION_LIST_SELECT
+      ) {
+        return fallback!(args);
+      }
+
+      return new Promise<unknown>(
+        (
+          resolve: (value: unknown) => void,
+          reject: (reason: Error) => void,
+        ): void => {
+          held.push({
+            query: read.query,
+            answer: async (
+              rows: Array<TelemetryException>,
+              count: number,
+            ): Promise<void> => {
+              await act(async () => {
+                resolve({ data: rows, count: count });
+              });
+              await settle();
+            },
+            fail: async (message: string): Promise<void> => {
+              await act(async () => {
+                reject(new Error(message));
+              });
+              await settle();
+            },
+          });
+        },
+      );
+    });
+
+    return held;
+  }
+
+  function exceptionOf(type: string, message: string): TelemetryException {
+    const exception: TelemetryException = new TelemetryException();
+    exception.exceptionType = type;
+    exception.message = message;
+    exception.fingerprint = `fp-${message}`;
+    return exception;
+  }
+
+  // The rows the list shows, by their messages.
+  function shownMessages(): Array<string> {
+    return (viewerProps.items as Array<TelemetryException>).map(
+      (exception: TelemetryException): string => {
+        return exception.message || "";
+      },
+    );
+  }
+
+  // Exception Type is `type`, in place of any type chosen before: one change.
+  async function filterByType(type: string): Promise<void> {
+    await act(async () => {
+      for (const chip of viewerProps.activeFilters as Array<{
+        facetKey: string;
+        value: string;
+      }>) {
+        if (chip.facetKey === "exceptionType") {
+          viewerProps.onRemoveFilter(chip.facetKey, chip.value);
+        }
+      }
+      viewerProps.onFacetInclude("exceptionType", type);
+    });
+    await settle();
+  }
+
+  function typesAskedFor(held: Array<HeldListRead>): Array<unknown> {
+    return held.map((read: HeldListRead): unknown => {
+      return read.query["exceptionType"];
+    });
+  }
+
+  test("two quick filter changes, the older read back last: the list keeps the newer one's rows and their total", async () => {
+    await openAt("");
+    const held: Array<HeldListRead> = holdListReads();
+
+    await filterByType("TypeError");
+    await filterByType("RangeError");
+
+    // Both out at once.
+    expect(typesAskedFor(held)).toEqual(["TypeError", "RangeError"]);
+
+    await held[1]!.answer([exceptionOf("RangeError", "x is out of range")], 3);
+
+    expect(shownMessages()).toEqual(["x is out of range"]);
+    expect(viewerProps.totalCount).toBe(3);
+
+    // Before the fix: TypeError's two rows, and its total of 12.
+    await held[0]!.answer(
+      [
+        exceptionOf("TypeError", "x is undefined"),
+        exceptionOf("TypeError", "y is not a function"),
+      ],
+      12,
+    );
+
+    expect(shownMessages()).toEqual(["x is out of range"]);
+    expect(viewerProps.totalCount).toBe(3);
+    expect(viewerProps.isLoading).toBe(false);
+    expect(viewerProps.error).toBeUndefined();
+  });
+
+  test("the older read failing after the newer one landed says nothing over the newer list", async () => {
+    await openAt("");
+    const held: Array<HeldListRead> = holdListReads();
+
+    await filterByType("TypeError");
+    await filterByType("RangeError");
+    await held[1]!.answer([exceptionOf("RangeError", "x is out of range")], 3);
+
+    // Before the fix: its error, in place of the newer list's rows.
+    await held[0]!.fail("The exceptions could not be read");
+
+    expect(viewerProps.error).toBeUndefined();
+    expect(shownMessages()).toEqual(["x is out of range"]);
+    expect(viewerProps.totalCount).toBe(3);
+    expect(viewerProps.isLoading).toBe(false);
+  });
+
+  test("the older read back first, the newer still out: nothing of it lands, and the list reads as loading until the newer one does", async () => {
+    await openAt("");
+    const held: Array<HeldListRead> = holdListReads();
+
+    await filterByType("TypeError");
+    await filterByType("RangeError");
+
+    // Before the fix: TypeError's row and total, and no longer loading.
+    await held[0]!.answer([exceptionOf("TypeError", "x is undefined")], 12);
+
+    expect(viewerProps.isLoading).toBe(true);
+    expect(shownMessages()).toEqual(["checkout timed out"]);
+    expect(viewerProps.totalCount).toBe(40);
+
+    await held[1]!.answer([exceptionOf("RangeError", "x is out of range")], 3);
+
+    expect(viewerProps.isLoading).toBe(false);
+    expect(shownMessages()).toEqual(["x is out of range"]);
+    expect(viewerProps.totalCount).toBe(3);
+  });
+
+  test("a change whose read is held - a `@service:` token waiting for its names - drops the read still out for the list before it", async () => {
+    await openAt("");
+    const held: Array<HeldListRead> = holdListReads();
+
+    await filterByType("TypeError");
+    expect(held).toHaveLength(1);
+
+    // The new list's read waits for the service names: none goes out.
+    serviceListGate = defer();
+    await act(async () => {
+      viewerProps.onSearchChange("@service:checkout-api");
+    });
+    await act(async () => {
+      viewerProps.onSearchSubmit();
+    });
+    await settle();
+
+    expect(held).toHaveLength(1);
+
+    // Before the fix: TypeError's row and total, from every service.
+    await held[0]!.answer([exceptionOf("TypeError", "x is undefined")], 12);
+
+    expect(shownMessages()).toEqual(["checkout timed out"]);
+    expect(viewerProps.totalCount).toBe(40);
+    expect(viewerProps.isLoading).toBe(true);
+
+    // The names are in: the new list's read goes out, and lands.
+    await act(async () => {
+      serviceListGate!.resolve();
+    });
+    await settle();
+
+    expect(held).toHaveLength(2);
+    expect(held[1]!.query["primaryEntityId"]).toBe(SERVICE_ID);
+    expect(held[1]!.query["exceptionType"]).toBe("TypeError");
+
+    await held[1]!.answer([exceptionOf("TypeError", "cart is undefined")], 2);
+
+    expect(shownMessages()).toEqual(["cart is undefined"]);
+    expect(viewerProps.totalCount).toBe(2);
+    expect(viewerProps.isLoading).toBe(false);
+  });
+
+  test("a row's Resolve, its write back after a filter change, reads the list the filter shows - not the one it was clicked on", async () => {
+    const held: Array<HeldListRead> = holdListReads();
+    await openAt("");
+
+    const clicked: TelemetryException = exceptionOf(
+      "RangeError",
+      "x is out of range",
+    );
+    clicked.id = new ObjectID("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    await held[0]!.answer([clicked], 1);
+
+    // Resolve, in the row's menu: its write is out.
+    const write: Deferred = defer();
+    updateByIdMock.mockImplementation(async () => {
+      await write.promise;
+    });
+    const resolve: any = viewerProps
+      .renderRow(clicked)
+      .props.actionButtons.find((button: { title: string }): boolean => {
+        return button.title === "Resolve";
+      });
+    let isDone: boolean = false;
+    await act(async () => {
+      void resolve.onClick(
+        clicked,
+        (): void => {
+          isDone = true;
+        },
+        (): void => {},
+      );
+    });
+
+    // Meanwhile, a filter.
+    await filterByType("TypeError");
+    expect(typesAskedFor(held)).toEqual([undefined, "TypeError"]);
+
+    // The write is back, and the list is read again.
+    await act(async () => {
+      write.resolve();
+    });
+    await settle();
+
+    expect(isDone).toBe(true);
+    expect(updateByIdMock).toHaveBeenCalledTimes(1);
+    // Before the fix: read again without the filter, as the list it was clicked on.
+    expect(typesAskedFor(held)).toEqual([undefined, "TypeError", "TypeError"]);
+
+    await held[2]!.answer([exceptionOf("TypeError", "x is undefined")], 1);
+    await held[1]!.answer([], 0);
+
+    expect(shownMessages()).toEqual(["x is undefined"]);
+    expect(viewerProps.totalCount).toBe(1);
   });
 });

@@ -2178,8 +2178,24 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     texts: hashedAddressSearchTexts,
   });
 
+  /*
+   * Bumped by every read of the list, when the list it was sent for is no
+   * longer the one shown (below), and on unmount: a read's answer - its
+   * rows, their total, why it failed - lands only while no newer read has
+   * started (#13476). Two reads out at once, after two quick filter
+   * changes, landed in the order they came back: the older one, landing
+   * last, put its rows for a filter no longer selected over the newer
+   * list's, or its error.
+   */
+  const listReadSequenceRef: React.MutableRefObject<number> = useRef<number>(0);
+
   // Fetch exceptions
   const fetchExceptions: () => Promise<void> = useCallback(async () => {
+    const sequence: number = ++listReadSequenceRef.current;
+    const isNewest: () => boolean = (): boolean => {
+      return listReadSequenceRef.current === sequence;
+    };
+
     setIsLoading(true);
     setError("");
     const readWindow: InBetween<Date> =
@@ -2195,17 +2211,39 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
           select: EXCEPTION_LIST_SELECT,
           sort: getExceptionListSortOrder(sort) as never,
         });
+
+      if (!isNewest()) {
+        return;
+      }
+
       setExceptions(result.data || []);
       setListWindow(readWindow);
       setListQuery(query);
       setTotalCount(result.count);
       setHasListAnswered(true);
     } catch (err) {
+      if (!isNewest()) {
+        return;
+      }
+
       setError(API.getFriendlyMessage(err));
     } finally {
-      setIsLoading(false);
+      // Only the newest read ends the loading: the list waits for its answer.
+      if (isNewest()) {
+        setIsLoading(false);
+      }
     }
   }, [query, page, pageSize, sort, timeRange]);
+
+  /*
+   * The read of the list as it is now. A row's Resolve, Archive or Assign
+   * to me reads the list again once its write is back, from the render it
+   * was clicked in: had a filter moved the list on meanwhile, that render's
+   * read, the newest, would put the last list's rows back.
+   */
+  const fetchExceptionsRef: React.MutableRefObject<() => Promise<void>> =
+    useRef<() => Promise<void>>(fetchExceptions);
+  fetchExceptionsRef.current = fetchExceptions;
 
   /*
    * The page's affected users and trend charts, in one request once its
@@ -2275,11 +2313,20 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   }, [exceptions]);
 
   useEffect(() => {
-    if (holdsReads) {
-      return;
+    if (!holdsReads) {
+      void fetchExceptions();
     }
 
-    void fetchExceptions();
+    /*
+     * The list changed - its query, page, size or order - or its reads are
+     * held, or the viewer is gone: a read still out is for a list no longer
+     * shown, and its answer is dropped, as the Split toggle's count and the
+     * Error Class counts drop theirs (isCancelled), even while the new
+     * list's read waits to go out.
+     */
+    return () => {
+      listReadSequenceRef.current++;
+    };
   }, [fetchExceptions, holdsReads]);
 
   // Fetch histogram (occurrences over time, split by handled/unhandled)
@@ -3541,12 +3588,12 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
   /*
    * Resolve or Reopen, Archive or Unarchive in each row's ⋯ menu, as the
    * exception's page offers them; the list and its chart are read again
-   * after each.
+   * after each, the list as it is by then (fetchExceptionsRef).
    */
   const exceptionRowActions: Array<ActionButtonSchema<TelemetryException>> = [
     ...getExceptionRowActions({
       onChanged: (): void => {
-        void fetchExceptions();
+        void fetchExceptionsRef.current();
         void fetchHistogram();
       },
     }),
@@ -3554,7 +3601,7 @@ const ExceptionsViewer: FunctionComponent<ExceptionsViewerProps> = (
     ...getExceptionAssignmentRowActions({
       currentUserId: UserUtil.getUserId(),
       onChanged: (): void => {
-        void fetchExceptions();
+        void fetchExceptionsRef.current();
       },
     }),
   ];
