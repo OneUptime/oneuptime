@@ -226,6 +226,7 @@ describe("AlertEpisode:AutoResolve", () => {
         "alertGroupingRuleId",
         "allAlertsResolvedAt",
         "currentAlertStateId",
+        "isFlapping",
         "projectId",
       ]);
     }
@@ -254,6 +255,7 @@ describe("AlertEpisode:AutoResolve", () => {
         groupingRuleId: RULE_ID,
         allMembersResolvedAt: new Date("2026-11-14T09:00:00.000Z"),
         currentStateId: null,
+        isFlapping: false,
       },
     ]);
   });
@@ -262,6 +264,8 @@ describe("AlertEpisode:AutoResolve", () => {
     const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
     rule.enableResolveDelay = true;
     rule.resolveDelayMinutes = 15;
+    rule.enableFlappingDetection = true;
+    rule.flappingCooldownMinutes = 20;
     ruleService.findBy.mockResolvedValue([rule]);
 
     const rules: Map<string, AutoResolveRule> =
@@ -269,6 +273,8 @@ describe("AlertEpisode:AutoResolve", () => {
     expect(rules.get(RULE_ID.toString())).toEqual({
       enableResolveDelay: true,
       resolveDelayMinutes: 15,
+      enableFlappingDetection: true,
+      flappingCooldownMinutes: 20,
     });
     expect(ruleService.findBy).toHaveBeenCalledTimes(1);
 
@@ -434,6 +440,48 @@ describe("AlertEpisode:AutoResolve", () => {
     } finally {
       run.mockRestore();
     }
+  });
+
+  test("holds a flapping episode open until its rule's flapping cooldown elapses", async () => {
+    const episode: AlertEpisode = new AlertEpisode(EPISODE_ID);
+    episode.projectId = PROJECT_ID;
+    episode.alertGroupingRuleId = RULE_ID;
+    episode.isFlapping = true;
+    // Resolved 5 minutes ago: past resolveDelayMinutes (2), but still inside flappingCooldownMinutes (20)
+    episode.allAlertsResolvedAt = new Date(Date.now() - 5 * 60 * 1000);
+    episodeService.findBy.mockResolvedValue([episode]);
+
+    const rule: AlertGroupingRule = new AlertGroupingRule(RULE_ID);
+    rule.enableResolveDelay = true;
+    rule.resolveDelayMinutes = 2;
+    rule.enableFlappingDetection = true;
+    rule.flappingCooldownMinutes = 20;
+    ruleService.findBy.mockResolvedValue([rule]);
+
+    const resolved: AlertState = new AlertState();
+    resolved.projectId = PROJECT_ID;
+    resolved.order = 3;
+    resolved.isResolvedState = true;
+    stateService.findBy.mockResolvedValue([resolved]);
+
+    mockMemberQuery.mockResolvedValue([
+      { episodeId: EPISODE_ID.toString(), memberCount: 3, unresolvedCount: 0 },
+    ]);
+
+    await mockCapturedJobs[JOB_NAME]!.run();
+
+    expect(episodeService.resolveEpisode).not.toHaveBeenCalled();
+
+    // Once past the 20-minute flapping cooldown, it resolves cleanly
+    episode.allAlertsResolvedAt = new Date(Date.now() - 25 * 60 * 1000);
+    await mockCapturedJobs[JOB_NAME]!.run();
+
+    expect(episodeService.resolveEpisode).toHaveBeenCalledWith(
+      EPISODE_ID,
+      undefined,
+      false,
+      EPISODE_RESOLVED_ALL_ALERTS_RESOLVED,
+    );
   });
 
   test("a run that fails is logged, and fails the job: the next minute tries again", async () => {

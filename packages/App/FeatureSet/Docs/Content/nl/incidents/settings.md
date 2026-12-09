@@ -680,7 +680,7 @@ Ook een eigenaarsregel voor incidenten kan bij teams horen: **Verantwoordelijke 
 
 **Incidenten → Regels → Groeperingsregels** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) brengt verwante incidenten samen in één episode. Valt een database uit en openen 20 monitoren binnen vijf minuten incidenten, dan kan een regel alle 20 in één episode zetten die je team in één keer bevestigt en oplost. **Waarschuwingen → Regels → Groeperingsregels** doet hetzelfde voor waarschuwingen.
 
-**Begin vanuit een sjabloon.** Een project zonder groeperingsregels ziet zes kant-en-klare regels in plaats van de lege lijst; zodra er regels zijn, opent **Maken op basis van sjabloon** op de kaart dezelfde zes. **Regel toevoegen** slaat er met één klik een op — ingeschakeld, aan het eind van de lijst, en geldend voor elk nieuw incident. Bewerk hem daarna zoals elke andere regel.
+**Begin vanuit een sjabloon.** Een project zonder groeperingsregels ziet zeven kant-en-klare regels in plaats van de lege lijst; zodra er regels zijn, opent **Maken op basis van sjabloon** op de kaart dezelfde zeven. **Regel toevoegen** slaat er met één klik een op — ingeschakeld, aan het eind van de lijst, en geldend voor elk nieuw incident. Bewerk hem daarna zoals elke andere regel.
 
 | Sjabloon                                             | Groepeert                                                  | Tijdvenster |
 | ---------------------------------------------------- | ---------------------------------------------------------- | ----------- |
@@ -690,6 +690,7 @@ Ook een eigenaarsregel voor incidenten kan bij teams horen: **Verantwoordelijke 
 | **Incidenten van verbonden services groeperen** | Eén episode voor services die elkaar aanroepen op de servicekaart | 30 minuten  |
 | **Incidenten groeperen op ernst**                    | Eén episode per ernst                                      | 30 minuten  |
 | **Herhalingen van hetzelfde incident groeperen**     | Eén episode per incidenttitel, getallen en hoofdletters genegeerd | 1 uur |
+| **Flapperende incidenten samenvoegen** | Eén episode per monitor met 10 minuten oplosvertraging en 30 minuten heropeningsvenster | 30 minuten |
 
 **Of beantwoord twee vragen.** **Aangepaste regel maken**, of de aanmaakknop van de kaart, opent een formulier dat al als werkende regel begint:
 

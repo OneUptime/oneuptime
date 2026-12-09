@@ -807,4 +807,55 @@ describe("StatusPageLivePreview", () => {
       expect(loadRuntime).not.toHaveBeenCalled();
     });
   });
+
+  test("renders straight uptime bars with whole-pixel gaps matching the public status page (#13513)", async () => {
+    const statusPage: StatusPage = new StatusPage();
+    statusPage._id = STATUS_PAGE_ID.toString();
+    statusPage.name = "Acme Status";
+    statusPage.theme = StatusPageTheme.Light;
+
+    getItemMock.mockResolvedValue(statusPage);
+    getListMock.mockResolvedValue({ data: [], count: 0 });
+
+    render(
+      <StatusPageLivePreview statusPageId={STATUS_PAGE_ID} refreshToken={0} />,
+    );
+
+    const canvas: HTMLElement = await screen.findByTestId(
+      STATUS_PAGE_LIVE_PREVIEW_CANVAS_TEST_ID,
+    );
+
+    const bars: NodeListOf<HTMLElement> = canvas.querySelectorAll(
+      ".status-page-uptime-bar",
+    );
+
+    expect(bars.length).toBeGreaterThan(0);
+
+    const ROUNDED_CORNER_PATTERN: RegExp = /(?:^|:)rounded(?!-none$)(?:-|$)/;
+    const FRACTIONAL_GAP_PATTERN: RegExp = /(?:^|:)gap-\[\d+\.\d+px\]$/;
+
+    for (const bar of Array.from(bars)) {
+      const barTokens: Array<string> = bar.className
+        .split(/\s+/)
+        .filter(Boolean);
+
+      expect(barTokens).toContain("rounded-none");
+      expect(
+        barTokens.filter((token: string) => {
+          return ROUNDED_CORNER_PATTERN.test(token);
+        }),
+      ).toEqual([]);
+
+      const parentTokens: Array<string> = (bar.parentElement?.className || "")
+        .split(/\s+/)
+        .filter(Boolean);
+
+      expect(parentTokens).toContain("gap-[2px]");
+      expect(
+        parentTokens.filter((token: string) => {
+          return FRACTIONAL_GAP_PATTERN.test(token);
+        }),
+      ).toEqual([]);
+    }
+  });
 });

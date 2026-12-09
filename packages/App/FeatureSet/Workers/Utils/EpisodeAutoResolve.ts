@@ -7,6 +7,7 @@ import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
+import { getEffectiveResolveDelayMinutes } from "Common/Utils/Episode/EpisodeFlapping";
 import { StateListType } from "Common/Utils/StateOrder";
 
 /*
@@ -46,11 +47,15 @@ export interface AutoResolveEpisode {
   allMembersResolvedAt: Date | null;
   // The episode's own current state, to see whether it is already acknowledged.
   currentStateId?: ObjectID | null | undefined;
+  // True while the episode is marked flapping (extends resolve delay by rule cooldown).
+  isFlapping?: boolean | undefined;
 }
 
 export interface AutoResolveRule {
   enableResolveDelay: boolean;
   resolveDelayMinutes: number;
+  enableFlappingDetection?: boolean | undefined;
+  flappingCooldownMinutes?: number | undefined;
 }
 
 /*
@@ -157,6 +162,7 @@ export function decideEpisodeAutoResolve(data: {
   now: Date;
   hasAcknowledgedState?: boolean | undefined;
   isEpisodeAcknowledged?: boolean | undefined;
+  isFlapping?: boolean | undefined;
 }): EpisodeAutoResolveDecision {
   // An episode with no members is left as it is.
   if (data.counts.memberCount === 0) {
@@ -176,10 +182,13 @@ export function decideEpisodeAutoResolve(data: {
       : { resolve: false };
   }
 
-  const delayMinutes: number =
-    data.rule?.enableResolveDelay && data.rule.resolveDelayMinutes > 0
-      ? data.rule.resolveDelayMinutes
-      : 0;
+  const delayMinutes: number = getEffectiveResolveDelayMinutes({
+    enableResolveDelay: data.rule?.enableResolveDelay,
+    resolveDelayMinutes: data.rule?.resolveDelayMinutes,
+    enableFlappingDetection: data.rule?.enableFlappingDetection,
+    flappingCooldownMinutes: data.rule?.flappingCooldownMinutes,
+    isFlapping: data.isFlapping,
+  });
 
   if (data.counts.unresolvedCount > 0) {
     // A member is open again: the episode is not all resolved any more.
@@ -350,6 +359,7 @@ export default async function runEpisodeAutoResolve(data: {
           allMembersResolvedAt: episode.allMembersResolvedAt,
           rule: rule,
           now: now,
+          isFlapping: episode.isFlapping,
         });
 
         if (
@@ -469,6 +479,7 @@ async function writeEpisode(data: {
         allMembersResolvedAt: item.episode.allMembersResolvedAt,
         rule: item.rule,
         now: item.now,
+        isFlapping: item.episode.isFlapping,
       });
 
       if (decision.setAllMembersResolvedAt !== undefined) {

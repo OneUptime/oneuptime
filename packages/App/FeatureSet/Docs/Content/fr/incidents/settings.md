@@ -680,7 +680,7 @@ Une règle de propriétaires d'incident peut aussi appartenir à des équipes : 
 
 **Incidents → Règles → Règles de regroupement** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) regroupe les incidents liés dans un épisode. Quand une base de données tombe et que 20 moniteurs ouvrent des incidents en cinq minutes, une règle peut placer les 20 dans un épisode que votre équipe prend en compte et résout d'un seul tenant. **Alertes → Règles → Règles de regroupement** fait de même pour les alertes.
 
-**Partir d'un modèle.** Un projet sans règle de regroupement voit six règles toutes prêtes à la place de la liste vide ; une fois qu'il y a des règles, **Créer à partir d'un modèle** sur la carte ouvre les mêmes six. **Ajouter une règle** en enregistre une en un clic — activée, à la fin de la liste, et s'appliquant à chaque nouvel incident. Modifiez-la ensuite comme n'importe quelle autre règle.
+**Partir d'un modèle.** Un projet sans règle de regroupement voit sept règles toutes prêtes à la place de la liste vide ; une fois qu'il y a des règles, **Créer à partir d'un modèle** sur la carte ouvre les mêmes sept. **Ajouter une règle** en enregistre une en un clic — activée, à la fin de la liste, et s'appliquant à chaque nouvel incident. Modifiez-la ensuite comme n'importe quelle autre règle.
 
 | Modèle                                              | Regroupe                                                     | Fenêtre de temps |
 | --------------------------------------------------- | ------------------------------------------------------------ | ---------------- |
@@ -690,6 +690,7 @@ Une règle de propriétaires d'incident peut aussi appartenir à des équipes : 
 | **Regrouper les incidents des services connectés** | Un épisode pour les services qui s'appellent entre eux sur la carte des services | 30 minutes       |
 | **Regrouper les incidents par gravité**             | Un épisode par gravité                                       | 30 minutes       |
 | **Regrouper les répétitions d'un même incident**    | Un épisode par titre d'incident, chiffres et casse ignorés   | 1 heure          |
+| **Consolider les incidents instables** | Un épisode par moniteur avec un délai de résolution de 10 minutes et une fenêtre de réouverture de 30 minutes | 30 minutes |
 
 **Ou répondre à deux questions.** **Créer une règle personnalisée**, ou le bouton de création de la carte, ouvre un formulaire qui démarre comme une règle opérationnelle :
 

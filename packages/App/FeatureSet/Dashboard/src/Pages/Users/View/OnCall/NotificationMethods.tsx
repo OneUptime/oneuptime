@@ -516,18 +516,18 @@ const UserViewNotificationMethods: FunctionComponent<
       }
 
       setShowAddModal(false);
-      await loadMethods();
 
       /*
-       * The readiness tiles on the section's other page count verified methods,
-       * and the one just added is not verified — but "1 unverified" is exactly
-       * the state the admin needs to see, and a cached summary would show
-       * neither. `refresh` skips the service's 60s cache for the same reason
-       * the Recheck button does.
+       * Await readiness alongside loadMethods so switching immediately to
+       * How to Reach Me never renders the pre-add method choices while the
+       * refresh is still in flight. `refresh` skips the service's 60s cache.
        */
-      context.reloadReadiness(true).catch(() => {
-        // The readiness surface owns its own error state.
-      });
+      await Promise.all([
+        loadMethods(),
+        context.reloadReadiness(true).catch(() => {
+          // The readiness surface owns its own error state.
+        }),
+      ]);
     } catch (err) {
       setAddError(API.getFriendlyMessage(err));
     } finally {
@@ -564,16 +564,18 @@ const UserViewNotificationMethods: FunctionComponent<
       }
 
       setMethodToReplace(null);
-      await loadMethods();
+
+      await Promise.all([
+        loadMethods(),
+        context.reloadReadiness(true).catch(() => {
+          // The readiness surface owns its own error state.
+        }),
+      ]);
 
       Toast.success(
         translator.translateText("Notification method updated") ||
           "Notification method updated",
       );
-
-      context.reloadReadiness(true).catch(() => {
-        // The readiness surface owns its own error state.
-      });
     } catch (err) {
       setReplaceError(API.getFriendlyMessage(err));
     } finally {
@@ -638,11 +640,13 @@ const UserViewNotificationMethods: FunctionComponent<
 
       setMethodToDelete(null);
       setDeletionPreview(null);
-      await loadMethods();
 
-      context.reloadReadiness(true).catch(() => {
-        // The readiness surface owns its own error state.
-      });
+      await Promise.all([
+        loadMethods(),
+        context.reloadReadiness(true).catch(() => {
+          // The readiness surface owns its own error state.
+        }),
+      ]);
     } catch (err) {
       setDeleteError(API.getFriendlyMessage(err));
     } finally {

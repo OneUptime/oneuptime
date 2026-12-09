@@ -39,9 +39,18 @@ import EpisodeMembershipLock, {
   EpisodeOpenState,
   getEpisodeOpenState,
 } from "../Utils/Episode/EpisodeMembershipLock";
-import { Red500 } from "../../Types/BrandColors";
+import { Red500, Yellow500 } from "../../Types/BrandColors";
 import AlertFeedService from "./AlertFeedService";
+import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
 import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
+import { AlertEpisodeFeedEventType } from "../../Models/DatabaseModels/AlertEpisodeFeed";
+import PositiveNumber from "../../Types/PositiveNumber";
+import {
+  EffectiveFlappingConfig,
+  EvaluateEpisodeFlappingResult,
+  evaluateEpisodeFlapping,
+  getEffectiveFlappingConfig,
+} from "../../Utils/Episode/EpisodeFlapping";
 import { getEpisodeNotOpenedFeedMarkdown } from "../Utils/Rules/GroupingRuleEpisodeNotOpened";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
@@ -87,6 +96,15 @@ export interface GroupingResult {
    * an episode, and this one waits with them (GroupingRuleEpisodeWait).
    */
   isWaitingForMore?: boolean;
+  /*
+   * True when the matching rule suppresses individual alert notifications
+   * (on-call paging, owner creation emails, workspace chat broadcasts, video
+   * calls, and reminders) so only the episode notifies responders.
+   */
+  suppressAlertNotifications?: boolean;
+  matchedRuleName?: string;
+  isFlapping?: boolean;
+  enteredFlapping?: boolean;
 }
 
 /*
@@ -147,6 +165,7 @@ const GROUPING_RULE_SELECT: Select<AlertGroupingRule> = {
   alertDescriptionPattern: true,
   monitorNamePattern: true,
   monitorDescriptionPattern: true,
+  monitorType: true,
   // Group by fields
   groupByMonitor: true,
   groupBySeverity: true,
@@ -155,12 +174,20 @@ const GROUPING_RULE_SELECT: Select<AlertGroupingRule> = {
   groupByMonitorLabels: true,
   groupByConnectedServices: true,
   groupByAffectedResource: true,
+  groupBySeriesFingerprint: true,
   // Time settings
   enableTimeWindow: true,
   timeWindowMinutes: true,
   // How many matching alerts it waits for
   enableMinimumAlertCount: true,
   minimumAlertCount: true,
+  // Flapping detection & dampening
+  enableFlappingDetection: true,
+  flappingAlertCountThreshold: true,
+  flappingWindowMinutes: true,
+  flappingCooldownMinutes: true,
+  // Notification suppression
+  suppressAlertNotifications: true,
   episodeTitleTemplate: true,
   episodeDescriptionTemplate: true,
   enableResolveDelay: true,
@@ -333,6 +360,7 @@ class AlertGroupingEngineServiceClass {
         "alertDescriptionPattern",
         "monitorNamePattern",
         "monitorDescriptionPattern",
+        "monitorType",
       ],
       emptyResult: true,
       matchesLegacyRule: async (
@@ -406,11 +434,12 @@ class AlertGroupingEngineServiceClass {
       }
     }
 
-    // Check monitor-related criteria (labels, name pattern, description pattern)
+    // Check monitor-related criteria (labels, name pattern, description pattern, monitor type)
     const hasMonitorCriteria: boolean = Boolean(
       (rule.monitorLabels && rule.monitorLabels.length > 0) ||
         rule.monitorNamePattern ||
-        rule.monitorDescriptionPattern,
+        rule.monitorDescriptionPattern ||
+        rule.monitorType,
     );
 
     if (hasMonitorCriteria) {
@@ -426,6 +455,7 @@ class AlertGroupingEngineServiceClass {
             select: {
               name: true,
               description: true,
+              monitorType: true,
               labels: {
                 _id: true,
               },
@@ -436,6 +466,11 @@ class AlertGroupingEngineServiceClass {
           });
 
       if (!monitor) {
+        return false;
+      }
+
+      // Check monitor type
+      if (rule.monitorType && monitor.monitorType !== rule.monitorType) {
         return false;
       }
 
@@ -743,10 +778,34 @@ class AlertGroupingEngineServiceClass {
           });
         }
 
+        const flappingOutcome: {
+          isFlapping: boolean;
+          enteredFlapping: boolean;
+        } = await this.evaluateAndUpdateEpisodeFlapping({
+          projectId: alert.projectId!,
+          episodeId: existingEpisode.id,
+          rule: rule,
+          wasAlreadyFlapping: existingEpisode.isFlapping,
+        });
+
         return {
           grouped: true,
           episodeId: existingEpisode.id,
           isNewEpisode: false,
+          ...(rule.suppressAlertNotifications === true
+            ? {
+                suppressAlertNotifications: true,
+                ...(rule.name ? { matchedRuleName: rule.name } : {}),
+              }
+            : {}),
+          ...(flappingOutcome.isFlapping
+            ? {
+                isFlapping: true,
+                ...(flappingOutcome.enteredFlapping
+                  ? { enteredFlapping: true }
+                  : {}),
+              }
+            : {}),
         };
       }
 
@@ -823,14 +882,33 @@ class AlertGroupingEngineServiceClass {
 
                     /*
                      * Still resolved: reopened for it. Reopened another way
-                     * since it was found: just joined.
+                     * since it was found: just joined. When flapping detection
+                     * is enabled and the episode is already flapping or about
+                     * to enter flapping on this reopen, dampen reopen owner
+                     * notifications so responders are not paged again.
                      */
                     if (episodeState === EpisodeOpenState.Resolved) {
-                      await AlertEpisodeService.reopenEpisode(
-                        recentlyResolvedEpisode.id!,
-                        undefined,
-                        EPISODE_REOPENED_BY_NEW_ALERT,
-                      );
+                      const dampenReopenNotification: boolean =
+                        await this.shouldDampenReopenNotification({
+                          projectId: alert.projectId!,
+                          episode: recentlyResolvedEpisode,
+                          rule: rule,
+                        });
+
+                      if (dampenReopenNotification) {
+                        await AlertEpisodeService.reopenEpisode(
+                          recentlyResolvedEpisode.id!,
+                          undefined,
+                          EPISODE_REOPENED_BY_NEW_ALERT,
+                          { notifyOwners: false },
+                        );
+                      } else {
+                        await AlertEpisodeService.reopenEpisode(
+                          recentlyResolvedEpisode.id!,
+                          undefined,
+                          EPISODE_REOPENED_BY_NEW_ALERT,
+                        );
+                      }
                     }
 
                     await this.addAlertToEpisode(
@@ -861,11 +939,35 @@ class AlertGroupingEngineServiceClass {
               });
             }
 
+            const flappingOutcome: {
+              isFlapping: boolean;
+              enteredFlapping: boolean;
+            } = await this.evaluateAndUpdateEpisodeFlapping({
+              projectId: alert.projectId!,
+              episodeId: recentlyResolvedEpisode.id,
+              rule: rule,
+              wasAlreadyFlapping: recentlyResolvedEpisode.isFlapping,
+            });
+
             return {
               grouped: true,
               episodeId: recentlyResolvedEpisode.id,
               isNewEpisode: false,
               wasReopened: reopenedEpisodeState === EpisodeOpenState.Resolved,
+              ...(rule.suppressAlertNotifications === true
+                ? {
+                    suppressAlertNotifications: true,
+                    ...(rule.name ? { matchedRuleName: rule.name } : {}),
+                  }
+                : {}),
+              ...(flappingOutcome.isFlapping
+                ? {
+                    isFlapping: true,
+                    ...(flappingOutcome.enteredFlapping
+                      ? { enteredFlapping: true }
+                      : {}),
+                  }
+                : {}),
             };
           }
         }
@@ -941,7 +1043,38 @@ class AlertGroupingEngineServiceClass {
           );
         }
 
-        return { grouped: true, episodeId: newEpisode.id, isNewEpisode: true };
+        const flappingOutcome: {
+          isFlapping: boolean;
+          enteredFlapping: boolean;
+        } =
+          alertsWaiting.length > 0
+            ? await this.evaluateAndUpdateEpisodeFlapping({
+                projectId: alert.projectId!,
+                episodeId: newEpisode.id,
+                rule: rule,
+                wasAlreadyFlapping: false,
+              })
+            : { isFlapping: false, enteredFlapping: false };
+
+        return {
+          grouped: true,
+          episodeId: newEpisode.id,
+          isNewEpisode: true,
+          ...(rule.suppressAlertNotifications === true
+            ? {
+                suppressAlertNotifications: true,
+                ...(rule.name ? { matchedRuleName: rule.name } : {}),
+              }
+            : {}),
+          ...(flappingOutcome.isFlapping
+            ? {
+                isFlapping: true,
+                ...(flappingOutcome.enteredFlapping
+                  ? { enteredFlapping: true }
+                  : {}),
+              }
+            : {}),
+        };
       }
 
       /*
@@ -1058,6 +1191,16 @@ class AlertGroupingEngineServiceClass {
           groupsByMonitor: Boolean(rule.groupByMonitor),
         }),
       );
+    }
+
+    if (rule.groupBySeriesFingerprint) {
+      if (alert.seriesFingerprint) {
+        parts.push(`series:${alert.seriesFingerprint}`);
+      } else if (!rule.groupByMonitor && alert.monitorId) {
+        parts.push(`monitor:${alert.monitorId.toString()}`);
+      } else {
+        parts.push("series:none");
+      }
     }
 
     // If no group by options are enabled, all matching alerts go into a single episode
@@ -1234,6 +1377,7 @@ class AlertGroupingEngineServiceClass {
         select: {
           _id: true,
           lastAlertAddedAt: true,
+          isFlapping: true,
         },
         limit: MAX_EPISODES_COMPARED,
         skip: 0,
@@ -1320,6 +1464,8 @@ class AlertGroupingEngineServiceClass {
         select: {
           _id: true,
           resolvedAt: true,
+          isFlapping: true,
+          flappingDetectedAt: true,
         },
         limit: MAX_EPISODES_COMPARED,
         skip: 0,
@@ -1773,6 +1919,9 @@ class AlertGroupingEngineServiceClass {
     if (rule.groupByAffectedResource) {
       groupByParts.push("Affected Resource");
     }
+    if (rule.groupBySeriesFingerprint) {
+      groupByParts.push("Alert Series");
+    }
 
     const groupByDescription: string =
       groupByParts.length > 0
@@ -2196,6 +2345,162 @@ class AlertGroupingEngineServiceClass {
       writeFeedItem: !isNamedLater,
       postWorkspaceNotificationLater: postWorkspaceNotificationLater,
     });
+  }
+
+  /*
+   * Decides whether reopening a recently resolved episode should dampen owner
+   * reopen notifications (issue #13248). True when flapping detection is
+   * enabled on the rule and either the episode is already flapping or adding
+   * this alert reaches the rule's flapping alert count threshold in the
+   * flapping window.
+   */
+  @CaptureSpan()
+  private async shouldDampenReopenNotification(data: {
+    projectId: ObjectID;
+    episode: AlertEpisode;
+    rule: AlertGroupingRule;
+  }): Promise<boolean> {
+    if (data.rule.enableFlappingDetection !== true || !data.episode.id) {
+      return false;
+    }
+
+    if (data.episode.isFlapping === true) {
+      return true;
+    }
+
+    try {
+      const config: EffectiveFlappingConfig = getEffectiveFlappingConfig(
+        data.rule,
+      );
+      const windowCutoff: Date = OneUptimeDate.getSomeMinutesAgo(
+        config.windowMinutes,
+      );
+      const existingRecentCount: PositiveNumber =
+        await AlertEpisodeMemberService.countBy({
+          query: {
+            projectId: data.projectId,
+            alertEpisodeId: data.episode.id,
+            createdAt: QueryHelper.greaterThanEqualTo(windowCutoff),
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      return existingRecentCount.toNumber() + 1 >= config.alertCountThreshold;
+    } catch (error) {
+      logger.error(
+        `Error checking flapping reopen dampening for episode ${data.episode.id.toString()}: ${error}`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+      return false;
+    }
+  }
+
+  /*
+   * Evaluates whether an episode has entered a flapping state after an alert
+   * joins or reopens it (issue #13248). When triggered, marks the episode as
+   * flapping and posts a feed entry; never throws so grouping always finishes.
+   */
+  @CaptureSpan()
+  private async evaluateAndUpdateEpisodeFlapping(data: {
+    projectId: ObjectID;
+    episodeId: ObjectID;
+    rule: AlertGroupingRule;
+    wasAlreadyFlapping?: boolean | undefined;
+  }): Promise<{
+    isFlapping: boolean;
+    enteredFlapping: boolean;
+  }> {
+    if (data.rule.enableFlappingDetection !== true) {
+      return {
+        isFlapping: false,
+        enteredFlapping: false,
+      };
+    }
+
+    if (data.wasAlreadyFlapping === true) {
+      return {
+        isFlapping: true,
+        enteredFlapping: false,
+      };
+    }
+
+    try {
+      const config: EffectiveFlappingConfig = getEffectiveFlappingConfig(
+        data.rule,
+      );
+      const windowCutoff: Date = OneUptimeDate.getSomeMinutesAgo(
+        config.windowMinutes,
+      );
+
+      const recentMemberCount: PositiveNumber =
+        await AlertEpisodeMemberService.countBy({
+          query: {
+            projectId: data.projectId,
+            alertEpisodeId: data.episodeId,
+            createdAt: QueryHelper.greaterThanEqualTo(windowCutoff),
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+      const evaluation: EvaluateEpisodeFlappingResult = evaluateEpisodeFlapping(
+        {
+          enabled: config.enabled,
+          alertCountThreshold: config.alertCountThreshold,
+          windowMinutes: config.windowMinutes,
+          recentAlertCountInWindow: recentMemberCount.toNumber(),
+          wasAlreadyFlapping: Boolean(data.wasAlreadyFlapping),
+        },
+      );
+
+      if (!evaluation.enteredFlapping) {
+        return {
+          isFlapping: evaluation.isFlapping,
+          enteredFlapping: false,
+        };
+      }
+
+      await AlertEpisodeService.updateOneById({
+        id: data.episodeId,
+        data: {
+          isFlapping: true,
+          flappingDetectedAt: OneUptimeDate.getCurrentDate(),
+          flappingResolvedAt: null,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+
+      await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
+        alertEpisodeId: data.episodeId,
+        projectId: data.projectId,
+        alertEpisodeFeedEventType: AlertEpisodeFeedEventType.EpisodeUpdated,
+        displayColor: Yellow500,
+        feedInfoInMarkdown:
+          mdText`⚠️ **Flapping detected** — ${recentMemberCount.toNumber()} alerts arrived within ${config.windowMinutes} minutes.`.toString(),
+        moreInformationInMarkdown:
+          mdText`Auto-resolve will wait at least **${config.cooldownMinutes} minutes** after all alerts resolve, and extra reopen notifications are dampened until this episode stabilizes.`.toString(),
+      });
+
+      return {
+        isFlapping: true,
+        enteredFlapping: true,
+      };
+    } catch (error) {
+      logger.error(
+        `Error evaluating episode flapping for episode ${data.episodeId.toString()}: ${error}`,
+        { projectId: data.projectId.toString() } as LogAttributes,
+      );
+
+      return {
+        isFlapping: Boolean(data.wasAlreadyFlapping),
+        enteredFlapping: false,
+      };
+    }
   }
 
   @CaptureSpan()

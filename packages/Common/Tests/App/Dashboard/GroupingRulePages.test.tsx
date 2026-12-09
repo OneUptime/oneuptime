@@ -780,10 +780,12 @@ describe.each(PAGES)(
               "onCallDutyPolicies",
               EPISODE_OWNERS_FIELD_KEY,
               LEGACY_DEFAULT_ASSIGNEE_FIELD_KEY,
+              "suppressAlertNotifications",
               MINIMUM_COUNT_SETTING_FIELD_KEY,
               "reopenWindowSetting",
               "resolveDelaySetting",
               "inactivityTimeoutSetting",
+              "flappingSetting",
               "description",
               "episodeTitleTemplate",
               "episodeDescriptionTemplate",
@@ -1082,7 +1084,7 @@ describe.each(PAGES)(
       expect(
         within(empty).getByRole("region", { name: "Start with a template" }),
       ).toBeInTheDocument();
-      expect(within(empty).getAllByRole("listitem")).toHaveLength(6);
+      expect(within(empty).getAllByRole("listitem")).toHaveLength(7);
       expect(
         within(empty).getByRole("button", { name: "Create Custom Rule" }),
       ).toBeInTheDocument();

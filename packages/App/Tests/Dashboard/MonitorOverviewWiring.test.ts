@@ -620,7 +620,7 @@ describe("Monitor overview data flow", () => {
       '"/monitor/uptime-summary/"',
     );
     expect(getModuleCode("Overview/MonitorOverviewSelect")).toContain(
-      "export const MONITOR_OVERVIEW_STATUS_ROW_LIMIT: number = 5;",
+      "export const MONITOR_OVERVIEW_STATUS_ROW_LIMIT: number = 20;",
     );
     expect(getModuleCode("MetricMonitor/useMonitorStatusChanges")).toContain(
       "export const MONITOR_STATUS_CHANGES_FETCH_LIMIT: number = 50;",
