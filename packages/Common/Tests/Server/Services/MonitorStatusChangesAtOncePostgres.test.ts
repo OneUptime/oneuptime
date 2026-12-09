@@ -28,6 +28,7 @@ import {
   test,
 } from "@jest/globals";
 import { DataSource, Logger, QueryRunner } from "typeorm";
+import { PostgresQueryRunner } from "typeorm/driver/postgres/PostgresQueryRunner";
 
 jest.mock("../../../Server/Utils/Logger");
 
@@ -59,6 +60,8 @@ jest.mock("../../../Server/Utils/Logger");
  * together (recorded instead) are stubbed. The real services run in a
  * uniquely named schema holding structure-only clones (LIKE ... INCLUDING
  * ALL) of the tables they read and write; the schema is dropped afterwards.
+ * The case that times them sends each statement a millisecond after it is
+ * asked for, as to a database across a network (see there).
  *
  * Opt in with RUN_POSTGRES_MONITOR_STATUS_CHANGES_AT_ONCE_TESTS=true
  * against a database the registered migrations have been applied to, e.g.
@@ -795,17 +798,57 @@ describePostgres(
       await changeStatus(warm, degradedId);
       followedUp = [];
 
+      /*
+       * What MONITOR_STATUS_CHANGES_AT_ONCE overlaps is each status change's
+       * wait for the database: ten statements a monitor (1,601 for the 160
+       * at once, with the one read of their statuses; 1,760 one at a time),
+       * one after the other, each a round trip. To a database on the same
+       * machine, as here and in CI, a round trip costs next to nothing, and
+       * a status change spends its time in the server's own work, which one
+       * thread does at any concurrency (the event loop was busy 94-96% of
+       * the status changes made at once, measured). What was left to
+       * overlap was the runner's commits, so the case measured how quick
+       * the runner's disk is against its processor: on CI, at once took
+       * 0.56 to 0.71 of the time of one at a time on the runs that passed,
+       * and failed on two (1,569 ms against 1,617 on 3934a71c84f, 1,520
+       * against 1,342 on c95eaabc8ea). So each statement of both measured
+       * runs waits a millisecond first, as one to a database across a
+       * network does (as #12190's timed release does in
+       * MonitorPauseHeldStatusPostgres).
+       */
+      const ROUND_TRIP_MS: number = 1;
+      const realQuery: PostgresQueryRunner["query"] =
+        PostgresQueryRunner.prototype.query;
+      PostgresQueryRunner.prototype.query = async function (
+        this: PostgresQueryRunner,
+        ...args: Parameters<PostgresQueryRunner["query"]>
+      ): ReturnType<PostgresQueryRunner["query"]> {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, ROUND_TRIP_MS);
+        });
+        return realQuery.apply(this, args);
+      };
+
       let atOnceMs: number = 0;
-      const counted: { mostAtOnce: number; made: number } =
-        await countingAtOnce(async (): Promise<void> => {
+      let oneAtATimeMs: number = 0;
+      let counted: { mostAtOnce: number; made: number } = {
+        mostAtOnce: 0,
+        made: 0,
+      };
+
+      try {
+        counted = await countingAtOnce(async (): Promise<void> => {
           const startedAt: number = performance.now();
           await changeStatus(changed, maintenanceId);
           atOnceMs = performance.now() - startedAt;
         });
 
-      const startedAt: number = performance.now();
-      await oneAtATime(baseline, maintenanceId);
-      const oneAtATimeMs: number = performance.now() - startedAt;
+        const startedAt: number = performance.now();
+        await oneAtATime(baseline, maintenanceId);
+        oneAtATimeMs = performance.now() - startedAt;
+      } finally {
+        PostgresQueryRunner.prototype.query = realQuery;
+      }
 
       expect(counted.made).toBe(count);
       expect(counted.mostAtOnce).toBe(MONITOR_STATUS_CHANGES_AT_ONCE);
@@ -834,14 +877,17 @@ describePostgres(
 
       // eslint-disable-next-line no-console
       console.info(
-        `#12189: ${count} monitors' status changed in ${Math.round(atOnceMs)} ms, ${MONITOR_STATUS_CHANGES_AT_ONCE} at a time; ${Math.round(oneAtATimeMs)} ms one at a time.`,
+        `#12189: ${count} monitors' status changed in ${Math.round(atOnceMs)} ms, ${MONITOR_STATUS_CHANGES_AT_ONCE} at a time; ${Math.round(oneAtATimeMs)} ms one at a time; each statement a ${ROUND_TRIP_MS} ms round trip.`,
       );
 
       /*
-       * About a third of the time on a developer's machine (1.3 s against
-       * 4.0 s): each status change's own work in this process is not shared
-       * out, only its waits on Postgres are. Held to a quarter less, for a
-       * busy CI runner.
+       * Each status change's own work in this process is not shared out,
+       * only its waits on Postgres are: MONITOR_STATUS_CHANGES_AT_ONCE
+       * status changes wait their round trips together, and finish well
+       * inside the time of one at a time: 0.15 of it, measured; with
+       * commits that wait for no disk and this process on half a core, as
+       * on a slow runner, 0.23 (0.77 without the millisecond), and 0.38 on
+       * a quarter of a core. Held to a quarter less, for a busy CI runner.
        */
       expect(atOnceMs).toBeLessThan(oneAtATimeMs * 0.75);
     });
