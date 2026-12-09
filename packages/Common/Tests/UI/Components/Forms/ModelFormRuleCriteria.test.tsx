@@ -324,6 +324,7 @@ describe("ModelForm rule criteria integration", () => {
     expect(elementFor(new RunbookRule()).subject).toBeNull();
     // A rule kind that needs a condition has no "All" to name.
     expect(elementFor(new StatusPageMonitorRule()).subject).toBeNull();
+    expect(elementFor(new StatusPageMonitorGroupRule()).subject).toBeNull();
   });
 
   test("lists exactly the rule kinds whose services refuse an empty condition list", () => {

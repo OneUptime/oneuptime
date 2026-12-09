@@ -9,6 +9,7 @@ import {
   getDeveloperDocsPageKey,
 } from "../DeveloperDocs/DeveloperDocsPages";
 import { DEVELOPER_PAGE_KEYWORDS } from "./PageSearchIndex";
+import { PageSearchGate } from "./PageSearchTypes";
 
 /*
  * Every page a record's own menu links to, so Search (Cmd/Ctrl+K) can open
@@ -55,6 +56,13 @@ export interface RecordPageSearchPage {
   keywords?: Array<string> | undefined;
   // A query string the menu's link carries, with its "?".
   queryString?: string | undefined;
+  /*
+   * When the menu lists it only behind a gate, as a status page's lists
+   * Monitor Group Rules only where the project has monitor groups turned on
+   * (#13431): Search offers it only while the gate is open, as it does a
+   * page that needs no record (PageSearchGate).
+   */
+  gate?: PageSearchGate | undefined;
 }
 
 export interface RecordPageSearchKind {
@@ -124,6 +132,7 @@ export const RECORD_PAGE_SEARCH_KINDS: ReadonlyArray<RecordPageSearchKind> = [
         page: PageMap.STATUS_PAGE_VIEW_MONITOR_GROUP_RULES,
         section: "Rules",
         title: "Monitor Group Rules",
+        gate: PageSearchGate.MonitorGroups,
       },
       {
         page: PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS,
