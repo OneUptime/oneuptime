@@ -1377,25 +1377,26 @@ describe("what reached the phone", () => {
   });
 
   /*
-   * Each SMS and call final status is counted for the project its log
-   * names, which OneUptime Health > Delivery counts the projects a failure
-   * affects by (NotificationDeliveryLedger), whichever provider reported it
-   * and whichever account it went out on (#13447). The providers of the
-   * multi-provider engine (#13346) once left it out, so their failures
-   * counted for no project.
+   * Each final status is counted for the project it was sent for, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (NotificationDeliveryLedger), whichever provider reported it and
+   * whichever account it went out on. The providers of the multi-provider
+   * engine (#13346) once left it out of SMS and calls (#13447), and Expo's
+   * receipts out of push (#13497), so their failures counted for no
+   * project. A provider or channel added later is held to it too.
    */
-  it("counts every SMS and call final status for the project of the log it read", () => {
-    const smsAndCalls: Array<DeliveryCall> = calls.filter(
-      (call: DeliveryCall): boolean => {
-        return ["sms", "call"].includes(call.channels[0] as string);
-      },
-    );
+  it("counts every final status for the project it was sent for: SMS, calls and push alike", () => {
+    expect(
+      calls.flatMap((call: DeliveryCall): Array<string> => {
+        return call.channels;
+      }),
+    ).toEqual(expect.arrayContaining(["sms", "call", "push"]));
 
-    // Twilio's two, the gateway's two, the SIP Voice Gateway's and twelve of the providers'.
-    expect(smsAndCalls.length).toBeGreaterThanOrEqual(17);
+    // Twilio's two, the gateway's two, the SIP Voice Gateway's, twelve of the providers', push's, WhatsApp's and email's.
+    expect(calls.length).toBeGreaterThanOrEqual(20);
 
     expect(
-      smsAndCalls
+      calls
         .filter((call: DeliveryCall): boolean => {
           return !call.namesProject;
         })

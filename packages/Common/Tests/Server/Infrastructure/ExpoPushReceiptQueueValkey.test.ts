@@ -288,6 +288,40 @@ describe("the receipts queue on a real Valkey", () => {
     expect(taken[0]!.isDeliveryCounted).toBe(true);
   });
 
+  /*
+   * The project a push was sent for is kept with its receipt, for the
+   * projects a failed push affects in OneUptime Health > Delivery (#13497):
+   * through Valkey, to whichever worker reads it, and when it is looked for
+   * again.
+   */
+  test("a receipt's project is still its own when another worker takes it, and when it is looked for again", async () => {
+    const sentForAProject: PendingExpoPushReceipt = {
+      ...receiptNumber(1),
+      projectId: "7f000000-0000-4000-8000-000000000701",
+    };
+    const sentForNone: PendingExpoPushReceipt = receiptNumber(
+      2,
+      SENT_AT + MINUTE,
+    );
+
+    expect(await queue.add([sentForAProject, sentForNone], SENT_AT)).toBe(2);
+
+    const taken: Array<PendingExpoPushReceipt> = (
+      await otherWorker.claimDue({ now: SENT_AT + 20 * MINUTE, limit: 10 })
+    ).receipts;
+
+    expect(taken).toEqual([sentForAProject, sentForNone]);
+    expect(taken[1]).not.toHaveProperty("projectId");
+
+    expect(
+      await otherWorker.checkAgainLater([taken[0]!], SENT_AT + 20 * MINUTE),
+    ).toEqual({ rescheduled: 1, expired: 0 });
+
+    expect(
+      (await queue.claimDue({ now: SENT_AT + HOUR, limit: 10 })).receipts,
+    ).toEqual([{ ...sentForAProject, attempts: 1 }]);
+  });
+
   test("when a token last registered is kept for a day and an hour, under a key that does not name it", async () => {
     const token: string = receiptNumber(1).deviceToken;
 
