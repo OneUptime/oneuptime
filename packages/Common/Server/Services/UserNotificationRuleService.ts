@@ -696,11 +696,14 @@ interface DeletedNotificationMethod {
   userId: ObjectID;
   /**
    * Whether the row being deleted was itself usable. An unverified method is
-   * never used by anything, so deleting one cannot change reachability — and
-   * counting it as a loss would put a scary sentence in front of somebody
-   * cleaning up a typo'd phone number they never confirmed.
+   * never used by anything unless it is an admin-added SMS or call number
+   * paged before verification under the server policy, so deleting an unusable
+   * unverified row cannot change reachability — and counting it as a loss
+   * would put a scary sentence in front of somebody cleaning up a typo'd phone
+   * number they never confirmed.
    */
   isVerified: boolean;
+  isUsableUnverified?: boolean | undefined;
 }
 
 /** One (ruleType x severity) cell while the before/after picture is built. */
@@ -10025,10 +10028,12 @@ export class Service extends ProjectReferencesService<Model> {
     type ResolvedRow = {
       userId?: ObjectID | undefined;
       isVerified?: boolean | undefined;
+      isAddedByAdmin?: boolean | undefined;
     } | null;
 
     let row: ResolvedRow = null;
     let isVerified: boolean = false;
+    let isUsableUnverified: boolean = false;
 
     if (data.methodType === ReadinessMethodType.Email) {
       row = await UserEmailService.findOneBy({
@@ -10040,17 +10045,45 @@ export class Service extends ProjectReferencesService<Model> {
     } else if (data.methodType === ReadinessMethodType.SMS) {
       row = await UserSmsService.findOneBy({
         query: query,
-        select: { _id: true, userId: true, isVerified: true },
+        select: {
+          _id: true,
+          userId: true,
+          isVerified: true,
+          isAddedByAdmin: true,
+        },
         props: props,
       });
       isVerified = Boolean(row?.isVerified);
+      if (!isVerified && row?.isAddedByAdmin) {
+        const allowUnverifiedAdminPhoneNotifications: boolean =
+          await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+        isUsableUnverified = isPhoneNotificationMethodUsableForDelivery({
+          isVerified: false,
+          isAddedByAdmin: true,
+          allowUnverifiedAdminPhoneNotifications,
+        });
+      }
     } else if (data.methodType === ReadinessMethodType.Call) {
       row = await UserCallService.findOneBy({
         query: query,
-        select: { _id: true, userId: true, isVerified: true },
+        select: {
+          _id: true,
+          userId: true,
+          isVerified: true,
+          isAddedByAdmin: true,
+        },
         props: props,
       });
       isVerified = Boolean(row?.isVerified);
+      if (!isVerified && row?.isAddedByAdmin) {
+        const allowUnverifiedAdminPhoneNotifications: boolean =
+          await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+        isUsableUnverified = isPhoneNotificationMethodUsableForDelivery({
+          isVerified: false,
+          isAddedByAdmin: true,
+          allowUnverifiedAdminPhoneNotifications,
+        });
+      }
     } else if (data.methodType === ReadinessMethodType.Push) {
       row = await UserPushService.findOneBy({
         query: query,
@@ -10115,6 +10148,7 @@ export class Service extends ProjectReferencesService<Model> {
       methodId: data.methodId,
       userId: row.userId,
       isVerified: isVerified,
+      ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
     };
   }
 
@@ -10373,14 +10407,18 @@ export class Service extends ProjectReferencesService<Model> {
     const verifiedMethods: Array<ReadinessMethod> = (
       readiness?.methods || []
     ).filter((method: ReadinessMethod): boolean => {
-      return method.isVerified;
+      return method.isVerified || Boolean(method.isUsableUnverified);
     });
 
     const remainingVerifiedMethods: Array<ReadinessMethod> = [
       ...verifiedMethods,
     ];
 
-    if (data.deletedMethod && data.deletedMethod.isVerified) {
+    if (
+      data.deletedMethod &&
+      (data.deletedMethod.isVerified ||
+        Boolean(data.deletedMethod.isUsableUnverified))
+    ) {
       /*
        * Readiness returns one entry per method ROW, and removing exactly ONE
        * entry is what makes the count right for a user with two verified SMS

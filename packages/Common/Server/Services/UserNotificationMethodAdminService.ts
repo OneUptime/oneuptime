@@ -1891,6 +1891,14 @@ export class UserNotificationMethodAdminService extends BaseService {
       });
 
       /*
+       * The readiness cache holds this user's method list for 60 seconds, and
+       * the page the admin is looking at re-reads readiness the moment this
+       * returns. Clear it before the self-edit return too, because an owner
+       * managing their own row on this page shares the same 60s cache.
+       */
+      OnCallReadinessService.clearCache();
+
+      /*
        * The owner is not mailed about their own action. A person managing their
        * own methods from this page — an owner looking at their own row — has
        * just done the thing the mail would be warning them about.
@@ -1901,14 +1909,6 @@ export class UserNotificationMethodAdminService extends BaseService {
       ) {
         return;
       }
-
-      /*
-       * The readiness cache holds this user's method list for 60 seconds, and
-       * the page the admin is looking at re-reads readiness the moment this
-       * returns. Left alone it would redraw the responder exactly as they were
-       * before the change, which reads as "the add did not work".
-       */
-      OnCallReadinessService.clearCache();
 
       /*
        * Fire-and-forget by construction: the owner's mail involves three more

@@ -5,6 +5,7 @@ import Model from "../../Models/DatabaseModels/GlobalConfig";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import EnterpriseEdition from "../Enterprise/EnterpriseEdition";
 import UserSessionService from "./UserSessionService";
+import OnCallReadinessService from "./OnCallReadinessService";
 import logger from "../Utils/Logger";
 import {
   getSessionLengthSettingProblem,
@@ -3650,6 +3651,7 @@ export class Service extends DatabaseService<Model> {
         .disablePushNotifications !== undefined
     ) {
       this.forgetPushNotificationsTurnedOff();
+      OnCallReadinessService.clearCache();
     }
 
     // Turned on or off: this server's next sign-in page reads the switch again.
@@ -3670,6 +3672,7 @@ export class Service extends DatabaseService<Model> {
       ).allowUnverifiedAdminPhoneNotifications !== undefined
     ) {
       this.forgetAllowUnverifiedAdminPhoneNotifications();
+      OnCallReadinessService.clearCache();
       const isAllowed: boolean = Boolean(
         (
           onUpdate.updateBy.data as {
