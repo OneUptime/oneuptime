@@ -347,6 +347,45 @@ export function isSettledCommandExecutionStatus(
 }
 
 /*
+ * Whether a fix was rolled back, as the rollback step on its card says it:
+ * it did not work, and OneUptime undid what it ran, is undoing it, or could
+ * not undo all of it - a rollback that failed asks for the change to be
+ * undone by hand. A fix nothing of which was undone was not (Not rolled
+ * back): its owner had put back what it changed, or none of its commands
+ * has an undo.
+ *
+ * Its change is not one to keep, so none of its steps becomes a pull
+ * request to the code: the card offers none (#13481), and the server
+ * refuses one asked for (DeclaredCodeChanges.start, #13500). One rule for
+ * both, so they never disagree.
+ */
+export function isFixRolledBack(
+  plan: Pick<
+    AiRemediationCommandPlan,
+    "commands" | "rollbackStatus" | "rollbackHeartbeatAt"
+  >,
+): boolean {
+  if (
+    plan.rollbackStatus === AiRemediationRollbackStatus.Completed ||
+    plan.rollbackStatus === AiRemediationRollbackStatus.Failed
+  ) {
+    return true;
+  }
+
+  if (plan.rollbackStatus === AiRemediationRollbackStatus.NotApplicable) {
+    return false;
+  }
+
+  // Not settled yet: under way once an undo started, or the rollback arm beat.
+  return (
+    Boolean(plan.rollbackHeartbeatAt) ||
+    plan.commands.some((command: AiRemediationCommand): boolean => {
+      return Boolean(command.rollbackExecution);
+    })
+  );
+}
+
+/*
  * RunnerJob.stepId prefixes of the three ways a plan's commands reach a
  * Runner: executed INLINE by a FullAuto run while it plans, executed by the
  * approved-plan executor after a human's click, or run by the rollback arm
