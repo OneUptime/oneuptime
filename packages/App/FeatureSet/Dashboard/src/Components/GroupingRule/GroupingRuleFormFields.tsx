@@ -4,6 +4,8 @@ import {
   DEFAULT_RESOLVE_DELAY_MINUTES,
   DEFAULT_TIME_WINDOW_MINUTES,
   ENGINE_FALLBACK_TIME_WINDOW_MINUTES,
+  FLAPPING_SETTING_FIELD_KEY,
+  FlappingDisplayValue,
   GROUPING_MODE_FIELD_KEY,
   GROUPING_RULE_COPY,
   GroupingMode,
@@ -21,6 +23,9 @@ import {
   REOPEN_WINDOW_SETTING_FIELD_KEY,
   RESOLVE_DELAY_SETTING_FIELD_KEY,
   TIME_WINDOW_SETTING_FIELD_KEY,
+  getFlappingDisplay,
+  getFlappingFoldedValue,
+  getFlappingValidationError,
   getGroupingMode,
   getLegacyDefaultAssignee,
   getMinimumCountDisplay,
@@ -36,6 +41,9 @@ import {
   isLegacyDefaultAssigneeChange,
 } from "../../Utils/GroupingRule/GroupingRuleSetup";
 import GroupingModeField from "./GroupingModeField";
+import FlappingSettingField, {
+  FlappingSettingValue,
+} from "./FlappingSettingField";
 import { translateGroupingRuleText } from "./GroupingRuleTranslate";
 import LegacyDefaultAssigneeNote from "./LegacyDefaultAssigneeNote";
 import MinimumCountSettingField, {
@@ -855,4 +863,147 @@ export const getLegacyDefaultAssigneeFormField: <TModel extends BaseModel>(
       );
     },
   };
+};
+
+/*
+ * Flapping detection & cooldown control for Alert Grouping Rules (issue #13248).
+ * Folded under Episode Lifecycle in More fields; when turned on, shows its
+ * summary on the folded header ("3 alerts / 15 minutes, 15 minutes cooldown").
+ */
+export const getAlertFlappingFormField: <TModel extends BaseModel>(
+  options: FoldedGroupingRuleFieldOptions<TModel>,
+) => ModelField<TModel> = <TModel extends BaseModel>(
+  options: FoldedGroupingRuleFieldOptions<TModel>,
+): ModelField<TModel> => {
+  return {
+    overrideField: {
+      enableFlappingDetection: true,
+    },
+    overrideFieldKey: FLAPPING_SETTING_FIELD_KEY,
+    formOnly: true,
+    title: GROUPING_RULE_COPY.flappingDetectionTitle,
+    stepId: "grouping",
+    collapsibleSection: options.collapsibleSection,
+    sectionTitle: options.sectionTitle,
+    fieldType: FormFieldSchemaType.CustomComponent,
+    customElementDrawsOwnLabel: true,
+    required: false,
+    spanFullRow: true,
+    getDefaultValue: carrierDefaultValue,
+    getFoldedValue: (values: FormValues<TModel>): string | null => {
+      const v: Values = asValues(values);
+      return getFlappingFoldedValue({
+        enabled: v["enableFlappingDetection"],
+        alertCountThreshold: v["flappingAlertCountThreshold"],
+        windowMinutes: v["flappingWindowMinutes"],
+        cooldownMinutes: v["flappingCooldownMinutes"],
+        translate: translateGroupingRuleText,
+      });
+    },
+    customValidation: (values: FormValues<TModel>): string | null => {
+      const v: Values = asValues(values);
+      return getFlappingValidationError({
+        enabled: v["enableFlappingDetection"],
+        alertCountThreshold: v["flappingAlertCountThreshold"],
+        windowMinutes: v["flappingWindowMinutes"],
+        cooldownMinutes: v["flappingCooldownMinutes"],
+        translate: translateGroupingRuleText,
+      });
+    },
+    onChange: (
+      value: unknown,
+      currentValues: FormValues<TModel>,
+      setNewFormValues: (values: FormValues<TModel>) => void,
+    ): void => {
+      const setting: FlappingSettingValue = value as FlappingSettingValue;
+
+      setNewFormValues({
+        ...currentValues,
+        enableFlappingDetection: setting.enabled,
+        flappingAlertCountThreshold: setting.alertCountThreshold,
+        flappingWindowMinutes: setting.windowMinutes,
+        flappingCooldownMinutes: setting.cooldownMinutes,
+      } as FormValues<TModel>);
+    },
+    getCustomElement: (
+      values: FormValues<TModel>,
+      props: CustomElementProps,
+    ): ReactElement => {
+      const v: Values = asValues(values);
+      const display: FlappingDisplayValue = getFlappingDisplay({
+        enabled: v["enableFlappingDetection"],
+        alertCountThreshold: v["flappingAlertCountThreshold"],
+        windowMinutes: v["flappingWindowMinutes"],
+        cooldownMinutes: v["flappingCooldownMinutes"],
+      });
+
+      return (
+        <FlappingSettingField
+          enabled={display.enabled}
+          alertCountThreshold={display.alertCountThreshold}
+          windowMinutes={display.windowMinutes}
+          cooldownMinutes={display.cooldownMinutes}
+          error={props.error}
+          dataTestId="flapping-setting"
+          onBlur={props.onBlur}
+          onChange={(setting: FlappingSettingValue): void => {
+            props.onChange?.(setting);
+          }}
+        />
+      );
+    },
+  };
+};
+
+/*
+ * Hidden column registrations behind FlappingSettingField so edit forms load
+ * and save all four flapping columns on AlertGroupingRule.
+ */
+export const getAlertFlappingColumnFormFields: <
+  TModel extends BaseModel,
+>() => Array<ModelField<TModel>> = <TModel extends BaseModel>(): Array<
+  ModelField<TModel>
+> => {
+  return [
+    {
+      field: selectColumn<TModel>("enableFlappingDetection"),
+      title: GROUPING_RULE_COPY.flappingDetectionTitle,
+      stepId: "grouping",
+      fieldType: FormFieldSchemaType.Checkbox,
+      required: false,
+      showIf: (): boolean => {
+        return false;
+      },
+    },
+    {
+      field: selectColumn<TModel>("flappingAlertCountThreshold"),
+      title: GROUPING_RULE_COPY.flappingAlertCountLabel,
+      stepId: "grouping",
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      showIf: (): boolean => {
+        return false;
+      },
+    },
+    {
+      field: selectColumn<TModel>("flappingWindowMinutes"),
+      title: GROUPING_RULE_COPY.flappingWindowLabel,
+      stepId: "grouping",
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      showIf: (): boolean => {
+        return false;
+      },
+    },
+    {
+      field: selectColumn<TModel>("flappingCooldownMinutes"),
+      title: GROUPING_RULE_COPY.flappingCooldownLabel,
+      stepId: "grouping",
+      fieldType: FormFieldSchemaType.Number,
+      required: false,
+      showIf: (): boolean => {
+        return false;
+      },
+    },
+  ];
 };
