@@ -828,7 +828,16 @@ describePostgres(
       }
     };
 
-    // The rows each scan of "Monitor" in a plan read: given, and read past.
+    /*
+     * The rows each scan of "Monitor" in a plan read: given, and read past.
+     * A Bitmap Index Scan reads none of them, only its index, whose entries
+     * are not rows: the index keeps one for every version of a row that
+     * vacuum has not yet removed. A monitor's first status, written just
+     * after the monitor is made, leaves it two when its page has no room
+     * for the new version (the update is not HOT), and the Bitmap Index
+     * Scan counts both; the Bitmap Heap Scan above it reads the monitor
+     * once, as an Index Scan would (#13523).
+     */
     const monitorRowsRead: (nodes: Array<PlanNode>) => number = (
       nodes: Array<PlanNode>,
     ): number => {
@@ -838,8 +847,7 @@ describePostgres(
           .filter((node: PlanNode): boolean => {
             return (
               node["Node Type"].endsWith("Scan") &&
-              (node["Relation Name"] === "Monitor" ||
-                (node["Index Name"] || "").startsWith("Monitor"))
+              node["Relation Name"] === "Monitor"
             );
           })
           .map((node: PlanNode): number => {
@@ -1020,13 +1028,21 @@ describePostgres(
         madeForScanDevices[0]!.parameters,
       );
 
-      expect(
-        plan.some((node: PlanNode): boolean => {
-          return (node["Index Cond"] || "").includes(
-            "autoProvisionedNetworkDeviceId",
-          );
-        }),
-      ).toBe(true);
+      // Every index it reads, it reads by the devices' ids: none of the project's other monitors' entries.
+      const indexReads: Array<PlanNode> = plan.filter(
+        (node: PlanNode): boolean => {
+          return Boolean(node["Index Name"]);
+        },
+      );
+
+      expect(indexReads.length).toBeGreaterThan(0);
+
+      for (const indexRead of indexReads) {
+        expect(indexRead["Index Cond"] || "").toContain(
+          "autoProvisionedNetworkDeviceId",
+        );
+      }
+
       expect(monitorRowsRead(plan)).toBeLessThanOrEqual(3);
 
       // What every pass used to read: each Network Device monitor of the project, steps and all.
