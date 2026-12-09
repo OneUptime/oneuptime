@@ -12,6 +12,12 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const yaml = require("js-yaml");
+const {
+  isNpmInstallStep,
+  stepCommand,
+  stepWorkingDirectory,
+} = require("./Utils/WorkflowStep");
 const {
   REGISTRY,
   readRegistry,
@@ -540,5 +546,37 @@ describe("TypeORM, as the generator runs it", () => {
     require("../../Scripts/Postgres/TypeOrmWithoutRenames");
     await RdbmsSchemaBuilder.prototype.renameColumns.call(builder);
     expect(renamed).toEqual(["note -> notes"]);
+  });
+
+  /*
+   * The generator, and TypeOrmWithoutRenames.js, run the repository's
+   * typeorm, as the test above does. Ops Config Test, which runs this suite
+   * on every pull request, did not install the repository's dependencies:
+   * there the test above failed on "Cannot resolve module 'typeorm'", while
+   * it passed in any checkout with the root's npm install done.
+   */
+  test("Ops Config Test installs the repository's dependencies, typeorm among them, before its jest step", () => {
+    const steps = yaml.load(
+      fs.readFileSync(
+        path.join(REPO_ROOT, ".github", "workflows", "test.ops.yaml"),
+        "utf8",
+      ),
+    ).jobs.test.steps;
+    const jest = steps.findIndex((step) => {
+      return stepCommand(step) === "cd Tests/Ops && npm run test";
+    });
+    const install = steps.findIndex((step) => {
+      return isNpmInstallStep(step) && stepWorkingDirectory(step) === "";
+    });
+    const root = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
+    );
+
+    expect(jest).toBeGreaterThan(-1);
+    expect(install).toBeGreaterThan(-1);
+    expect(install).toBeLessThan(jest);
+    expect(
+      Object.keys({ ...root.dependencies, ...root.devDependencies }),
+    ).toContain("typeorm");
   });
 });
