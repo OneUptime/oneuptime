@@ -737,6 +737,22 @@ function runScript(scriptPath, options) {
     ).stdout.trim();
 
     /*
+     * The restore check's clock (#12907). The check times the scratch
+     * PostgreSQL's pg_restore with two readings of `date -u +%s`, and off
+     * the real clock a second that turned between them made a restore that
+     * took no time take 1. With STUB_SCRATCH_RESTORE_SECONDS, `date -u +%s`
+     * reads this file instead: the real time when first read, standing
+     * still but for that pg_restore, which adds STUB_SCRATCH_RESTORE_SECONDS
+     * to it. Any other date is the real one's.
+     */
+    const clock = path.join(directory, "clock");
+    const realDate = spawnSync("bash", ["--norc", "-c", "command -v date"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    // The real time, unless the clock was read already.
+    const startClock = `if [ ! -s ${JSON.stringify(clock)} ]; then ${JSON.stringify(realDate)} -u +%s > ${JSON.stringify(clock)}; fi`;
+
+    /*
      * `docker run ... pg_dump --file=...` writes the dump into the
      * mounted folder, as the container would, unless STUB_DUMP says it
      * fails ("fail") or writes nothing ("empty").
@@ -750,7 +766,9 @@ function runScript(scriptPath, options) {
      * exits STUB_SCRATCH_RUN_EXIT, `docker exec <name> pg_isready` exits
      * STUB_SCRATCH_READY_EXIT, `docker exec <name> df` says
      * STUB_SCRATCH_AVAILABLE_KB of STUB_SCRATCH_TOTAL_KB are free (100 GB of
-     * 100 GB), and the projects it counts are STUB_PG_PROJECTS (3).
+     * 100 GB), `docker exec <name> pg_restore` takes
+     * STUB_SCRATCH_RESTORE_SECONDS on the restore check's clock (above), and
+     * the projects it counts are STUB_PG_PROJECTS (3).
      */
     const dockerLog = stub(
       "docker",
@@ -769,6 +787,8 @@ function runScript(scriptPath, options) {
         '  case "${3:-}" in',
         '    pg_isready) exit "${STUB_SCRATCH_READY_EXIT:-0}" ;;',
         "    df) printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n'; printf '/dev/stub %s 0 %s 1%% /var/lib/postgresql/data\\n' \"${STUB_SCRATCH_TOTAL_KB:-104857600}\" \"${STUB_SCRATCH_AVAILABLE_KB:-104857600}\"; exit 0 ;;",
+        // Then on to pg_restore's outcome, below.
+        `    pg_restore) if [ -n "\${STUB_SCRATCH_RESTORE_SECONDS:-}" ]; then ${startClock}; read -r now < ${JSON.stringify(clock)}; printf '%s\\n' "$((now + STUB_SCRATCH_RESTORE_SECONDS))" > ${JSON.stringify(clock)}; fi ;;`,
         "  esac",
         "fi",
         'if [ "$1" = "compose" ]; then',
@@ -844,6 +864,25 @@ function runScript(scriptPath, options) {
         `exec ${JSON.stringify(realDf)} "$@"`,
       ].join("\n"),
     );
+    // date, on the restore check's clock (above): only for a run that sets STUB_SCRATCH_RESTORE_SECONDS.
+    if ((settings.env || {}).STUB_SCRATCH_RESTORE_SECONDS !== undefined) {
+      fs.writeFileSync(
+        path.join(binDirectory, "date"),
+        [
+          "#!/bin/bash",
+          'case "$*" in',
+          '  "-u +%s" | "+%s")',
+          `    ${startClock}`,
+          `    read -r now < ${JSON.stringify(clock)}`,
+          "    printf '%s\\n' \"$now\"",
+          "    exit 0",
+          "    ;;",
+          "esac",
+          `exec ${JSON.stringify(realDate)} "$@"`,
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+    }
 
     /*
      * A server without Node.js: PATH holds the stubs but node and npm, and
@@ -4221,7 +4260,10 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
   };
 
   test("--verify: restored into a scratch PostgreSQL with no network, its projects counted, the scratch removed, and OneUptime told it restores", () => {
-    const run = runScript(BACKUP_PATH, { args: ["--verify"] });
+    const run = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: { STUB_SCRATCH_RESTORE_SECONDS: "0" },
+    });
     const dump = dumpOf(run);
     const name = scratchName(run);
 
@@ -4230,11 +4272,8 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
     expect(run.stdout).toContain(`Checking that ${dump} restores`);
 
     // The dump's name as it is written, then how long the restore took.
-    const passed = `Restore check passed: ${dump} restored in `;
-
-    expect(run.stdout).toContain(passed);
-    expect(run.stdout.split(passed)[1]).toMatch(
-      /^\d+ s, with 3 projects\. The scratch PostgreSQL is removed\./,
+    expect(run.stdout).toContain(
+      `Restore check passed: ${dump} restored in 0 s, with 3 projects. The scratch PostgreSQL is removed.`,
     );
 
     const calls = scratchCalls(run);
@@ -4260,6 +4299,7 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
     const run = runScript(BACKUP_PATH, {
       args: ["--verify"],
       extraConfig: ["POSTGRES_VERSION=17"],
+      env: { STUB_SCRATCH_RESTORE_SECONDS: "0" },
     });
 
     expect(run.status).toBe(0);
@@ -4267,10 +4307,44 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
     expect(reportedCheck(run)).toEqual(["--verified=ok", "--verify-seconds=0"]);
   });
 
+  test("how long the restore took, to the second, as OneUptime is told it: said in seconds under a minute, and from a minute in minutes, rounded up", () => {
+    for (const [seconds, said] of [
+      [59, "59 s"],
+      [60, "1 min"],
+      [61, "2 min"],
+    ]) {
+      const run = runScript(BACKUP_PATH, {
+        args: ["--verify"],
+        env: { STUB_SCRATCH_RESTORE_SECONDS: String(seconds) },
+      });
+
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain(
+        `Restore check passed: ${dumpOf(run)} restored in ${said}, with 3 projects.`,
+      );
+      expect(reportedCheck(run)).toEqual([
+        "--verified=ok",
+        `--verify-seconds=${seconds}`,
+      ]);
+    }
+
+    // A restore that fails is timed as well.
+    const failed = runScript(BACKUP_PATH, {
+      args: ["--verify"],
+      env: { STUB_RESTORE: "fail", STUB_SCRATCH_RESTORE_SECONDS: "42" },
+    });
+
+    expect(failed.status).toBe(1);
+    expect(reportedCheck(failed)).toEqual([
+      "--verified=failed",
+      "--verify-seconds=42",
+    ]);
+  });
+
   test("a dump that does not restore: said, OneUptime told, the run ends with an error, and the dump and nothing else is kept", () => {
     const run = runScript(BACKUP_PATH, {
       args: ["--verify"],
-      env: { STUB_RESTORE: "fail" },
+      env: { STUB_RESTORE: "fail", STUB_SCRATCH_RESTORE_SECONDS: "0" },
     });
     const dump = dumpOf(run);
     const name = scratchName(run);
@@ -4295,7 +4369,7 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
   test("a copy with no projects table is no backup of OneUptime's database: failed", () => {
     const run = runScript(BACKUP_PATH, {
       args: ["--verify"],
-      env: { STUB_PG_PROJECTS: "" },
+      env: { STUB_PG_PROJECTS: "", STUB_SCRATCH_RESTORE_SECONDS: "0" },
     });
 
     expect(run.status).toBe(1);
@@ -4380,7 +4454,10 @@ describe("backup.sh checks that a backup restores (#12907)", () => {
 
   test("BACKUP_VERIFY=weekly: a run checks its dump when no check passed in the last week, and says checks run weekly either way", () => {
     const weekly = ["BACKUP_VERIFY=weekly"];
-    const never = runScript(BACKUP_PATH, { extraConfig: weekly });
+    const never = runScript(BACKUP_PATH, {
+      extraConfig: weekly,
+      env: { STUB_SCRATCH_RESTORE_SECONDS: "0" },
+    });
     const yesterday = runScript(BACKUP_PATH, {
       extraConfig: weekly,
       files: marked(SECONDS_A_DAY),
