@@ -29,6 +29,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
+const { copyBackupScriptFiles } = require("./Utils/BackupScriptFiles");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const BACKUP_PATH = path.join(REPO_ROOT, "backup.sh");
@@ -433,7 +434,8 @@ describe("backup.sh and restore.sh agree on the artifact name", () => {
  * runs another of the copy's scripts, such as
  * Scripts/Install/BackupOffsite.sh, in place of the one copied.
  *
- * The scripts source Scripts/Install/BackupDumps.sh, so the copy has it too.
+ * The scripts source Scripts/Install/BackupDumps.sh and others, so the copy
+ * has each file they source or run (Utils/BackupScriptFiles.js reads which).
  * `files` writes files into the copy before it runs - a path under it, and
  * the file's contents, or { content, mtime } - `extraConfig` adds lines to
  * the config.env below, `backups` lists what the Backups folder holds
@@ -487,22 +489,8 @@ function runScript(scriptPath, options) {
 
   try {
     fs.copyFileSync(scriptPath, path.join(directory, script));
-    fs.mkdirSync(path.join(directory, "Scripts", "Install"), {
-      recursive: true,
-    });
-    for (const file of [
-      "WithConfig.sh",
-      "BackupDumps.sh",
-      "BackupOffsite.sh",
-      "BackupClickhouse.sh",
-      "BackupVerify.sh",
-      "ClearPermissionCaches.sh",
-    ]) {
-      fs.copyFileSync(
-        path.join(REPO_ROOT, "Scripts", "Install", file),
-        path.join(directory, "Scripts", "Install", file),
-      );
-    }
+    // What the scripts source and run beside them, as RestoreRuntime and ClickhouseBackupRuntime copy it.
+    copyBackupScriptFiles(directory);
 
     for (const [relativePath, file] of Object.entries(settings.files || {})) {
       const target = path.join(directory, relativePath);
