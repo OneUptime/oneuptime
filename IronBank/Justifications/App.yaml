@@ -272,3 +272,35 @@
     matches it to OpenSSL 3.5.9 through NVD; Alpine's security database, which
     Trivy reads, lists no fixed package. The image takes the fix with the first
     OpenSSL package Alpine publishes with it.
+- id: CVE-2026-126837
+  package: mongodb
+  justification: >-
+    Exploitable only by someone who can answer this server's DNS queries.
+    GHSA-qmhq-mh7j-xr7c lets the SRV records of a mongodb+srv:// address name
+    hosts outside that address's domain. This 6.21.0 copy is Common's
+    (/usr/src/Common/node_modules/mongodb). The App uses it only for Data
+    Observability, which connects to the MongoDB data stores a project's
+    members add, at the address they enter themselves, with a client of its
+    own for each check. Whoever owns that address's domain can already name
+    any host in it, so the missing check gives a project member nothing; it
+    matters only to a third party who can forge the DNS answers this server
+    receives for that domain. The first fixed release, 7.8.0, is outside the
+    range TypeORM 0.3.31, the newest 0.3.x, asks for (^5.8.0 || ^6.0.0,
+    checked on 2026-12-09); OneUptime excepts it in
+    Scripts/Security/npm-audit-exceptions.json until it can take driver 7.
+    Remove this entry once a release Iron Bank pins takes mongodb 7.8.0 or
+    later.
+- id: CVE-2026-119179
+  package: mongodb
+  justification: >-
+    Not exploitable across projects, and fixed in the next release Iron Bank
+    pins. GHSA-77w5-j825-v4qm can hand one operation the reply meant for
+    another after a timeout, on a connection the driver opened. This 6.21.0
+    copy is Common's (/usr/src/Common/node_modules/mongodb); the App uses it
+    only for Data Observability, which opens a client of its own for each
+    check of a data store, with that data store's own login, and closes it
+    when the check ends. No connection is shared between projects or data
+    stores, so a reply handed to the wrong operation stays within the same
+    check of the same data store. OneUptime 18.5.0 takes mongodb 6.22.0, the
+    fixed release. Remove this entry once a release Iron Bank pins carries
+    it.
