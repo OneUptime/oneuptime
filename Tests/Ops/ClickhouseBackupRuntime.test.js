@@ -498,7 +498,8 @@ describeRuntime(
 
     afterAll(() => {
       docker(["rm", "-f", "-v", clickhouseContainer]);
-      docker(["rm", "-f", postgres]);
+      // With its volume: --rm leaves the anonymous volume behind once rm -f removes the container first.
+      docker(["rm", "-f", "-v", postgres]);
       if (directory) {
         fs.rmSync(directory, { recursive: true, force: true });
       }

@@ -345,7 +345,8 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
   });
 
   afterAll(() => {
-    docker(["rm", "-f", container]);
+    // With its volume: --rm leaves the anonymous volume behind once rm -f removes the container first.
+    docker(["rm", "-f", "-v", container]);
     if (directory) {
       fs.rmSync(directory, { recursive: true, force: true });
     }
