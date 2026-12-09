@@ -7,6 +7,7 @@
     "<rootDir>/FeatureSet/MobileRecorder/"
   ],
   "verbose": true,
+  "workerIdleMemoryLimit": "2GiB",
   "modulePathIgnorePatterns": ["<rootDir>/build/"],
   "moduleNameMapper": {
     "\\.(css|less|scss|sass)$": "<rootDir>/Tests/__mocks__/styleMock.js",
