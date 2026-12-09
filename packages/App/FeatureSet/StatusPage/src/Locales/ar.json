@@ -511,6 +511,8 @@
   "Copy failed": "فشل النسخ",
   "Hide": "إخفاء",
   "Pages in this section": "الصفحات في هذا القسم",
+  "Collapse sidebar": "طي الشريط الجانبي",
+  "Expand sidebar": "توسيع الشريط الجانبي",
   "Navigate to": "الانتقال إلى",
   "Navigation": "التنقل",
   "markdownCallouts": {

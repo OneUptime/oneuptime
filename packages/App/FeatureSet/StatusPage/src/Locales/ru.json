@@ -511,6 +511,8 @@
   "Copy failed": "Не удалось скопировать",
   "Hide": "Скрыть",
   "Pages in this section": "Страницы этого раздела",
+  "Collapse sidebar": "Свернуть боковую панель",
+  "Expand sidebar": "Развернуть боковую панель",
   "Navigate to": "Перейти к",
   "Navigation": "Навигация",
   "markdownCallouts": {

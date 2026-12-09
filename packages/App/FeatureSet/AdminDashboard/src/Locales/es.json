@@ -2172,6 +2172,8 @@
   "More options": "Más opciones",
   "Main menu": "Menú principal",
   "Pages in this section": "Páginas de esta sección",
+  "Collapse sidebar": "Contraer barra lateral",
+  "Expand sidebar": "Expandir barra lateral",
   "Rename view {{name}}": "Cambiar el nombre de la vista {{name}}",
   "Delete view {{name}}": "Eliminar la vista {{name}}",
   "Skip to main content": "Ir al contenido principal",

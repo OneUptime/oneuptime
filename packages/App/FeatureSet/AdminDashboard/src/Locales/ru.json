@@ -2172,6 +2172,8 @@
   "More options": "Дополнительные параметры",
   "Main menu": "Главное меню",
   "Pages in this section": "Страницы этого раздела",
+  "Collapse sidebar": "Свернуть боковую панель",
+  "Expand sidebar": "Развернуть боковую панель",
   "Rename view {{name}}": "Переименовать представление {{name}}",
   "Delete view {{name}}": "Удалить представление {{name}}",
   "Skip to main content": "Перейти к основному содержанию",
