@@ -315,9 +315,9 @@ describe("an alert's create chain", () => {
       "on-call rules",
       "first responder",
       "runbooks",
+      "grouping",
       "paging",
       "incident rules",
-      "grouping",
       "owners waited for",
       "channels",
       "Alert Created",
@@ -344,9 +344,9 @@ describe("an alert's create chain", () => {
       "label rules",
       // What its pages say follows Alert Created too.
       "on-call rules",
+      "grouping",
       "paging",
       "incident rules",
-      "grouping",
       "owners waited for",
       "channels",
       "Alert Created",
@@ -423,24 +423,29 @@ describe("an alert's create chain", () => {
   });
 
   test("REGRESSION (#12324): a Slack or Microsoft Teams that never answers holds up no page - nor the incident and the episode the alert leads to", async () => {
-    const { ended: grouped, end: endGrouping } = chainEnd();
+    const { ended: incidentRulesDone, end: endIncidentRules } = chainEnd();
 
     standIn();
     step(AlertService, "handleAlertWorkspaceOperationsAsync", "channels", {
       run: neverAnswers,
     });
-    step(AlertGroupingEngineService, "processAlert", "grouping", {
-      done: endGrouping,
-    });
+    step(
+      AlertIncidentRuleEngineService,
+      "applyRulesToAlert",
+      "incident rules",
+      {
+        done: endIncidentRules,
+      },
+    );
 
     await create();
-    await waitFor(grouped);
+    await waitFor(incidentRulesDone);
     // And on, to the step that never answers.
     await turns();
 
+    expect(steps).toContain("grouping");
     expect(steps).toContain("paging");
     expect(steps).toContain("incident rules");
-    expect(steps).toContain("grouping");
     expect(steps[steps.length - 1]).toBe("channels");
     expect(steps).not.toContain("Alert Created");
   });
@@ -524,9 +529,7 @@ describe("an alert's create chain", () => {
       expect(steps.indexOf("incident rules matched")).toBe(
         steps.indexOf("incident rules") + 1,
       );
-      expect(steps.indexOf("incident rules matched")).toBeLessThan(
-        steps.indexOf("grouping"),
-      );
+      expect(steps.indexOf("grouping")).toBeLessThan(steps.indexOf("paging"));
       expect(steps).toContain("follow-up");
     });
 

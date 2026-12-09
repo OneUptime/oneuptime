@@ -2571,11 +2571,15 @@ export class Service extends ProjectReferencesService<Model> {
     episodeId: ObjectID,
     reopenedByUserId?: ObjectID,
     rootCause?: string | undefined,
+    options?: {
+      notifyOwners?: boolean | undefined;
+    },
   ): Promise<void> {
     const episode: Model | null = await this.findOneById({
       id: episodeId,
       select: {
         projectId: true,
+        reopenCount: true,
       },
       props: {
         isRoot: true,
@@ -2594,7 +2598,7 @@ export class Service extends ProjectReferencesService<Model> {
       projectId: episode.projectId,
       episodeId: episodeId,
       alertStateId: createdAlertStateId,
-      notifyOwners: true,
+      notifyOwners: options?.notifyOwners ?? true,
       rootCause: rootCause,
       props: {
         isRoot: true,
@@ -2603,12 +2607,13 @@ export class Service extends ProjectReferencesService<Model> {
       isGroupingRuleReopen: true,
     });
 
-    // Clear resolved timestamp and allAlertsResolvedAt
+    // Clear resolved timestamp, reset allAlertsResolvedAt, and track reopenCount
     await this.updateOneById({
       id: episodeId,
       data: {
         resolvedAt: null,
         allAlertsResolvedAt: null,
+        reopenCount: (episode.reopenCount || 0) + 1,
       },
       props: {
         isRoot: true,

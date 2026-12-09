@@ -41,7 +41,7 @@ Ve a **Alertas → Reglas → Reglas de agrupación**. La sección **Reglas** de
 
 ### Empezar desde una plantilla
 
-Un proyecto sin reglas de agrupación ve seis reglas ya preparadas en lugar de una lista vacía; cuando ya tienes reglas, **Crear desde plantilla** en la tarjeta las abre. **Añadir regla** guarda una con un solo clic, habilitada, al final de la lista y aplicada a todas las alertas nuevas. Edítala después como cualquier otra regla.
+Un proyecto sin reglas de agrupación ve siete reglas ya preparadas en lugar de una lista vacía; cuando ya tienes reglas, **Crear desde plantilla** en la tarjeta las abre. **Añadir regla** guarda una con un solo clic, habilitada, al final de la lista y aplicada a todas las alertas nuevas. Edítala después como cualquier otra regla.
 
 | Plantilla                                      | Agrupa                                                                    | Ventana de tiempo |
 | ---------------------------------------------- | ------------------------------------------------------------------------- | ----------------- |
@@ -51,6 +51,7 @@ Un proyecto sin reglas de agrupación ve seis reglas ya preparadas en lugar de u
 | **Agrupar alertas de servicios conectados** | Un episodio para los servicios que se llaman entre sí en el mapa de servicios | 30 minutos        |
 | **Agrupar alertas por gravedad**               | Un episodio por gravedad                                                  | 30 minutos        |
 | **Agrupar repeticiones de la misma alerta**    | Un episodio por título de alerta, sin tener en cuenta números ni mayúsculas | 1 hora          |
+| **Consolidar alertas oscilantes** | Un episodio por monitor con detección de oscilación, enfriamiento y supresión de notificaciones por alerta | 30 minutos |
 
 ### Crear la tuya
 
@@ -65,7 +66,7 @@ Haz clic en **Crear regla personalizada** debajo de las plantillas, o en **Crear
 
 #### Combinar campos, para Personalizado
 
-**Personalizado** añade un paso **Agrupar por** con siete interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor**, **Agrupar por servicios conectados** y **Agrupar por recurso afectado**. Las etiquetas agrupan por su conjunto exacto.
+**Personalizado** añade un paso **Agrupar por** con ocho interruptores: **Agrupar por monitor**, **Agrupar por gravedad de alerta**, **Agrupar por título de alerta**, **Agrupar por etiquetas de alerta**, **Agrupar por etiquetas de monitor**, **Agrupar por servicios conectados**, **Agrupar por recurso afectado** y **Agrupar por serie de alertas**. Las etiquetas agrupan por su conjunto exacto.
 
 #### Acotarla
 
@@ -76,8 +77,8 @@ Todo lo demás que puede hacer una regla está plegado en **Más campos**, al fi
 
 | Grupo                            | Ajustes                                                                                                    |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Guardia y propiedad**          | **Políticas de guardia** que se ejecutan cuando la regla abre un episodio, y **Propietarios del episodio**. |
-| **Ciclo de vida del episodio**   | **Esperar más alertas**, un interruptor con un número, después **Reabrir episodios resueltos recientemente**, **Esperar antes de resolver un episodio** y **Resolver episodios inactivos**, cada uno un interruptor con sus minutos. |
+| **Guardia y propiedad**          | **Políticas de guardia** que se ejecutan cuando la regla abre un episodio, y **Propietarios del episodio**, **Notificar sobre el episodio en lugar de cada alerta**. |
+| **Ciclo de vida del episodio**   | **Esperar más alertas**, un interruptor con un número, después **Reabrir episodios resueltos recientemente**, **Esperar antes de resolver un episodio** y **Resolver episodios inactivos**, **Detectar y amortiguar oscilaciones**, cada uno un interruptor con sus minutos. |
 | **Detalles**                     | La **Descripción** de la regla, la **Plantilla del título del episodio**, la **Plantilla de descripción del episodio** y las **Etiquetas del episodio**. |
 
 Las reglas se comprueban de arriba abajo en la lista, y gana la primera que coincide: arrastra una regla para cambiar su posición. Pon las reglas específicas por encima de las generales. La columna **Agrupación** de la lista dice en una frase lo que hace cada regla, por ejemplo "Un episodio por monitor".

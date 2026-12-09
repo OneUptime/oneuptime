@@ -24,6 +24,7 @@ import StateTimelineRowsKept from "../Utils/Database/StateTimelineRowsKept";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger, { LogAttributes } from "../Utils/Logger";
 import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
+import { Green500 } from "../../Types/BrandColors";
 import WorkspaceStateChangePosting from "../Utils/Workspace/WorkspaceStateChangePosting";
 import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
@@ -447,12 +448,15 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
      * that do not hear of it are told of them after it (#12717).
      */
     let alertsMoved: MemberAlertsMoved = { count: 0, together: [] };
+    let clearedFlapping: boolean = false;
 
     // Update episode's current state if this is the latest timeline entry
     if (!createdItem.endsAt) {
       const updateData: {
         currentAlertStateId: ObjectID;
         resolvedAt?: Date | null;
+        isFlapping?: boolean;
+        flappingResolvedAt?: Date | null;
       } = {
         currentAlertStateId: createdItem.alertStateId,
       };
@@ -470,6 +474,7 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
             id: createdItem.alertEpisodeId,
             select: {
               resolvedAt: true,
+              isFlapping: true,
             },
             props: {
               isRoot: true,
@@ -478,6 +483,12 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
 
         if (!episode?.resolvedAt) {
           updateData.resolvedAt = OneUptimeDate.getCurrentDate();
+        }
+
+        if (episode?.isFlapping === true) {
+          updateData.isFlapping = false;
+          updateData.flappingResolvedAt = OneUptimeDate.getCurrentDate();
+          clearedFlapping = true;
         }
       } else {
         updateData.resolvedAt = null;
@@ -625,6 +636,17 @@ export class Service extends ProjectReferencesService<AlertEpisodeStateTimeline>
         ],
       },
     });
+
+    if (clearedFlapping) {
+      await AlertEpisodeFeedService.createAlertEpisodeFeedItem({
+        alertEpisodeId: createdItem.alertEpisodeId!,
+        projectId: createdItem.projectId!,
+        alertEpisodeFeedEventType: AlertEpisodeFeedEventType.EpisodeUpdated,
+        displayColor: Green500,
+        feedInfoInMarkdown:
+          mdText`✅ **Flapping stabilized** — Episode ${episodeDisplayNumber} resolved and is no longer flapping.`.toString(),
+      });
+    }
 
     /*
      * The channels its alerts' rules name that do not hear of the episode -

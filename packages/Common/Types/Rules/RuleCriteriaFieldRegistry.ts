@@ -51,6 +51,7 @@ export const RULE_CRITERIA_FIELDS_BY_MODEL: Readonly<
     "alertSeverities",
     "alertLabels",
     "monitorLabels",
+    "monitorType",
     "alertTitlePattern",
     "alertDescriptionPattern",
     "monitorNamePattern",

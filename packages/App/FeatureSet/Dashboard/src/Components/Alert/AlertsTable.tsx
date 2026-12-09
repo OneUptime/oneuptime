@@ -31,6 +31,7 @@ import useBulkIncidentLinkActions from "./BulkIncidentLinkActions";
 import useBulkAddToEpisodeActions from "../EpisodeMembers/BulkAddToEpisodeActions";
 import { ALERT_EPISODE_MEMBER_KIND } from "../EpisodeMembers/EpisodeMemberKinds";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Query from "Common/Types/BaseDatabase/Query";
@@ -55,6 +56,8 @@ import {
   FilterOperator,
 } from "../ResourceOwners/FilterChipDropdown";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -526,6 +529,55 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
       includeCloudResource: true,
       includeNetworkDevice: true,
     }),
+    {
+      key: "alertEpisodeMembership",
+      queryField: "alertEpisodeId",
+      label: "Episode",
+      icon: IconProp.Layers,
+      isMultiSelect: false,
+      operators: ["is"],
+      loadOptions: async (): Promise<Array<FilterChipDropdownOption>> => {
+        return [
+          {
+            value: "grouped",
+            label: translator.translateText("In an episode"),
+          },
+          {
+            value: "ungrouped",
+            label: translator.translateText("Not in an episode"),
+          },
+        ];
+      },
+      resolveOptions: async (
+        _projectId: ObjectID,
+        values: Array<string>,
+      ): Promise<Array<FilterChipDropdownOption>> => {
+        return values.map((val: string): FilterChipDropdownOption => {
+          return {
+            value: val,
+            label:
+              val === "grouped"
+                ? translator.translateText("In an episode")
+                : translator.translateText("Not in an episode"),
+          };
+        });
+      },
+      toQueryValue: (
+        values: Array<string>,
+        operator: FilterOperator,
+      ): unknown => {
+        if (operator !== "is" || values.length !== 1) {
+          return undefined;
+        }
+        if (values[0] === "grouped") {
+          return new NotNull();
+        }
+        if (values[0] === "ungrouped") {
+          return new IsNull();
+        }
+        return undefined;
+      },
+    },
   ];
 
   /*
@@ -745,6 +797,14 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
         selectMoreFields={{
           alertNumberWithPrefix: true,
           isPrivate: true,
+          alertEpisodeId: true,
+          alertEpisode: {
+            _id: true,
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+            title: true,
+            isFlapping: true,
+          },
           /*
            * The Affected Resources column lists several M2M relations under one
            * `field` block, but BaseModelTable only auto-selects the FIRST key
@@ -1129,6 +1189,69 @@ const AlertsTable: FunctionComponent<ComponentProps> = (
                   endDate={isResolved ? resolvedAt : undefined}
                   isCompact={true}
                 />
+              );
+            },
+          },
+          {
+            field: {
+              alertEpisode: {
+                _id: true,
+                episodeNumber: true,
+                episodeNumberWithPrefix: true,
+                title: true,
+                isFlapping: true,
+              },
+            },
+            title: "Episode",
+            type: FieldType.Entity,
+            hideOnMobile: true,
+            hideBelowLargeScreen: true,
+            foldInto: "title",
+            getElement: (item: Alert): ReactElement => {
+              if (!item.alertEpisode || !item.alertEpisode._id) {
+                return <TableEmptyValue />;
+              }
+
+              const episodeLabel: string =
+                item.alertEpisode.episodeNumberWithPrefix ||
+                (item.alertEpisode.episodeNumber
+                  ? `#${item.alertEpisode.episodeNumber}`
+                  : item.alertEpisode.title || "Episode");
+
+              return (
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <AppLink
+                    className="text-indigo-600 hover:underline font-medium"
+                    to={RouteUtil.populateRouteParams(
+                      RouteMap[PageMap.ALERT_EPISODE_VIEW] as Route,
+                      {
+                        modelId: new ObjectID(item.alertEpisode._id as string),
+                      },
+                    )}
+                  >
+                    <span>{episodeLabel}</span>
+                  </AppLink>
+                  {item.alertEpisode.isFlapping === true ? (
+                    <Pill
+                      isMinimal={true}
+                      tone={PillTone.Warning}
+                      text="Flapping"
+                    />
+                  ) : (
+                    <></>
+                  )}
+                </span>
+              );
+            },
+            getExportValue: (item: Alert): string => {
+              if (!item.alertEpisode) {
+                return "";
+              }
+              return (
+                item.alertEpisode.episodeNumberWithPrefix ||
+                (item.alertEpisode.episodeNumber
+                  ? `#${item.alertEpisode.episodeNumber}`
+                  : item.alertEpisode.title || "")
               );
             },
           },

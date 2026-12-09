@@ -18,6 +18,7 @@ import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
 import Pill from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -343,6 +344,13 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
           },
           {
             field: {
+              isFlapping: true,
+            },
+            title: "Flapping",
+            type: FieldType.Boolean,
+          },
+          {
+            field: {
               createdAt: true,
             },
             title: "Created",
@@ -351,6 +359,8 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
         ]}
         selectMoreFields={{
           episodeNumberWithPrefix: true,
+          isFlapping: true,
+          reopenCount: true,
         }}
         columns={[
           {
@@ -392,15 +402,26 @@ const AlertEpisodesTable: FunctionComponent<ComponentProps> = (
             getElement: (item: AlertEpisode): ReactElement => {
               if (item["currentAlertState"]) {
                 return (
-                  <Pill
-                    isMinimal={true}
-                    color={item.currentAlertState.color || Black}
-                    text={item.currentAlertState.name || "Unknown"}
-                    isUserContent={isRecordNameAsWritten(
-                      StateListType.AlertState,
-                      item.currentAlertState.name,
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Pill
+                      isMinimal={true}
+                      color={item.currentAlertState.color || Black}
+                      text={item.currentAlertState.name || "Unknown"}
+                      isUserContent={isRecordNameAsWritten(
+                        StateListType.AlertState,
+                        item.currentAlertState.name,
+                      )}
+                    />
+                    {item.isFlapping === true ? (
+                      <Pill
+                        isMinimal={true}
+                        tone={PillTone.Warning}
+                        text="Flapping"
+                      />
+                    ) : (
+                      <></>
                     )}
-                  />
+                  </div>
                 );
               }
 

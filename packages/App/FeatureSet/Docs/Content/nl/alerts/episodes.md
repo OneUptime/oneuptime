@@ -41,7 +41,7 @@ Ga naar **Waarschuwingen → Regels → Groeperingsregels**. De sectie **Regels*
 
 ### Beginnen vanuit een sjabloon
 
-Een project zonder groeperingsregels ziet zes kant-en-klare regels in plaats van een lege lijst; zodra je regels hebt, opent **Maken op basis van sjabloon** op de kaart ze. **Regel toevoegen** slaat er een op met één klik, ingeschakeld, aan het einde van de lijst en geldend voor elke nieuwe waarschuwing. Bewerk haar daarna zoals elke andere regel.
+Een project zonder groeperingsregels ziet zeven kant-en-klare regels in plaats van een lege lijst; zodra je regels hebt, opent **Maken op basis van sjabloon** op de kaart ze. **Regel toevoegen** slaat er een op met één klik, ingeschakeld, aan het einde van de lijst en geldend voor elke nieuwe waarschuwing. Bewerk haar daarna zoals elke andere regel.
 
 | Sjabloon                                             | Groepeert                                                                 | Tijdvenster |
 | ---------------------------------------------------- | ------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Een project zonder groeperingsregels ziet zes kant-en-klare regels in plaats van
 | **Waarschuwingen van verbonden services groeperen** | Eén episode voor services die elkaar aanroepen op de servicekaart | 30 minuten  |
 | **Waarschuwingen groeperen op ernst**                | Eén episode per ernstniveau                                               | 30 minuten  |
 | **Herhalingen van dezelfde waarschuwing groeperen**  | Eén episode per waarschuwingstitel, zonder te letten op cijfers en hoofdletters | 1 uur  |
+| **Flapperende waarschuwingen samenvoegen** | Eén episode per monitor met flapperdetectie, afkoeltijd en onderdrukking van losse waarschuwingsmeldingen | 30 minuten |
 
 ### Je eigen regel maken
 
@@ -65,7 +66,7 @@ Klik op **Aangepaste regel maken** onder de sjablonen, of op **Groeperingsregel 
 
 #### Velden combineren, voor Aangepast
 
-**Aangepast** voegt een stap **Groeperen op** toe met zeven schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels**, **Groeperen op monitorlabels**, **Groeperen op verbonden services** en **Groeperen op getroffen bron**. Labels groeperen op hun exacte set.
+**Aangepast** voegt een stap **Groeperen op** toe met acht schakelaars: **Groeperen op monitor**, **Groeperen op ernst van waarschuwing**, **Groeperen op titel van waarschuwing**, **Groeperen op waarschuwingslabels**, **Groeperen op monitorlabels**, **Groeperen op verbonden services**, **Groeperen op getroffen bron** en **Groeperen op waarschuwingsreeks**. Labels groeperen op hun exacte set.
 
 #### Afbakenen
 
@@ -76,8 +77,8 @@ Al het andere wat een regel kan doen, staat ingeklapt onder **Meer velden** aan 
 
 | Groep                                | Instellingen                                                                                               |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| **Bereikbaarheid en eigenaarschap**  | **Bereikbaarheidsbeleid** dat draait wanneer de regel een episode opent, en **Episode-eigenaren**.         |
-| **Episodelevenscyclus**              | **Wachten op meer waarschuwingen**, een schakelaar met een aantal, dan **Recent opgeloste episodes heropenen**, **Wachten voordat een episode wordt opgelost** en **Stille episodes oplossen**, elk een schakelaar met zijn minuten. |
+| **Bereikbaarheid en eigenaarschap**  | **Bereikbaarheidsbeleid** dat draait wanneer de regel een episode opent, en **Episode-eigenaren**, **Meld op de episode in plaats van elke waarschuwing**.         |
+| **Episodelevenscyclus**              | **Wachten op meer waarschuwingen**, een schakelaar met een aantal, dan **Recent opgeloste episodes heropenen**, **Wachten voordat een episode wordt opgelost** en **Stille episodes oplossen**, **Flapperen detecteren en dempen**, elk een schakelaar met zijn minuten. |
 | **Details**                          | De **Beschrijving** van de regel, het **Episodetitelsjabloon**, het **Episodebeschrijvingssjabloon** en **Episodelabels**. |
 
 Regels worden van boven naar beneden in de lijst gecontroleerd, en de eerste overeenkomst wint: sleep een regel om haar plek te wijzigen. Zet specifieke regels boven brede. De kolom **Groepering** in de lijst zegt in één zin wat elke regel doet, zoals "Eén episode per monitor".

@@ -119,7 +119,9 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import MetricType from "../../Models/DatabaseModels/MetricType";
 import Dictionary from "../../Types/Dictionary";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
-import AlertGroupingEngineService from "./AlertGroupingEngineService";
+import AlertGroupingEngineService, {
+  GroupingResult,
+} from "./AlertGroupingEngineService";
 import AlertLabelRuleEngineService from "./AlertLabelRuleEngineService";
 import AlertOnCallRuleEngineService from "./AlertOnCallRuleEngineService";
 import AlertIncidentRuleEngineService from "./AlertIncidentRuleEngineService";
@@ -1409,10 +1411,14 @@ export class Service extends ProjectReferencesService<Model> {
     const createdNotificationHeldAt: Date | undefined =
       createdItem.createdNotificationHeldAt;
 
+    let suppressAlertNotifications: boolean = false;
+    let suppressedByRuleName: string | undefined = undefined;
+
     CreatedNotificationHold.chainAddsOwners(onCreate.createBy, async () => {
       await this.releaseCreatedNotificationHeldForOwners({
         alert: createdItem,
         heldAt: createdNotificationHeldAt,
+        suppressNotification: suppressAlertNotifications,
       });
     });
 
@@ -1588,17 +1594,6 @@ export class Service extends ProjectReferencesService<Model> {
             } as LogAttributes,
           );
         }
-
-        /*
-         * Every owner this chain adds is in - or could not be added, and it
-         * will not try again: the "Alert Created" notification may go out
-         * once the others' are. Not waited for: paging the on-call below
-         * never waits on it.
-         */
-        CreatedNotificationHold.ownersAreIn(
-          onCreate.createBy,
-          OwnersAddedBy.Chain,
-        );
       })
       .then(async () => {
         // Apply label rules: attach matched (and inherited monitor) labels.
@@ -1692,10 +1687,59 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
+         * Process alert for grouping into episodes before individual alert
+         * paging so a rule with "Notify on episode instead of each alert"
+         * (suppressAlertNotifications) can suppress duplicate per-alert pages,
+         * owner emails, and workspace chat posts (issue #13248). One created
+         * resolved is over and not grouped; one created already acknowledged
+         * may join an open episode but never opens or reopens one.
+         */
+        if (!isOngoing) {
+          return;
+        }
+
+        try {
+          const groupingResult: GroupingResult =
+            await AlertGroupingEngineService.processAlert(createdItem, {
+              mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
+            });
+
+          if (
+            groupingResult.grouped &&
+            groupingResult.suppressAlertNotifications
+          ) {
+            suppressAlertNotifications = true;
+            suppressedByRuleName = groupingResult.matchedRuleName;
+          }
+        } catch (error) {
+          logger.error(
+            `Alert grouping failed in AlertService.onCreateSuccess: ${error}`,
+            {
+              projectId: createdItem.projectId?.toString(),
+              alertId: createdItem.id?.toString(),
+            } as LogAttributes,
+          );
+        }
+      })
+      .then(() => {
+        /*
+         * Owners are in and grouping has decided whether individual alert
+         * notifications are suppressed: release or suppress the held
+         * "Alert Created" owner notification.
+         */
+        CreatedNotificationHold.ownersAreIn(
+          onCreate.createBy,
+          OwnersAddedBy.Chain,
+        );
+      })
+      .then(async () => {
+        /*
          * The alert's on-call policies, and those its on-call rules page as
          * observers (OnCallObserverPage): the fan-out pages them when the
-         * alert starts open, and its feed says otherwise. Their pages start
-         * at the alert's creation, its trigger (OnCallPageTiming).
+         * alert starts open, and its feed says otherwise. Skipped when the
+         * matching grouping rule suppresses individual alert notifications.
+         * Their pages start at the alert's creation, its trigger
+         * (OnCallPageTiming).
          */
         try {
           return await OnCallPageTiming.runAsRecordIsCreated(
@@ -1705,6 +1749,12 @@ export class Service extends ProjectReferencesService<Model> {
                 createdItem,
                 startingStage,
                 onCallRulesPaging,
+                suppressAlertNotifications
+                  ? {
+                      suppress: true,
+                      ruleName: suppressedByRuleName,
+                    }
+                  : undefined,
               );
             },
           );
@@ -1756,36 +1806,6 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
-         * Process alert for grouping into episodes - unless it was created
-         * resolved: it is over. One created already acknowledged may join an
-         * episode that is open, but never opens or reopens one
-         * (GroupingOptions): a new episode runs its own on-call policies, and
-         * would page for the alert after all. So it runs with paging, ahead
-         * of the channels below, as the incident rules above do: what they
-         * open pages without waiting for this alert's Slack or Microsoft
-         * Teams (#12324).
-         */
-        if (!isOngoing) {
-          return;
-        }
-
-        try {
-          await AlertGroupingEngineService.processAlert(createdItem, {
-            mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
-          });
-        } catch (error) {
-          logger.error(
-            `Alert grouping failed in AlertService.onCreateSuccess: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-          return Promise.resolve();
-        }
-      })
-      .then(async () => {
-        /*
          * Its rules are matched from here on, on what it ends up with: the
          * owners and labels this chain adds are in - those handed over with
          * the create among them. Those its creator and any code that made it
@@ -1826,6 +1846,7 @@ export class Service extends ProjectReferencesService<Model> {
           startingStage: startingStage,
           feedStartsAt: feedStartsAt,
           steps: CreatedFollowUpSteps.here(),
+          suppressNotifications: suppressAlertNotifications,
         });
       })
       .catch((error: Error) => {
@@ -1906,10 +1927,21 @@ export class Service extends ProjectReferencesService<Model> {
      * (runCreatedFollowUpJob): it opens no channel then.
      */
     opensChannels?: boolean | undefined;
+    /*
+     * True when the alert's grouping rule suppresses individual alert
+     * notifications (issue #13248): skips workspace channels, chat broadcasts,
+     * video calls, and reminder schedules.
+     */
+    suppressNotifications?: boolean | undefined;
   }): Promise<void> {
     const createdItem: Model = data.createdItem;
     const isOngoing: boolean = StartingStageUtil.isOngoing(data.startingStage);
     const steps: CreatedFollowUpSteps = data.steps;
+    const suppressNotifications: boolean =
+      data.suppressNotifications ??
+      Boolean(
+        createdItem.alertEpisode?.alertGroupingRule?.suppressAlertNotifications,
+      );
 
     /*
      * Who could not be added to the alert's new Slack channels: set by the
@@ -1921,14 +1953,15 @@ export class Service extends ProjectReferencesService<Model> {
     await steps.run("channels", async () => {
       /*
        * No channel is opened for an alert created resolved, nor by a job
-       * that found it resolved already. Its created feed entry still goes
-       * to the channels the workspace rules name.
+       * that found it resolved already, nor when its grouping rule suppresses
+       * individual alert notifications.
        */
       if (
         createdItem.projectId &&
         createdItem.id &&
         isOngoing &&
-        data.opensChannels !== false
+        data.opensChannels !== false &&
+        !suppressNotifications
       ) {
         try {
           membersNotAddedToNewChannels =
@@ -1947,7 +1980,15 @@ export class Service extends ProjectReferencesService<Model> {
 
     await steps.run("created feed", async () => {
       try {
-        await this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt);
+        if (suppressNotifications) {
+          await this.createAlertFeedAsync(
+            createdItem.id!,
+            data.feedStartsAt,
+            true,
+          );
+        } else {
+          await this.createAlertFeedAsync(createdItem.id!, data.feedStartsAt);
+        }
       } catch (error) {
         logger.error(
           `Create alert feed failed in AlertService.followUpCreated: ${error}`,
@@ -1984,28 +2025,31 @@ export class Service extends ProjectReferencesService<Model> {
        * The video calls the workspace rules ask for, posted after "Alert
        * Created" in the channels the rules just created. Not waited on: a
        * meeting provider that is slow to answer must never hold up the steps
-       * below. No call for an alert created resolved.
+       * below. No call for an alert created resolved or with suppressed alert
+       * notifications.
        */
       if (createdItem.projectId && createdItem.id && isOngoing) {
-        VideoCallRuleExecutor.startCallsForAlert({
-          projectId: createdItem.projectId,
-          alertId: createdItem.id,
-        }).catch((error: unknown) => {
-          logger.error(
-            `Starting video calls failed in AlertService.followUpCreated: ${error}`,
-            {
-              projectId: createdItem.projectId?.toString(),
-              alertId: createdItem.id?.toString(),
-            } as LogAttributes,
-          );
-        });
+        if (!suppressNotifications) {
+          VideoCallRuleExecutor.startCallsForAlert({
+            projectId: createdItem.projectId,
+            alertId: createdItem.id,
+          }).catch((error: unknown) => {
+            logger.error(
+              `Starting video calls failed in AlertService.followUpCreated: ${error}`,
+              {
+                projectId: createdItem.projectId?.toString(),
+                alertId: createdItem.id?.toString(),
+              } as LogAttributes,
+            );
+          });
+        }
       }
     });
 
     await steps.run("reminders", async () => {
       // Schedule reminder notifications for alert if a matching reminder rule exists
       try {
-        if (createdItem.projectId && createdItem.id) {
+        if (createdItem.projectId && createdItem.id && !suppressNotifications) {
           await this.refreshReminderSchedule({
             alertId: createdItem.id,
             projectId: createdItem.projectId,
@@ -2278,6 +2322,13 @@ export class Service extends ProjectReferencesService<Model> {
         createdStateLog: true,
         createdNotificationHeldAt: true,
         isCreatedAutomatically: true,
+        alertEpisodeId: true,
+        alertEpisode: {
+          _id: true,
+          alertGroupingRule: {
+            suppressAlertNotifications: true,
+          },
+        },
       },
       props: {
         isRoot: true,
@@ -2472,12 +2523,6 @@ export class Service extends ProjectReferencesService<Model> {
           logAttributes,
         );
       }
-
-      // Its owners are in: their "Alert Created" notification may go out.
-      await this.releaseCreatedNotificationHeldForOwners({
-        alert: createdItem,
-        heldAt: createdItem.createdNotificationHeldAt,
-      });
     });
 
     await steps.run("label rules", async () => {
@@ -2517,6 +2562,42 @@ export class Service extends ProjectReferencesService<Model> {
       }
     });
 
+    let suppressAlertNotifications: boolean = Boolean(
+      createdItem.alertEpisode?.alertGroupingRule?.suppressAlertNotifications,
+    );
+    let suppressedByRuleName: string | undefined = undefined;
+
+    await steps.run("grouping", async () => {
+      if (isOngoing) {
+        try {
+          const groupingResult: GroupingResult =
+            await AlertGroupingEngineService.processAlert(createdItem, {
+              mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
+            });
+
+          if (
+            groupingResult.grouped &&
+            groupingResult.suppressAlertNotifications
+          ) {
+            suppressAlertNotifications = true;
+            suppressedByRuleName = groupingResult.matchedRuleName;
+          }
+        } catch (error) {
+          logger.error(
+            `Alert grouping failed in AlertService.takeOverCreated: ${error}`,
+            logAttributes,
+          );
+        }
+      }
+
+      // Its owners are in and grouping has decided suppression.
+      await this.releaseCreatedNotificationHeldForOwners({
+        alert: createdItem,
+        heldAt: createdItem.createdNotificationHeldAt,
+        suppressNotification: suppressAlertNotifications,
+      });
+    });
+
     /*
      * Its on-call rules first, which say what it pages, then the pages, as
      * where it was made: one step, so a later run of the job works out the
@@ -2551,6 +2632,12 @@ export class Service extends ProjectReferencesService<Model> {
             createdItem,
             startingStage,
             onCallRulesPaging,
+            suppressAlertNotifications
+              ? {
+                  suppress: true,
+                  ruleName: suppressedByRuleName,
+                }
+              : undefined,
           );
         },
       );
@@ -2572,29 +2659,13 @@ export class Service extends ProjectReferencesService<Model> {
       }
     });
 
-    await steps.run("grouping", async () => {
-      if (!isOngoing) {
-        return;
-      }
-
-      try {
-        await AlertGroupingEngineService.processAlert(createdItem, {
-          mayOpenEpisode: StartingStageUtil.pagesOnCall(startingStage),
-        });
-      } catch (error) {
-        logger.error(
-          `Alert grouping failed in AlertService.takeOverCreated: ${error}`,
-          logAttributes,
-        );
-      }
-    });
-
     await this.followUpCreated({
       createdItem: createdItem,
       startingStage: startingStage,
       feedStartsAt: context.feedStartsAt,
       steps: steps,
       opensChannels: data.opensChannels,
+      suppressNotifications: suppressAlertNotifications,
     });
   }
 
@@ -2655,6 +2726,7 @@ export class Service extends ProjectReferencesService<Model> {
   private async releaseCreatedNotificationHeldForOwners(data: {
     alert: Model;
     heldAt: Date | undefined;
+    suppressNotification?: boolean | undefined;
   }): Promise<void> {
     // Without the hold's time the write could match an alert the job took.
     if (!data.heldAt) {
@@ -2665,7 +2737,7 @@ export class Service extends ProjectReferencesService<Model> {
       await this.compareAndSetColumnsByIdWithoutHooks({
         id: data.alert.id!,
         data: {
-          isOwnerNotifiedOfAlertCreation: false,
+          isOwnerNotifiedOfAlertCreation: Boolean(data.suppressNotification),
           createdNotificationHeldAt: null as unknown as Date,
         },
         expectedData: {
@@ -2859,6 +2931,7 @@ export class Service extends ProjectReferencesService<Model> {
   private async createAlertFeedAsync(
     alertId: ObjectID,
     postedAt?: Date | undefined,
+    suppressWorkspaceNotification?: boolean | undefined,
   ): Promise<void> {
     try {
       // Get alert data for feed creation
@@ -2886,6 +2959,12 @@ export class Service extends ProjectReferencesService<Model> {
           },
           labels: {
             name: true,
+          },
+          alertEpisode: {
+            _id: true,
+            alertGroupingRule: {
+              suppressAlertNotifications: true,
+            },
           },
         },
         props: {
@@ -2983,11 +3062,18 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
      `;
       }
 
+      const shouldSuppressWorkspaceNotification: boolean =
+        suppressWorkspaceNotification === true ||
+        alert.alertEpisode?.alertGroupingRule?.suppressAlertNotifications ===
+          true;
+
       const alertCreateMessageBlocks: Array<MessageBlocksByWorkspaceType> =
-        await AlertWorkspaceMessages.getAlertCreateMessageBlocks({
-          alertId: alert.id!,
-          projectId: alert.projectId!,
-        });
+        shouldSuppressWorkspaceNotification
+          ? []
+          : await AlertWorkspaceMessages.getAlertCreateMessageBlocks({
+              alertId: alert.id!,
+              projectId: alert.projectId!,
+            });
 
       await AlertFeedService.createAlertFeedItem({
         alertId: alert.id!,
@@ -2997,15 +3083,19 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
         feedInfoInMarkdown: feedInfoInMarkdown,
         userId: createdByUserId || undefined,
         ...(postedAt ? { postedAt: postedAt } : {}),
-        workspaceNotification: {
-          appendMessageBlocks: alertCreateMessageBlocks,
-          sendWorkspaceNotification: true,
-          announcesRecord: true,
-          keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
-            WorkspaceLiveMessageAnnouncementRecordType.Alert,
-            alert.id!,
-          ),
-        },
+        ...(shouldSuppressWorkspaceNotification
+          ? {}
+          : {
+              workspaceNotification: {
+                appendMessageBlocks: alertCreateMessageBlocks,
+                sendWorkspaceNotification: true,
+                announcesRecord: true,
+                keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+                  WorkspaceLiveMessageAnnouncementRecordType.Alert,
+                  alert.id!,
+                ),
+              },
+            }),
       });
     } catch (error) {
       logger.error(`Error in createAlertFeedAsync: ${error}`, {
@@ -3064,6 +3154,10 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
     createdItem: Model,
     startingStage: StartingStage,
     paging: OnCallRulesPaging = getNoOnCallRulesPaging(),
+    suppression?: {
+      suppress: boolean;
+      ruleName?: string | undefined;
+    },
   ): Promise<void> {
     const pagingHolds: Map<string, OnCallRulePagingHold> = paging.holds;
 
@@ -3104,6 +3198,22 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
             ...OnCallObserverPaging.toPolicies(paging.observerPolicyIds),
           ],
         });
+        return;
+      }
+
+      if (suppression?.suppress) {
+        if (!started.startedBefore) {
+          const ruleLabel: string =
+            suppression.ruleName || "Alert Grouping Rule";
+          await AlertFeedService.createAlertFeedItem({
+            alertId: createdItem.id!,
+            projectId: createdItem.projectId!,
+            alertFeedEventType: AlertFeedEventType.OnCallPolicy,
+            displayColor: Gray500,
+            feedInfoInMarkdown:
+              mdText`🔕 **Alert notifications suppressed** — On-call paging and individual alert notifications were skipped because grouping rule **${ruleLabel}** grouped this alert into an episode.`.toString(),
+          });
+        }
         return;
       }
 

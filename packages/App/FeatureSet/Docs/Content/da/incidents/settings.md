@@ -680,7 +680,7 @@ En ejerregel for hændelser kan også tilhøre teams: **Ansvarlige teams** under
 
 **Hændelser → Regler → Grupperingsregler** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) samler beslægtede hændelser i én episode. Går en database ned, og åbner 20 monitorer hændelser inden for fem minutter, kan en regel lægge alle 20 i én episode, som dit team bekræfter og løser samlet. **Advarsler → Regler → Grupperingsregler** gør det samme for advarsler.
 
-**Start fra en skabelon.** Et projekt uden grupperingsregler ser seks færdige regler i stedet for den tomme liste; når der er regler, åbner **Opret fra skabelon** på kortet de samme seks. **Tilføj regel** gemmer en med et enkelt klik — aktiveret, sidst i listen og gældende for hver ny hændelse. Rediger den bagefter som enhver anden regel.
+**Start fra en skabelon.** Et projekt uden grupperingsregler ser syv færdige regler i stedet for den tomme liste; når der er regler, åbner **Opret fra skabelon** på kortet de samme syv. **Tilføj regel** gemmer en med et enkelt klik — aktiveret, sidst i listen og gældende for hver ny hændelse. Rediger den bagefter som enhver anden regel.
 
 | Skabelon                                             | Grupperer                                                  | Tidsvindue  |
 | ---------------------------------------------------- | ---------------------------------------------------------- | ----------- |
@@ -690,6 +690,7 @@ En ejerregel for hændelser kan også tilhøre teams: **Ansvarlige teams** under
 | **Gruppér hændelser på forbundne tjenester** | Én episode for tjenester, der kalder hinanden på tjenestekortet | 30 minutter |
 | **Gruppér hændelser efter alvorlighed**              | Én episode pr. alvorsgrad                                  | 30 minutter |
 | **Gruppér gentagelser af samme hændelse**            | Én episode pr. hændelsestitel, tal og store og små bogstaver ignoreret | 1 time |
+| **Saml flappende hændelser** | Én episode pr. monitor med 10 minutters løsningsforsinkelse og 30 minutters genåbningsvindue | 30 minutter |
 
 **Eller besvar to spørgsmål.** **Opret brugerdefineret regel**, eller kortets oprettelsesknap, åbner en formular, der starter som en fungerende regel:
 

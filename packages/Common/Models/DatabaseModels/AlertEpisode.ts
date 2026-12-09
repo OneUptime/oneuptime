@@ -93,6 +93,9 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @Index(["projectId", "createdAt"])
 @Index(["projectId", "currentAlertStateId"])
+@Index(["projectId", "isFlapping"], {
+  where: '"isFlapping" = true AND "deletedAt" IS NULL',
+})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -302,6 +305,7 @@ export default class AlertEpisode extends BaseModel {
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.Number,
+    canReadOnRelationQuery: true,
     title: "Episode Number",
     description: "Auto-incrementing episode number per project",
     serverOwned: ServerOwned.Always,
@@ -330,6 +334,7 @@ export default class AlertEpisode extends BaseModel {
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
     title: "Episode Number With Prefix",
     description: "Episode number with prefix (e.g., 'AE-42' or '#42')",
     computed: true,
@@ -1577,4 +1582,130 @@ export default class AlertEpisode extends BaseModel {
     nullable: true,
   })
   public isPrivate?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlertEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Boolean,
+    required: true,
+    isDefaultValueColumn: true,
+    computed: true,
+    canReadOnRelationQuery: true,
+    title: "Is Flapping?",
+    description:
+      "True when this episode has been detected as flapping (repeated alerts or reopens within its rule's flapping window). Auto-resolve is delayed by the rule's flapping cooldown until alerts stabilize.",
+    defaultValue: false,
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public isFlapping?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlertEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Flapping Detected At",
+    description:
+      "Timestamp when this episode most recently entered a flapping state",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public flappingDetectedAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlertEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Date,
+    required: false,
+    computed: true,
+    title: "Flapping Resolved At",
+    description: "Timestamp when flapping stabilized and this episode resolved",
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public flappingResolvedAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlertEpisode,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.Number,
+    required: true,
+    isDefaultValueColumn: true,
+    computed: true,
+    title: "Reopen Count",
+    description:
+      "Number of times this episode has been automatically reopened after resolving",
+    defaultValue: 0,
+    serverOwned: ServerOwned.Always,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    default: 0,
+  })
+  public reopenCount?: number = undefined;
 }

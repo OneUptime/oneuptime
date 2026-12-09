@@ -41,7 +41,7 @@ Gehen Sie zu **Warnungen → Regeln → Gruppierungsregeln**. Der Bereich **Rege
 
 ### Mit einer Vorlage beginnen
 
-Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste sechs fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
+Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste sieben fertige Regeln; sobald Sie Regeln haben, öffnet **Aus Vorlage erstellen** auf der Karte sie. **Regel hinzufügen** speichert eine mit einem Klick, aktiviert, am Ende der Liste und für jede neue Warnung geltend. Bearbeiten Sie sie danach wie jede andere Regel.
 
 | Vorlage                                         | Gruppiert                                                                    | Zeitfenster |
 | ----------------------------------------------- | ---------------------------------------------------------------------------- | ----------- |
@@ -51,6 +51,7 @@ Ein Projekt ohne Gruppierungsregeln sieht statt einer leeren Liste sechs fertige
 | **Warnungen verbundener Dienste gruppieren** | Eine Episode für Dienste, die sich auf der Dienstkarte gegenseitig aufrufen | 30 Minuten  |
 | **Warnungen nach Schweregrad gruppieren**       | Eine Episode pro Schweregrad                                                 | 30 Minuten  |
 | **Wiederholungen derselben Warnung gruppieren** | Eine Episode pro Warnungstitel, Zahlen und Groß-/Kleinschreibung ignoriert   | 1 Stunde    |
+| **Flappende Warnungen zusammenführen** | Eine Episode pro Monitor mit Flapping-Erkennung, Abklingzeit und Unterdrückung einzelner Warnungen | 30 Minuten |
 
 ### Eine eigene erstellen
 
@@ -65,7 +66,7 @@ Klicken Sie unter den Vorlagen auf **Eigene Regel erstellen** oder, sobald Sie R
 
 #### Felder kombinieren, für Benutzerdefiniert
 
-**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit sieben Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen**, **Gruppieren nach Überwachungsbeschriftungen**, **Gruppieren nach verbundenen Diensten** und **Nach betroffener Ressource gruppieren**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
+**Benutzerdefiniert** fügt einen Schritt **Gruppieren nach** mit acht Schaltern hinzu: **Gruppieren nach Überwachung**, **Gruppieren nach Warnungsschweregrad**, **Gruppieren nach Warnungstitel**, **Gruppieren nach Warnungsbeschriftungen**, **Gruppieren nach Überwachungsbeschriftungen**, **Gruppieren nach verbundenen Diensten**, **Nach betroffener Ressource gruppieren** und **Nach Warnungsserie gruppieren**. Beschriftungen gruppieren nach ihrer genauen Zusammenstellung.
 
 #### Eingrenzen
 
@@ -76,8 +77,8 @@ Alles Weitere, was eine Regel kann, ist unter **Weitere Felder** am Ende des Sch
 
 | Gruppe                                | Einstellungen                                                                                              |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Bereitschaft & Eigentümerschaft**   | **Bereitschaftsrichtlinien**, die laufen, wenn die Regel eine Episode öffnet, und **Episoden-Eigentümer**. |
-| **Episodenlebenszyklus**              | **Auf weitere Warnungen warten**, ein Schalter mit einer Anzahl, dann **Kürzlich behobene Episoden wieder öffnen**, **Vor dem Beheben einer Episode warten** und **Ruhige Episoden beheben**, jeweils ein Schalter mit seinen Minuten. |
+| **Bereitschaft & Eigentümerschaft**   | **Bereitschaftsrichtlinien**, die laufen, wenn die Regel eine Episode öffnet, und **Episoden-Eigentümer**, **Bei Episode statt jeder einzelnen Warnung benachrichtigen**. |
+| **Episodenlebenszyklus**              | **Auf weitere Warnungen warten**, ein Schalter mit einer Anzahl, dann **Kürzlich behobene Episoden wieder öffnen**, **Vor dem Beheben einer Episode warten** und **Ruhige Episoden beheben**, **Flapping erkennen und dämpfen**, jeweils ein Schalter mit seinen Minuten. |
 | **Details**                           | Die **Beschreibung** der Regel, die **Episodentitelvorlage**, die **Episodenbeschreibungsvorlage** und **Episoden-Beschriftungen**. |
 
 Regeln werden von oben nach unten geprüft, und der erste Treffer gewinnt: Ziehen Sie eine Regel, um ihren Platz zu ändern. Setzen Sie spezifische Regeln über allgemeine. Die Spalte **Gruppierung** der Liste sagt in einem Satz, was jede Regel tut, etwa „Eine Episode pro Monitor“.

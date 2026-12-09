@@ -680,7 +680,7 @@ En regel som en borttagning tömde innan OneUptime stängde av sådana regler l�
 
 **Incidenter → Regler → Grupperingsregler** (`/dashboard/{projectId}/incidents/settings/grouping-rules`) samlar relaterade incidenter i en episod. När en databas går ner och 20 monitorer öppnar incidenter inom fem minuter kan en regel lägga alla 20 i en episod som ditt team bekräftar och löser tillsammans. **Larm → Regler → Grupperingsregler** gör samma sak för larm.
 
-**Börja från en mall.** Ett projekt utan grupperingsregler ser sex färdiga regler i stället för den tomma listan; när det finns regler öppnar **Skapa från mall** på kortet samma sex. **Lägg till regel** sparar en med ett enda klick — aktiverad, sist i listan och gällande för varje ny incident. Redigera den sedan som vilken annan regel som helst.
+**Börja från en mall.** Ett projekt utan grupperingsregler ser sju färdiga regler i stället för den tomma listan; när det finns regler öppnar **Skapa från mall** på kortet samma sju. **Lägg till regel** sparar en med ett enda klick — aktiverad, sist i listan och gällande för varje ny incident. Redigera den sedan som vilken annan regel som helst.
 
 | Mall                                                 | Grupperar                                                  | Tidsfönster |
 | ---------------------------------------------------- | ---------------------------------------------------------- | ----------- |
@@ -690,6 +690,7 @@ En regel som en borttagning tömde innan OneUptime stängde av sådana regler l�
 | **Gruppera incidenter i anslutna tjänster** | En episod för tjänster som anropar varandra på tjänstekartan | 30 minuter  |
 | **Gruppera incidenter efter allvarlighetsgrad**      | En episod per allvarlighetsgrad                            | 30 minuter  |
 | **Gruppera upprepningar av samma incident**          | En episod per incidenttitel, siffror och versaler ignoreras | 1 timme    |
+| **Samla fladdrande incidenter** | En episod per monitor med 10 minuters lösningsfördröjning och 30 minuters återöppningsfönster | 30 minuter |
 
 **Eller svara på två frågor.** **Skapa anpassad regel**, eller kortets skapandeknapp, öppnar ett formulär som redan börjar som en fungerande regel:
 

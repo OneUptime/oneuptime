@@ -58,6 +58,7 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         projectId: true,
         alertGroupingRuleId: true,
         allAlertsResolvedAt: true,
+        isFlapping: true,
       },
       sort: {
         _id: SortOrder.Ascending,
@@ -75,6 +76,7 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         projectId: episode.projectId || null,
         groupingRuleId: episode.alertGroupingRuleId || null,
         allMembersResolvedAt: episode.allAlertsResolvedAt || null,
+        isFlapping: episode.isFlapping || false,
       };
     });
   },
@@ -90,6 +92,8 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
           _id: true,
           enableResolveDelay: true,
           resolveDelayMinutes: true,
+          enableFlappingDetection: true,
+          flappingCooldownMinutes: true,
         },
         props: {
           isRoot: true,
@@ -105,6 +109,8 @@ export const ALERT_EPISODE_AUTO_RESOLVE: EpisodeAutoResolveKind = {
         rulesById.set(rule.id.toString(), {
           enableResolveDelay: rule.enableResolveDelay || false,
           resolveDelayMinutes: rule.resolveDelayMinutes || 0,
+          enableFlappingDetection: rule.enableFlappingDetection || false,
+          flappingCooldownMinutes: rule.flappingCooldownMinutes,
         });
       }
     }

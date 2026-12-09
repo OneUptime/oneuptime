@@ -41,7 +41,7 @@ Vá para **Alertas → Regras → Regras de agrupamento**. A seção **Regras** 
 
 ### Começar por um modelo
 
-Um projeto sem regras de agrupamento vê seis regras prontas em vez de uma lista vazia; depois que você tem regras, **Criar a partir de modelo** no cartão as abre. **Adicionar regra** salva uma com um único clique, habilitada, no fim da lista e aplicada a todo alerta novo. Edite-a depois como qualquer outra regra.
+Um projeto sem regras de agrupamento vê sete regras prontas em vez de uma lista vazia; depois que você tem regras, **Criar a partir de modelo** no cartão as abre. **Adicionar regra** salva uma com um único clique, habilitada, no fim da lista e aplicada a todo alerta novo. Edite-a depois como qualquer outra regra.
 
 | Modelo                                        | Agrupa                                                                    | Janela de tempo |
 | --------------------------------------------- | ------------------------------------------------------------------------- | --------------- |
@@ -51,6 +51,7 @@ Um projeto sem regras de agrupamento vê seis regras prontas em vez de uma lista
 | **Agrupar alertas de serviços conectados** | Um episódio para serviços que chamam uns aos outros no mapa de serviços | 30 minutos      |
 | **Agrupar alertas por gravidade**             | Um episódio por gravidade                                                 | 30 minutos      |
 | **Agrupar repetições do mesmo alerta**        | Um episódio por título de alerta, ignorando números e maiúsculas          | 1 hora          |
+| **Consolidar alertas oscilantes** | Um episódio por monitor com detecção de oscilação, resfriamento e supressão de notificações por alerta | 30 minutos |
 
 ### Criar a sua
 
@@ -65,7 +66,7 @@ Clique em **Criar regra personalizada** abaixo dos modelos, ou em **Criar regra 
 
 #### Combinar campos, para Personalizado
 
-**Personalizado** adiciona uma etapa **Agrupar Por** com sete interruptores: **Agrupar Por Monitor**, **Agrupar Por Severidade de Alerta**, **Agrupar Por Título de Alerta**, **Agrupar Por Rótulos de Alerta**, **Agrupar Por Rótulos de Monitor**, **Agrupar Por Serviços Conectados** e **Agrupar por recurso afetado**. Os rótulos agrupam pelo seu conjunto exato.
+**Personalizado** adiciona uma etapa **Agrupar Por** com oito interruptores: **Agrupar Por Monitor**, **Agrupar Por Severidade de Alerta**, **Agrupar Por Título de Alerta**, **Agrupar Por Rótulos de Alerta**, **Agrupar Por Rótulos de Monitor**, **Agrupar Por Serviços Conectados**, **Agrupar por recurso afetado** e **Agrupar por série de alertas**. Os rótulos agrupam pelo seu conjunto exato.
 
 #### Restringir
 
@@ -76,8 +77,8 @@ Todo o resto que uma regra pode fazer fica recolhido em **Mais campos**, no fim 
 
 | Grupo                            | Configurações                                                                                              |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Plantão e propriedade**        | **Políticas de plantão** a executar quando a regra abre um episódio, e **Proprietários do episódio**.      |
-| **Ciclo de vida do episódio**    | **Aguardar mais alertas**, com um interruptor e uma contagem, depois **Reabrir episódios resolvidos recentemente**, **Aguardar antes de resolver um episódio** e **Resolver episódios inativos**, cada um com um interruptor e seus minutos. |
+| **Plantão e propriedade**        | **Políticas de plantão** a executar quando a regra abre um episódio, e **Proprietários do episódio**, **Notificar no episódio em vez de cada alerta**.      |
+| **Ciclo de vida do episódio**    | **Aguardar mais alertas**, com um interruptor e uma contagem, depois **Reabrir episódios resolvidos recentemente**, **Aguardar antes de resolver um episódio** e **Resolver episódios inativos**, **Detectar e amortecer oscilações**, cada um com um interruptor e seus minutos. |
 | **Detalhes**                     | A **Descrição** da regra, o **Modelo de título do episódio**, o **Modelo de descrição do episódio** e os **Rótulos do episódio**. |
 
 As regras são verificadas de cima para baixo na lista, e a primeira correspondência vence: arraste uma regra para mudar sua posição. Coloque regras específicas acima das amplas. A coluna **Agrupamento** da lista diz em uma frase o que cada regra faz, como "Um episódio por monitor".

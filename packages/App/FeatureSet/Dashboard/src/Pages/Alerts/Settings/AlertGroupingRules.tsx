@@ -17,6 +17,8 @@ import { Green } from "Common/Types/BrandColors";
 import OnCallDutyPolicy from "Common/Models/DatabaseModels/OnCallDutyPolicy";
 import getOwnersFormField from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
+import MonitorType from "Common/Types/Monitor/MonitorType";
+import { DropdownOption } from "Common/UI/Components/Dropdown/Dropdown";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import Label from "Common/Models/DatabaseModels/Label";
 import { FormFieldCollapsibleSection } from "Common/UI/Components/Forms/Types/Field";
@@ -35,6 +37,8 @@ import {
 } from "../../../Utils/GroupingRule/GroupingRuleSetup";
 import GroupingRuleSummary from "../../../Components/GroupingRule/GroupingRuleSummary";
 import {
+  getAlertFlappingColumnFormFields,
+  getAlertFlappingFormField,
   getGroupingModeFormField,
   getGroupingRuleColumnFormFields,
   getInactivityTimeoutFormField,
@@ -330,6 +334,7 @@ const AlertGroupingRulesPage: FunctionComponent<
           ...getGroupingRuleColumnFormFields<AlertGroupingRule>(),
           ...getMinimumCountColumnFormFields<AlertGroupingRule>(KIND),
           ...getLegacyDefaultAssigneeColumnFormFields<AlertGroupingRule>(),
+          ...getAlertFlappingColumnFormFields<AlertGroupingRule>(),
           /*
            * More fields, the end of the Grouping step: everything else a
            * rule can do, folded, under three small headings - who is paged
@@ -376,9 +381,23 @@ const AlertGroupingRulesPage: FunctionComponent<
           getLegacyDefaultAssigneeFormField<AlertGroupingRule>({
             collapsibleSection: MORE_FIELDS,
           }),
+          {
+            field: {
+              suppressAlertNotifications: true,
+            },
+            title: GROUPING_RULE_COPY.suppressAlertNotificationsTitle,
+            description:
+              GROUPING_RULE_COPY.suppressAlertNotificationsDescription,
+            stepId: "grouping",
+            collapsibleSection: MORE_FIELDS,
+            fieldType: FormFieldSchemaType.Toggle,
+            required: false,
+            defaultValue: false,
+            spanFullRow: true,
+          },
           /*
            * Episode lifecycle - wait for more alerts before opening one,
-           * reopen, wait to resolve, resolve when quiet
+           * reopen, wait to resolve, resolve when quiet, detect flapping
            */
           getMinimumCountFormField<AlertGroupingRule>({
             kind: KIND,
@@ -395,6 +414,9 @@ const AlertGroupingRulesPage: FunctionComponent<
           }),
           getInactivityTimeoutFormField<AlertGroupingRule>({
             kind: KIND,
+            collapsibleSection: MORE_FIELDS,
+          }),
+          getAlertFlappingFormField<AlertGroupingRule>({
             collapsibleSection: MORE_FIELDS,
           }),
           // Details - the rule's own description, and the episodes it opens
@@ -541,6 +563,17 @@ const AlertGroupingRulesPage: FunctionComponent<
             description:
               "Alerts affecting the same network device, host, cluster or service go into the same episode, even across different monitors.",
           },
+          {
+            field: {
+              groupBySeriesFingerprint: true,
+            },
+            title: "Group By Alert Series",
+            stepId: "group-by",
+            fieldType: FormFieldSchemaType.Checkbox,
+            required: false,
+            description:
+              "Alerts from different monitored series (such as different disks, pods, or webhook keys) go into separate episodes.",
+          },
           // Which alerts - drawn as one conditions builder
           {
             field: {
@@ -607,6 +640,21 @@ const AlertGroupingRulesPage: FunctionComponent<
             },
             required: false,
             placeholder: "Select Monitor Labels",
+          },
+          {
+            field: {
+              monitorType: true,
+            },
+            title: "Monitor Type",
+            stepId: "match-criteria",
+            fieldType: FormFieldSchemaType.Dropdown,
+            dropdownOptions: Object.values(MonitorType).map(
+              (monitorType: MonitorType): DropdownOption => {
+                return { label: monitorType, value: monitorType };
+              },
+            ),
+            required: false,
+            placeholder: "Select Monitor Type",
           },
           {
             field: {

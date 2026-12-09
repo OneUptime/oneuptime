@@ -41,7 +41,7 @@ Allez dans **Alertes → Règles → Règles de regroupement**. La section **Rè
 
 ### Partir d'un modèle
 
-Un projet sans règle de regroupement voit six règles toutes prêtes au lieu d'une liste vide ; une fois que vous avez des règles, **Créer à partir d'un modèle** sur la carte les ouvre. **Ajouter une règle** en enregistre une en un clic, activée, en fin de liste et appliquée à chaque nouvelle alerte. Modifiez-la ensuite comme n'importe quelle autre règle.
+Un projet sans règle de regroupement voit sept règles toutes prêtes au lieu d'une liste vide ; une fois que vous avez des règles, **Créer à partir d'un modèle** sur la carte les ouvre. **Ajouter une règle** en enregistre une en un clic, activée, en fin de liste et appliquée à chaque nouvelle alerte. Modifiez-la ensuite comme n'importe quelle autre règle.
 
 | Modèle                                              | Regroupe                                                                  | Fenêtre de temps |
 | --------------------------------------------------- | ------------------------------------------------------------------------- | ---------------- |
@@ -51,6 +51,7 @@ Un projet sans règle de regroupement voit six règles toutes prêtes au lieu d'
 | **Regrouper les alertes des services connectés** | Un épisode pour les services qui s'appellent entre eux sur la carte des services | 30 minutes       |
 | **Regrouper les alertes par gravité**               | Un épisode par gravité                                                    | 30 minutes       |
 | **Regrouper les répétitions d'une même alerte**     | Un épisode par titre d'alerte, sans tenir compte des chiffres ni de la casse | 1 heure       |
+| **Consolider les alertes instables** | Un épisode par moniteur avec détection de battement, refroidissement et suppression des notifications par alerte | 30 minutes |
 
 ### Créer la vôtre
 
@@ -65,7 +66,7 @@ Cliquez sur **Créer une règle personnalisée** sous les modèles, ou sur **Cr�
 
 #### Combiner des champs, pour Personnalisé
 
-**Personnalisé** ajoute une étape **Regrouper par** avec sept interrupteurs : **Regrouper par moniteur**, **Regrouper par gravité d'alerte**, **Regrouper par titre d'alerte**, **Regrouper par étiquettes d'alerte**, **Regrouper par étiquettes de moniteur**, **Regrouper par services connectés** et **Regrouper par ressource affectée**. Les étiquettes regroupent selon leur ensemble exact.
+**Personnalisé** ajoute une étape **Regrouper par** avec huit interrupteurs : **Regrouper par moniteur**, **Regrouper par gravité d'alerte**, **Regrouper par titre d'alerte**, **Regrouper par étiquettes d'alerte**, **Regrouper par étiquettes de moniteur**, **Regrouper par services connectés**, **Regrouper par ressource affectée** et **Regrouper par série d'alertes**. Les étiquettes regroupent selon leur ensemble exact.
 
 #### Restreindre
 
@@ -76,8 +77,8 @@ Tout ce qu'une règle peut faire d'autre est replié sous **Plus de champs**, à
 
 | Groupe                          | Paramètres                                                                                                 |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Astreinte et propriété**      | Les **Politiques d'astreinte** à exécuter quand la règle ouvre un épisode, et les **Propriétaires de l'épisode**. |
-| **Cycle de vie de l'épisode**   | **Attendre d'autres alertes**, un interrupteur avec un nombre, puis **Rouvrir les épisodes résolus récemment**, **Attendre avant de résoudre un épisode** et **Résoudre les épisodes inactifs**, chacun un interrupteur avec ses minutes. |
+| **Astreinte et propriété**      | Les **Politiques d'astreinte** à exécuter quand la règle ouvre un épisode, et les **Propriétaires de l'épisode**, **Notifier sur l'épisode plutôt que chaque alerte**. |
+| **Cycle de vie de l'épisode**   | **Attendre d'autres alertes**, un interrupteur avec un nombre, puis **Rouvrir les épisodes résolus récemment**, **Attendre avant de résoudre un épisode** et **Résoudre les épisodes inactifs**, **Détecter et amortir le battement**, chacun un interrupteur avec ses minutes. |
 | **Détails**                     | La **Description** de la règle, le **Modèle de titre de l'épisode**, le **Modèle de description de l'épisode** et les **Étiquettes de l'épisode**. |
 
 Les règles sont vérifiées de haut en bas de la liste, et la première correspondance l'emporte : faites glisser une règle pour changer sa place. Placez les règles précises au-dessus des règles larges. La colonne **Regroupement** de la liste dit en une phrase ce que fait chaque règle, par exemple « Un épisode par moniteur ».
