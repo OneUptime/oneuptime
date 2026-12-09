@@ -134,7 +134,7 @@ Ett meddelande till en statussidesprenumerants egen webhook räknas en gång, oa
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Tills Telnyx rapporterar statusen |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Tills Vonage rapporterar statusen |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Tills Plivo rapporterar statusen |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Tills Azure rapporterar statusen |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Tills Azure rapporterar statusen |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Tills Sinch rapporterar statusen |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Tills SIP Voice Gateway rapporterar statusen |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Inte tidsmätt: ett kvitto säger om Apple eller Google tog emot pushen, inte när |

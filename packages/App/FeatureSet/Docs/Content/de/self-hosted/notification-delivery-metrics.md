@@ -134,7 +134,7 @@ Eine Nachricht an den eigenen Webhook eines Statusseiten-Abonnenten zählt einma
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Bis Telnyx den Status meldet |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Bis Vonage den Status meldet |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Bis Plivo den Status meldet |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Bis Azure den Status meldet |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Bis Azure den Status meldet |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Bis Sinch den Status meldet |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Bis das SIP Voice Gateway den Status meldet |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Nicht gemessen: Eine Quittung sagt, ob Apple oder Google den Push angenommen hat, nicht wann |

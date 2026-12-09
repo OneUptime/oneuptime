@@ -134,7 +134,7 @@ Un messaggio al webhook proprio di un iscritto a una pagina di stato conta una v
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Finché Telnyx non riporta lo stato |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Finché Vonage non riporta lo stato |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Finché Plivo non riporta lo stato |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Finché Azure non riporta lo stato |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Finché Azure non riporta lo stato |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Finché Sinch non riporta lo stato |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Finché il SIP Voice Gateway non riporta lo stato |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Non cronometrato: una ricevuta dice se Apple o Google ha preso il push, non quando |

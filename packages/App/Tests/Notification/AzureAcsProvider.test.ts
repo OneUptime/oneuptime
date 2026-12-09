@@ -16,6 +16,7 @@ import ProjectCallSMSConfigService from "Common/Server/Services/ProjectCallSMSCo
 import SmsLogService from "Common/Server/Services/SmsLogService";
 import * as OnCallNotificationStatus from "Common/Server/Utils/OnCall/OnCallNotificationStatus";
 import NotificationDeliveryMetrics, {
+  NotificationDeliveryChannel,
   NotificationDeliveryProvider,
   NotificationDeliveryStatus,
   NotificationProviderConfig,
@@ -40,6 +41,8 @@ import AzureAcsCallProvider, {
   resolveAzureNeuralVoice,
 } from "../../FeatureSet/Notification/Providers/AzureAcs/AzureAcsCallProvider";
 import {
+  AzureAcsCallOutcome,
+  mapAzureAcsCallEvent,
   mapAzureDtmfTonesToDigits,
   processAzureAcsCallEventsWebhook,
   processAzureEventGridSmsWebhook,
@@ -737,5 +740,144 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
     await reportCall(racedCall);
 
     expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A call that connects - the person, or their voicemail, picked up - ends
+   * answered, as every other call provider counts one (#13497). Only the
+   * calls that could not be placed were counted, so OneUptime Health >
+   * Delivery showed every Azure call that worked as never finished.
+   */
+  test("says how each Call Automation event ends a call: connected is answered, a call that could not be placed is not", () => {
+    const failed: (
+      resultInformation: JSONObject,
+    ) => AzureAcsCallOutcome | null = (
+      resultInformation: JSONObject,
+    ): AzureAcsCallOutcome | null => {
+      return mapAzureAcsCallEvent({
+        type: "Microsoft.Communication.CreateCallFailed",
+        data: { resultInformation: resultInformation },
+      });
+    };
+
+    expect(
+      mapAzureAcsCallEvent({
+        type: "Microsoft.Communication.CallConnected",
+        data: { callConnectionId: "acs-conn-1" },
+      }),
+    ).toEqual({
+      callStatus: CallStatus.Success,
+      deliveryStatus: NotificationDeliveryStatus.Answered,
+      // A call that connected is still only sent, until the person presses 1.
+      notificationStatus: null,
+      statusMessage: "Azure ACS call connected.",
+    });
+    expect(failed({ code: 486, message: "Busy Here" })).toEqual({
+      callStatus: CallStatus.Busy,
+      deliveryStatus: NotificationDeliveryStatus.NotAnswered,
+      notificationStatus: UserNotificationStatus.NotAnswered,
+      statusMessage: "Azure ACS call failed (Busy Here).",
+    });
+    expect(failed({ code: 403, subCode: 486 })?.callStatus).toBe(
+      CallStatus.Busy,
+    );
+
+    for (const code of [480, 408]) {
+      expect(failed({ code: code })).toEqual(
+        expect.objectContaining({
+          callStatus: CallStatus.MissedCall,
+          deliveryStatus: NotificationDeliveryStatus.NotAnswered,
+          notificationStatus: UserNotificationStatus.NotAnswered,
+        }),
+      );
+    }
+
+    expect(failed({ code: 500, message: "Error" })).toEqual({
+      callStatus: CallStatus.Error,
+      deliveryStatus: NotificationDeliveryStatus.Failed,
+      notificationStatus: UserNotificationStatus.Error,
+      statusMessage: "Azure ACS call failed (Error).",
+    });
+    expect(failed({})?.statusMessage).toBe("Azure ACS call failed (unknown).");
+
+    for (const type of [
+      "Microsoft.Communication.PlayCompleted",
+      "Microsoft.Communication.RecognizeCompleted",
+      "Microsoft.Communication.CallDisconnected",
+      "",
+    ]) {
+      expect(mapAzureAcsCallEvent({ type: type, data: {} })).toBeNull();
+    }
+  });
+
+  test("a call that connects counts as answered, once: for the project of its log, on the account its callback's address names", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const timelineId: ObjectID = ObjectID.generate();
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+    const timelineSpy: SpyInstance<
+      typeof OnCallNotificationStatus.recordProviderReport
+    > = jest
+      .spyOn(OnCallNotificationStatus, "recordProviderReport")
+      .mockResolvedValue(true);
+
+    const call: MessageLogRow = new MessageLogRow({
+      projectId: projectId,
+      status: CallStatus.Success,
+      statusMessage:
+        "Accepted by Azure Communication Services Call Automation. Connection ID: conn-3",
+      statusCallbackToken: "azure-call-tok",
+      userOnCallLogTimelineId: timelineId,
+      createdAt: new Date(Date.now() - 9000),
+    });
+    call.standIn(CallLogService);
+
+    const connected: () => Promise<void> = async (): Promise<void> => {
+      const outcome: { statusCode: number } =
+        await processAzureAcsCallEventsWebhook({
+          callLogIdRaw: call.id.toString(),
+          token: "azure-call-tok",
+          events: [
+            {
+              type: "Microsoft.Communication.CallConnected",
+              data: { callConnectionId: "conn-3" },
+            },
+          ],
+          query: { providerConfig: "project" },
+        });
+
+      expect(outcome.statusCode).toBe(200);
+    };
+
+    // Event Grid delivers the event again: the call is counted once.
+    await connected();
+    await connected();
+
+    expect(call.writes).toEqual([
+      {
+        status: CallStatus.Success,
+        statusMessage: "Azure ACS call connected.",
+      },
+    ]);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: NotificationDeliveryChannel.Call,
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        providerConfig: NotificationProviderConfig.Project,
+        isOnCallPage: true,
+        status: NotificationDeliveryStatus.Answered,
+        projectId: projectId,
+      }),
+    );
+    // Timed from the call's placing to its connecting.
+    expect(
+      metricsSpy.mock.calls[0]![0].timeToStatusInMs,
+    ).toBeGreaterThanOrEqual(9000);
+    // The page's notification is left as its send wrote it: only sent, until the person presses 1.
+    expect(timelineSpy).not.toHaveBeenCalled();
   });
 });

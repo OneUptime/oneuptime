@@ -134,7 +134,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Telnyx가 상태를 보고할 때까지 |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Vonage가 상태를 보고할 때까지 |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Plivo가 상태를 보고할 때까지 |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Azure가 상태를 보고할 때까지 |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Azure가 상태를 보고할 때까지 |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Sinch가 상태를 보고할 때까지 |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | SIP Voice Gateway가 상태를 보고할 때까지 |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | 재지 않음: 영수증은 Apple이나 Google이 푸시를 받았는지 알려 줄 뿐, 언제인지는 알려 주지 않습니다 |

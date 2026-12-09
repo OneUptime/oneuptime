@@ -134,7 +134,7 @@ Un mensaje al webhook propio de un suscriptor de una página de estado cuenta un
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Hasta que Telnyx informa del estado |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Hasta que Vonage informa del estado |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Hasta que Plivo informa del estado |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Hasta que Azure informa del estado |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Hasta que Azure informa del estado |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Hasta que Sinch informa del estado |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Hasta que el SIP Voice Gateway informa del estado |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | No se mide: un recibo dice si Apple o Google aceptó el push, no cuándo |

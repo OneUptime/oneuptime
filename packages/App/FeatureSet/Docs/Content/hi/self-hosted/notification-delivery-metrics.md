@@ -134,7 +134,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | जब तक Telnyx स्थिति न बताए |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | जब तक Vonage स्थिति न बताए |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | जब तक Plivo स्थिति न बताए |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | जब तक Azure स्थिति न बताए |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | जब तक Azure स्थिति न बताए |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | जब तक Sinch स्थिति न बताए |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | जब तक SIP वॉइस गेटवे स्थिति न बताए |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | मापा नहीं जाता: रसीद बताती है कि Apple या Google ने पुश लिया या नहीं, कब यह नहीं |

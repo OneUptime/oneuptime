@@ -12,9 +12,7 @@ import NotificationDeliveryMetrics, {
   NotificationDeliveryStatus,
   NotificationProviderConfig,
 } from "Common/Server/Utils/Telemetry/NotificationDeliveryMetrics";
-import CallStatus, {
-  isCallStatusBeforeAnOutcome,
-} from "Common/Types/Call/CallStatus";
+import CallStatus from "Common/Types/Call/CallStatus";
 import { ResolvedCallAndSmsProviderConfig } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import { CallAndSmsProviderType } from "Common/Types/CallAndSMS/CallAndSmsProviderType";
 import { parseProviderSecretsJSON } from "Common/Types/CallAndSMS/ProviderSecretMerge";
@@ -357,6 +355,68 @@ export async function processAzureEventGridSmsWebhook(data: {
   return { statusCode: 200, text: "OK" };
 }
 
+// How a call ended, as one of its Call Automation events says it.
+export interface AzureAcsCallOutcome {
+  callStatus: CallStatus;
+  deliveryStatus: NotificationDeliveryStatus;
+  /*
+   * What the on-call notification the call was made for becomes, while it
+   * is only sent. Null leaves it as the call's send wrote it: a call that
+   * connected is a sent notification until the person presses 1.
+   */
+  notificationStatus: UserNotificationStatus | null;
+  statusMessage: string;
+}
+
+/*
+ * How a call ended, from one of its Call Automation events: it connected -
+ * the person, or their voicemail, picked up (CallConnected) - or it could
+ * not be placed: the line was busy, nobody answered, or it failed
+ * (CreateCallFailed). Null for every other event: what plays on a call
+ * that connected, what the person presses, and its hanging up.
+ */
+export function mapAzureAcsCallEvent(event: {
+  type: string;
+  data: JSONObject;
+}): AzureAcsCallOutcome | null {
+  if (event.type === "Microsoft.Communication.CallConnected") {
+    return {
+      callStatus: CallStatus.Success,
+      deliveryStatus: NotificationDeliveryStatus.Answered,
+      notificationStatus: null,
+      statusMessage: "Azure ACS call connected.",
+    };
+  }
+
+  if (event.type !== "Microsoft.Communication.CreateCallFailed") {
+    return null;
+  }
+
+  const resultInfo: JSONObject = (event.data["resultInformation"] ||
+    {}) as JSONObject;
+  const code: number = Number(resultInfo["code"] || 0);
+  const subCode: number = Number(resultInfo["subCode"] || 0);
+  const callStatus: CallStatus =
+    code === 486 || subCode === 486
+      ? CallStatus.Busy
+      : code === 480 || code === 408
+        ? CallStatus.MissedCall
+        : CallStatus.Error;
+
+  return {
+    callStatus: callStatus,
+    deliveryStatus:
+      callStatus === CallStatus.Error
+        ? NotificationDeliveryStatus.Failed
+        : NotificationDeliveryStatus.NotAnswered,
+    notificationStatus:
+      callStatus === CallStatus.Error
+        ? UserNotificationStatus.Error
+        : UserNotificationStatus.NotAnswered,
+    statusMessage: `Azure ACS call failed (${String(resultInfo["message"] || code || "unknown")}).`,
+  };
+}
+
 export async function processAzureAcsCallEventsWebhook(data: {
   callLogIdRaw: string;
   token: string;
@@ -413,26 +473,17 @@ export async function processAzureAcsCallEventsWebhook(data: {
       eventData["callConnectionId"] || "",
     );
 
-    if (eventType === "Microsoft.Communication.CallConnected") {
-      if (state && accessKey && callConnectionId) {
-        await triggerAzureAcsConnectedAction({
-          state,
-          callConnectionId,
-          accessKey,
-        });
-      }
-
-      if (callLog.status && isCallStatusBeforeAnOutcome(callLog.status)) {
-        await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-          id: callLogId,
-          data: {
-            status: CallStatus.Success,
-            statusMessage: "Azure ACS call connected.",
-          },
-          expectedData: { status: callLog.status },
-        });
-      }
-      continue;
+    if (
+      eventType === "Microsoft.Communication.CallConnected" &&
+      state &&
+      accessKey &&
+      callConnectionId
+    ) {
+      await triggerAzureAcsConnectedAction({
+        state,
+        callConnectionId,
+        accessKey,
+      });
     }
 
     if (eventType === "Microsoft.Communication.RecognizeCompleted") {
@@ -481,58 +532,49 @@ export async function processAzureAcsCallEventsWebhook(data: {
       continue;
     }
 
-    if (eventType === "Microsoft.Communication.CreateCallFailed") {
-      const resultInfo: JSONObject = (eventData["resultInformation"] ||
-        {}) as JSONObject;
-      const code: number = Number(resultInfo["code"] || 0);
-      const subCode: number = Number(resultInfo["subCode"] || 0);
-      const callStatus: CallStatus =
-        code === 486 || subCode === 486
-          ? CallStatus.Busy
-          : code === 480 || code === 408
-            ? CallStatus.MissedCall
-            : CallStatus.Error;
-      const deliveryStatus: NotificationDeliveryStatus =
-        callStatus === CallStatus.Error
-          ? NotificationDeliveryStatus.Failed
-          : NotificationDeliveryStatus.NotAnswered;
-      const notificationStatus: UserNotificationStatus =
-        callStatus === CallStatus.Error
-          ? UserNotificationStatus.Error
-          : UserNotificationStatus.NotAnswered;
+    const outcome: AzureAcsCallOutcome | null = mapAzureAcsCallEvent({
+      type: eventType,
+      data: eventData,
+    });
 
-      const statusMessage: string = `Azure ACS call failed (${String(resultInfo["message"] || code || "unknown")}).`;
+    if (!outcome) {
+      continue;
+    }
 
-      // How the call ended, if this report wrote it: counted once.
-      const endedAs: NotificationDeliveryStatus | null =
-        await writeCallProviderReport({
-          callLog: callLog,
-          callStatus: callStatus,
-          statusMessage: statusMessage,
-          deliveryStatus: deliveryStatus,
-        });
+    /*
+     * How the call ended, if this event wrote it: counted once - a call
+     * that connected as answered, one that could not be placed as not
+     * answered or failed - as every call provider's is (#13497).
+     */
+    const deliveryStatus: NotificationDeliveryStatus | null =
+      await writeCallProviderReport({
+        callLog: callLog,
+        callStatus: outcome.callStatus,
+        statusMessage: outcome.statusMessage,
+        deliveryStatus: outcome.deliveryStatus,
+      });
 
-      if (endedAs) {
-        NotificationDeliveryMetrics.recordDelivery({
-          channel: NotificationDeliveryChannel.Call,
-          provider: NotificationDeliveryProvider.AzureCommunicationServices,
-          providerConfig: getProviderConfigOfCallback(data.query),
-          isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-          status: endedAs,
-          timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-            callLog.createdAt,
-          ),
-          projectId: callLog.projectId,
-        });
-      }
+    if (deliveryStatus) {
+      NotificationDeliveryMetrics.recordDelivery({
+        channel: NotificationDeliveryChannel.Call,
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        providerConfig: getProviderConfigOfCallback(data.query),
+        isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+        status: deliveryStatus,
+        // From the call's placing to its connecting, or to Azure giving up.
+        timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+          callLog.createdAt,
+        ),
+        projectId: callLog.projectId,
+      });
+    }
 
-      if (callLog.userOnCallLogTimelineId) {
-        await recordProviderReport({
-          userOnCallLogTimelineId: callLog.userOnCallLogTimelineId,
-          status: notificationStatus,
-          statusMessage,
-        });
-      }
+    if (outcome.notificationStatus && callLog.userOnCallLogTimelineId) {
+      await recordProviderReport({
+        userOnCallLogTimelineId: callLog.userOnCallLogTimelineId,
+        status: outcome.notificationStatus,
+        statusMessage: outcome.statusMessage,
+      });
     }
   }
 

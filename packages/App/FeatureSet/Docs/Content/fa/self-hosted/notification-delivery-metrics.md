@@ -134,7 +134,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `telnyx` | `answered`، `not_answered`، `failed` | تا وقتی Telnyx وضعیت را گزارش کند |
 | `call` | `vonage` | `answered`، `not_answered`، `failed` | تا وقتی Vonage وضعیت را گزارش کند |
 | `call` | `plivo` | `answered`، `not_answered`، `failed` | تا وقتی Plivo وضعیت را گزارش کند |
-| `call` | `azure_communication_services` | `not_answered`، `failed` | تا وقتی Azure وضعیت را گزارش کند |
+| `call` | `azure_communication_services` | `answered`، `not_answered`، `failed` | تا وقتی Azure وضعیت را گزارش کند |
 | `call` | `sinch` | `answered`، `not_answered`، `failed` | تا وقتی Sinch وضعیت را گزارش کند |
 | `call` | `sip_voice_gateway` | `answered`، `not_answered`، `failed` | تا وقتی درگاه صوتی SIP وضعیت را گزارش کند |
 | `push` | `expo`، `push_relay` | `delivered`، `undelivered`، `failed` | زمان‌سنجی نمی‌شود: رسید می‌گوید آیا Apple یا Google پوش را گرفت، نه اینکه چه زمانی |

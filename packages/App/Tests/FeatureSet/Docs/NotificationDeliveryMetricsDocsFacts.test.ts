@@ -1,4 +1,5 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
+import { mapAzureAcsCallEvent } from "../../../FeatureSet/Notification/Providers/AzureAcs/AzureAcsEventCallback";
 import {
   CallOutcome,
   TwilioCallStatus,
@@ -1247,6 +1248,39 @@ describe("what reached the phone", () => {
     );
     expect(once(codeIn(rowFor("call")[2] as string))).toEqual(once(call));
     expect(once(codeIn(rowFor("push")[2] as string))).toEqual(once(push));
+  });
+
+  /*
+   * An Azure Communication Services call ends as its Call Automation events
+   * say: answered once it connects, not answered or failed when it could
+   * not be placed. Only the second were counted until #13497, and the row
+   * named only them.
+   */
+  it("says the statuses an Azure call ends with, as its Call Automation events say them", () => {
+    const fromEvents: Array<string> = [
+      { type: "Microsoft.Communication.CallConnected", data: {} },
+      ...[486, 480, 408, 500].map((code: number) => {
+        return {
+          type: "Microsoft.Communication.CreateCallFailed",
+          data: { resultInformation: { code: code } },
+        };
+      }),
+    ].map((event: { type: string; data: JSONObject }): string => {
+      return mapAzureAcsCallEvent(event)?.deliveryStatus as string;
+    });
+    const row: Array<string> | undefined = rows.find(
+      (candidate: Array<string>): boolean => {
+        return (
+          codeIn(candidate[0] as string)[0] === "call" &&
+          codeIn(candidate[1] as string)[0] === "azure_communication_services"
+        );
+      },
+    );
+
+    expect(Array.from(new Set(codeIn(row?.[2] || ""))).sort()).toEqual(
+      Array.from(new Set(fromEvents)).sort(),
+    );
+    expect(fromEvents).toContain(NotificationDeliveryStatus.Answered);
   });
 
   it("says what a call that rang out, was busy or declined, a gone app and a read message are", () => {

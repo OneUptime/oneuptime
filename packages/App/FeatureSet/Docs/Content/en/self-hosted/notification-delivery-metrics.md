@@ -134,7 +134,7 @@ A message to a status page subscriber's own webhook counts once, however many ti
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Until Telnyx reports the status |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Until Vonage reports the status |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Until Plivo reports the status |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Until Azure reports the status |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Until Azure reports the status |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Until Sinch reports the status |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Until the SIP Voice Gateway reports the status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Not timed: a receipt says whether Apple or Google took the push, not when |
