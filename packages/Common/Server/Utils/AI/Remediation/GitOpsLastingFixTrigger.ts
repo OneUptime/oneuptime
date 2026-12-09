@@ -28,6 +28,8 @@ import {
   AiRemediationCommandExecutionStatus,
   AiRemediationCommandPlan,
   AiRemediationCommandPlanUtil,
+  AiRemediationRollbackStatus,
+  isFixRolledBack,
 } from "../../../../Types/AutoRemediation/AiRemediationCommandPlan";
 import {
   AiRemediationGitOpsLastingFix,
@@ -36,6 +38,7 @@ import {
   AiRemediationRevertWatch,
 } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
 import { IncidentOrAlertTriggerEntity } from "../../../../Types/AutoRemediation/AutoRemediationTriggerEntity";
+import AutoRemediationVerificationStatus from "../../../../Types/AutoRemediation/AutoRemediationVerificationStatus";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { Indigo500 } from "../../../../Types/BrandColors";
@@ -112,6 +115,18 @@ import RemediationCodeRepositories from "./RemediationCodeRepositories";
  *      Proposed lasting GitOps PR link on the Remediation suggestion for
  *      one-click approval on the Remediation card when automatic PRs are off
  *      or soft-gated.
+ *
+ * WAITING FOR VERIFICATION (#13500). A lasting pull request keeps the fix's
+ * change, and nothing withdraws one once it is open: no code host client
+ * here can close a pull request. So it is enqueued only once the fix's
+ * verification has ended - verified, with nothing to verify against, or
+ * failed with its rollback settled (hasVerificationEnded) - which
+ * RemediationVerifier says by calling triggerAfterVerification then. Before
+ * that - a fix proposed, running, or still watched - it is only proposed,
+ * whatever the automatic PR policy says: a person opens it from the fix's
+ * card. A fix that was rolled back (isFixRolledBack) gets neither: its card
+ * offers no pull request, and the server refuses one
+ * (DeclaredCodeChanges.start).
  */
 
 const LOCK_NAMESPACE: string = "GitOpsLastingFixTrigger";
@@ -129,6 +144,8 @@ export enum GitOpsLastingFixOutcomeKind {
 export enum GitOpsLastingFixSkipReason {
   NotEligible = "not-eligible",
   MissingContext = "missing-context",
+  // The fix did not work and was rolled back: its change is not one to keep.
+  RolledBack = "rolled-back",
   AiDisabled = "ai-disabled",
   CodeProductDisabled = "code-product-disabled",
   NoRepositories = "no-repositories",
@@ -153,6 +170,18 @@ export interface AutoEnqueueEligibilityDecision {
   canAutoEnqueue: boolean;
   reason: string;
   llmProviderId?: string | undefined;
+}
+
+// Why a lasting pull request OneUptime could open on its own was proposed instead.
+export const LASTING_FIX_WAITS_FOR_VERIFICATION_REASON: string =
+  "The fix's verification has not ended: its lasting GitOps pull request is opened on its own only once it has, and never for a fix that was rolled back.";
+
+// The suggestion as it is stored when the trigger runs.
+interface StoredLastingFixSuggestion {
+  // As stored, or the plan the trigger was handed when it cannot be read.
+  plan: AiRemediationCommandPlan | null;
+  // Only a read says it: undefined when the suggestion could not be read.
+  verificationStatus: AutoRemediationVerificationStatus | undefined;
 }
 
 export default class GitOpsLastingFixTrigger {
@@ -344,8 +373,36 @@ export default class GitOpsLastingFixTrigger {
   }
 
   /*
-   * Triggered by RemediationVerifier when KubectlRevertWatch observes
-   * controller drift (`putBackAt`) on a kubectl fix. Never throws.
+   * Whether a fix's verification has ended, so OneUptime may open its
+   * lasting pull request on its own (#13500): verified, with nothing to
+   * verify against, or failed with its rollback settled. Not while the fix
+   * is proposed, runs or is watched, nor while a failed one's rollback has
+   * not settled - and not when the verification could not be read.
+   */
+  public static hasVerificationEnded(data: {
+    verificationStatus: AutoRemediationVerificationStatus | undefined;
+    plan: AiRemediationCommandPlan | null;
+  }): boolean {
+    switch (data.verificationStatus) {
+      case AutoRemediationVerificationStatus.Verified:
+      case AutoRemediationVerificationStatus.Skipped:
+        return true;
+      case AutoRemediationVerificationStatus.Failed:
+        return Boolean(
+          data.plan?.rollbackStatus &&
+            data.plan.rollbackStatus !==
+              AiRemediationRollbackStatus.NotAttempted,
+        );
+      default:
+        return false;
+    }
+  }
+
+  /*
+   * For a kubectl fix KubectlRevertWatch observed controller drift
+   * (`putBackAt`) on: RemediationVerifier calls it through
+   * triggerAfterVerification, once the fix's rollback settled. Never
+   * throws.
    */
   @CaptureSpan()
   public static async triggerForPutBack(data: {
@@ -384,7 +441,10 @@ export default class GitOpsLastingFixTrigger {
 
   /*
    * Triggered when GitOpsInspector flags a declared-field kubectl mutation as
-   * temporary (Argo CD / Flux reconciles it back on its own). Never throws.
+   * temporary (Argo CD / Flux reconciles it back on its own): as a fix with
+   * one is proposed or runs, when it only proposes the lasting pull request
+   * (#13500), and through triggerAfterVerification once the fix's
+   * verification ended. Never throws.
    */
   @CaptureSpan()
   public static async triggerForTemporaryMutation(data: {
@@ -431,6 +491,100 @@ export default class GitOpsLastingFixTrigger {
     }
   }
 
+  /*
+   * Triggered by RemediationVerifier once a kubectl fix's verification has
+   * ended - and, for one that failed it, once its rollback settled
+   * (#13500) - when OneUptime may open the lasting pull request it held
+   * back until then. For the first step that ran which verification found
+   * put back (read from the plan as stored, where verification recorded
+   * it), else the first that ran which Argo CD or Flux reconciles back on
+   * its own. A change that never ran has nothing to keep, and a fix that
+   * was rolled back gets nothing. Never throws.
+   */
+  @CaptureSpan()
+  public static async triggerAfterVerification(data: {
+    suggestion: AutoRemediationSuggestion;
+  }): Promise<GitOpsLastingFixTriggerResult> {
+    const { suggestion } = data;
+
+    try {
+      /*
+       * No step a GitOps owner declares, or that verification watched: none
+       * to make last, and nothing to read again.
+       */
+      const handed: AiRemediationCommandPlan | null =
+        AiRemediationCommandPlanUtil.parse(suggestion.commandPlan);
+      const mayLast: boolean = Boolean(
+        handed?.commands.some((command: AiRemediationCommand): boolean => {
+          return (
+            command.stepType === RunbookStepType.Kubectl &&
+            Boolean(command.gitOps || command.revertWatch)
+          );
+        }),
+      );
+
+      if (!mayLast) {
+        return {
+          kind: GitOpsLastingFixOutcomeKind.Skipped,
+          skipReason: GitOpsLastingFixSkipReason.NotEligible,
+        };
+      }
+
+      if (!suggestion.id || !suggestion.projectId) {
+        return {
+          kind: GitOpsLastingFixOutcomeKind.Skipped,
+          skipReason: GitOpsLastingFixSkipReason.MissingContext,
+        };
+      }
+
+      const stored: StoredLastingFixSuggestion =
+        await GitOpsLastingFixTrigger.readStoredSuggestion({
+          projectId: suggestion.projectId,
+          suggestionId: suggestion.id,
+          fallback: suggestion.commandPlan,
+        });
+
+      // Only a change that ran has anything to keep.
+      const ran: AiRemediationCommandPlan = {
+        commands: (stored.plan?.commands || []).filter(
+          (command: AiRemediationCommand): boolean => {
+            return (
+              command.execution?.status ===
+              AiRemediationCommandExecutionStatus.Succeeded
+            );
+          },
+        ),
+      };
+      const putBack: AiRemediationCommand | null =
+        GitOpsLastingFixTrigger.selectTriggerCommand({
+          plan: ran,
+          triggerReason:
+            AiRemediationGitOpsLastingFixTriggerReason.ControllerPutBack,
+        });
+
+      if (putBack?.revertWatch) {
+        return await GitOpsLastingFixTrigger.triggerForPutBack({
+          suggestion,
+          command: putBack,
+          watch: putBack.revertWatch,
+        });
+      }
+
+      return await GitOpsLastingFixTrigger.triggerForTemporaryMutation({
+        suggestion,
+        plan: ran,
+      });
+    } catch (error) {
+      logger.error(
+        `GitOpsLastingFixTrigger: failed after the verification of suggestion ${suggestion.id?.toString()}: ${error}`,
+      );
+      return {
+        kind: GitOpsLastingFixOutcomeKind.Skipped,
+        skipReason: GitOpsLastingFixSkipReason.Error,
+      };
+    }
+  }
+
   private static async trigger(data: {
     suggestion: AutoRemediationSuggestion;
     command: AiRemediationCommand;
@@ -467,6 +621,28 @@ export default class GitOpsLastingFixTrigger {
       await GitOpsLastingFixTrigger.lockSuggestion(suggestionId);
 
     try {
+      /*
+       * 0. The fix as it stands now, not as the caller read it (#13500): a
+       * fix that did not work and was rolled back has no change to keep -
+       * its card offers no pull request, and the server refuses one
+       * (isFixRolledBack) - so it gets neither a pull request nor a
+       * proposal.
+       */
+      const stored: StoredLastingFixSuggestion =
+        await GitOpsLastingFixTrigger.readStoredSuggestion({
+          projectId,
+          suggestionId,
+          fallback: suggestion.commandPlan,
+        });
+      const storedPlan: AiRemediationCommandPlan | null = stored.plan;
+
+      if (storedPlan && isFixRolledBack(storedPlan)) {
+        return {
+          kind: GitOpsLastingFixOutcomeKind.Skipped,
+          skipReason: GitOpsLastingFixSkipReason.RolledBack,
+        };
+      }
+
       // 1. Dedupe: at most 1 GitOps lasting-fix PR per remediation suggestion.
       const existingTasks: Array<AIRun> = await AIRunService.findBy({
         query: {
@@ -499,12 +675,6 @@ export default class GitOpsLastingFixTrigger {
         };
       }
 
-      const storedPlan: AiRemediationCommandPlan | null =
-        await GitOpsLastingFixTrigger.readStoredPlan({
-          projectId,
-          suggestionId,
-          fallback: suggestion.commandPlan,
-        });
       const existingPlanLink: {
         sequence: number;
         lastingFix: AiRemediationGitOpsLastingFix;
@@ -705,8 +875,16 @@ export default class GitOpsLastingFixTrigger {
 
       const triggeredAt: string = OneUptimeDate.getCurrentDate().toISOString();
 
+      /*
+       * Opened on its own only once the fix's verification has ended
+       * (#13500): until then the fix may still be rolled back, and a pull
+       * request opened for it could not be closed. Proposed instead.
+       */
+      const hasVerificationEnded: boolean =
+        GitOpsLastingFixTrigger.hasVerificationEnded(stored);
+
       // 7A. Enqueue lasting GitOps PR Code task directly when automatic PRs are eligible.
-      if (enqueueDecision.canAutoEnqueue) {
+      if (enqueueDecision.canAutoEnqueue && hasVerificationEnded) {
         const message: string = getGitOpsDeclaredCodeChangeRequest({
           change,
           gitOps: command.gitOps,
@@ -823,6 +1001,10 @@ export default class GitOpsLastingFixTrigger {
       }
 
       // 7B. Otherwise, propose the lasting GitOps PR on the Remediation card for one-click approval.
+      const proposalReason: string = enqueueDecision.canAutoEnqueue
+        ? LASTING_FIX_WAITS_FOR_VERIFICATION_REASON
+        : enqueueDecision.reason;
+
       if (
         existingPlanLink &&
         existingPlanLink.lastingFix.status ===
@@ -830,7 +1012,7 @@ export default class GitOpsLastingFixTrigger {
       ) {
         return {
           kind: GitOpsLastingFixOutcomeKind.Deduped,
-          proposalReason: enqueueDecision.reason,
+          proposalReason,
           repositoryId: existingPlanLink.lastingFix.repositoryId,
           repositoryFullName: existingPlanLink.lastingFix.repositoryFullName,
           sequence: existingPlanLink.sequence,
@@ -868,7 +1050,7 @@ export default class GitOpsLastingFixTrigger {
 
       return {
         kind: GitOpsLastingFixOutcomeKind.Proposed,
-        proposalReason: enqueueDecision.reason,
+        proposalReason,
         repositoryId: repository.id.toString(),
         repositoryFullName,
         sequence: command.sequence,
@@ -932,11 +1114,17 @@ export default class GitOpsLastingFixTrigger {
     return null;
   }
 
-  private static async readStoredPlan(data: {
+  /*
+   * The suggestion as it is stored now: its plan - what verification
+   * recorded, and how its rollback stands - and its verification. When it
+   * cannot be read, the plan the caller handed in, and a verification
+   * nobody can say has ended (#13500).
+   */
+  private static async readStoredSuggestion(data: {
     projectId: ObjectID;
     suggestionId: ObjectID;
     fallback: JSONObject | null | undefined;
-  }): Promise<AiRemediationCommandPlan | null> {
+  }): Promise<StoredLastingFixSuggestion> {
     try {
       const fresh: AutoRemediationSuggestion | null =
         await AutoRemediationSuggestionService.findOneBy({
@@ -944,18 +1132,29 @@ export default class GitOpsLastingFixTrigger {
             _id: data.suggestionId.toString(),
             projectId: data.projectId,
           },
-          select: { _id: true, commandPlan: true },
+          select: { _id: true, commandPlan: true, verificationStatus: true },
           props: { isRoot: true },
         });
 
-      if (fresh?.commandPlan) {
-        return AiRemediationCommandPlanUtil.parse(fresh.commandPlan);
+      if (fresh) {
+        return {
+          plan: AiRemediationCommandPlanUtil.parse(
+            fresh.commandPlan || data.fallback,
+          ),
+          verificationStatus: fresh.verificationStatus || undefined,
+        };
       }
-    } catch {
-      // Fall back to the in-memory plan carried on the suggestion.
+    } catch (error) {
+      logger.debug(
+        `GitOpsLastingFixTrigger: could not read suggestion ${data.suggestionId.toString()}; using the plan it was handed: ${error}`,
+      );
     }
 
-    return AiRemediationCommandPlanUtil.parse(data.fallback);
+    // Fall back to the in-memory plan carried on the suggestion.
+    return {
+      plan: AiRemediationCommandPlanUtil.parse(data.fallback),
+      verificationStatus: undefined,
+    };
   }
 
   private static buildEnqueuedFeedMarkdown(data: {

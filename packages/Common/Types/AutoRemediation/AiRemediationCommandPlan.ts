@@ -355,9 +355,10 @@ export function isSettledCommandExecutionStatus(
  * has an undo.
  *
  * Its change is not one to keep, so none of its steps becomes a pull
- * request to the code: the card offers none (#13481), and the server
- * refuses one asked for (DeclaredCodeChanges.start, #13500). One rule for
- * both, so they never disagree.
+ * request to the code: the card offers none (#13481), the server refuses
+ * one asked for (DeclaredCodeChanges.start, #13500), and OneUptime opens
+ * none on its own (GitOpsLastingFixTrigger). One rule for all three, so
+ * they never disagree.
  */
 export function isFixRolledBack(
   plan: Pick<

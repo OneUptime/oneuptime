@@ -60,7 +60,7 @@ export function canAskForDeclaredCodeChange(
  * keep, so none of its steps offers a pull request to the code (#13481) -
  * the next round of OneUptime AI on the same page says repeating the
  * change is not safe. The rule is the server's own (#13500): it refuses
- * such a pull request when one is asked for.
+ * such a pull request when one is asked for, and opens none on its own.
  */
 export { isFixRolledBack };
 
