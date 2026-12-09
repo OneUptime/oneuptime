@@ -184,7 +184,7 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | **Reglas de guardia** | Las reglas de guardia que coinciden con él. Para una regla que compara quién es el propietario de una alerta, indica qué propietario hace que coincida. |
 | **Política de guardia** | Cada política que activan esas reglas: a quién alcanza ahora mismo su primera regla de escalamiento y por qué medio, y a quién no alcanza, y por qué. |
 | **Páginas de estado** | Las páginas de estado que lo muestran, cada una con el grupo de monitores a través del cual muestra el monitor. |
-| **Canales de mensajería** | Reglas de notificación de Slack, Microsoft Teams y Mattermost coincidentes que publican ante cambios de estado, incidentes o alertas. |
+| **Canales de mensajería** | Reglas de notificación de Slack, Microsoft Teams, Mattermost y Matrix coincidentes que publican ante cambios de estado, incidentes o alertas. |
 | **Regla de agrupación** | La regla de agrupación de alertas o incidentes que lo agrupa en un episodio, y a quién avisa ese episodio: las reglas de guardia de episodio que coinciden con él, las reglas de etiquetas de episodio cuyas etiquetas hacen que coincidan, y cada política con la que avisa, con las personas a las que llega ahora mismo. Una regla que abre el episodio solo cuando hay varios incidentes o alertas coincidentes en curso indica cuántos. |
 | **Regla de incidentes** | Para una alerta: la regla de incidentes de alertas que declara un incidente a partir de ella, de inmediato o cuando la alerta ha seguido abierta, y ese incidente, descrito como cualquier incidente. |
 | **Flujos de trabajo** | Flujos de trabajo habilitados que se activan cuando este monitor cambia de estado o abre un incidente o alerta pública. |

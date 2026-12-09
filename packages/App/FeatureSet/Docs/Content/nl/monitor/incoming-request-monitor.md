@@ -431,7 +431,7 @@ Voor een monitor waar andere systemen hun waarschuwingen naartoe sturen, zou een
 
 ## In Slack plaatsen zonder iemand op te roepen
 
-Een stagingomgeving, of een product waarvan de problemen kunnen wachten, wil een verzoek misschien in een chatkanaal plaatsen zonder iemand op te roepen. Een waarschuwing die geen bereikbaarheidsbeleid noemt doet dat: ze wordt via de werkruimteregels van het project in Slack, Microsoft Teams of Mattermost geplaatst en start geen escalatie.
+Een stagingomgeving, of een product waarvan de problemen kunnen wachten, wil een verzoek misschien in een chatkanaal plaatsen zonder iemand op te roepen. Een waarschuwing die geen bereikbaarheidsbeleid noemt doet dat: ze wordt via de werkruimteregels van het project in Slack, Microsoft Teams, Mattermost of Matrix geplaatst en start geen escalatie.
 
 :::steps
 1. Open het criterium en zet onder **Acties** de optie **Wanneer filters overeenkomen, maak een waarschuwing aan.** aan. Laat het **Bereikbaarheidsbeleid** ervan leeg.

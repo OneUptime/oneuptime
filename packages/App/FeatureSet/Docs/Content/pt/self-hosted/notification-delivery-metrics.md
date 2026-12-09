@@ -105,7 +105,7 @@ Cada atributo assume um de poucos valores fixos, nunca um projeto, uma pessoa, u
 | `notification.provider.config` | `global` para a conta e as configurações da própria instalação; `project` para o provedor de SMS e chamadas, o servidor SMTP, o webhook ou a conexão com o workspace de um projeto, cujas falhas cabe ao projeto corrigir |
 | `notification.on_call_page` | `true` para uma notificação de um acionamento de plantão, senão `false` |
 | `outcome` | `success`, `failure` ou `not_sent`, como abaixo |
-| `notification.destination` | Slack, Microsoft Teams e Mattermost: `direct_message` para uma pessoa, `channel` para uma publicação em um canal ou em um chat em grupo do Teams, `incoming_webhook` para um webhook de entrada, como o de um assinante de uma página de status. Webhooks: `status_page_subscriber` para o webhook próprio de um assinante de uma página de status. Omitido no webhook de uma pessoa e em todos os outros canais |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost e Matrix: `direct_message` para uma pessoa, `channel` para uma publicação em um canal, em uma sala do Matrix ou em um chat em grupo do Teams, `incoming_webhook` para um webhook de entrada, como o de um assinante de uma página de status. Webhooks: `status_page_subscriber` para o webhook próprio de um assinante de uma página de status. Omitido no webhook de uma pessoa e em todos os outros canais |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Somente canais personalizados: o ID do canal, e o nome dele cortado em 100 caracteres |
 
 - `success`: o provedor aceitou a mensagem.

@@ -143,7 +143,7 @@ OneUptime gives every evaluated SLO a status:
 | **Misconfigured** | The SLO cannot be measured: it has no monitors, its monitors no longer exist or have not recorded a status in its window yet, or its target is out of range. A request SLO is misconfigured without services, without a latency threshold, or before its services have served a request in its window. |
 | **Paused** | Every monitor it measures is archived or has active monitoring turned off, by hand, by a manual incident or by scheduled maintenance. It resumes by itself once one of them is monitored again. |
 
-A turned-off or archived SLO is not evaluated, so its status stays where it was; the SLO list shows a **Disabled** or **Archived** pill instead. SLO owners are notified when the status changes to **At Risk** or **Budget Exhausted**: see [Error Budgets](/docs/slo/error-budget). A rule can post status changes to Slack, Microsoft Teams or Mattermost too: see [Status changes](/docs/slo/error-budget-policy#status-changes).
+A turned-off or archived SLO is not evaluated, so its status stays where it was; the SLO list shows a **Disabled** or **Archived** pill instead. SLO owners are notified when the status changes to **At Risk** or **Budget Exhausted**: see [Error Budgets](/docs/slo/error-budget). A rule can post status changes to Slack, Microsoft Teams, Mattermost or Matrix too: see [Status changes](/docs/slo/error-budget-policy#status-changes).
 
 ## The SLO list
 

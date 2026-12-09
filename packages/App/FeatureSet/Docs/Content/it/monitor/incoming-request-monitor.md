@@ -431,7 +431,7 @@ Per un monitor a cui altri sistemi inviano i loro avvisi, un incidente su un avv
 
 ## Pubblicare su Slack senza chiamare nessuno
 
-Un ambiente di staging, o un prodotto i cui problemi possono aspettare, può voler pubblicare una richiesta in un canale di chat senza chiamare nessuno. Lo fa un avviso che non nomina alcuna policy di reperibilità: viene pubblicato su Slack, Microsoft Teams o Mattermost tramite le regole dell'area di lavoro del progetto, e non avvia alcuna escalation.
+Un ambiente di staging, o un prodotto i cui problemi possono aspettare, può voler pubblicare una richiesta in un canale di chat senza chiamare nessuno. Lo fa un avviso che non nomina alcuna policy di reperibilità: viene pubblicato su Slack, Microsoft Teams, Mattermost o Matrix tramite le regole dell'area di lavoro del progetto, e non avvia alcuna escalation.
 
 :::steps
 1. Aprite il criterio e, in **Azioni**, attivate **Quando i filtri corrispondono, crea un avviso.** Lasciate vuote le sue **Policy di reperibilità**.

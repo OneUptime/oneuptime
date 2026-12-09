@@ -105,7 +105,7 @@ Elk attribuut bevat een van een paar vaste waarden, nooit een project, een perso
 | `notification.provider.config` | `global` voor het eigen account en de eigen instellingen van de installatie; `project` voor de eigen sms- en belprovider, de SMTP-server, de webhook of de werkruimteverbinding van een project, waarvan het project de fouten moet oplossen |
 | `notification.on_call_page` | `true` voor een melding van een oproep, anders `false` |
 | `outcome` | `success`, `failure` of `not_sent`, zoals hieronder |
-| `notification.destination` | Slack, Microsoft Teams en Mattermost: `direct_message` naar één persoon, `channel` voor een bericht in een kanaal of een Teams-groepschat, `incoming_webhook` voor een inkomende webhook, zoals die van een abonnee van een statuspagina. Webhooks: `status_page_subscriber` voor de eigen webhook van een abonnee van een statuspagina. Ontbreekt bij de webhook van een persoon en bij alle andere kanalen |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost en Matrix: `direct_message` naar één persoon, `channel` voor een bericht in een kanaal, een Matrix-kamer of een Teams-groepschat, `incoming_webhook` voor een inkomende webhook, zoals die van een abonnee van een statuspagina. Webhooks: `status_page_subscriber` voor de eigen webhook van een abonnee van een statuspagina. Ontbreekt bij de webhook van een persoon en bij alle andere kanalen |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Alleen aangepaste kanalen: de ID van het kanaal, en de naam ingekort tot 100 tekens |
 
 - `success`: de provider heeft het bericht aangenomen.

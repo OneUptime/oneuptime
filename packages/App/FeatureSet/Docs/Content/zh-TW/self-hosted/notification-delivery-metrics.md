@@ -105,7 +105,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `notification.provider.config` | 安裝自己的帳戶和設定為 `global`；專案自己的簡訊和電話提供者、SMTP 伺服器、Webhook 或工作區連線為 `project`，其故障由專案自行修正 |
 | `notification.on_call_page` | 待命呼叫的通知為 `true`，否則為 `false` |
 | `outcome` | `success`、`failure` 或 `not_sent`，見下文 |
-| `notification.destination` | Slack、Microsoft Teams 和 Mattermost：傳給某個人的為 `direct_message`，發到頻道或 Teams 群組聊天的為 `channel`，發到傳入 Webhook（例如狀態頁訂閱者的）的為 `incoming_webhook`。Webhook：發到狀態頁訂閱者自己的 Webhook 的為 `status_page_subscriber`。個人的 Webhook 和其他所有管道都不帶此屬性 |
+| `notification.destination` | Slack、Microsoft Teams、Mattermost 和 Matrix：傳給某個人的為 `direct_message`，發到頻道、Matrix 聊天室或 Teams 群組聊天的為 `channel`，發到傳入 Webhook（例如狀態頁訂閱者的）的為 `incoming_webhook`。Webhook：發到狀態頁訂閱者自己的 Webhook 的為 `status_page_subscriber`。個人的 Webhook 和其他所有管道都不帶此屬性 |
 | `notification.custom_channel.id`、`notification.custom_channel.name` | 僅限自訂管道：管道的 ID，以及截斷為 100 個字元的名稱 |
 
 - `success`：提供者接受了該訊息。

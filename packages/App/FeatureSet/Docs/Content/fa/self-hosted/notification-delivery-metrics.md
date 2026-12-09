@@ -105,7 +105,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `notification.provider.config` | `global` برای حساب و تنظیمات خود نصب؛ `project` برای ارائه‌دهندهٔ پیامک و تماس، سرور SMTP، وب‌هوک یا اتصال فضای کاری خود یک پروژه، که رفع خطاهایشان با خود پروژه است |
 | `notification.on_call_page` | `true` برای اعلان یک فراخوان آنکال، در غیر این صورت `false` |
 | `outcome` | `success`، `failure` یا `not_sent`، مانند زیر |
-| `notification.destination` | Slack، Microsoft Teams و Mattermost: `direct_message` به یک شخص، `channel` برای پستی در یک کانال یا گفتگوی گروهی Teams، `incoming_webhook` برای یک وب‌هوک ورودی، مانند وب‌هوک یک مشترک صفحهٔ وضعیت. وب‌هوک‌ها: `status_page_subscriber` برای وب‌هوک خودِ یک مشترک صفحهٔ وضعیت. برای وب‌هوک یک شخص و همهٔ کانال‌های دیگر نمی‌آید |
+| `notification.destination` | Slack، Microsoft Teams، Mattermost و Matrix: `direct_message` به یک شخص، `channel` برای پستی در یک کانال، یک اتاق Matrix یا گفتگوی گروهی Teams، `incoming_webhook` برای یک وب‌هوک ورودی، مانند وب‌هوک یک مشترک صفحهٔ وضعیت. وب‌هوک‌ها: `status_page_subscriber` برای وب‌هوک خودِ یک مشترک صفحهٔ وضعیت. برای وب‌هوک یک شخص و همهٔ کانال‌های دیگر نمی‌آید |
 | `notification.custom_channel.id`، `notification.custom_channel.name` | فقط کانال‌های سفارشی: شناسهٔ کانال، و نام آن که به 100 نویسه کوتاه شده است |
 
 - `success`: ارائه‌دهنده پیام را پذیرفت.

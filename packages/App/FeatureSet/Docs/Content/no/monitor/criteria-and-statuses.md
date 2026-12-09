@@ -184,7 +184,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | **Vaktregler** | Vaktreglene som samsvarer med den. For en regel som sammenligner hvem som eier et varsel, står det hvilken eier som får den til å samsvare. |
 | **Vaktpolicy** | Hver policy disse reglene kjører: hvem den første eskaleringsregelen når akkurat nå og hvordan, og hvem den ikke når, og hvorfor. |
 | **Statussider** | Statussidene som viser den, hver med monitorgruppen siden viser monitoren gjennom. |
-| **Chatkanaler** | Samsvarende varslingsregler for Slack, Microsoft Teams og Mattermost som sender meldinger ved statusendringer, hendelser eller varsler. |
+| **Chatkanaler** | Samsvarende varslingsregler for Slack, Microsoft Teams, Mattermost og Matrix som sender meldinger ved statusendringer, hendelser eller varsler. |
 | **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som grupperer den i en episode, og hvem episoden tilkaller: episodevaktreglene som samsvarer med den, episodeetikettreglene der etikettene får dem til å samsvare, og hver policy den tilkaller gjennom, med hvem policyen når akkurat nå. En regel som først åpner episoden når flere samsvarende hendelser eller varsler pågår, sier hvor mange. |
 | **Hendelsesregel** | For et varsel: hendelsesregelen for varsler som oppretter en hendelse fra det, straks eller når varselet har vært åpent en stund, og den hendelsen, beskrevet som enhver hendelse. |
 | **Arbeidsflyter** | Aktiverte arbeidsflyter som utløses når denne monitoren oppdaterer status eller åpner en offentlig hendelse eller et varsel. |

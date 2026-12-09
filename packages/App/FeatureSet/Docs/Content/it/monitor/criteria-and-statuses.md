@@ -184,7 +184,7 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | **Regole di reperibilità** | Le regole di reperibilità che vi corrispondono. Per una regola che confronta chi è il proprietario di un avviso, indica quale proprietario la fa corrispondere. |
 | **Policy di reperibilità** | Ogni policy che quelle regole attivano: chi raggiunge in questo momento la sua prima regola di escalation e con quale mezzo, e chi non raggiunge, e perché. |
 | **Pagine di stato** | Le pagine di stato che lo mostrano, ciascuna con il gruppo di monitor attraverso cui mostra il monitor. |
-| **Canali di messaggistica** | Le regole di notifica Slack, Microsoft Teams e Mattermost corrispondenti che inviano messaggi ai cambi di stato, incidenti o avvisi. |
+| **Canali di messaggistica** | Le regole di notifica Slack, Microsoft Teams, Mattermost e Matrix corrispondenti che inviano messaggi ai cambi di stato, incidenti o avvisi. |
 | **Regola di raggruppamento** | La regola di raggruppamento di avvisi o incidenti che lo raggruppa in un episodio, e chi avvisa quell'episodio: le regole di reperibilità degli episodi che vi corrispondono, le regole etichette degli episodi le cui etichette le fanno corrispondere, e ogni policy con cui avvisa, con le persone che raggiunge in questo momento. Una regola che apre l'episodio solo quando sono in corso più incidenti o avvisi corrispondenti indica quanti. |
 | **Regola di incidente** | Per un avviso: la regola di incidente degli avvisi che ne dichiara un incidente, subito o quando l'avviso è rimasto aperto, e quell'incidente, descritto come ogni incidente. |
 | **Flussi di lavoro** | Flussi di lavoro attivi attivati quando questo monitor aggiorna il suo stato o apre un incidente o un avviso pubblico. |

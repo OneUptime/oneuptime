@@ -431,7 +431,7 @@ For a monitor that other systems post their alerts to, an incident about one ale
 
 ## Posting to Slack without paging anyone
 
-A staging environment, or a product whose problems can wait, may want a request posted in a chat channel without paging anyone. An alert that names no on-call policy does this: it posts to Slack, Microsoft Teams or Mattermost through the project's workspace rules, and starts no escalation.
+A staging environment, or a product whose problems can wait, may want a request posted in a chat channel without paging anyone. An alert that names no on-call policy does this: it posts to Slack, Microsoft Teams, Mattermost or Matrix through the project's workspace rules, and starts no escalation.
 
 :::steps
 1. Open the criteria and, under **Actions**, turn on **When filters match, create an alert.** Leave its **On-Call Policies** empty.
