@@ -1,12 +1,12 @@
 # エラーバジェットポリシー
 
-エラーバジェットポリシーは、SLO のエラーバジェットが減っていくなかでチームが取り決めた対応を書き留めるものです。たとえば、半分を使ったらリスクのある変更をレビューする、すべて使ったらリリースを凍結する、といった対応です。OneUptime は、予算が達したポリシーの段階に SLO を置き、その段階でのチームの取り決めを SLO のページに表示し、SLO が段階に入ったときにアラートを発生させたりインシデントを宣言したりできるほか、段階が変わるたびに、選んだ Slack、Microsoft Teams、Mattermost のチャネルに投稿し、リリースを保留すべきかどうかを CI/CD パイプラインに伝えます。これは [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/) のエラーバジェットポリシーのプラクティスです。
+エラーバジェットポリシーは、SLO のエラーバジェットが減っていくなかでチームが取り決めた対応を書き留めるものです。たとえば、半分を使ったらリスクのある変更をレビューする、すべて使ったらリリースを凍結する、といった対応です。OneUptime は、予算が達したポリシーの段階に SLO を置き、その段階でのチームの取り決めを SLO のページに表示し、SLO が段階に入ったときにアラートを発生させたりインシデントを宣言したりできるほか、段階が変わるたびに、選んだ Slack、Microsoft Teams、Mattermost、Matrix のチャネルに投稿し、リリースを保留すべきかどうかを CI/CD パイプラインに伝えます。これは [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/) のエラーバジェットポリシーのプラクティスです。
 
 :::cards
 - [段階のしくみ](#段階のしくみ): どの段階が適用され、SLO がいつそこから抜けるか。
 - [ポリシーを設定する](#ポリシーを設定する): 推奨ポリシーから始めるか、独自の段階を書きます。
 - [アラートとインシデント](#アラートとインシデント): SLO が段階に入ったときにチームに知らせます。
-- [Slack、Microsoft Teams、Mattermost に投稿する](#slackmicrosoft-teamsmattermost-に投稿する): 誰も呼び出さずに、SLO が段階に入ったことやステータスが変わったことをチャネルに知らせます。
+- [Slack、Microsoft Teams、Mattermost、Matrix に投稿する](#slackmicrosoft-teamsmattermostmatrix-に投稿する): 誰も呼び出さずに、SLO が段階に入ったことやステータスが変わったことをチャネルに知らせます。
 - [デプロイゲート](#デプロイゲート): 段階がデプロイを凍結している間、CI/CD からのリリースを保留します。
 - [API で段階を読み取る](#api-で段階を読み取る): CI やスクリプトから段階を確認します。
 :::
@@ -93,7 +93,7 @@ SLO に段階がまだないうちは、ページに **おすすめのポリシ�
 - SLO の **概要** には、SLO がいる段階と、チームがそこで取り決めた対応が表示されます。SLO を開いた人は誰でも、いま有効な取り決めを確認できます。段階がデプロイを凍結している間は、段階名の下の赤いバッジに、いつから凍結されているかが表示されます。
 - **エラーバジェットのバーンダウン** グラフには、リスクありのしきい値の線と並んで、各段階のしきい値にラベル付きの線が引かれます。
 - SLO の **フィード** には、段階が変わるたびに投稿されます。SLO が抜けた段階と入った段階、予算の残り、新しい段階でチームが取り決めた対応、そしてその変化でデプロイが凍結されたか再び許可されたかです。
-- ルールで指定した Slack、Microsoft Teams、Mattermost のチャネルにも、同じ内容が投稿されます。[Slack、Microsoft Teams、Mattermost に投稿する](#slackmicrosoft-teamsmattermost-に投稿する) を参照してください。
+- ルールで指定した Slack、Microsoft Teams、Mattermost、Matrix のチャネルにも、同じ内容が投稿されます。[Slack、Microsoft Teams、Mattermost、Matrix に投稿する](#slackmicrosoft-teamsmattermostmatrix-に投稿する) を参照してください。
 - SLO の **監査ログ** は、段階の変化と、デプロイの凍結や再許可を、そのつど OneUptime 自身による変更として記録します。そのため、表示されるのは **システムイベントを保存** がオンの場合だけです。[監査ログをオンにする](/docs/slo/feed-and-audit-logs#監査ログをオンにする) を参照してください。段階の追加、編集、削除は、それを行った人の操作として記録されます。
 - SLO の読み取り API は、段階と、デプロイが許可されているかどうかを返します。[API で段階を読み取る](#api-で段階を読み取る) と [デプロイゲート](#デプロイゲート) を参照してください。
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 組み込みの説明は、段階の名前を挙げ、予算の残りを段階のしきい値と比べ、チームがその段階で取り決めた対応を示します。
 
-## Slack、Microsoft Teams、Mattermost に投稿する
+## Slack、Microsoft Teams、Mattermost、Matrix に投稿する
 
-ルールを使うと、SLO のエラーバジェットポリシーの変化を、チームが読んでいる Slack、Microsoft Teams、Mattermost のチャネルに、誰も呼び出さずに投稿できます。投稿されるのは、SLO が段階に入ったとき、より軽い段階に回復したとき、すべての段階から抜けたとき、そしてデプロイが凍結されたときと再び許可されたときです。各ルールは、どの SLO のどの変化を投稿するかを選び、SLO のステータスの変化を投稿することもできます。[ステータスの変更](#ステータスの変更) を参照してください。先にワークスペースをプロジェクトに接続してください。[Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost) を参照してください。
+ルールを使うと、SLO のエラーバジェットポリシーの変化を、チームが読んでいる Slack、Microsoft Teams、Mattermost、Matrix のチャネルに、誰も呼び出さずに投稿できます。投稿されるのは、SLO が段階に入ったとき、より軽い段階に回復したとき、すべての段階から抜けたとき、そしてデプロイが凍結されたときと再び許可されたときです。各ルールは、どの SLO のどの変化を投稿するかを選び、SLO のステータスの変化を投稿することもできます。[ステータスの変更](#ステータスの変更) を参照してください。先にワークスペースをプロジェクトに接続してください。[Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost)、[Matrix](/docs/workspace-connections/matrix) を参照してください。
 
 :::steps
 ### SLO のワークスペースセクションを開く
 
-**SLO** → **ワークスペース** → **Slack**、**Microsoft Teams**、または **Mattermost** に移動します。**ワークスペース** セクションには、プロジェクトが接続したチャットワークスペースだけが表示されます。
+**SLO** → **ワークスペース** → **Slack**、**Microsoft Teams**、**Mattermost**、または **Matrix** に移動します。**ワークスペース** セクションには、プロジェクトが接続したチャットワークスペースだけが表示されます。
 
 ### ルールを作成する
 

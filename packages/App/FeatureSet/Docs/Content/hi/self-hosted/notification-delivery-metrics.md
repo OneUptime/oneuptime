@@ -105,7 +105,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `notification.provider.config` | इंस्टॉलेशन के अपने खाते और सेटिंग्स के लिए `global`; किसी प्रोजेक्ट के अपने SMS और कॉल प्रदाता, SMTP सर्वर, वेबहुक या वर्कस्पेस कनेक्शन के लिए `project`, जिनकी विफलताएँ ठीक करना प्रोजेक्ट का काम है |
 | `notification.on_call_page` | ऑन-कॉल पेज की सूचना के लिए `true`, वरना `false` |
 | `outcome` | `success`, `failure` या `not_sent`, जैसा नीचे है |
-| `notification.destination` | Slack, Microsoft Teams और Mattermost: एक व्यक्ति को `direct_message`, किसी चैनल या Teams ग्रुप चैट में पोस्ट के लिए `channel`, इनकमिंग वेबहुक के लिए `incoming_webhook`, जैसे किसी स्थिति पृष्ठ सब्सक्राइबर का। वेबहुक: किसी स्थिति पृष्ठ सब्सक्राइबर के अपने वेबहुक के लिए `status_page_subscriber`। किसी व्यक्ति के वेबहुक और बाक़ी सभी चैनलों पर यह नहीं होता |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost और Matrix: एक व्यक्ति को `direct_message`, किसी चैनल, Matrix रूम या Teams ग्रुप चैट में पोस्ट के लिए `channel`, इनकमिंग वेबहुक के लिए `incoming_webhook`, जैसे किसी स्थिति पृष्ठ सब्सक्राइबर का। वेबहुक: किसी स्थिति पृष्ठ सब्सक्राइबर के अपने वेबहुक के लिए `status_page_subscriber`। किसी व्यक्ति के वेबहुक और बाक़ी सभी चैनलों पर यह नहीं होता |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | सिर्फ़ कस्टम चैनल: चैनल की ID, और 100 अक्षरों तक काटा गया उसका नाम |
 
 - `success`: प्रदाता ने संदेश स्वीकार किया।

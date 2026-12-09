@@ -105,7 +105,7 @@ Hver attributt har én av noen få faste verdier, aldri et prosjekt, en person, 
 | `notification.provider.config` | `global` for installasjonens egen konto og innstillinger; `project` for et prosjekts egen SMS- og anropsleverandør, SMTP-server, webhook eller arbeidsområdetilkobling, der det er prosjektets sak å rette feilene |
 | `notification.on_call_page` | `true` for en varsling fra en vakttilkalling, ellers `false` |
 | `outcome` | `success`, `failure` eller `not_sent`, som nedenfor |
-| `notification.destination` | Slack, Microsoft Teams og Mattermost: `direct_message` til én person, `channel` for et innlegg i en kanal eller en Teams-gruppechat, `incoming_webhook` for en innkommende webhook, for eksempel en statussideabonnents. Webhooks: `status_page_subscriber` for en statussideabonnents egen webhook. Utelatt for en persons webhook og for alle andre kanaler |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost og Matrix: `direct_message` til én person, `channel` for et innlegg i en kanal, et Matrix-rom eller en Teams-gruppechat, `incoming_webhook` for en innkommende webhook, for eksempel en statussideabonnents. Webhooks: `status_page_subscriber` for en statussideabonnents egen webhook. Utelatt for en persons webhook og for alle andre kanaler |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | Bare egendefinerte kanaler: kanalens ID, og navnet dens kuttet til 100 tegn |
 
 - `success`: leverandøren tok imot meldingen.

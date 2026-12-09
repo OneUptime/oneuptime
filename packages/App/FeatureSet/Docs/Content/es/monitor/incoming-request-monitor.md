@@ -431,7 +431,7 @@ Para un monitor al que otros sistemas envían sus alertas, un incidente sobre un
 
 ## Publicar en Slack sin avisar a nadie
 
-Un entorno de staging, o un producto cuyos problemas pueden esperar, puede querer que una solicitud se publique en un canal de chat sin avisar a nadie. Una alerta que no nombra ninguna política de guardia lo hace: se publica en Slack, Microsoft Teams o Mattermost mediante las reglas de espacio de trabajo del proyecto, y no inicia ninguna escalada.
+Un entorno de staging, o un producto cuyos problemas pueden esperar, puede querer que una solicitud se publique en un canal de chat sin avisar a nadie. Una alerta que no nombra ninguna política de guardia lo hace: se publica en Slack, Microsoft Teams, Mattermost o Matrix mediante las reglas de espacio de trabajo del proyecto, y no inicia ninguna escalada.
 
 :::steps
 1. Abra el criterio y, en **Acciones**, active **Cuando los filtros coinciden, crear una alerta.** Deje vacías sus **Políticas de guardia**.

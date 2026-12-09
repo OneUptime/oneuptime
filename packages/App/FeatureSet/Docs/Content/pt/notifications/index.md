@@ -49,7 +49,7 @@ Abra **Configurações do usuário**, à direita da barra abaixo da barra superi
 | **Perfil e calendário** | **Feed de calendário**: os seus turnos no seu app de calendário, e lembretes antes de começarem; **Campos personalizados**: dados que o seu projeto pede aos membros |
 | **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: a sua própria conta, em cada espaço de trabalho que o projeto conectou |
 
-**Primeiros passos** e **Alertas e notificações** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma das páginas dela. **Espaço de trabalho** só aparece quando o projeto conectou o Slack, o Microsoft Teams ou o Mattermost.
+**Primeiros passos** e **Alertas e notificações** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma das páginas dela. **Espaço de trabalho** só aparece quando o projeto conectou o Slack, o Microsoft Teams, o Mattermost ou o Matrix.
 
 Proprietários do projeto e Administradores do projeto também podem ver a sua configuração: em **Usuários**, eles abrem a sua linha e a seção **Plantão** dela, com **Prontidão**, **Métodos de notificação** e **Como me contatar**. Eles podem adicionar um método para você ali, mas o código vai para o próprio método, então só você pode verificá-lo. Em um servidor auto-hospedado cujo administrador permita, nenhum código é enviado a um número de SMS ou de chamada telefônica que eles adicionem, e esse número pode acionar você antes de você verificá-lo, marcado **Não verificado** em Como me contatar: veja [As regras de um colega](/docs/notifications/on-call-rules#as-regras-de-um-colega).
 

@@ -184,7 +184,7 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | **Jourregler** | Jourreglerna som matchar den. För en regel som matchar vem som äger ett larm står det vilken ägare som får den att matcha. |
 | **Jourpolicy** | Varje policy som de reglerna kör: vem dess första eskaleringsregel når just nu och hur, och vem den inte når, och varför. |
 | **Statussidor** | Statussidorna som visar den, var och en med den monitorgrupp som sidan visar monitorn genom. |
-| **Chattkanaler** | Matchande aviseringsregler för Slack, Microsoft Teams och Mattermost som skickar meddelanden vid statusändringar, incidenter eller larm. |
+| **Chattkanaler** | Matchande aviseringsregler för Slack, Microsoft Teams, Mattermost och Matrix som skickar meddelanden vid statusändringar, incidenter eller larm. |
 | **Grupperingsregel** | Larm- eller incidentgrupperingsregeln som grupperar den i en episod, och vem episoden larmar: episodjourreglerna som matchar den, episodetikettreglerna vars etiketter får dem att matcha, och varje policy den larmar genom, med vem den policyn når just nu. En regel som öppnar episoden först när flera matchande incidenter eller larm pågår säger hur många. |
 | **Incidentregel** | För ett larm: incidentregeln för larm som skapar en incident av det, genast eller när larmet har varit öppet en tid, och den incidenten, beskriven som vilken incident som helst. |
 | **Arbetsflöden** | Aktiverade arbetsflöden som utlöses när den här monitorn ändrar status eller öppnar en offentlig incident eller ett larm. |

@@ -105,7 +105,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `notification.provider.config` | 설치 자체의 계정과 설정이면 `global`, 프로젝트 자체의 SMS 및 전화 공급자, SMTP 서버, 웹훅, 워크스페이스 연결이면 `project`이며, 그 실패는 프로젝트가 고칠 일입니다 |
 | `notification.on_call_page` | 온콜 호출의 알림이면 `true`, 아니면 `false` |
 | `outcome` | 아래와 같이 `success`, `failure`, `not_sent` |
-| `notification.destination` | Slack, Microsoft Teams, Mattermost: 한 사람에게 보내는 `direct_message`, 채널이나 Teams 그룹 채팅에 올리는 글은 `channel`, 상태 페이지 구독자의 것 같은 수신 웹훅은 `incoming_webhook`. 웹훅: 상태 페이지 구독자 자신의 웹훅은 `status_page_subscriber`. 사람의 웹훅과 다른 모든 채널에는 붙지 않습니다 |
+| `notification.destination` | Slack, Microsoft Teams, Mattermost, Matrix: 한 사람에게 보내는 `direct_message`, 채널, Matrix 방이나 Teams 그룹 채팅에 올리는 글은 `channel`, 상태 페이지 구독자의 것 같은 수신 웹훅은 `incoming_webhook`. 웹훅: 상태 페이지 구독자 자신의 웹훅은 `status_page_subscriber`. 사람의 웹훅과 다른 모든 채널에는 붙지 않습니다 |
 | `notification.custom_channel.id`, `notification.custom_channel.name` | 사용자 지정 채널만: 채널의 ID와, 100자로 자른 이름 |
 
 - `success`: 공급자가 메시지를 수락했습니다.

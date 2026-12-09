@@ -431,7 +431,7 @@ Für einen Monitor, an den andere Systeme ihre Warnungen senden, sollte ein Vorf
 
 ## In Slack posten, ohne jemanden zu alarmieren
 
-Eine Staging-Umgebung oder ein Produkt, dessen Probleme warten können, soll eine Anfrage vielleicht in einem Chat-Kanal posten, ohne jemanden zu alarmieren. Das leistet eine Warnung, die keine Bereitschaftsrichtlinie nennt: Sie wird über die Arbeitsbereich-Regeln des Projekts in Slack, Microsoft Teams oder Mattermost gepostet und startet keine Eskalation.
+Eine Staging-Umgebung oder ein Produkt, dessen Probleme warten können, soll eine Anfrage vielleicht in einem Chat-Kanal posten, ohne jemanden zu alarmieren. Das leistet eine Warnung, die keine Bereitschaftsrichtlinie nennt: Sie wird über die Arbeitsbereich-Regeln des Projekts in Slack, Microsoft Teams, Mattermost oder Matrix gepostet und startet keine Eskalation.
 
 :::steps
 1. Öffnen Sie das Kriterium und schalten Sie unter **Aktionen** die Option **Wenn Filter übereinstimmen, eine Warnung erstellen.** ein. Lassen Sie ihre **Bereitschaftsrichtlinien** leer.

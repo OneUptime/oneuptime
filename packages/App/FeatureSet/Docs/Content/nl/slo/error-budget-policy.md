@@ -1,12 +1,12 @@
 # Foutbudgetbeleid
 
-Een foutbudgetbeleid legt vast wat uw team heeft afgesproken te doen terwijl het foutbudget van een SLO opraakt, zoals riskante wijzigingen nakijken zodra de helft op is, of releases bevriezen zodra alles op is. OneUptime zet de SLO in het niveau van het beleid dat zijn budget heeft bereikt, toont de afspraak van het team voor dat niveau op de pagina's van de SLO, kan een waarschuwing geven of een incident melden wanneer de SLO een niveau binnengaat, plaatst elke niveauwijziging in de kanalen die u kiest in Slack, Microsoft Teams of Mattermost, en laat uw CI/CD-pipelines weten of ze releases moeten tegenhouden. Het is de praktijk van het foutbudgetbeleid uit het [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
+Een foutbudgetbeleid legt vast wat uw team heeft afgesproken te doen terwijl het foutbudget van een SLO opraakt, zoals riskante wijzigingen nakijken zodra de helft op is, of releases bevriezen zodra alles op is. OneUptime zet de SLO in het niveau van het beleid dat zijn budget heeft bereikt, toont de afspraak van het team voor dat niveau op de pagina's van de SLO, kan een waarschuwing geven of een incident melden wanneer de SLO een niveau binnengaat, plaatst elke niveauwijziging in de kanalen die u kiest in Slack, Microsoft Teams, Mattermost of Matrix, en laat uw CI/CD-pipelines weten of ze releases moeten tegenhouden. Het is de praktijk van het foutbudgetbeleid uit het [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/).
 
 :::cards
 - [Hoe niveaus werken](#hoe-niveaus-werken): Welk niveau geldt, en wanneer de SLO het verlaat.
 - [Een beleid instellen](#een-beleid-instellen): Begin met het aanbevolen beleid of schrijf uw eigen niveaus.
 - [Waarschuwingen en incidenten](#waarschuwingen-en-incidenten): Waarschuw uw team wanneer de SLO een niveau binnengaat.
-- [Berichten plaatsen in Slack, Microsoft Teams en Mattermost](#berichten-plaatsen-in-slack-microsoft-teams-en-mattermost): Laat een kanaal weten wanneer een SLO een niveau binnengaat of van status verandert, zonder iemand te waarschuwen.
+- [Berichten plaatsen in Slack, Microsoft Teams, Mattermost en Matrix](#berichten-plaatsen-in-slack-microsoft-teams-mattermost-en-matrix): Laat een kanaal weten wanneer een SLO een niveau binnengaat of van status verandert, zonder iemand te waarschuwen.
 - [Implementatiepoort](#implementatiepoort): Houd releases vanuit CI/CD tegen zolang een niveau implementaties bevriest.
 - [Het niveau via de API lezen](#het-niveau-via-de-api-lezen): Controleer het niveau vanuit CI en scripts.
 :::
@@ -93,7 +93,7 @@ Om het op veel SLO's tegelijk te gebruiken, selecteert u ze op de pagina **SLOs*
 - Het **Overzicht** van de SLO toont het niveau waarin hij zit en wat het team daar heeft afgesproken, zodat iedereen die de SLO opent de afspraak ziet die nu geldt. Zolang het niveau implementaties bevriest, toont een rode badge onder zijn naam sinds wanneer.
 - De grafiek **Burn-down van foutbudget** tekent een lijn met label op de drempel van elk niveau, naast die van de risicodrempel.
 - De **Feed** van de SLO plaatst elke niveauwijziging: het niveau dat de SLO verliet en het niveau waarin hij kwam, het resterende budget, wat het team in het nieuwe niveau heeft afgesproken, en of de wijziging implementaties bevroor of weer toestond.
-- De kanalen in Slack, Microsoft Teams en Mattermost die uw regels noemen, krijgen hetzelfde bericht: zie [Berichten plaatsen in Slack, Microsoft Teams en Mattermost](#berichten-plaatsen-in-slack-microsoft-teams-en-mattermost).
+- De kanalen in Slack, Microsoft Teams, Mattermost en Matrix die uw regels noemen, krijgen hetzelfde bericht: zie [Berichten plaatsen in Slack, Microsoft Teams, Mattermost en Matrix](#berichten-plaatsen-in-slack-microsoft-teams-mattermost-en-matrix).
 - De **Auditlogboeken** van de SLO leggen elke niveauwijziging, en elke keer dat implementaties worden bevroren of weer toegestaan, vast als een wijziging die OneUptime zelf heeft gedaan, en tonen die dus alleen met **Systeemgebeurtenissen opslaan** aan: zie [Auditlogboeken aanzetten](/docs/slo/feed-and-audit-logs#auditlogboeken-aanzetten). Het toevoegen, bewerken en verwijderen van een niveau wordt vastgelegd op naam van de persoon die het deed.
 - De lees-API van de SLO geeft het niveau terug, en of implementaties zijn toegestaan: zie [Het niveau via de API lezen](#het-niveau-via-de-api-lezen) en [Implementatiepoort](#implementatiepoort).
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 De ingebouwde beschrijving noemt het niveau, zet het resterende budget af tegen de drempel van het niveau en zegt wat het team daarin heeft afgesproken.
 
-## Berichten plaatsen in Slack, Microsoft Teams en Mattermost
+## Berichten plaatsen in Slack, Microsoft Teams, Mattermost en Matrix
 
-Een regel kan elke wijziging in het foutbudgetbeleid van een SLO plaatsen in de kanalen in Slack, Microsoft Teams of Mattermost die uw team leest, zonder iemand te waarschuwen: wanneer de SLO een niveau binnengaat, herstelt naar een minder ernstig niveau of elk niveau verlaat, en wanneer zijn implementaties worden bevroren of weer toegestaan. Elke regel kiest de SLO's en de wijzigingen die hij plaatst, en een regel kan ook de statuswijzigingen van de SLO plaatsen: zie [Statuswijzigingen](#statuswijzigingen). Koppel eerst de workspace aan het project: zie [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams) of [Mattermost](/docs/workspace-connections/mattermost).
+Een regel kan elke wijziging in het foutbudgetbeleid van een SLO plaatsen in de kanalen in Slack, Microsoft Teams, Mattermost of Matrix die uw team leest, zonder iemand te waarschuwen: wanneer de SLO een niveau binnengaat, herstelt naar een minder ernstig niveau of elk niveau verlaat, en wanneer zijn implementaties worden bevroren of weer toegestaan. Elke regel kiest de SLO's en de wijzigingen die hij plaatst, en een regel kan ook de statuswijzigingen van de SLO plaatsen: zie [Statuswijzigingen](#statuswijzigingen). Koppel eerst de workspace aan het project: zie [Slack](/docs/workspace-connections/slack), [Microsoft Teams](/docs/workspace-connections/microsoft-teams), [Mattermost](/docs/workspace-connections/mattermost) of [Matrix](/docs/workspace-connections/matrix).
 
 :::steps
 ### De sectie Werkruimte van SLO's openen
 
-Ga naar **SLOs** → **Werkruimte** → **Slack**, of **Microsoft Teams**, of **Mattermost**. De sectie **Werkruimte** toont alleen de chatworkspaces die uw project heeft gekoppeld.
+Ga naar **SLOs** → **Werkruimte** → **Slack**, of **Microsoft Teams**, of **Mattermost**, of **Matrix**. De sectie **Werkruimte** toont alleen de chatworkspaces die uw project heeft gekoppeld.
 
 ### Een regel aanmaken
 

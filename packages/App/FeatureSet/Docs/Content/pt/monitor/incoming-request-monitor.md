@@ -431,7 +431,7 @@ Para um monitor para o qual outros sistemas enviam seus alertas, um incidente so
 
 ## Publicar no Slack sem acionar ninguém
 
-Um ambiente de staging, ou um produto cujos problemas podem esperar, pode querer que uma requisição seja publicada em um canal de chat sem acionar ninguém. Um alerta que não nomeia nenhuma política de plantão faz isso: ele é publicado no Slack, Microsoft Teams ou Mattermost pelas regras de espaço de trabalho do projeto e não inicia nenhuma escalação.
+Um ambiente de staging, ou um produto cujos problemas podem esperar, pode querer que uma requisição seja publicada em um canal de chat sem acionar ninguém. Um alerta que não nomeia nenhuma política de plantão faz isso: ele é publicado no Slack, Microsoft Teams, Mattermost ou Matrix pelas regras de espaço de trabalho do projeto e não inicia nenhuma escalação.
 
 :::steps
 1. Abra o critério e, em **Ações**, ative **Quando os filtros corresponderem, criar um alerta.** Deixe suas **Políticas de plantão** vazias.

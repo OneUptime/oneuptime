@@ -1,12 +1,12 @@
 # 错误预算策略
 
-错误预算策略写下团队约定在 SLO 的错误预算减少时要做的事，例如在用掉一半时审查有风险的更改，或在全部用完时冻结发布。OneUptime 会把 SLO 放到其预算已到达的策略级别，在 SLO 的页面上显示团队对该级别的约定，可以在 SLO 进入某个级别时触发警报或声明事件，把每次级别变化发布到你选择的 Slack、Microsoft Teams 或 Mattermost 频道，并告诉你的 CI/CD 流水线是否要暂缓发布。这是 [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/) 中的错误预算策略实践。
+错误预算策略写下团队约定在 SLO 的错误预算减少时要做的事，例如在用掉一半时审查有风险的更改，或在全部用完时冻结发布。OneUptime 会把 SLO 放到其预算已到达的策略级别，在 SLO 的页面上显示团队对该级别的约定，可以在 SLO 进入某个级别时触发警报或声明事件，把每次级别变化发布到你选择的 Slack、Microsoft Teams、Mattermost 或 Matrix 频道，并告诉你的 CI/CD 流水线是否要暂缓发布。这是 [Google SRE Workbook](https://sre.google/workbook/error-budget-policy/) 中的错误预算策略实践。
 
 :::cards
 - [级别如何运作](#级别如何运作): 哪个级别生效，以及 SLO 何时离开它。
 - [设置策略](#设置策略): 从推荐策略开始，或编写自己的级别。
 - [警报和事件](#警报和事件): 在 SLO 进入某个级别时通知团队。
-- [发布到 Slack、Microsoft Teams 和 Mattermost](#发布到-slackmicrosoft-teams-和-mattermost): 在 SLO 进入某个级别或状态改变时告知频道，不呼叫任何人。
+- [发布到 Slack、Microsoft Teams、Mattermost 和 Matrix](#发布到-slackmicrosoft-teamsmattermost-和-matrix): 在 SLO 进入某个级别或状态改变时告知频道，不呼叫任何人。
 - [部署闸门](#部署闸门): 在某个级别冻结部署期间，让 CI/CD 暂缓发布。
 - [通过 API 读取级别](#通过-api-读取级别): 从 CI 和脚本中检查级别。
 :::
@@ -93,7 +93,7 @@ stateDiagram-v2
 - SLO 的 **概览** 显示它所处的级别以及团队在那里约定要做的事，让每个打开 SLO 的人都能看到当前有效的约定。当该级别冻结部署时，其名称下方的红色徽章会显示从何时开始冻结。
 - **错误预算燃尽** 图表在每个级别的阈值处画一条带标签的线，与风险阈值的线并列。
 - SLO 的 **动态** 会发布每次级别变化：SLO 离开的级别和进入的级别、剩余预算、团队约定在新级别要做的事，以及这次变化是冻结了部署还是重新允许了部署。
-- 你的规则指定的 Slack、Microsoft Teams 和 Mattermost 频道会收到同样的消息：参见 [发布到 Slack、Microsoft Teams 和 Mattermost](#发布到-slackmicrosoft-teams-和-mattermost)。
+- 你的规则指定的 Slack、Microsoft Teams、Mattermost 和 Matrix 频道会收到同样的消息：参见 [发布到 Slack、Microsoft Teams、Mattermost 和 Matrix](#发布到-slackmicrosoft-teamsmattermost-和-matrix)。
 - SLO 的 **审计日志** 会把每次级别变化，以及每次部署被冻结或重新被允许，记录为 OneUptime 自身做出的更改，因此只有在开启 **存储系统事件** 时才会显示：参见 [开启审计日志](/docs/slo/feed-and-audit-logs#开启审计日志)。添加、编辑和移除级别会以操作者本人的名义记录。
 - SLO 的读取 API 会返回级别，以及是否允许部署：参见 [通过 API 读取级别](#通过-api-读取级别) 和 [部署闸门](#部署闸门)。
 
@@ -128,14 +128,14 @@ SLO error budget policy: {{sloName}} — {{policyTier}}
 
 内置描述会说明级别，把剩余预算与级别的阈值进行比较，并说明团队约定在该级别要做的事。
 
-## 发布到 Slack、Microsoft Teams 和 Mattermost
+## 发布到 Slack、Microsoft Teams、Mattermost 和 Matrix
 
-规则可以把 SLO 错误预算策略的每次变化发布到团队关注的 Slack、Microsoft Teams 或 Mattermost 频道，而不呼叫任何人：在 SLO 进入某个级别、恢复到较轻的级别或离开所有级别时，以及在其部署被冻结或重新被允许时。每条规则自行选择针对哪些 SLO、发布哪些变化，规则也可以发布 SLO 的状态变化：参见 [状态变更](#状态变更)。请先把工作区连接到项目：参见 [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams) 或 [Mattermost](/docs/workspace-connections/mattermost)。
+规则可以把 SLO 错误预算策略的每次变化发布到团队关注的 Slack、Microsoft Teams、Mattermost 或 Matrix 频道，而不呼叫任何人：在 SLO 进入某个级别、恢复到较轻的级别或离开所有级别时，以及在其部署被冻结或重新被允许时。每条规则自行选择针对哪些 SLO、发布哪些变化，规则也可以发布 SLO 的状态变化：参见 [状态变更](#状态变更)。请先把工作区连接到项目：参见 [Slack](/docs/workspace-connections/slack)、[Microsoft Teams](/docs/workspace-connections/microsoft-teams)、[Mattermost](/docs/workspace-connections/mattermost) 或 [Matrix](/docs/workspace-connections/matrix)。
 
 :::steps
 ### 打开 SLOs 菜单的工作区部分
 
-前往 **SLOs** → **工作区** → **Slack**、**Microsoft Teams** 或 **Mattermost**。 **工作区** 部分只列出你的项目已连接的聊天工作区。
+前往 **SLOs** → **工作区** → **Slack**、**Microsoft Teams**、**Mattermost** 或 **Matrix**。 **工作区** 部分只列出你的项目已连接的聊天工作区。
 
 ### 创建规则
 
