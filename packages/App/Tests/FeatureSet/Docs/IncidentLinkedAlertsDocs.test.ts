@@ -260,26 +260,30 @@ const A_FEW_AT_A_TIME: Record<string, (atOnce: number) => string> = {
 /*
  * The sentences that say linking leaves an alert's state alone. Each must
  * point at the acknowledge option, the one way declaring does change it.
+ * They name the first two switches, the ones that move alerts: the third
+ * moves the incident (#13447).
  */
 const LINKING_LEAVES_STATES_ALONE: Record<string, Array<string>> = {
   en: [
     "on its own it never acknowledges, resolves or silences an alert",
-    "With both switches off, linking changes nothing about an alert's state.",
+    "With the first two switches off, linking changes nothing about an alert's state.",
   ],
   fa: [
     "به‌خودی‌خود هرگز هشداری را تصدیق، برطرف یا خاموش نمی‌کند",
-    "با خاموش بودن هر دو کلید، پیوند دادن هیچ‌چیز را در وضعیت هشدار تغییر نمی‌دهد.",
+    "با خاموش بودن دو کلید نخست، پیوند دادن هیچ‌چیز را در وضعیت هشدار تغییر نمی‌دهد.",
   ],
 };
 
 /*
- * The linked alert switches are on for new projects; a project created
- * before keeps the setting it had. How each language says both, and the
- * wording from when both started off.
+ * The two switches that move linked alerts are on for new projects; a
+ * project created before keeps the setting it had. How each language says
+ * so, and the wording from when both started off. A third switch, which
+ * resolves the incident, starts off (#13428): the pages say "the first
+ * two", no longer "both", and IncidentSettingsDocsFacts holds all three.
  */
 const ON_FOR_NEW_PROJECTS: Record<string, string> = {
-  en: "Both are on for new projects",
-  fa: "هر دو در پروژه‌های تازه روشن‌اند",
+  en: "The first two are on for new projects",
+  fa: "دو کلید نخست در پروژه‌های تازه روشن‌اند",
 };
 const KEEPS_ITS_SETTING: Record<string, string> = {
   en: "keeps the setting it had",
@@ -2222,11 +2226,11 @@ describe("Incident Linked Alerts docs", () => {
         "without needing permission to edit alerts",
       );
       /*
-       * They start on, so the advice is to turn them off - not to leave
-       * them off, which a new project never is.
+       * The two that move alerts start on, so the advice is to turn them
+       * off - not to leave them off, which a new project never is.
        */
       expect(english).toContain(
-        "They are on in a new project, so turn them off if alert states should only ever be changed by people who can edit alerts.",
+        "The first two are on in a new project, so turn them off if alert states should only ever be changed by people who can edit alerts.",
       );
       expect(english).not.toContain("Leave them off");
     });

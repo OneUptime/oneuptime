@@ -618,6 +618,69 @@ describe("SmppDlrParser", () => {
 
     jest.restoreAllMocks();
   });
+
+  /*
+   * A receipt's final status is counted for the project its SMS log names,
+   * which OneUptime Health > Delivery counts the projects a failure affects
+   * by (#13447).
+   */
+  test("counts a receipt's final status for the project of the log it read", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue({
+      id: ObjectID.generate(),
+      projectId: projectId,
+      status: SmsStatus.Sent,
+      createdAt: new Date(Date.now() - 1_000),
+    } as unknown as SmsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const receipt: SmppDeliverSm = {
+      serviceType: "",
+      sourceAddrTon: 1,
+      sourceAddrNpi: 1,
+      sourceAddr: "15551234567",
+      destAddrTon: 1,
+      destAddrNpi: 1,
+      destAddr: "15550001111",
+      esmClass: SMPP_ESM_CLASS_DELIVERY_RECEIPT,
+      protocolId: 0,
+      priorityFlag: 0,
+      scheduleDeliveryTime: "",
+      validityPeriod: "",
+      registeredDelivery: 0,
+      replaceIfPresentFlag: 0,
+      dataCoding: 0,
+      smDefaultMsgId: 0,
+      shortMessage: Buffer.from(
+        "id:MSG-9003 sub:001 dlvrd:000 submit date:2612071800 done date:2612071801 stat:REJECTD err:002 text:Alert",
+        "ascii",
+      ),
+      tlvs: new Map(),
+    };
+
+    expect(
+      await handleSmppDeliveryReceipt(receipt, {
+        account: NotificationProviderConfig.Project,
+      }),
+    ).toBe(true);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Smpp,
+        projectId: projectId,
+      }),
+    );
+
+    jest.restoreAllMocks();
+  });
 });
 
 describe("SmppSmsProvider live TCP & TLS SMSC integration", () => {

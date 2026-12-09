@@ -517,4 +517,98 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
       });
     expect(denied.statusCode).toBe(403);
   });
+
+  /*
+   * A final status is counted for the project its log names, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (#13447): an SMS's, on its own callback address, and a call's, on the
+   * voice application's callback.
+   */
+  test("Sinch callbacks count the SMS's and the call's final status for the project of the log they read", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const smsLogId: ObjectID = ObjectID.generate();
+    const callLogId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Sinch,
+        providerConfig: { applicationKey: TEST_APP_KEY },
+        providerSecrets: { applicationSecret: TEST_APP_SECRET },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
+      id: smsLogId,
+      projectId: projectId,
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sinch-sms-tok",
+      createdAt: new Date(Date.now() - 500),
+    } as unknown as SmsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      projectId: projectId,
+      status: CallStatus.Calling,
+      createdAt: new Date(Date.now() - 1000),
+    } as unknown as CallLog);
+    jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    await processSinchSmsStatusCallback({
+      smsLogIdRaw: smsLogId.toString(),
+      token: "sinch-sms-tok",
+      body: { status: "Failed", code: 402 },
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        status: NotificationDeliveryStatus.Failed,
+        projectId: projectId,
+      }),
+    );
+
+    const cbPath: string = "/notification/call/sinch-voice-callback";
+    const cbContentType: string = "application/json";
+    const diceBody: JSONObject = {
+      event: "dice",
+      result: "BUSY",
+      reason: "CALLEEBUSY",
+      custom: JSON.stringify({ callLogId: callLogId.toString() }),
+    };
+    const diceRaw: string = JSON.stringify(diceBody);
+    const diceSig: { headers: Record<string, string>; timestamp: string } =
+      signSinchVoiceRequest({
+        method: "POST",
+        path: cbPath,
+        body: diceRaw,
+        contentType: cbContentType,
+        applicationKey: TEST_APP_KEY,
+        applicationSecret: TEST_APP_SECRET,
+      });
+
+    await processSinchVoiceCallback({
+      path: cbPath,
+      rawBody: diceRaw,
+      contentType: cbContentType,
+      timestampHeader: diceSig.timestamp,
+      authorizationHeader: diceSig.headers["Authorization"],
+      body: diceBody,
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        status: NotificationDeliveryStatus.NotAnswered,
+        projectId: projectId,
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
 });

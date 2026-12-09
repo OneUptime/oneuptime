@@ -620,4 +620,84 @@ describe("Vonage SMS, NCCO Voice, Incoming Call & Delivery Callbacks", () => {
       });
     expect(badRes.statusCode).toBe(403);
   });
+
+  /*
+   * A final status is counted for the project its log names, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (#13447).
+   */
+  test("VonageDeliveryCallback counts the SMS's and the call's final status for the project of the log it read", async () => {
+    const secret: string = "vonage-cb-secret";
+    const projectId: ObjectID = ObjectID.generate();
+    const smsLogId: ObjectID = ObjectID.generate();
+    const callLogId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Vonage,
+        providerConfig: {},
+        providerSecrets: { signatureSecret: secret },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
+      id: smsLogId,
+      projectId: projectId,
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-tok",
+      createdAt: new Date(Date.now() - 500),
+    } as unknown as SmsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      projectId: projectId,
+      status: CallStatus.Calling,
+      statusCallbackToken: "call-tok",
+      createdAt: new Date(Date.now() - 1000),
+    } as unknown as CallLog);
+    jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const jwt: string = makeHs256Jwt(secret, {
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+
+    await processVonageSmsStatusCallback({
+      smsLogIdRaw: smsLogId.toString(),
+      token: "sms-tok",
+      body: { status: "rejected" },
+      authorizationHeader: `Bearer ${jwt}`,
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        status: NotificationDeliveryStatus.Undelivered,
+        projectId: projectId,
+      }),
+    );
+
+    await processVonageCallStatusCallback({
+      callLogIdRaw: callLogId.toString(),
+      token: "call-tok",
+      body: { status: "failed" },
+      authorizationHeader: `Bearer ${jwt}`,
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Vonage,
+        status: NotificationDeliveryStatus.Failed,
+        projectId: projectId,
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
 });

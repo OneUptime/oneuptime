@@ -528,4 +528,92 @@ describe("Azure Communication Services SMS, Call Automation & Event Grid", () =>
       );
     }
   });
+
+  /*
+   * A final status is counted for the project its log names, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (#13447): an SMS's, found by its tag or by Azure's message id, and a
+   * call's, on its own callback address.
+   */
+  test("counts an SMS's and a call's final status for the project of the log it read", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const smsLogId: ObjectID = ObjectID.generate();
+    const callLogId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.AzureCommunicationServices,
+        providerConfig: { endpoint: "https://my-org.communication.azure.com" },
+        providerSecrets: { webhookSecret: "eg-secret-77" },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const smsLog: SmsLog = {
+      id: smsLogId,
+      projectId: projectId,
+      status: SmsStatus.Sent,
+      createdAt: new Date(Date.now() - 500),
+    } as unknown as SmsLog;
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue(smsLog);
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue(smsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      projectId: projectId,
+      status: CallStatus.Calling,
+      statusCallbackToken: "azure-call-tok",
+      createdAt: new Date(Date.now() - 700),
+    } as unknown as CallLog);
+    jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    for (const data of [
+      { messageId: "acs-sms-msg-601", tag: smsLogId.toString() },
+      { messageId: "acs-sms-msg-601" },
+    ] as Array<JSONObject>) {
+      await processAzureEventGridSmsWebhook({
+        token: "eg-secret-77",
+        events: [
+          {
+            eventType: "Microsoft.Communication.SMSDeliveryReportReceived",
+            data: { ...data, deliveryStatus: "Undeliverable" },
+          },
+        ],
+      });
+      expect(metricsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: NotificationDeliveryProvider.AzureCommunicationServices,
+          status: NotificationDeliveryStatus.Undelivered,
+          projectId: projectId,
+        }),
+      );
+    }
+
+    await processAzureAcsCallEventsWebhook({
+      callLogIdRaw: callLogId.toString(),
+      token: "azure-call-tok",
+      events: [
+        {
+          type: "Microsoft.Communication.CreateCallFailed",
+          data: { resultInformation: { code: 500, message: "Error" } },
+        },
+      ],
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.AzureCommunicationServices,
+        status: NotificationDeliveryStatus.Failed,
+        projectId: projectId,
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledTimes(3);
+  });
 });

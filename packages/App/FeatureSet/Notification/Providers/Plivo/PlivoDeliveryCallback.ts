@@ -324,6 +324,7 @@ export async function processPlivoSmsStatusCallback(data: {
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
+      projectId: smsLog.projectId,
     });
   }
 
@@ -452,6 +453,7 @@ export async function processPlivoCallStatusCallback(data: {
     timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
       callLog.createdAt,
     ),
+    projectId: callLog.projectId,
   });
 
   if (callLog.userOnCallLogTimelineId) {

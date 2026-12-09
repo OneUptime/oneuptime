@@ -667,4 +667,99 @@ describe("Telnyx SMS, TeXML Voice, Incoming Call & Delivery Callbacks", () => {
       });
     expect(badSigRes.statusCode).toBe(403);
   });
+
+  /*
+   * A final status is counted for the project its log names, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (#13447).
+   */
+  test("TelnyxDeliveryCallback counts the SMS's and the call's final status for the project of the log it read", async () => {
+    const pair: {
+      privateKey: crypto.KeyObject;
+      publicKeyPem: string;
+      rawPublicKeyBase64: string;
+    } = generateEd25519Pair();
+    const projectId: ObjectID = ObjectID.generate();
+    const smsLogId: ObjectID = ObjectID.generate();
+    const callLogId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Telnyx,
+        providerConfig: { publicKey: pair.rawPublicKeyBase64 },
+        providerSecrets: { apiKey: "KEY_x" },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue({
+      id: smsLogId,
+      projectId: projectId,
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sms-token-secret",
+      createdAt: new Date(Date.now() - 800),
+    } as unknown as SmsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue({
+      id: callLogId,
+      projectId: projectId,
+      status: CallStatus.Calling,
+      statusCallbackToken: "call-token-secret",
+      createdAt: new Date(Date.now() - 1200),
+    } as unknown as CallLog);
+    jest
+      .spyOn(CallLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const ts: string = String(Math.floor(Date.now() / 1000));
+    const smsPayload: JSONObject = {
+      data: {
+        event_type: "message.finalized",
+        payload: { to: [{ status: "delivery_failed" }] },
+      },
+    };
+    const smsRaw: string = JSON.stringify(smsPayload);
+
+    await processTelnyxSmsStatusCallback({
+      smsLogIdRaw: smsLogId.toString(),
+      token: "sms-token-secret",
+      rawBody: smsRaw,
+      body: smsPayload,
+      signatureBase64: signTelnyx(pair.privateKey, ts, smsRaw),
+      timestampHeader: ts,
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Telnyx,
+        status: NotificationDeliveryStatus.Undelivered,
+        projectId: projectId,
+      }),
+    );
+
+    const callPayload: JSONObject = { CallStatus: "no-answer" };
+    const callRaw: string = JSON.stringify(callPayload);
+
+    await processTelnyxCallStatusCallback({
+      callLogIdRaw: callLogId.toString(),
+      token: "call-token-secret",
+      rawBody: callRaw,
+      body: callPayload,
+      signatureBase64: signTelnyx(pair.privateKey, ts, callRaw),
+      timestampHeader: ts,
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Telnyx,
+        status: NotificationDeliveryStatus.NotAnswered,
+        projectId: projectId,
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
 });
