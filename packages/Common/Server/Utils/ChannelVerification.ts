@@ -1,4 +1,5 @@
 import DatabaseService from "../Services/DatabaseService";
+import OnCallReadinessService from "../Services/OnCallReadinessService";
 import Select from "../Types/Database/Select";
 import CreatePermission from "../Types/Database/Permissions/CreatePermission";
 import logger from "./Logger";
@@ -413,6 +414,8 @@ export default class ChannelVerification {
         ...ChannelVerification.getClearedCodeFields(),
       },
     });
+
+    OnCallReadinessService.clearCache();
   }
 
   /*
@@ -771,6 +774,8 @@ export default class ChannelVerification {
         ...ChannelVerification.getClearedCodeFields(),
       },
     });
+
+    OnCallReadinessService.clearCache();
 
     return {
       outcome: ChannelVerificationOutcome.Verified,

@@ -3883,13 +3883,13 @@ export class WhoIsToldService {
     );
   }
 
-  // A person's verified methods, by channel.
+  // A person's paged methods, by channel (verified, or admin-added unverified phones under policy).
   private static verifiedChannelsOf(
     person: UserReadiness,
   ): Array<OnCallPageChannel> {
     return person.methods
       .filter((method: ReadinessMethod): boolean => {
-        return method.isVerified;
+        return method.isVerified || Boolean(method.isUsableUnverified);
       })
       .map((method: ReadinessMethod): OnCallPageChannel => {
         return method.methodType as OnCallPageChannel;

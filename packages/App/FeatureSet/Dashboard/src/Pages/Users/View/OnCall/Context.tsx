@@ -32,6 +32,7 @@ import React, {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -248,6 +249,10 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
   const [isLoadingReadiness, setIsLoadingReadiness] = useState<boolean>(true);
   const [readinessError, setReadinessError] = useState<string>("");
 
+  const userRequestIdRef: React.MutableRefObject<number> = useRef<number>(0);
+  const readinessRequestIdRef: React.MutableRefObject<number> =
+    useRef<number>(0);
+
   /*
    * Identity comes from TeamMember rather than from User, so the read is scoped
    * to this project by the same table that decides membership. A User read
@@ -255,6 +260,8 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
    * name — and offer to configure — somebody who is not in the project at all.
    */
   const loadUser: PromiseVoidFunction = async (): Promise<void> => {
+    const requestId: number = ++userRequestIdRef.current;
+
     if (!projectId) {
       setUserError("Project not loaded.");
       setIsLoadingUser(false);
@@ -284,6 +291,10 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
           limit: 1,
         });
 
+      if (requestId !== userRequestIdRef.current) {
+        return;
+      }
+
       const member: TeamMember | undefined = teamMembers.data[0];
 
       if (!member || !member.user) {
@@ -293,9 +304,14 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
 
       setTargetUser(member.user);
     } catch (err) {
+      if (requestId !== userRequestIdRef.current) {
+        return;
+      }
       setUserError(API.getFriendlyErrorMessage(err as Exception));
     } finally {
-      setIsLoadingUser(false);
+      if (requestId === userRequestIdRef.current) {
+        setIsLoadingUser(false);
+      }
     }
   };
 
@@ -318,6 +334,8 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
   const loadReadiness: (refresh: boolean) => Promise<void> = async (
     refresh: boolean,
   ): Promise<void> => {
+    const requestId: number = ++readinessRequestIdRef.current;
+
     if (!projectId) {
       setReadinessError("Project not loaded.");
       setIsLoadingReadiness(false);
@@ -353,6 +371,10 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
         }),
       ]);
 
+      if (requestId !== readinessRequestIdRef.current) {
+        return;
+      }
+
       if (response instanceof HTTPErrorResponse) {
         throw response;
       }
@@ -365,10 +387,15 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
         }),
       );
     } catch (err) {
+      if (requestId !== readinessRequestIdRef.current) {
+        return;
+      }
       setReadinessError(API.getFriendlyMessage(err));
       setReadinessSummary(null);
     } finally {
-      setIsLoadingReadiness(false);
+      if (requestId === readinessRequestIdRef.current) {
+        setIsLoadingReadiness(false);
+      }
     }
   };
 
@@ -386,7 +413,12 @@ export function useUserOnCallData(userId: ObjectID): UserOnCallData {
     loadReadiness(false).catch((err: Error) => {
       setReadinessError(API.getFriendlyMessage(err));
     });
-  }, []);
+
+    return () => {
+      userRequestIdRef.current++;
+      readinessRequestIdRef.current++;
+    };
+  }, [userId.toString(), projectId?.toString(), canRead]);
 
   const displayName: string =
     targetUser?.name?.toString() || targetUser?.email?.toString() || "";
