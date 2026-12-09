@@ -668,8 +668,12 @@ export default class ClosedLoopOverviewReader {
         degradedSources,
       ),
       this.readSloSummarySafe(options.projectId, scopedProps, degradedSources),
-      this.readAutoRemediationRuleCountSafe(options.projectId, scopedProps),
-      this.readRunnersSafe(options.projectId, scopedProps),
+      this.readAutoRemediationRuleCountSafe(
+        options.projectId,
+        scopedProps,
+        degradedSources,
+      ),
+      this.readRunnersSafe(options.projectId, scopedProps, degradedSources),
     ]);
 
     const repositoriesForScan: Array<CodeRepository> =
@@ -1741,9 +1745,16 @@ export default class ClosedLoopOverviewReader {
     }
   }
 
+  /*
+   * The project's enabled AI rules, as its caller may count them. As the
+   * overview's other reads, a refusal is the caller's to hold, and any
+   * other failure is marked degraded (#13500): it was swallowed, and the
+   * overview said the project had no rules.
+   */
   private static async readAutoRemediationRuleCountSafe(
     projectId: ObjectID,
     props: DatabaseCommonInteractionProps,
+    degradedSources: Array<string>,
   ): Promise<number> {
     try {
       const count: PositiveNumber = await AutoRemediationRuleService.countBy({
@@ -1755,14 +1766,28 @@ export default class ClosedLoopOverviewReader {
       });
 
       return count.toNumber();
-    } catch {
+    } catch (error) {
+      if (!isPermissionOrPlanError(error)) {
+        logger.warn(
+          `ClosedLoopOverviewReader: failed to count the AI rules of project ${projectId.toString()}: ${error}`,
+        );
+        degradedSources.push("auto-remediation-rules");
+      }
+
       return 0;
     }
   }
 
+  /*
+   * The project's Runners, whose sandboxes the overview sums up, as its
+   * caller may read them. As the overview's other reads, a refusal is the
+   * caller's to hold, and any other failure is marked degraded (#13500):
+   * it was swallowed, and the overview said no Runner was set up.
+   */
   private static async readRunnersSafe(
     projectId: ObjectID,
     props: DatabaseCommonInteractionProps,
+    degradedSources: Array<string>,
   ): Promise<Array<Runner>> {
     try {
       return await RunnerService.findBy({
@@ -1778,7 +1803,14 @@ export default class ClosedLoopOverviewReader {
         skip: 0,
         props,
       });
-    } catch {
+    } catch (error) {
+      if (!isPermissionOrPlanError(error)) {
+        logger.warn(
+          `ClosedLoopOverviewReader: failed to read the Runners of project ${projectId.toString()}: ${error}`,
+        );
+        degradedSources.push("runners");
+      }
+
       return [];
     }
   }

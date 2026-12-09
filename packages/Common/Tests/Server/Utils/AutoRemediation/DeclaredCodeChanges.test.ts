@@ -29,6 +29,7 @@ import ProductBrandingText from "../../../../Server/Utils/ProductBrandingText";
 import DeclaredCodeChanges, {
   DECLARED_CODE_NOT_DECLARED_MESSAGE,
   DECLARED_CODE_NOT_LASTING_MESSAGE,
+  DECLARED_CODE_ROLLED_BACK_MESSAGE,
   DECLARED_CODE_STEP_NOT_FOUND_MESSAGE,
 } from "../../../../Server/Utils/AutoRemediation/DeclaredCodeChanges";
 import URL from "../../../../Types/API/URL";
@@ -37,11 +38,14 @@ import { CodeTaskContextType } from "../../../../Types/AI/CodeTask";
 import {
   AiRemediationCommand,
   AiRemediationCommandExecutionStatus,
+  AiRemediationCommandPlan,
   AiRemediationCommandPolicyVerdict,
+  AiRemediationRollbackStatus,
 } from "../../../../Types/AutoRemediation/AiRemediationCommandPlan";
 import { GitOpsController } from "../../../../Types/AutoRemediation/AiRemediationGitOps";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../../Types/Exception/BadDataException";
+import { isErrorSentence } from "../../../../Types/Exception/ErrorMessageRule";
 import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -134,12 +138,17 @@ function step(
 
 function suggestion(
   commands: Array<AiRemediationCommand>,
+  // Where the fix's rollback stands: none started, unless a test says.
+  rollback: Pick<
+    AiRemediationCommandPlan,
+    "rollbackStatus" | "rollbackHeartbeatAt"
+  > = {},
 ): AutoRemediationSuggestion {
   const row: AutoRemediationSuggestion = new AutoRemediationSuggestion();
   row.id = SUGGESTION_ID;
   row.projectId = PROJECT_ID;
   row.incidentId = INCIDENT_ID;
-  row.commandPlan = { commands } as unknown as JSONObject;
+  row.commandPlan = { commands, ...rollback } as unknown as JSONObject;
   return row;
 }
 
@@ -1049,6 +1058,125 @@ describe("DeclaredCodeChanges", () => {
         (startTask.mock.calls[0]![0] as Record<string, unknown>)["context"],
       ).toEqual([]);
     });
+
+    /*
+     * A FIX THAT DID NOT WORK AND WAS ROLLED BACK (#13500): its change is
+     * not one to keep, so none of its steps is asked for in the code. The
+     * fix's card offers none (#13481), and the server refuses one asked for
+     * through the API by the same rule (isFixRolledBack): before anything,
+     * so no task is started, none on its way is handed back, and the feed
+     * says nothing.
+     */
+    type FixRollback = Pick<
+      AiRemediationCommandPlan,
+      "rollbackStatus" | "rollbackHeartbeatAt"
+    >;
+
+    // A step that ran, and the undo its rollback runs.
+    function ranStep(
+      rollbackExecution?: AiRemediationCommandExecutionStatus,
+    ): AiRemediationCommand {
+      return step({
+        execution: { status: AiRemediationCommandExecutionStatus.Succeeded },
+        rollbackCommand: `cloud scale-in ${ECS} --count 2`,
+        ...(rollbackExecution
+          ? { rollbackExecution: { status: rollbackExecution } }
+          : {}),
+      });
+    }
+
+    test.each([
+      [
+        "rolled back",
+        ranStep(AiRemediationCommandExecutionStatus.Succeeded),
+        { rollbackStatus: AiRemediationRollbackStatus.Completed },
+      ],
+      [
+        "whose rollback failed, its change left to be undone by hand",
+        ranStep(AiRemediationCommandExecutionStatus.Failed),
+        { rollbackStatus: AiRemediationRollbackStatus.Failed },
+      ],
+      [
+        "being rolled back: an undo under way",
+        ranStep(AiRemediationCommandExecutionStatus.Running),
+        { rollbackStatus: AiRemediationRollbackStatus.NotAttempted },
+      ],
+      [
+        "being rolled back: the rollback beat before its first undo",
+        ranStep(),
+        { rollbackHeartbeatAt: "2026-12-07T10:05:00.000Z" },
+      ],
+    ])(
+      "a step of a fix %s is refused, saying why - before a task is started or one on its way is handed back",
+      async (
+        _name: string,
+        ran: AiRemediationCommand,
+        rollback: FixRollback,
+      ) => {
+        rootRead.mockResolvedValue(suggestion([ran], rollback));
+        // A task asked for before the rollback: not handed back either.
+        findRuns.mockResolvedValue([task({ status: AIRunStatus.Running })]);
+
+        let refusal: unknown = null;
+
+        try {
+          await start();
+        } catch (error) {
+          refusal = error;
+        }
+
+        expect(refusal).toBeInstanceOf(BadDataException);
+        expect((refusal as Error).message).toBe(
+          DECLARED_CODE_ROLLED_BACK_MESSAGE,
+        );
+        expect(findRuns).not.toHaveBeenCalled();
+        expect(getRepository).not.toHaveBeenCalled();
+        expect(gate).not.toHaveBeenCalled();
+        expect(startTask).not.toHaveBeenCalled();
+        expect(incidentFeed).not.toHaveBeenCalled();
+      },
+    );
+
+    test("the refusal says what happened and what to do next, in a sentence", () => {
+      expect(isErrorSentence(DECLARED_CODE_ROLLED_BACK_MESSAGE)).toBe(true);
+      expect(DECLARED_CODE_ROLLED_BACK_MESSAGE).toBe(
+        "This fix did not work and was rolled back, so no pull request is opened to keep its change. If you still want the change, ask for it in Code.",
+      );
+    });
+
+    test.each([
+      [
+        "nothing of which was undone - its owner had put it back, or nothing has an undo",
+        ranStep(),
+        {
+          rollbackStatus: AiRemediationRollbackStatus.NotApplicable,
+          rollbackHeartbeatAt: "2026-12-07T10:05:00.000Z",
+        },
+      ],
+      [
+        "whose rollback was not attempted",
+        ranStep(),
+        { rollbackStatus: AiRemediationRollbackStatus.NotAttempted },
+      ],
+      ["still watched by its verification", ranStep(), {}],
+      ["waiting for approval", step(), {}],
+    ])(
+      "a step of a fix %s is still asked for",
+      async (
+        _name: string,
+        command: AiRemediationCommand,
+        rollback: FixRollback,
+      ) => {
+        rootRead.mockResolvedValue(suggestion([command], rollback));
+
+        expect(await start()).toEqual({
+          taskId: TASK_ID.toString(),
+          wasAlreadyAsked: false,
+        });
+        expect(startTask).toHaveBeenCalledTimes(1);
+        expect(incidentFeed).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 
   describe("list", () => {
@@ -1627,6 +1755,73 @@ describe("DeclaredCodeChanges", () => {
       expect(deduped).toEqual({
         taskId: TASK_ID.toString(),
         wasAlreadyAsked: true,
+      });
+      expect(startTask).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * The step the card's line hides under a fix that was rolled back
+     * (#13481) is refused through the API too (#13500); one its owner put
+     * back, nothing of the fix undone, is still asked for.
+     */
+    test("start refuses a GitOps step of a fix that was rolled back, and still asks for one its owner put back", async () => {
+      const ran: Partial<AiRemediationCommand> = {
+        execution: { status: AiRemediationCommandExecutionStatus.Succeeded },
+        rollbackCommand: "kubectl scale deployment/web --replicas=2 -n shop",
+      };
+      const ask: () => Promise<{
+        taskId: string;
+        wasAlreadyAsked: boolean;
+      }> = (): Promise<{ taskId: string; wasAlreadyAsked: boolean }> => {
+        return DeclaredCodeChanges.start({
+          props: PROPS,
+          tenantId: PROJECT_ID,
+          suggestionId: SUGGESTION_ID.toString(),
+          sequence: 1,
+          codeRepositoryId: REPOSITORY_ID,
+        });
+      };
+
+      rootRead.mockResolvedValue(
+        suggestion(
+          [
+            gitOpsStep({
+              ...ran,
+              rollbackExecution: {
+                status: AiRemediationCommandExecutionStatus.Succeeded,
+              },
+            }),
+          ],
+          { rollbackStatus: AiRemediationRollbackStatus.Completed },
+        ),
+      );
+
+      await expect(ask()).rejects.toThrow(DECLARED_CODE_ROLLED_BACK_MESSAGE);
+      expect(startTask).not.toHaveBeenCalled();
+
+      rootRead.mockResolvedValue(
+        suggestion(
+          [
+            gitOpsStep({
+              ...ran,
+              revertWatch: {
+                kind: "deployment",
+                name: "web",
+                namespace: "shop",
+                fields: [{ path: "spec.replicas", before: "2", after: "4" }],
+                capturedAt: "2026-12-07T10:00:00.000Z",
+                putBackAt: "2026-12-07T10:02:00.000Z",
+                putBackFields: ["spec.replicas"],
+              },
+            }),
+          ],
+          { rollbackStatus: AiRemediationRollbackStatus.NotApplicable },
+        ),
+      );
+
+      expect(await ask()).toEqual({
+        taskId: TASK_ID.toString(),
+        wasAlreadyAsked: false,
       });
       expect(startTask).toHaveBeenCalledTimes(1);
     });

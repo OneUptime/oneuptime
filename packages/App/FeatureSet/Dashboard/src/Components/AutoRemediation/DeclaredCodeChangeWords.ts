@@ -1,8 +1,7 @@
 import {
   AiRemediationCommand,
   AiRemediationCommandExecutionStatus,
-  AiRemediationCommandPlan,
-  AiRemediationRollbackStatus,
+  isFixRolledBack,
 } from "Common/Types/AutoRemediation/AiRemediationCommandPlan";
 import AutoRemediationSuggestionStatus from "Common/Types/AutoRemediation/AutoRemediationSuggestionStatus";
 import { isCloudAiResourceType } from "Common/Types/ResourceAiAgent/AiResourceType";
@@ -31,7 +30,7 @@ import type { RemediationFixStepTone } from "./RemediationFixSteps";
  * (Utils/AiRemediation/DeclaredCodeChange): a line under the step offers it,
  * a dialog asks before opening it - which repository, and why that one -
  * and the line then says where the pull request stands. A step whose fix
- * was rolled back offers none (isFixRolledBack).
+ * was rolled back offers none (isFixRolledBack, the server's rule too).
  *
  * Import-clean on purpose: the suites read it without a browser.
  */
@@ -57,41 +56,13 @@ export function canAskForDeclaredCodeChange(
 
 /*
  * Whether a fix was rolled back, as its rollback step says it
- * (RemediationFixSteps): it did not work, and OneUptime undid what it ran,
- * is undoing it, or could not undo all of it - a rollback that failed asks
- * for the change to be undone by hand. A fix nothing of which was undone
- * was not (Not rolled back): its owner had put back what it changed, or
- * none of its commands has an undo.
- *
- * Its change is not one to keep, so none of its steps offers a pull request
- * to the code (#13481): the next round of OneUptime AI on the same page says
- * repeating the change is not safe.
+ * (RemediationFixSteps): it did not work, and its change is not one to
+ * keep, so none of its steps offers a pull request to the code (#13481) -
+ * the next round of OneUptime AI on the same page says repeating the
+ * change is not safe. The rule is the server's own (#13500): it refuses
+ * such a pull request when one is asked for, and opens none on its own.
  */
-export function isFixRolledBack(
-  plan: Pick<
-    AiRemediationCommandPlan,
-    "commands" | "rollbackStatus" | "rollbackHeartbeatAt"
-  >,
-): boolean {
-  if (
-    plan.rollbackStatus === AiRemediationRollbackStatus.Completed ||
-    plan.rollbackStatus === AiRemediationRollbackStatus.Failed
-  ) {
-    return true;
-  }
-
-  if (plan.rollbackStatus === AiRemediationRollbackStatus.NotApplicable) {
-    return false;
-  }
-
-  // Not settled yet: under way once an undo started, or the rollback arm beat.
-  return (
-    Boolean(plan.rollbackHeartbeatAt) ||
-    plan.commands.some((command: AiRemediationCommand): boolean => {
-      return Boolean(command.rollbackExecution);
-    })
-  );
-}
+export { isFixRolledBack };
 
 // Whether the live change of a step ran, so the code is to say what the resource does now.
 export function hasLiveChangeRun(command: AiRemediationCommand): boolean {
