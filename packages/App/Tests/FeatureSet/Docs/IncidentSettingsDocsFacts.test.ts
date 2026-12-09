@@ -10,7 +10,8 @@ import {
 import { readPage } from "./DocsContentSupport";
 import { readDashboardSource } from "./DocsDashboardMenus";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
-import { toLatinDigits } from "./DocsTranslationChecks";
+import { escapeRegExp, toLatinDigits } from "./DocsTranslationChecks";
+import Project from "Common/Models/DatabaseModels/Project";
 import { describe, expect, it } from "@jest/globals";
 
 /*
@@ -23,24 +24,41 @@ import { describe, expect, it } from "@jest/globals";
  * Nothing read this page, so it went on offering five templates, six
  * answers and six switches in all seventeen languages.
  *
- * These read the form from its source - GroupingRuleSetup's templates and
- * answers, the Group By step of the incident grouping rule page - and hold
- * the English page and every translation to it: each names the Dashboard as
- * its own Dashboard draws it, on the English page's lines, and says how many
- * there are. A template, an answer or a switch the form gains fails here
- * until every language names it.
+ * #13428 also added a third switch to Incidents → Settings → Linked Alerts,
+ * which resolves an incident once its linked alerts are, and the settings
+ * page and Linked Alerts still described two.
+ *
+ * These read both from their source - GroupingRuleSetup's templates and
+ * answers, the Group By step of the incident grouping rule page, the
+ * switches of the Linked Alerts card and their Project columns - and hold
+ * the English pages and every translation to them: each names the Dashboard
+ * as its own Dashboard draws it, on the English page's lines, and says how
+ * many there are. A template, an answer or a switch the product gains fails
+ * here until every language names it.
  */
 
 const SETTINGS_PAGE: string = "incidents/settings";
+const LINKED_ALERTS_PAGE: string = "incidents/linked-alerts";
 
 const KIND: GroupingRuleKind = GroupingRuleKind.Incident;
 
 const INCIDENT_GROUPING_RULES_PAGE: string =
   "Pages/Incidents/Settings/IncidentGroupingRules.tsx";
+const LINKED_ALERTS_SETTINGS_PAGE: string =
+  "Pages/Incidents/Settings/IncidentLinkedAlertsSettings.tsx";
 
 // A field of the grouping rule form's Group By step, by its title: the step's switches.
 const GROUP_BY_SWITCH_TITLE: RegExp =
   /title: "([^"\n]+)",\n\s*stepId: "group-by",/g;
+
+// A switch of the Linked Alerts card: the Project column it saves, and its title.
+const LINKED_ALERTS_SWITCH: RegExp =
+  /column: "([^"\n]+)",\n\s*title: "([^"\n]+)",/g;
+
+// The columns the Linked Alerts page says it edits (LINKED_ALERTS_FIELDS).
+const LINKED_ALERTS_FIELDS: RegExp =
+  /export const LINKED_ALERTS_FIELDS:[^=]*=\s*\[([^\]]*)\]/;
+const QUOTED: RegExp = /"([^"\n]+)"/g;
 
 // Every **bold** span of a piece of markdown, in order.
 const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
@@ -48,14 +66,25 @@ const BOLD: RegExp = /\*\*([^*\n]+?)\*\*/g;
 // A table cell's number, as it states it: 30, 1. A translation may write its digits.
 const NUMBER: RegExp = /\d+/;
 
-const ENGLISH_LINES: Array<string> = readPage("en", SETTINGS_PAGE).split("\n");
+/*
+ * Languages that do not set a count apart with spaces, or join a particle
+ * to it: a count is found where it is written. Every other language's count
+ * is a word of its own, so "tre" is never read in "tredje" or "altre".
+ */
+const UNSPACED_LANGUAGES: ReadonlyArray<string> = [
+  "ja",
+  "ko",
+  "zh-CN",
+  "zh-TW",
+];
 
 /*
- * How each language says the counts the page states, as the sentence that
+ * How each language says the counts the pages state, as the sentence that
  * states them writes them: the ready-made rules ("sees six ready-made
- * rules ... the same six") and the switches Custom adds ("the seven
- * switches"). A count the form changes is missing here, and fails, until
- * the pages and this list say the new one.
+ * rules ... the same six"), the switches Custom adds ("the seven
+ * switches") and the Linked Alerts switches ("Three project switches"). A
+ * count the product changes is missing here, and fails, until the pages
+ * and this list say the new one.
  */
 const TEMPLATE_COUNT_WORDS: Record<string, Record<number, string>> = {
   en: { 6: "six" },
@@ -98,6 +127,46 @@ const SWITCH_COUNT_WORDS: Record<string, Record<number, string>> = {
   "zh-TW": { 7: "七個" },
 };
 
+const LINKED_ALERT_SWITCH_COUNT_WORDS: Record<
+  string,
+  Record<number, string>
+> = {
+  en: { 3: "three" },
+  da: { 3: "tre" },
+  de: { 3: "drei" },
+  es: { 3: "tres" },
+  fa: { 3: "سه" },
+  fr: { 3: "trois" },
+  hi: { 3: "तीन" },
+  it: { 3: "tre" },
+  ja: { 3: "3 つ" },
+  ko: { 3: "세 개" },
+  nl: { 3: "drie" },
+  no: { 3: "tre" },
+  pt: { 3: "três" },
+  ru: { 3: "три" },
+  sv: { 3: "tre" },
+  "zh-CN": { 3: "三个" },
+  "zh-TW": { 3: "三個" },
+};
+
+// A switch of Incidents → Settings → Linked Alerts, as the card draws it and the Project stores it.
+interface LinkedAlertSwitch {
+  column: string;
+  title: string;
+  isOnForNewProjects: boolean;
+}
+
+const TRANSLATIONS: Array<string> = SUPPORTED_DOCS_LANGUAGE_CODES.filter(
+  (language: string): boolean => {
+    return language !== "en";
+  },
+);
+
+function pageLines(language: string, page: string): Array<string> {
+  return readPage(language, page).split("\n");
+}
+
 // A Dashboard label in bold, as this language's Dashboard draws it.
 function bold(language: string, english: string): string {
   return `**${drawnDashboardLabel(language, english)}**`;
@@ -130,9 +199,18 @@ function hasRun(spans: Array<string>, expected: Array<string>): boolean {
   return false;
 }
 
-// How many times `word` is in `text`, whatever its case.
-function timesSaid(text: string, word: string): number {
-  return text.toLowerCase().split(word.toLowerCase()).length - 1;
+// How many times this language's text says `word`, whatever its case.
+function timesSaid(language: string, text: string, word: string): number {
+  if (UNSPACED_LANGUAGES.includes(language)) {
+    return text.toLowerCase().split(word.toLowerCase()).length - 1;
+  }
+
+  const asAWord: RegExp = new RegExp(
+    `(?<![\\p{L}\\p{M}])${escapeRegExp(word)}(?![\\p{L}\\p{M}])`,
+    "giu",
+  );
+
+  return Array.from(text.matchAll(asAWord)).length;
 }
 
 // The cells of a markdown table row, trimmed, without the empty outer ones.
@@ -146,20 +224,24 @@ function tableCells(row: string): Array<string> {
 }
 
 /*
- * The index of the one English line that starts with `start`. Every
- * translation keeps it on the same line (IncidentDocsTranslations, and the
- * docs README's line-for-line rule), so the same index finds it in each.
+ * The index of the one line of the English page that starts with `start`.
+ * Every translation keeps it on the same line (the docs README's
+ * line-for-line rule), so the same index finds it in each.
  */
-function englishLineStarting(start: string): number {
-  const indexes: Array<number> = ENGLISH_LINES.map(
-    (line: string, index: number): number => {
+function englishLineStarting(page: string, start: string): number {
+  const indexes: Array<number> = pageLines("en", page)
+    .map((line: string, index: number): number => {
       return line.startsWith(start) ? index : -1;
-    },
-  ).filter((index: number): boolean => {
-    return index >= 0;
-  });
+    })
+    .filter((index: number): boolean => {
+      return index >= 0;
+    });
 
-  expect({ start, lines: indexes.length }).toEqual({ start, lines: 1 });
+  expect({ page, start, lines: indexes.length }).toEqual({
+    page,
+    start,
+    lines: 1,
+  });
 
   return indexes[0] as number;
 }
@@ -183,6 +265,24 @@ function tableRowsAfter(lines: Array<string>, after: number): Array<string> {
   return rows.slice(2);
 }
 
+// The items of the first list after line `after` of a page.
+function listItemsAfter(lines: Array<string>, after: number): Array<string> {
+  let at: number = after + 1;
+
+  while (at < lines.length && (lines[at] as string).trim() === "") {
+    at++;
+  }
+
+  const items: Array<string> = [];
+
+  while (at < lines.length && (lines[at] as string).startsWith("- ")) {
+    items.push(lines[at] as string);
+    at++;
+  }
+
+  return items;
+}
+
 // The Group By step's switches, as the incident grouping rule form draws them, in order.
 function groupBySwitches(): Array<string> {
   return Array.from(
@@ -191,6 +291,26 @@ function groupBySwitches(): Array<string> {
     ),
   ).map((match: RegExpMatchArray): string => {
     return match[1] as string;
+  });
+}
+
+// The Linked Alerts card's switches, in the order it draws them.
+function linkedAlertSwitches(): Array<LinkedAlertSwitch> {
+  const project: Project = new Project();
+
+  return Array.from(
+    readDashboardSource(LINKED_ALERTS_SETTINGS_PAGE).matchAll(
+      LINKED_ALERTS_SWITCH,
+    ),
+  ).map((match: RegExpMatchArray): LinkedAlertSwitch => {
+    const column: string = match[1] as string;
+
+    return {
+      column: column,
+      title: match[2] as string,
+      isOnForNewProjects:
+        project.getTableColumnMetadata(column).defaultValue === true,
+    };
   });
 }
 
@@ -209,6 +329,10 @@ function windowNumber(minutes: number): number {
   return minutes % 60 === 0 ? minutes / 60 : minutes;
 }
 
+function capitalized(word: string): string {
+  return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+}
+
 const TEMPLATES: Array<GroupingRuleTemplate> = GROUPING_RULE_TEMPLATES;
 
 const ANSWERS: Array<string> = GROUPING_MODE_OPTIONS.map(
@@ -219,13 +343,36 @@ const ANSWERS: Array<string> = GROUPING_MODE_OPTIONS.map(
 
 const SWITCHES: Array<string> = groupBySwitches();
 
-// The lines that state them, on the English page and in every translation.
+const LINKED_ALERT_SWITCHES: Array<LinkedAlertSwitch> = linkedAlertSwitches();
+
+// The lines that state them, on the English pages and in every translation.
 const TEMPLATES_LEAD_LINE: number = englishLineStarting(
+  SETTINGS_PAGE,
   "**Start from a template.**",
 );
 const GROUPING_LINE: number = englishLineStarting(
+  SETTINGS_PAGE,
   `- **${GROUPING_RULE_COPY.groupingStepTitle}** — **${GROUPING_RULE_COPY.modeFieldTitle[KIND]}**:`,
 );
+
+/*
+ * The sentence each page opens its Linked Alerts switches with, the line
+ * under the section's heading: the list of switches follows it.
+ */
+const LINKED_ALERT_SWITCHES_LEAD_LINES: Record<string, number> = {
+  [SETTINGS_PAGE]:
+    englishLineStarting(SETTINGS_PAGE, "## Linked alert switches") + 2,
+  [LINKED_ALERTS_PAGE]:
+    englishLineStarting(
+      LINKED_ALERTS_PAGE,
+      "## Keeping alert states in step with the incident",
+    ) + 2,
+};
+
+const LINKED_ALERT_SWITCH_PAGES: Array<string> = [
+  SETTINGS_PAGE,
+  LINKED_ALERTS_PAGE,
+];
 
 describe("the incident grouping rule form, as the source has it", () => {
   it("offers six ready-made rules, seven answers and a Group By step of seven switches", () => {
@@ -248,20 +395,30 @@ describe("the incident grouping rule form, as the source has it", () => {
     );
   });
 
-  it("has a word for each count the page states, in every language", () => {
+  it("has a word for each count the pages state, in every language", () => {
     for (const language of SUPPORTED_DOCS_LANGUAGE_CODES) {
       expect({
         language,
         templates: typeof TEMPLATE_COUNT_WORDS[language]?.[TEMPLATES.length],
         switches: typeof SWITCH_COUNT_WORDS[language]?.[SWITCHES.length],
-      }).toEqual({ language, templates: "string", switches: "string" });
+        linkedAlertSwitches:
+          typeof LINKED_ALERT_SWITCH_COUNT_WORDS[language]?.[
+            LINKED_ALERT_SWITCHES.length
+          ],
+      }).toEqual({
+        language,
+        templates: "string",
+        switches: "string",
+        linkedAlertSwitches: "string",
+      });
     }
   });
 });
 
 describe("the English settings page's grouping rules", () => {
-  const lead: string = ENGLISH_LINES[TEMPLATES_LEAD_LINE] as string;
-  const grouping: string = ENGLISH_LINES[GROUPING_LINE] as string;
+  const lines: Array<string> = pageLines("en", SETTINGS_PAGE);
+  const lead: string = lines[TEMPLATES_LEAD_LINE] as string;
+  const grouping: string = lines[GROUPING_LINE] as string;
   const templates: string = TEMPLATE_COUNT_WORDS["en"]?.[
     TEMPLATES.length
   ] as string;
@@ -283,7 +440,7 @@ describe("the English settings page's grouping rules", () => {
     };
 
     expect(
-      tableRowsAfter(ENGLISH_LINES, TEMPLATES_LEAD_LINE).map(
+      tableRowsAfter(lines, TEMPLATES_LEAD_LINE).map(
         (row: string): Array<string> => {
           const cells: Array<string> = tableCells(row);
 
@@ -313,89 +470,228 @@ describe("the English settings page's grouping rules", () => {
   });
 });
 
-describe.each(
-  SUPPORTED_DOCS_LANGUAGE_CODES.filter((language: string): boolean => {
-    return language !== "en";
-  }),
-)("%s: the settings page's grouping rules", (language: string) => {
-  const lines: Array<string> = readPage(language, SETTINGS_PAGE).split("\n");
-  const lead: string = lines[TEMPLATES_LEAD_LINE] as string;
-  const grouping: string = lines[GROUPING_LINE] as string;
+describe.each(TRANSLATIONS)(
+  "%s: the settings page's grouping rules",
+  (language: string) => {
+    const lines: Array<string> = pageLines(language, SETTINGS_PAGE);
+    const lead: string = lines[TEMPLATES_LEAD_LINE] as string;
+    const grouping: string = lines[GROUPING_LINE] as string;
 
-  it("says how many ready-made rules there are, twice, as the English line does", () => {
-    const word: string = TEMPLATE_COUNT_WORDS[language]?.[
-      TEMPLATES.length
-    ] as string;
+    it("says how many ready-made rules there are, twice, as the English line does", () => {
+      const word: string = TEMPLATE_COUNT_WORDS[language]?.[
+        TEMPLATES.length
+      ] as string;
 
-    expect({ language, word, said: timesSaid(lead, word) >= 2 }).toEqual({
-      language,
-      word,
-      said: true,
+      expect({
+        language,
+        word,
+        said: timesSaid(language, lead, word),
+      }).toEqual({ language, word, said: 2 });
+      expect(lead).toContain(
+        bold(language, GROUPING_RULE_COPY.templatesModalTitle),
+      );
     });
-    expect(lead).toContain(
-      bold(language, GROUPING_RULE_COPY.templatesModalTitle),
-    );
+
+    it("lists every ready-made rule as its Dashboard names it, with its time window, in order", () => {
+      const rows: Array<Array<string>> = tableRowsAfter(
+        lines,
+        TEMPLATES_LEAD_LINE,
+      ).map(tableCells);
+
+      expect(
+        rows.map((cells: Array<string>): string => {
+          return cells[0] as string;
+        }),
+      ).toEqual(
+        TEMPLATES.map((template: GroupingRuleTemplate): string => {
+          return bold(language, template.name[KIND]);
+        }),
+      );
+      expect(
+        rows.map((cells: Array<string>): number => {
+          return Number(toLatinDigits(cells[2] as string).match(NUMBER)?.[0]);
+        }),
+      ).toEqual(
+        TEMPLATES.map((template: GroupingRuleTemplate): number => {
+          return windowNumber(template.timeWindowMinutes);
+        }),
+      );
+    });
+
+    it("names the form's answers, then the switches Custom adds and how many, as its Dashboard draws them", () => {
+      const spans: Array<string> = boldSpans(grouping);
+      const word: string = SWITCH_COUNT_WORDS[language]?.[
+        SWITCHES.length
+      ] as string;
+
+      expect({
+        language,
+        question: grouping.includes(
+          bold(language, GROUPING_RULE_COPY.modeFieldTitle[KIND]),
+        ),
+        answers: hasRun(
+          spans,
+          ANSWERS.map((answer: string): string => {
+            return bold(language, answer);
+          }),
+        ),
+        switches: hasRun(
+          spans,
+          SWITCHES.map((title: string): string => {
+            return bold(language, title);
+          }),
+        ),
+        howMany: timesSaid(language, grouping, word),
+      }).toEqual({
+        language,
+        question: true,
+        answers: true,
+        switches: true,
+        howMany: 1,
+      });
+    });
+  },
+);
+
+describe("the Linked Alerts switches, as the source has them", () => {
+  it("are the card's three switches, each saving the Project column of its own title", () => {
+    const fields: Array<string> = Array.from(
+      (
+        readDashboardSource(LINKED_ALERTS_SETTINGS_PAGE).match(
+          LINKED_ALERTS_FIELDS,
+        )?.[1] || ""
+      ).matchAll(QUOTED),
+    ).map((match: RegExpMatchArray): string => {
+      return match[1] as string;
+    });
+    const project: Project = new Project();
+
+    // The page's own list of what it edits, and the switches it draws, agree.
+    expect(
+      LINKED_ALERT_SWITCHES.map((linkedSwitch: LinkedAlertSwitch): string => {
+        return linkedSwitch.column;
+      }),
+    ).toEqual(fields);
+
+    // #13428 added the third, which resolves the incident.
+    expect(fields).toEqual([
+      "acknowledgeLinkedAlertsWhenIncidentAcknowledged",
+      "resolveLinkedAlertsWhenIncidentResolved",
+      "resolveIncidentWhenAllLinkedAlertsResolved",
+    ]);
+
+    for (const linkedSwitch of LINKED_ALERT_SWITCHES) {
+      expect({
+        column: linkedSwitch.column,
+        title: project.getTableColumnMetadata(linkedSwitch.column).title,
+      }).toEqual({ column: linkedSwitch.column, title: linkedSwitch.title });
+    }
   });
 
-  it("lists every ready-made rule as its Dashboard names it, with its time window, in order", () => {
-    const rows: Array<Array<string>> = tableRowsAfter(
-      lines,
-      TEMPLATES_LEAD_LINE,
-    ).map(tableCells);
-
+  it("start on for new projects but the third, which starts off", () => {
     expect(
-      rows.map((cells: Array<string>): string => {
-        return cells[0] as string;
+      LINKED_ALERT_SWITCHES.map((linkedSwitch: LinkedAlertSwitch): boolean => {
+        return linkedSwitch.isOnForNewProjects;
       }),
-    ).toEqual(
-      TEMPLATES.map((template: GroupingRuleTemplate): string => {
-        return bold(language, template.name[KIND]);
-      }),
-    );
-    expect(
-      rows.map((cells: Array<string>): number => {
-        return Number(toLatinDigits(cells[2] as string).match(NUMBER)?.[0]);
-      }),
-    ).toEqual(
-      TEMPLATES.map((template: GroupingRuleTemplate): number => {
-        return windowNumber(template.timeWindowMinutes);
-      }),
-    );
-  });
-
-  it("names the form's answers, then the switches Custom adds and how many, as its Dashboard draws them", () => {
-    const spans: Array<string> = boldSpans(grouping);
-    const word: string = SWITCH_COUNT_WORDS[language]?.[
-      SWITCHES.length
-    ] as string;
-
-    expect({
-      language,
-      question: grouping.includes(
-        bold(language, GROUPING_RULE_COPY.modeFieldTitle[KIND]),
-      ),
-      answers: hasRun(
-        spans,
-        ANSWERS.map((answer: string): string => {
-          return bold(language, answer);
-        }),
-      ),
-      switches: hasRun(
-        spans,
-        SWITCHES.map((title: string): string => {
-          return bold(language, title);
-        }),
-      ),
-      howMany: timesSaid(grouping, word) >= 1,
-    }).toEqual({
-      language,
-      question: true,
-      answers: true,
-      switches: true,
-      howMany: true,
-    });
+    ).toEqual([true, true, false]);
   });
 });
+
+describe("the English pages' Linked Alerts switches", () => {
+  const three: string = LINKED_ALERT_SWITCH_COUNT_WORDS["en"]?.[
+    LINKED_ALERT_SWITCHES.length
+  ] as string;
+
+  it.each(LINKED_ALERT_SWITCH_PAGES)(
+    "%s names every switch by its title, in the card's order, and how many there are",
+    (page: string) => {
+      const lines: Array<string> = pageLines("en", page);
+      const lead: number = LINKED_ALERT_SWITCHES_LEAD_LINES[page] as number;
+
+      expect(lines[lead]).toContain(`${capitalized(three)} project switches`);
+      expect(
+        listItemsAfter(lines, lead).map((item: string): string => {
+          return item.slice(0, item.indexOf(" — ") + 3);
+        }),
+      ).toEqual(
+        LINKED_ALERT_SWITCHES.map((linkedSwitch: LinkedAlertSwitch): string => {
+          return `- **${linkedSwitch.title}** — `;
+        }),
+      );
+    },
+  );
+
+  it.each(LINKED_ALERT_SWITCH_PAGES)(
+    "%s says which switches start on and that the third starts off",
+    (page: string) => {
+      const markdown: string = readPage("en", page);
+
+      expect(markdown).toContain("The first two are on for new projects");
+      expect(markdown).toContain("The third is off until you turn it on");
+    },
+  );
+
+  it("Linked Alerts says when the third switch resolves an incident, and what it never does", () => {
+    const markdown: string = readPage("en", LINKED_ALERTS_PAGE);
+
+    for (const said of [
+      "when a linked alert is resolved and every other alert linked to the incident is resolved already, the incident moves to your resolved state",
+      "unless the incident is private or was declared without notifying them",
+      '"Resolved automatically because all linked alerts were resolved."',
+      "An alert linked to several incidents counts for each of them",
+      "unlinking or deleting the last unresolved alert, or turning the switch on, resolves nothing",
+    ]) {
+      expect(markdown).toContain(said);
+    }
+  });
+});
+
+describe.each(TRANSLATIONS)(
+  "%s: the Linked Alerts switches",
+  (language: string) => {
+    it.each(LINKED_ALERT_SWITCH_PAGES)(
+      "%s names every switch as its Dashboard draws it, in the card's order, and how many there are",
+      (page: string) => {
+        const lines: Array<string> = pageLines(language, page);
+        const lead: number = LINKED_ALERT_SWITCHES_LEAD_LINES[page] as number;
+        const word: string = LINKED_ALERT_SWITCH_COUNT_WORDS[language]?.[
+          LINKED_ALERT_SWITCHES.length
+        ] as string;
+        const items: Array<string> = listItemsAfter(lines, lead);
+
+        expect({
+          language,
+          page,
+          howMany: timesSaid(language, lines[lead] as string, word) >= 1,
+          items: items.length,
+        }).toEqual({
+          language,
+          page,
+          howMany: true,
+          items: LINKED_ALERT_SWITCHES.length,
+        });
+
+        LINKED_ALERT_SWITCHES.forEach(
+          (linkedSwitch: LinkedAlertSwitch, index: number): void => {
+            expect({
+              language,
+              page,
+              switch: linkedSwitch.title,
+              named: (items[index] || "").startsWith(
+                `- ${bold(language, linkedSwitch.title)} `,
+              ),
+            }).toEqual({
+              language,
+              page,
+              switch: linkedSwitch.title,
+              named: true,
+            });
+          },
+        );
+      },
+    );
+  },
+);
 
 describe("the helpers", () => {
   it("find a run of bold spans only in order and side by side", () => {
@@ -404,18 +700,31 @@ describe("the helpers", () => {
     expect(hasRun(["**a**"], ["**a**", "**b**"])).toBe(false);
   });
 
-  it("read a table's body rows, not its header", () => {
+  it("read a table's body rows, and a list's items, after a line", () => {
     expect(
       tableRowsAfter(
         ["Lead.", "", "| A | B |", "| - | - |", "| 1 | 2 |", "| 3 | 4 |", ""],
         0,
       ),
     ).toEqual(["| 1 | 2 |", "| 3 | 4 |"]);
+    expect(listItemsAfter(["Lead:", "", "- a", "- b", "", "- c"], 0)).toEqual([
+      "- a",
+      "- b",
+    ]);
   });
 
   it("read a window as its row states it, in any digits", () => {
     expect(windowNumber(60)).toBe(1);
     expect(windowNumber(30)).toBe(30);
     expect(Number(toLatinDigits("۳۰ دقیقه").match(NUMBER)?.[0])).toBe(30);
+  });
+
+  it("count a word only as a word where the language spaces its words", () => {
+    expect(timesSaid("da", "den tredje", "tre")).toBe(0);
+    expect(timesSaid("da", "Tre projektkontakter", "tre")).toBe(1);
+    expect(timesSaid("it", "le altre regole", "tre")).toBe(0);
+    expect(timesSaid("pt", "Três interruptores", "três")).toBe(1);
+    expect(timesSaid("ru", "Три переключателя, третий", "три")).toBe(1);
+    expect(timesSaid("zh-CN", "卡片上的三个项目开关", "三个")).toBe(1);
   });
 });
