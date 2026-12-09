@@ -33,8 +33,11 @@ import Semaphore, {
   SemaphoreMutex,
 } from "../../../Server/Infrastructure/Semaphore";
 import AffectedResourceGroupingKey from "../../../Server/Utils/Rules/AffectedResourceGroupingKey";
-import EpisodeGroupingKey from "../../../Server/Utils/Rules/EpisodeGroupingKey";
+import EpisodeGroupingKey, {
+  FITTED_KEY_PREFIX,
+} from "../../../Server/Utils/Rules/EpisodeGroupingKey";
 import RuleSetCache from "../../../Server/Utils/Rules/RuleSetCache";
+import { getMaxLengthFromTableColumnType } from "../../../Types/Database/ColumnLength";
 
 function makeIncidentState(data: {
   name: string;
@@ -502,5 +505,433 @@ describe("AlertIncidentRuleEngineService grouping into open incidents", () => {
     };
     await checkCreate(validData);
     expect(validData["groupingTimeWindowMinutes"]).toBe(45);
+  });
+});
+
+describe("AlertIncidentRuleEngineService: a grouping key longer than its column", () => {
+  /*
+   * Incident.alertIncidentGroupingKey holds 500 characters, and
+   * DatabaseService refuses a write of more (checkMaxLengthOfFields). A key
+   * built from a long alert title, or from many labels, comes to more: the
+   * incident was refused, and the rule declared none. The key is fitted to
+   * its column as the episode engines fit theirs
+   * (EpisodeGroupingKey.fitToColumn, #12125): one that fits is stored as
+   * built, so the incidents declared before still match their group, and a
+   * longer one as its SHA-256 hash, the same for every alert of the group.
+   *
+   * IncidentService is stubbed: its create refuses a key longer than the
+   * column, as DatabaseService does, and its find keeps to the keys asked
+   * for, as the database does.
+   */
+  const KEY_COLUMN_LENGTH: number = getMaxLengthFromTableColumnType(
+    new Incident().getTableColumnMetadata("alertIncidentGroupingKey").type,
+  )!;
+
+  // Two titles of one group: only their numbers differ (getTitlePart).
+  const longTitle: (percent: string) => string = (percent: string): string => {
+    return `Disk on /var/lib/postgresql/data of db-prod-01 is ${percent}% full. ${"The volume holds the write-ahead log and the tables of every service in the region. ".repeat(5)}`.trim();
+  };
+
+  interface LongKeyWorld {
+    projectId: ObjectID;
+    rule: AlertIncidentRule;
+    storedIncidents: Array<Incident>;
+    linkedPairs: Array<{ incidentId: string; alertId: string }>;
+    createIncident: ReturnType<typeof jest.spyOn>;
+  }
+
+  function makeLabels(count: number): Array<Label> {
+    return Array.from({ length: count }, (_value: unknown, index: number) => {
+      const label: Label = new Label();
+      label._id = `00000000-0000-4000-8000-${(index + 1).toString().padStart(12, "0")}`;
+      return label;
+    });
+  }
+
+  function makeAlert(data: {
+    projectId: ObjectID;
+    title: string;
+    labels: Array<Label>;
+    isPrivate?: boolean;
+  }): Alert {
+    const alert: Alert = new Alert();
+    alert._id = ObjectID.generate().toString();
+    alert.projectId = data.projectId;
+    alert.title = data.title;
+    alert.labels = data.labels;
+    alert.isPrivate = Boolean(data.isPrivate);
+    alert.createdAt = OneUptimeDate.getCurrentDate();
+    return alert;
+  }
+
+  // The values a QueryHelper.any condition was given.
+  function valuesOf(condition: unknown): Array<string> {
+    const parameters: Record<string, unknown> =
+      (condition as { objectLiteralParameters?: Record<string, unknown> })
+        .objectLiteralParameters || {};
+
+    return (Object.values(parameters) as Array<Array<unknown>>)
+      .flat()
+      .map((value: unknown): string => {
+        return String(value);
+      });
+  }
+
+  function setUpWorld(data: {
+    projectId: ObjectID;
+    rule: AlertIncidentRule;
+    alerts: Array<Alert>;
+    storedIncidents?: Array<Incident>;
+  }): LongKeyWorld {
+    const openState: IncidentState = makeIncidentState({
+      name: "Identified",
+      order: 1,
+      isCreatedState: true,
+    });
+    const resolvedState: IncidentState = makeIncidentState({
+      name: "Resolved",
+      order: 3,
+      isResolvedState: true,
+    });
+    const severity: IncidentSeverity = new IncidentSeverity();
+    severity._id = data.rule.incidentSeverityId!.toString();
+
+    const storedIncidents: Array<Incident> = data.storedIncidents || [];
+    const linkedPairs: Array<{ incidentId: string; alertId: string }> = [];
+
+    for (const incident of storedIncidents) {
+      incident.currentIncidentStateId = openState.id!;
+    }
+
+    jest
+      .spyOn(RuleSetCache, "findEnabledRules")
+      .mockResolvedValue([data.rule] as never);
+    jest
+      .spyOn(Semaphore, "lock")
+      .mockResolvedValue({} as unknown as SemaphoreMutex);
+    jest.spyOn(Semaphore, "release").mockResolvedValue(undefined);
+    jest
+      .spyOn(AlertService, "findOneById")
+      .mockImplementation(async ({ id }: FindOneByID<Alert>) => {
+        return (
+          data.alerts.find((alert: Alert): boolean => {
+            return alert.id!.toString() === id.toString();
+          }) || null
+        );
+      });
+    jest
+      .spyOn(IncidentAlertService, "countBy")
+      .mockResolvedValue(new PositiveNumber(0));
+    jest
+      .spyOn(IncidentStateService, "getAllIncidentStates")
+      .mockResolvedValue([openState, resolvedState]);
+    jest.spyOn(IncidentSeverityService, "findBy").mockResolvedValue([severity]);
+    jest.spyOn(IncidentService, "findBy").mockImplementation((async (findBy: {
+      query: Record<string, unknown>;
+    }): Promise<Array<Incident>> => {
+      const keys: Array<string> = valuesOf(
+        findBy.query["alertIncidentGroupingKey"],
+      );
+
+      return storedIncidents.filter((incident: Incident): boolean => {
+        return (
+          incident.alertIncidentRuleId?.toString() ===
+            String(findBy.query["alertIncidentRuleId"]) &&
+          keys.includes(incident.alertIncidentGroupingKey || "") &&
+          Boolean(incident.isPrivate) === findBy.query["isPrivate"]
+        );
+      });
+    }) as never);
+    const createIncident: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(IncidentService, "create")
+      .mockImplementation(async ({ data: created }: CreateBy<Incident>) => {
+        const key: string = created.alertIncidentGroupingKey || "";
+
+        // As DatabaseService.checkMaxLengthOfFields refuses it.
+        if (key.length > KEY_COLUMN_LENGTH) {
+          throw new BadDataException(
+            `alertIncidentGroupingKey length cannot be more than ${KEY_COLUMN_LENGTH} characters`,
+          );
+        }
+
+        created._id = ObjectID.generate().toString();
+        created.incidentNumber = 42 + storedIncidents.length;
+        created.incidentNumberWithPrefix = `INC-${created.incidentNumber}`;
+        created.currentIncidentStateId = openState.id!;
+        created.createdAt = OneUptimeDate.getCurrentDate();
+        storedIncidents.push(created);
+        return created;
+      });
+    jest
+      .spyOn(IncidentService, "findOneById")
+      .mockImplementation(async ({ id }: FindOneByID<Incident>) => {
+        return (
+          storedIncidents.find((incident: Incident): boolean => {
+            return incident.id!.toString() === id.toString();
+          }) || null
+        );
+      });
+    jest
+      .spyOn(IncidentService, "getIncidentLinkInDashboard")
+      .mockResolvedValue(
+        URL.fromString("https://oneuptime.com/dashboard/p/incidents/inc"),
+      );
+    jest.spyOn(IncidentService, "getRepository").mockReturnValue({
+      createQueryBuilder: () => {
+        return {
+          update: () => {
+            return {
+              set: () => {
+                return {
+                  where: () => {
+                    return {
+                      execute: async () => {
+                        return { affected: 1 };
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as never);
+    jest
+      .spyOn(IncidentAlertService, "create")
+      .mockImplementation(async ({ data: link }: CreateBy<IncidentAlert>) => {
+        linkedPairs.push({
+          incidentId: link.incidentId!.toString(),
+          alertId: link.alertId!.toString(),
+        });
+        return link;
+      });
+    jest
+      .spyOn(AlertFeedService, "createAlertFeedItem")
+      .mockResolvedValue({} as never);
+
+    return {
+      projectId: data.projectId,
+      rule: data.rule,
+      storedIncidents: storedIncidents,
+      linkedPairs: linkedPairs,
+      createIncident: createIncident,
+    };
+  }
+
+  function makeRule(data: {
+    projectId: ObjectID;
+    groupByAlertLabels: boolean;
+  }): AlertIncidentRule {
+    const rule: AlertIncidentRule = new AlertIncidentRule();
+    rule._id = ObjectID.generate().toString();
+    rule.projectId = data.projectId;
+    rule.name = "Database disks";
+    rule.isEnabled = true;
+    rule.declareAfterInMinutes = 0;
+    rule.incidentSeverityId = ObjectID.generate();
+    rule.groupAlertsIntoExistingIncident = true;
+    rule.groupByAlertTitle = true;
+    rule.groupByAlertLabels = data.groupByAlertLabels;
+    rule.enableGroupingTimeWindow = true;
+    rule.groupingTimeWindowMinutes = 60;
+    return rule;
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("an alert whose key is longer than the column declares its incident, stored with the key's hash", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const rule: AlertIncidentRule = makeRule({
+      projectId: projectId,
+      groupByAlertLabels: true,
+    });
+    const alert: Alert = makeAlert({
+      projectId: projectId,
+      title: longTitle("91"),
+      labels: makeLabels(2),
+    });
+    const world: LongKeyWorld = setUpWorld({
+      projectId: projectId,
+      rule: rule,
+      alerts: [alert],
+    });
+
+    const builtKey: string =
+      await AlertIncidentRuleEngineService.buildGroupingKey(alert, rule);
+
+    // An alert's title fits its own column; the key it makes does not fit its.
+    expect(alert.title!.length).toBeLessThanOrEqual(KEY_COLUMN_LENGTH);
+    expect(builtKey.length).toBeGreaterThan(KEY_COLUMN_LENGTH);
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(alert);
+
+    expect(result.outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(world.createIncident).toHaveBeenCalledTimes(1);
+    expect(world.storedIncidents).toHaveLength(1);
+
+    const storedKey: string =
+      world.storedIncidents[0]!.alertIncidentGroupingKey!;
+
+    expect(storedKey).toBe(EpisodeGroupingKey.fitToColumn(builtKey));
+    expect(storedKey.startsWith(FITTED_KEY_PREFIX)).toBe(true);
+    expect(storedKey.length).toBeLessThanOrEqual(KEY_COLUMN_LENGTH);
+    expect(result.incidentId?.toString()).toBe(
+      world.storedIncidents[0]!.id!.toString(),
+    );
+  });
+
+  test("two alerts of one group whose key is longer than the column are linked to the one incident", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const rule: AlertIncidentRule = makeRule({
+      projectId: projectId,
+      groupByAlertLabels: true,
+    });
+    const labels: Array<Label> = makeLabels(2);
+    const first: Alert = makeAlert({
+      projectId: projectId,
+      title: longTitle("91"),
+      labels: labels,
+    });
+    const second: Alert = makeAlert({
+      projectId: projectId,
+      title: longTitle("95"),
+      labels: labels,
+    });
+    const world: LongKeyWorld = setUpWorld({
+      projectId: projectId,
+      rule: rule,
+      alerts: [first, second],
+    });
+
+    const firstKey: string =
+      await AlertIncidentRuleEngineService.buildGroupingKey(first, rule);
+
+    // One group: the titles differ only in their numbers.
+    expect(
+      await AlertIncidentRuleEngineService.buildGroupingKey(second, rule),
+    ).toBe(firstKey);
+    expect(firstKey.length).toBeGreaterThan(KEY_COLUMN_LENGTH);
+
+    const firstResult: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(first);
+    const secondResult: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(second);
+
+    expect(firstResult.outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(secondResult.outcome).toBe(
+      AlertIncidentRuleOutcome.LinkedToExistingIncident,
+    );
+    expect(world.createIncident).toHaveBeenCalledTimes(1);
+    expect(secondResult.incidentId?.toString()).toBe(
+      firstResult.incidentId?.toString(),
+    );
+    expect(world.linkedPairs).toEqual([
+      {
+        incidentId: world.storedIncidents[0]!.id!.toString(),
+        alertId: second.id!.toString(),
+      },
+    ]);
+  });
+
+  test("a key that fits is stored as built, so an incident declared before still gets the alerts of its group", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const rule: AlertIncidentRule = makeRule({
+      projectId: projectId,
+      groupByAlertLabels: false,
+    });
+    const alert: Alert = makeAlert({
+      projectId: projectId,
+      title: "Checkout API 5xx rate above 2%",
+      labels: [],
+    });
+    const builtKey: string =
+      await AlertIncidentRuleEngineService.buildGroupingKey(alert, rule);
+
+    expect(builtKey).toBe("title:checkout api Xxx rate above X%");
+    expect(EpisodeGroupingKey.fitToColumn(builtKey)).toBe(builtKey);
+
+    // Declared by the rule before keys were fitted: stored as built.
+    const declaredBefore: Incident = new Incident();
+    declaredBefore._id = ObjectID.generate().toString();
+    declaredBefore.projectId = projectId;
+    declaredBefore.alertIncidentRuleId = rule.id!;
+    declaredBefore.alertIncidentGroupingKey = builtKey;
+    declaredBefore.isPrivate = false;
+    declaredBefore.createdAt = OneUptimeDate.getCurrentDate();
+    declaredBefore.lastAlertLinkedAt = OneUptimeDate.getCurrentDate();
+
+    const world: LongKeyWorld = setUpWorld({
+      projectId: projectId,
+      rule: rule,
+      alerts: [alert],
+      storedIncidents: [declaredBefore],
+    });
+
+    const result: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(alert);
+
+    expect(result.outcome).toBe(
+      AlertIncidentRuleOutcome.LinkedToExistingIncident,
+    );
+    expect(result.incidentId?.toString()).toBe(declaredBefore.id!.toString());
+    expect(world.createIncident).not.toHaveBeenCalled();
+  });
+
+  test("a private alert's key, longer than the column even with its title hashed, is stored fitted, and the next private alert of its group joins its incident", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const rule: AlertIncidentRule = makeRule({
+      projectId: projectId,
+      groupByAlertLabels: true,
+    });
+    // Enough labels that the key is long without the title in it.
+    const labels: Array<Label> = makeLabels(14);
+    const first: Alert = makeAlert({
+      projectId: projectId,
+      title: "Customer 1041 card vault unreachable",
+      labels: labels,
+      isPrivate: true,
+    });
+    const second: Alert = makeAlert({
+      projectId: projectId,
+      title: "Customer 2203 card vault unreachable",
+      labels: labels,
+      isPrivate: true,
+    });
+    const world: LongKeyWorld = setUpWorld({
+      projectId: projectId,
+      rule: rule,
+      alerts: [first, second],
+    });
+
+    const builtKey: string =
+      await AlertIncidentRuleEngineService.buildGroupingKey(first, rule);
+    const keyWithTitleHashed: string = EpisodeGroupingKey.hashTitle({
+      groupingKey: builtKey,
+      projectId: projectId,
+      title: first.title!,
+    });
+
+    expect(keyWithTitleHashed.length).toBeGreaterThan(KEY_COLUMN_LENGTH);
+
+    const firstResult: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(first);
+    const secondResult: AlertIncidentRuleResult =
+      await AlertIncidentRuleEngineService.applyRulesToAlert(second);
+
+    expect(firstResult.outcome).toBe(AlertIncidentRuleOutcome.Declared);
+    expect(world.storedIncidents[0]!.alertIncidentGroupingKey).toBe(
+      EpisodeGroupingKey.fitToColumn(keyWithTitleHashed),
+    );
+    expect(secondResult.outcome).toBe(
+      AlertIncidentRuleOutcome.LinkedToExistingIncident,
+    );
+    expect(secondResult.incidentId?.toString()).toBe(
+      firstResult.incidentId?.toString(),
+    );
+    expect(world.createIncident).toHaveBeenCalledTimes(1);
   });
 });
