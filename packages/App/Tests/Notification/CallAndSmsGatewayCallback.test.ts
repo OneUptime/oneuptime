@@ -378,6 +378,61 @@ describe("POST /call-and-sms-gateway/status-callback/:channel/:logId/:token", ()
     );
   });
 
+  /*
+   * A final status is counted for the project its log names, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (#13447).
+   */
+  test("counts an SMS's and a call's final status for the project of the log it read", async () => {
+    const smsLog: SmsLog = new SmsLog();
+    smsLog._id = LOG_ID.toString();
+    smsLog.projectId = PROJECT_ID;
+    smsLog.status = SmsStatus.Sent;
+    smsLog.statusCallbackToken = TOKEN;
+    smsLog.createdAt = new Date();
+
+    const callLog: CallLog = new CallLog();
+    callLog._id = LOG_ID.toString();
+    callLog.projectId = PROJECT_ID;
+    callLog.status = CallStatus.Calling;
+    callLog.statusCallbackToken = TOKEN;
+    callLog.createdAt = new Date();
+
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue(smsLog);
+    jest.spyOn(CallLogService, "findOneById").mockResolvedValue(callLog);
+
+    await invokeCallback({
+      channel: "sms",
+      logId: LOG_ID.toString(),
+      token: TOKEN,
+      body: { status: "undelivered" },
+      secret: SECRET,
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        status: NotificationDeliveryStatus.Undelivered,
+        projectId: PROJECT_ID,
+      }),
+    );
+
+    await invokeCallback({
+      channel: "call",
+      logId: LOG_ID.toString(),
+      token: TOKEN,
+      body: { status: "failed" },
+      secret: SECRET,
+    });
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.SmsAndCallGateway,
+        status: NotificationDeliveryStatus.Failed,
+        projectId: PROJECT_ID,
+      }),
+    );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
   test("rejects wrong token with 403 and performs no updates", async () => {
     const smsLog: SmsLog = new SmsLog();
     smsLog._id = LOG_ID.toString();

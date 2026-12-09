@@ -188,6 +188,7 @@ export async function processSinchSmsStatusCallback(data: {
     id: smsLogId,
     select: {
       _id: true,
+      projectId: true,
       status: true,
       statusCallbackToken: true,
       userOnCallLogTimelineId: true,
@@ -257,6 +258,7 @@ export async function processSinchSmsStatusCallback(data: {
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
+      projectId: smsLog.projectId,
     });
   }
 
@@ -393,6 +395,7 @@ export async function processSinchVoiceCallback(data: {
       id: callLogId,
       select: {
         _id: true,
+        projectId: true,
         status: true,
         userOnCallLogTimelineId: true,
         createdAt: true,
@@ -441,6 +444,7 @@ export async function processSinchVoiceCallback(data: {
           timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
             callLog.createdAt,
           ),
+          projectId: callLog.projectId,
         });
 
         if (callLog.userOnCallLogTimelineId) {

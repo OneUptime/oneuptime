@@ -979,7 +979,8 @@ describe("messages handed to a provider", () => {
 
 /*
  * Every call that records a final status, read from the source: the
- * channel, the providers, whose account it names and whether it is timed.
+ * channel, the providers, whose account it names, whether it is timed and
+ * whether it names the project it was sent for.
  */
 interface DeliveryCall {
   file: string;
@@ -987,6 +988,7 @@ interface DeliveryCall {
   providers: Array<string>;
   providerConfig: string;
   timed: boolean;
+  namesProject: boolean;
 }
 
 function deliveryCalls(): Array<DeliveryCall> {
@@ -1027,6 +1029,7 @@ function deliveryCalls(): Array<DeliveryCall> {
                 NotificationProviderConfig as unknown as Record<string, string>,
               ).join(","),
         timed: call.includes("timeToStatusInMs"),
+        namesProject: call.includes("projectId:"),
       });
 
       at = source.indexOf(
@@ -1337,6 +1340,35 @@ describe("what reached the phone", () => {
     expect(getProviderConfigOfAccount(null)).toBe(
       NotificationProviderConfig.Global,
     );
+  });
+
+  /*
+   * Each SMS and call final status is counted for the project its log
+   * names, which OneUptime Health > Delivery counts the projects a failure
+   * affects by (NotificationDeliveryLedger), whichever provider reported it
+   * and whichever account it went out on (#13447). The providers of the
+   * multi-provider engine (#13346) once left it out, so their failures
+   * counted for no project.
+   */
+  it("counts every SMS and call final status for the project of the log it read", () => {
+    const smsAndCalls: Array<DeliveryCall> = calls.filter(
+      (call: DeliveryCall): boolean => {
+        return ["sms", "call"].includes(call.channels[0] as string);
+      },
+    );
+
+    // Twilio's two, the gateway's two, the SIP Voice Gateway's and twelve of the providers'.
+    expect(smsAndCalls.length).toBeGreaterThanOrEqual(17);
+
+    expect(
+      smsAndCalls
+        .filter((call: DeliveryCall): boolean => {
+          return !call.namesProject;
+        })
+        .map((call: DeliveryCall): string => {
+          return `${call.file}: ${call.channels.join(",")}`;
+        }),
+    ).toEqual([]);
   });
 
   it("carries the attributes a final status records, on its count and its duration", () => {

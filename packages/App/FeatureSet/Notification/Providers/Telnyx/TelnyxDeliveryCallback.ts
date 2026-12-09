@@ -296,6 +296,7 @@ export async function processTelnyxSmsStatusCallback(data: {
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
+      projectId: smsLog.projectId,
     });
   }
 
@@ -428,6 +429,7 @@ export async function processTelnyxCallStatusCallback(data: {
     timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
       callLog.createdAt,
     ),
+    projectId: callLog.projectId,
   });
 
   if (callLog.userOnCallLogTimelineId) {

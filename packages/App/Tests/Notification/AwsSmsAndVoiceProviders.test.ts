@@ -559,4 +559,62 @@ describe("AWS End User Messaging & Amazon SNS providers", () => {
       }),
     );
   });
+
+  /*
+   * A final status is counted for the project its log names, which
+   * OneUptime Health > Delivery counts the projects a failure affects by
+   * (#13447): found by the log id the SMS carried, or by AWS's message id.
+   */
+  test("AwsDeliveryCallback counts an SMS's final status for the project of the log it read", async () => {
+    const projectId: ObjectID = ObjectID.generate();
+    const smsLogId: ObjectID = ObjectID.generate();
+
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.AwsEndUserMessaging,
+        providerConfig: { region: "us-east-1" },
+        providerSecrets: { webhookVerifyToken: "verify-tok-123456" },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const smsLog: SmsLog = {
+      id: smsLogId,
+      projectId: projectId,
+      status: SmsStatus.Sent,
+      createdAt: new Date(Date.now() - 1000),
+    } as unknown as SmsLog;
+    jest.spyOn(SmsLogService, "findOneById").mockResolvedValue(smsLog);
+    jest.spyOn(SmsLogService, "findOneBy").mockResolvedValue(smsLog);
+    jest
+      .spyOn(SmsLogService, "compareAndSetColumnsByIdWithoutHooks")
+      .mockResolvedValue(true);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    for (const event of [
+      {
+        eventType: "TEXT_CARRIER_UNREACHABLE",
+        messageId: "eum-msg-2001",
+        context: { oneuptimeSmsLogId: smsLogId.toString() },
+      },
+      { eventType: "TEXT_CARRIER_UNREACHABLE", messageId: "eum-msg-2001" },
+    ]) {
+      await processAwsSmsStatusCallback({
+        token: "verify-tok-123456",
+        body: { Type: "Notification", Message: JSON.stringify(event) },
+      });
+      expect(metricsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: NotificationDeliveryProvider.AwsEndUserMessaging,
+          status: NotificationDeliveryStatus.Undelivered,
+          projectId: projectId,
+        }),
+      );
+    }
+
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
 });
