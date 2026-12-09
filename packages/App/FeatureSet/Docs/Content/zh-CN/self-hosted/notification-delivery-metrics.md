@@ -134,7 +134,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 | `call` | `telnyx` | `answered`、`not_answered`、`failed` | 直到 Telnyx 报告状态 |
 | `call` | `vonage` | `answered`、`not_answered`、`failed` | 直到 Vonage 报告状态 |
 | `call` | `plivo` | `answered`、`not_answered`、`failed` | 直到 Plivo 报告状态 |
-| `call` | `azure_communication_services` | `not_answered`、`failed` | 直到 Azure 报告状态 |
+| `call` | `azure_communication_services` | `answered`、`not_answered`、`failed` | 直到 Azure 报告状态 |
 | `call` | `sinch` | `answered`、`not_answered`、`failed` | 直到 Sinch 报告状态 |
 | `call` | `sip_voice_gateway` | `answered`、`not_answered`、`failed` | 直到 SIP 语音网关报告状态 |
 | `push` | `expo`、`push_relay` | `delivered`、`undelivered`、`failed` | 不计时：回执只说明 Apple 或 Google 是否接收了推送，不说明何时 |

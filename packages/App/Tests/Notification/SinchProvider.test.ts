@@ -54,6 +54,7 @@ import ProviderHttpClient, {
   ProviderHttpRequest,
   ProviderHttpResponse,
 } from "../../FeatureSet/Notification/Utils/ProviderHttpClient";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 const TEST_APP_KEY: string = "sinch-app-key-uuid-1";
 const TEST_APP_SECRET: string = Buffer.from(
@@ -609,6 +610,128 @@ describe("Sinch SMS, Voice SVAML & Delivery Callbacks", () => {
         projectId: projectId,
       }),
     );
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * A final status is counted by the report whose write moved the log into
+   * it (ProviderReportWrite, #13497): the same report sent again counts
+   * nothing more, and neither does a copy whose write lost to the other.
+   */
+  test("Sinch callbacks count each final status once: not for a report sent again, nor for one whose write lost", async () => {
+    jest
+      .spyOn(NotificationConfig, "getGlobalChannelProviderConfig")
+      .mockResolvedValue({
+        providerType: CallAndSmsProviderType.Sinch,
+        providerConfig: { applicationKey: TEST_APP_KEY },
+        providerSecrets: { applicationSecret: TEST_APP_SECRET },
+      });
+    jest.spyOn(ProjectCallSMSConfigService, "findBy").mockResolvedValue([]);
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const reportSms: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      await processSinchSmsStatusCallback({
+        smsLogIdRaw: row.id.toString(),
+        token: "sinch-sms-tok",
+        body: { status: "Delivered" },
+      });
+    };
+    const reportCall: (row: MessageLogRow) => Promise<void> = async (
+      row: MessageLogRow,
+    ): Promise<void> => {
+      const path: string = "/notification/call/sinch-voice-callback";
+      const contentType: string = "application/json";
+      const body: JSONObject = {
+        event: "dice",
+        result: "ANSWERED",
+        reason: "CALLEEHANGUP",
+        custom: JSON.stringify({ callLogId: row.id.toString() }),
+      };
+      const raw: string = JSON.stringify(body);
+      const signed: { headers: Record<string, string>; timestamp: string } =
+        signSinchVoiceRequest({
+          method: "POST",
+          path: path,
+          body: raw,
+          contentType: contentType,
+          applicationKey: TEST_APP_KEY,
+          applicationSecret: TEST_APP_SECRET,
+        });
+
+      await processSinchVoiceCallback({
+        path: path,
+        rawBody: raw,
+        contentType: contentType,
+        timestampHeader: signed.timestamp,
+        authorizationHeader: signed.headers["Authorization"],
+        body: body,
+      });
+    };
+
+    // An SMS delivered, and Sinch saying so twice.
+    const sms: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sinch-sms-tok",
+    });
+    sms.standIn(SmsLogService);
+    await reportSms(sms);
+    await reportSms(sms);
+
+    expect(sms.columns.status).toBe(SmsStatus.Delivered);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      statusCallbackToken: "sinch-sms-tok",
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Delivered });
+    await reportSms(raced);
+
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+
+    // A call answered - its log said Success as it was placed - its DiCE sent twice.
+    const call: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Sinch Voice (EU). Call ID: call-1",
+    });
+    call.standIn(CallLogService);
+    await reportCall(call);
+    await reportCall(call);
+
+    expect(call.writes).toHaveLength(1);
+    expect(metricsSpy).toHaveBeenCalledTimes(2);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Sinch,
+        status: NotificationDeliveryStatus.Answered,
+      }),
+    );
+
+    const racedCall: MessageLogRow = new MessageLogRow({
+      status: CallStatus.Success,
+      statusMessage: "Accepted by Sinch Voice (EU). Call ID: call-2",
+    });
+    racedCall.standIn(CallLogService);
+    racedCall.landFirst({
+      status: CallStatus.Success,
+      statusMessage: call.columns.statusMessage,
+    });
+    await reportCall(racedCall);
+
     expect(metricsSpy).toHaveBeenCalledTimes(2);
   });
 });

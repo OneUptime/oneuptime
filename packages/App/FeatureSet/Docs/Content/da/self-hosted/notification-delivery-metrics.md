@@ -134,7 +134,7 @@ En besked til en statusside-abonnents egen webhook tælles én gang, uanset hvor
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Indtil Telnyx melder status |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Indtil Vonage melder status |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Indtil Plivo melder status |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Indtil Azure melder status |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Indtil Azure melder status |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Indtil Sinch melder status |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Indtil SIP Voice Gateway melder status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Ikke målt: en kvittering siger, om Apple eller Google tog imod pushen, ikke hvornår |

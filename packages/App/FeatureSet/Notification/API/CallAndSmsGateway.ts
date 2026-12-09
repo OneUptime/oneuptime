@@ -5,6 +5,10 @@ import CallAndSmsGatewayService, {
 import { isStatusCallbackTokenValid } from "../Utils/StatusCallbackToken";
 import { getProviderConfigOfCallback } from "../Utils/StatusCallbackProviderConfig";
 import {
+  writeCallProviderReport,
+  writeSmsProviderReport,
+} from "../Utils/ProviderReportWrite";
+import {
   getCallAndSmsGateway,
   getGlobalChannelProviderConfig,
 } from "../Config";
@@ -43,12 +47,6 @@ import ProjectCallSMSConfig from "Common/Models/DatabaseModels/ProjectCallSMSCon
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 
 const router: ExpressRouter = Express.getRouter();
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
 
 export function verifyGatewayCallbackSignature(data: {
   rawBody: string;
@@ -332,15 +330,6 @@ router.post(
           return;
         }
 
-        if (
-          smsLog.status &&
-          FINAL_SMS_STATUSES.includes(smsLog.status) &&
-          !FINAL_SMS_STATUSES.includes(nextStatus)
-        ) {
-          res.status(200).send("OK");
-          return;
-        }
-
         const statusMessage: string =
           typeof body["statusMessage"] === "string" &&
           body["statusMessage"].trim()
@@ -351,30 +340,22 @@ router.post(
             ? body["errorCode"].trim()
             : undefined;
 
-        await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-          id: logId,
-          data: {
+        // The final status this report moved the log into, counted once.
+        const deliveryStatus: NotificationDeliveryStatus | null =
+          await writeSmsProviderReport({
+            smsLog: smsLog,
             status: nextStatus,
-            statusMessage,
-            ...(errorCode ? { errorCode } : {}),
-          },
-          expectedData: {
-            status: smsLog.status!,
-          },
-        });
+            statusMessage: statusMessage,
+            errorCode: errorCode,
+          });
 
-        if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+        if (deliveryStatus) {
           NotificationDeliveryMetrics.recordDelivery({
             channel: NotificationDeliveryChannel.SMS,
             provider: NotificationDeliveryProvider.SmsAndCallGateway,
             providerConfig: getProviderConfigOfCallback(req.query),
             isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-            status:
-              nextStatus === SmsStatus.Delivered
-                ? NotificationDeliveryStatus.Delivered
-                : nextStatus === SmsStatus.Undelivered
-                  ? NotificationDeliveryStatus.Undelivered
-                  : NotificationDeliveryStatus.Failed,
+            status: deliveryStatus,
             timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
               smsLog.createdAt,
             ),
@@ -412,6 +393,7 @@ router.post(
           _id: true,
           projectId: true,
           status: true,
+          statusMessage: true,
           statusCallbackToken: true,
           userOnCallLogTimelineId: true,
           createdAt: true,
@@ -476,29 +458,29 @@ router.post(
           ? body["errorCode"].trim()
           : undefined;
 
-      await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-        id: logId,
-        data: {
-          status: mapped.callStatus,
-          statusMessage,
-          ...(errorCode ? { errorCode } : {}),
-        },
-        expectedData: {
-          status: callLog.status!,
-        },
-      });
+      // How the call ended, if this report wrote it: counted once.
+      const deliveryStatus: NotificationDeliveryStatus | null =
+        await writeCallProviderReport({
+          callLog: callLog,
+          callStatus: mapped.callStatus,
+          statusMessage: statusMessage,
+          errorCode: errorCode,
+          deliveryStatus: mapped.deliveryStatus,
+        });
 
-      NotificationDeliveryMetrics.recordDelivery({
-        channel: NotificationDeliveryChannel.Call,
-        provider: NotificationDeliveryProvider.SmsAndCallGateway,
-        providerConfig: getProviderConfigOfCallback(req.query),
-        isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-        status: mapped.deliveryStatus,
-        timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-          callLog.createdAt,
-        ),
-        projectId: callLog.projectId,
-      });
+      if (deliveryStatus) {
+        NotificationDeliveryMetrics.recordDelivery({
+          channel: NotificationDeliveryChannel.Call,
+          provider: NotificationDeliveryProvider.SmsAndCallGateway,
+          providerConfig: getProviderConfigOfCallback(req.query),
+          isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+          status: deliveryStatus,
+          timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+            callLog.createdAt,
+          ),
+          projectId: callLog.projectId,
+        });
+      }
 
       if (callLog.userOnCallLogTimelineId) {
         await recordProviderReport({

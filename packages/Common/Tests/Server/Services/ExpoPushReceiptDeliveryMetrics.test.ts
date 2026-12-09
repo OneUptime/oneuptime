@@ -69,6 +69,13 @@ jest.mock("../../../Server/Infrastructure/Redis", () => {
 jest.mock("../../../Server/Utils/Logger");
 
 import Redis from "../../../Server/Infrastructure/Redis";
+import NotificationDeliveryLedger from "../../../Server/Utils/Telemetry/NotificationDeliveryLedger";
+import {
+  NotificationDeliveryLedgerChannel,
+  NotificationDeliveryLedgerConfig,
+  NotificationDeliveryLedgerOutcome,
+} from "../../../Types/NotificationDelivery/NotificationDeliveryLedger";
+import type { SpyInstance } from "jest-mock";
 import ExpoPushReceiptService, {
   ExpoPushReceiptCheckSummary,
 } from "../../../Server/Services/ExpoPushReceiptService";
@@ -102,6 +109,7 @@ const SENT_AT: number = Date.UTC(2026, 10, 10, 3, 0, 0);
 const PHONE_TOKEN: string = "ExponentPushToken[delivery-phone-000001]";
 const LOG_ID: string = "7f000000-0000-4000-8000-000000000601";
 const TIMELINE_ID: string = "7f000000-0000-4000-8000-000000000602";
+const PROJECT_ID: string = "7f000000-0000-4000-8000-000000000603";
 
 function receiptIdOf(index: number): string {
   return `9d4b3c61-5e9f-4c5a-8b4a-${String(index).padStart(12, "0")}`;
@@ -549,5 +557,93 @@ describe("what is counted, and what never is", () => {
         ].sort(),
       );
     }
+  });
+});
+
+/*
+ * A receipt's final status is counted for the project its push was sent
+ * for - kept with the receipt as its push log names it - as SMS and calls
+ * are counted for theirs: OneUptime Health > Delivery counts the projects a
+ * failed push affects by it (NotificationDeliveryLedger). Expo's receipts
+ * once named none, so a push Expo could not deliver affected no project
+ * there (#13497). Never an attribute of the metric.
+ */
+describe("the project a receipt is counted for", () => {
+  let ledger: SpyInstance<typeof NotificationDeliveryLedger.record>;
+
+  beforeEach(() => {
+    ledger = jest
+      .spyOn(NotificationDeliveryLedger, "record")
+      .mockImplementation(() => {});
+  });
+
+  test.each([
+    [
+      "taken",
+      { status: "ok" } as ExpoPushReceipt,
+      NotificationDeliveryLedgerOutcome.Delivered,
+    ],
+    [
+      "DeviceNotRegistered",
+      refused("DeviceNotRegistered"),
+      NotificationDeliveryLedgerOutcome.Undelivered,
+    ],
+    [
+      "MessageTooBig",
+      refused("MessageTooBig"),
+      NotificationDeliveryLedgerOutcome.Undelivered,
+    ],
+  ])(
+    "%s: counted for the project its push was sent for",
+    async (
+      _name: string,
+      receipt: ExpoPushReceipt,
+      outcome: NotificationDeliveryLedgerOutcome,
+    ) => {
+      await keep([pendingReceipt(1, { projectId: PROJECT_ID })]);
+      expoReceipts.set(receiptIdOf(1), receipt);
+
+      await check();
+
+      expect(ledger).toHaveBeenCalledTimes(1);
+      expect(ledger).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel: NotificationDeliveryLedgerChannel.Push,
+          config: NotificationDeliveryLedgerConfig.Server,
+          outcome: outcome,
+          projectId: PROJECT_ID,
+        }),
+      );
+      expect(JSON.stringify(deliveryCounterCalls)).not.toContain(PROJECT_ID);
+    },
+  );
+
+  test("through the push relay too", async () => {
+    jest
+      .spyOn(PushNotificationService, "hasExpoAccessToken")
+      .mockReturnValue(false);
+    await keep([pendingReceipt(1, { via: "relay", projectId: PROJECT_ID })]);
+    relayReceipts = {
+      [receiptIdOf(1)]: refused("DeviceNotRegistered") as unknown as JSONObject,
+    };
+
+    await check();
+
+    expect(ledger).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: NotificationDeliveryLedgerOutcome.Undelivered,
+        projectId: PROJECT_ID,
+      }),
+    );
+  });
+
+  test("a push sent for no project - or kept by an older version - is counted for none", async () => {
+    await keep([pendingReceipt(1)]);
+    expoReceipts.set(receiptIdOf(1), refused("DeviceNotRegistered"));
+
+    await check();
+
+    expect(ledger).toHaveBeenCalledTimes(1);
+    expect(ledger.mock.calls[0]![0].projectId).toBeUndefined();
   });
 });

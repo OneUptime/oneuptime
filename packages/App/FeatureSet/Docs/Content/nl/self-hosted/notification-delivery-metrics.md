@@ -134,7 +134,7 @@ Een bericht naar de eigen webhook van een abonnee van een statuspagina telt éé
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Tot Telnyx de status meldt |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Tot Vonage de status meldt |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Tot Plivo de status meldt |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Tot Azure de status meldt |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Tot Azure de status meldt |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Tot Sinch de status meldt |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Tot de SIP Voice Gateway de status meldt |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Niet getimed: een ontvangstbewijs zegt of Apple of Google de push heeft aangenomen, niet wanneer |

@@ -27,12 +27,10 @@ import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { loadPlivoAnswerXml } from "./PlivoOutboundCallProvider";
 import { verifyPlivoV3Signature } from "./PlivoWebhookSignature";
 import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
+import {
+  writeCallProviderReport,
+  writeSmsProviderReport,
+} from "../../Utils/ProviderReportWrite";
 
 const FALLBACK_PLIVO_XML: string =
   '<?xml version="1.0" encoding="UTF-8"?><Response><Speak>OneUptime alert notification.</Speak><Hangup/></Response>';
@@ -283,44 +281,28 @@ export async function processPlivoSmsStatusCallback(data: {
     return { statusCode: 200, message: "OK" };
   }
 
-  if (
-    smsLog.status &&
-    FINAL_SMS_STATUSES.includes(smsLog.status) &&
-    !FINAL_SMS_STATUSES.includes(nextStatus)
-  ) {
-    return { statusCode: 200, message: "OK" };
-  }
-
   const errCode: string | undefined =
     typeof data.body["ErrorCode"] === "string" && data.body["ErrorCode"].trim()
       ? data.body["ErrorCode"].trim()
       : undefined;
   const statusMessage: string = `Plivo reported SMS status: ${rawStatus}${errCode ? ` (code ${errCode})` : ""}.`;
 
-  await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: smsLogId,
-    data: {
+  // The final status this report moved the log into, counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeSmsProviderReport({
+      smsLog: smsLog,
       status: nextStatus,
-      statusMessage,
-      ...(errCode ? { errorCode: errCode } : {}),
-    },
-    expectedData: {
-      status: smsLog.status!,
-    },
-  });
+      statusMessage: statusMessage,
+      errorCode: errCode,
+    });
 
-  if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+  if (deliveryStatus) {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Plivo,
       providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-      status:
-        nextStatus === SmsStatus.Delivered
-          ? NotificationDeliveryStatus.Delivered
-          : nextStatus === SmsStatus.Undelivered
-            ? NotificationDeliveryStatus.Undelivered
-            : NotificationDeliveryStatus.Failed,
+      status: deliveryStatus,
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
@@ -373,6 +355,7 @@ export async function processPlivoCallStatusCallback(data: {
       _id: true,
       projectId: true,
       status: true,
+      statusMessage: true,
       statusCallbackToken: true,
       userOnCallLogTimelineId: true,
       createdAt: true,
@@ -433,28 +416,28 @@ export async function processPlivoCallStatusCallback(data: {
 
   const statusMessage: string = `Plivo reported call status: ${mapped.callStatus}.`;
 
-  await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: callLogId,
-    data: {
-      status: mapped.callStatus,
-      statusMessage,
-    },
-    expectedData: {
-      status: callLog.status!,
-    },
-  });
+  // How the call ended, if this report wrote it: counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeCallProviderReport({
+      callLog: callLog,
+      callStatus: mapped.callStatus,
+      statusMessage: statusMessage,
+      deliveryStatus: mapped.deliveryStatus,
+    });
 
-  NotificationDeliveryMetrics.recordDelivery({
-    channel: NotificationDeliveryChannel.Call,
-    provider: NotificationDeliveryProvider.Plivo,
-    providerConfig: getProviderConfigOfCallback(data.query),
-    isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-    status: mapped.deliveryStatus,
-    timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-      callLog.createdAt,
-    ),
-    projectId: callLog.projectId,
-  });
+  if (deliveryStatus) {
+    NotificationDeliveryMetrics.recordDelivery({
+      channel: NotificationDeliveryChannel.Call,
+      provider: NotificationDeliveryProvider.Plivo,
+      providerConfig: getProviderConfigOfCallback(data.query),
+      isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+      status: deliveryStatus,
+      timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+        callLog.createdAt,
+      ),
+      projectId: callLog.projectId,
+    });
+  }
 
   if (callLog.userOnCallLogTimelineId) {
     await recordProviderReport({

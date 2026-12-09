@@ -134,7 +134,7 @@ Uma mensagem para o webhook próprio de um assinante de uma página de status co
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Até o Telnyx informar o status |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Até o Vonage informar o status |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Até o Plivo informar o status |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Até o Azure informar o status |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Até o Azure informar o status |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Até o Sinch informar o status |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Até o SIP Voice Gateway informar o status |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Não cronometrado: um recibo diz se a Apple ou o Google aceitou o push, não quando |

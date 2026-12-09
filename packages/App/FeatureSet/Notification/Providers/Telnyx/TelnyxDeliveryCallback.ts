@@ -26,12 +26,10 @@ import { getGlobalChannelProviderConfig } from "../../Config";
 import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { verifyTelnyxWebhookSignature } from "./TelnyxWebhookSignature";
 import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
+import {
+  writeCallProviderReport,
+  writeSmsProviderReport,
+} from "../../Utils/ProviderReportWrite";
 
 export function mapTelnyxSmsStatus(raw: string | undefined): SmsStatus | null {
   switch ((raw || "").trim().toLowerCase()) {
@@ -260,39 +258,23 @@ export async function processTelnyxSmsStatusCallback(data: {
     return { statusCode: 200, message: "OK" };
   }
 
-  if (
-    smsLog.status &&
-    FINAL_SMS_STATUSES.includes(smsLog.status) &&
-    !FINAL_SMS_STATUSES.includes(nextStatus)
-  ) {
-    return { statusCode: 200, message: "OK" };
-  }
-
   const statusMessage: string = `Telnyx reported SMS status: ${rawStatus}.`;
 
-  await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: smsLogId,
-    data: {
+  // The final status this report moved the log into, counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeSmsProviderReport({
+      smsLog: smsLog,
       status: nextStatus,
-      statusMessage,
-    },
-    expectedData: {
-      status: smsLog.status!,
-    },
-  });
+      statusMessage: statusMessage,
+    });
 
-  if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+  if (deliveryStatus) {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Telnyx,
       providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-      status:
-        nextStatus === SmsStatus.Delivered
-          ? NotificationDeliveryStatus.Delivered
-          : nextStatus === SmsStatus.Undelivered
-            ? NotificationDeliveryStatus.Undelivered
-            : NotificationDeliveryStatus.Failed,
+      status: deliveryStatus,
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
@@ -345,6 +327,7 @@ export async function processTelnyxCallStatusCallback(data: {
       _id: true,
       projectId: true,
       status: true,
+      statusMessage: true,
       statusCallbackToken: true,
       userOnCallLogTimelineId: true,
       createdAt: true,
@@ -409,28 +392,28 @@ export async function processTelnyxCallStatusCallback(data: {
     ? `Telnyx reported call status: ${mapped.callStatus} (AnsweredBy: ${rawAnsweredBy}).`
     : `Telnyx reported call status: ${mapped.callStatus}.`;
 
-  await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: callLogId,
-    data: {
-      status: mapped.callStatus,
-      statusMessage,
-    },
-    expectedData: {
-      status: callLog.status!,
-    },
-  });
+  // How the call ended, if this report wrote it: counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeCallProviderReport({
+      callLog: callLog,
+      callStatus: mapped.callStatus,
+      statusMessage: statusMessage,
+      deliveryStatus: mapped.deliveryStatus,
+    });
 
-  NotificationDeliveryMetrics.recordDelivery({
-    channel: NotificationDeliveryChannel.Call,
-    provider: NotificationDeliveryProvider.Telnyx,
-    providerConfig: getProviderConfigOfCallback(data.query),
-    isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-    status: mapped.deliveryStatus,
-    timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-      callLog.createdAt,
-    ),
-    projectId: callLog.projectId,
-  });
+  if (deliveryStatus) {
+    NotificationDeliveryMetrics.recordDelivery({
+      channel: NotificationDeliveryChannel.Call,
+      provider: NotificationDeliveryProvider.Telnyx,
+      providerConfig: getProviderConfigOfCallback(data.query),
+      isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+      status: deliveryStatus,
+      timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+        callLog.createdAt,
+      ),
+      projectId: callLog.projectId,
+    });
+  }
 
   if (callLog.userOnCallLogTimelineId) {
     await recordProviderReport({

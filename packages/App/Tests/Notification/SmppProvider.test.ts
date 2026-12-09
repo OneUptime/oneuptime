@@ -75,6 +75,7 @@ import {
   SmppTlvTag,
 } from "../../FeatureSet/Notification/Providers/Smpp/SmppPdu";
 import SmppSmsProvider from "../../FeatureSet/Notification/Providers/Smpp/SmppSmsProvider";
+import MessageLogRow from "./Fixtures/MessageLogRow";
 
 interface RecordedSubmitSm {
   sourceAddrTon: number;
@@ -678,6 +679,74 @@ describe("SmppDlrParser", () => {
         projectId: projectId,
       }),
     );
+
+    jest.restoreAllMocks();
+  });
+
+  /*
+   * A receipt's final status is counted by the receipt whose write moved
+   * the log into it (ProviderReportWrite, #13497): the same receipt the
+   * SMPP server sends again counts nothing more, and neither does a copy
+   * whose write lost to the other.
+   */
+  test("counts a receipt's final status once: not for a receipt sent again, nor for one whose write lost", async () => {
+    const metricsSpy: SpyInstance<
+      typeof NotificationDeliveryMetrics.recordDelivery
+    > = jest
+      .spyOn(NotificationDeliveryMetrics, "recordDelivery")
+      .mockImplementation(() => {});
+
+    const receipt: SmppDeliverSm = {
+      serviceType: "",
+      sourceAddrTon: 1,
+      sourceAddrNpi: 1,
+      sourceAddr: "15551234567",
+      destAddrTon: 1,
+      destAddrNpi: 1,
+      destAddr: "15550001111",
+      esmClass: SMPP_ESM_CLASS_DELIVERY_RECEIPT,
+      protocolId: 0,
+      priorityFlag: 0,
+      scheduleDeliveryTime: "",
+      validityPeriod: "",
+      registeredDelivery: 0,
+      replaceIfPresentFlag: 0,
+      dataCoding: 0,
+      smDefaultMsgId: 0,
+      shortMessage: Buffer.from(
+        "id:MSG-9004 sub:001 dlvrd:001 submit date:2612071800 done date:2612071801 stat:DELIVRD err:000 text:Alert",
+        "ascii",
+      ),
+      tlvs: new Map(),
+    };
+
+    const sms: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      providerMessageId: "MSG-9004",
+    });
+    sms.standIn(SmsLogService);
+
+    expect(await handleSmppDeliveryReceipt(receipt)).toBe(true);
+    expect(await handleSmppDeliveryReceipt(receipt)).toBe(true);
+    expect(sms.columns.status).toBe(SmsStatus.Delivered);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
+    expect(metricsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: NotificationDeliveryProvider.Smpp,
+        status: NotificationDeliveryStatus.Delivered,
+      }),
+    );
+
+    // Two copies at once: the other copy wrote between this read and this write.
+    const raced: MessageLogRow = new MessageLogRow({
+      status: SmsStatus.Sent,
+      providerMessageId: "MSG-9004",
+    });
+    raced.standIn(SmsLogService);
+    raced.landFirst({ status: SmsStatus.Delivered });
+
+    expect(await handleSmppDeliveryReceipt(receipt)).toBe(true);
+    expect(metricsSpy).toHaveBeenCalledTimes(1);
 
     jest.restoreAllMocks();
   });

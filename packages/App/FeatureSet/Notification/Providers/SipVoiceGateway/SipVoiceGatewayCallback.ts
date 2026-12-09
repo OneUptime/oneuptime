@@ -23,6 +23,7 @@ import { getGlobalChannelProviderConfig } from "../../Config";
 import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { verifySipVoiceGatewaySignature } from "./SipVoiceGatewayCallProvider";
 import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
+import { writeCallProviderReport } from "../../Utils/ProviderReportWrite";
 
 export interface MappedSipVoiceOutcome {
   callStatus: CallStatus;
@@ -150,6 +151,7 @@ export async function processSipVoiceGatewayStatusCallback(data: {
       _id: true,
       projectId: true,
       status: true,
+      statusMessage: true,
       statusCallbackToken: true,
       userOnCallLogTimelineId: true,
       createdAt: true,
@@ -220,28 +222,28 @@ export async function processSipVoiceGatewayStatusCallback(data: {
       ? `${baseMessage} (${detailParts.join(", ")})`
       : baseMessage;
 
-  await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: callLogId,
-    data: {
-      status: mapped.callStatus,
-      statusMessage,
-    },
-    expectedData: {
-      status: callLog.status,
-    },
-  });
+  // How the call ended, if this report wrote it: counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeCallProviderReport({
+      callLog: callLog,
+      callStatus: mapped.callStatus,
+      statusMessage: statusMessage,
+      deliveryStatus: mapped.deliveryStatus,
+    });
 
-  NotificationDeliveryMetrics.recordDelivery({
-    channel: NotificationDeliveryChannel.Call,
-    provider: NotificationDeliveryProvider.SipVoiceGateway,
-    providerConfig: getProviderConfigOfCallback(data.query),
-    isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-    status: mapped.deliveryStatus,
-    timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-      callLog.createdAt,
-    ),
-    projectId: callLog.projectId,
-  });
+  if (deliveryStatus) {
+    NotificationDeliveryMetrics.recordDelivery({
+      channel: NotificationDeliveryChannel.Call,
+      provider: NotificationDeliveryProvider.SipVoiceGateway,
+      providerConfig: getProviderConfigOfCallback(data.query),
+      isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+      status: deliveryStatus,
+      timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+        callLog.createdAt,
+      ),
+      projectId: callLog.projectId,
+    });
+  }
 
   if (callLog.userOnCallLogTimelineId) {
     await recordProviderReport({

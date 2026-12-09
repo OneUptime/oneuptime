@@ -11,6 +11,7 @@ import NotificationDeliveryMetrics, {
 import SmsStatus from "Common/Types/SmsStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import { getProviderConfigOfAccount } from "../../Utils/StatusCallbackProviderConfig";
+import { writeSmsProviderReport } from "../../Utils/ProviderReportWrite";
 import { SmppDeliverSm, SmppTlvTag } from "./SmppPdu";
 
 /*
@@ -33,12 +34,6 @@ export interface ParsedSmppDlr {
   isFinal: boolean;
   rawText: string;
 }
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
 
 const ID_PATTERN: RegExp = /(?:^|\s)id:([^\s]+)/i;
 const STAT_PATTERN: RegExp = /(?:^|\s)stat:([^\s]+)/i;
@@ -196,42 +191,26 @@ export async function handleSmppDeliveryReceipt(
       return false;
     }
 
-    if (
-      smsLog.status &&
-      FINAL_SMS_STATUSES.includes(smsLog.status) &&
-      !dlr.isFinal
-    ) {
-      return true;
-    }
-
     const errSuffix: string =
       dlr.err && dlr.err !== "000" ? ` (err: ${dlr.err})` : "";
     const statusMessage: string = `SMPP delivery receipt: ${dlr.stat}${errSuffix}. Message ID: ${dlr.messageId}`;
 
-    await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-      id: smsLog.id,
-      data: {
+    // The final status this receipt moved the log into, counted once.
+    const deliveryStatus: NotificationDeliveryStatus | null =
+      await writeSmsProviderReport({
+        smsLog: smsLog,
         status: dlr.status,
-        statusMessage,
-        ...(dlr.err && dlr.err !== "000" ? { errorCode: dlr.err } : {}),
-      },
-      expectedData: {
-        status: smsLog.status!,
-      },
-    });
+        statusMessage: statusMessage,
+        errorCode: dlr.err && dlr.err !== "000" ? dlr.err : undefined,
+      });
 
-    if (dlr.isFinal) {
+    if (deliveryStatus) {
       NotificationDeliveryMetrics.recordDelivery({
         channel: NotificationDeliveryChannel.SMS,
         provider: NotificationDeliveryProvider.Smpp,
         providerConfig: getProviderConfigOfAccount(session?.account),
         isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-        status:
-          dlr.status === SmsStatus.Delivered
-            ? NotificationDeliveryStatus.Delivered
-            : dlr.status === SmsStatus.Undelivered
-              ? NotificationDeliveryStatus.Undelivered
-              : NotificationDeliveryStatus.Failed,
+        status: deliveryStatus,
         timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
           smsLog.createdAt,
         ),

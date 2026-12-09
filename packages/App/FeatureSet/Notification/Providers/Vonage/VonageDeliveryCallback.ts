@@ -26,12 +26,10 @@ import { getGlobalChannelProviderConfig } from "../../Config";
 import { isStatusCallbackTokenValid } from "../../Utils/StatusCallbackToken";
 import { verifyVonageWebhookJwt } from "./VonageAuth";
 import { getProviderConfigOfCallback } from "../../Utils/StatusCallbackProviderConfig";
-
-const FINAL_SMS_STATUSES: ReadonlyArray<SmsStatus> = [
-  SmsStatus.Delivered,
-  SmsStatus.Undelivered,
-  SmsStatus.Failed,
-];
+import {
+  writeCallProviderReport,
+  writeSmsProviderReport,
+} from "../../Utils/ProviderReportWrite";
 
 export function mapVonageSmsStatus(raw: string | undefined): SmsStatus | null {
   switch ((raw || "").trim().toLowerCase()) {
@@ -59,7 +57,13 @@ export function mapVonageCallStatus(raw: string | undefined): {
   notificationStatus: UserNotificationStatus;
 } | null {
   switch ((raw || "").trim().toLowerCase()) {
-    case "answered":
+    /*
+     * Picked up, and ended. Not "answered": Vonage says that as the call is
+     * picked up - by the person, or by their voicemail - while it goes on,
+     * and says how it ended later: completed, or machine first. Read as an
+     * end, every answered call ended twice, and a call voicemail picked up
+     * ended answered and then not answered (#13497).
+     */
     case "completed":
       return {
         callStatus: CallStatus.Success,
@@ -229,44 +233,28 @@ export async function processVonageSmsStatusCallback(data: {
     return { statusCode: 200, message: "OK" };
   }
 
-  if (
-    smsLog.status &&
-    FINAL_SMS_STATUSES.includes(smsLog.status) &&
-    !FINAL_SMS_STATUSES.includes(nextStatus)
-  ) {
-    return { statusCode: 200, message: "OK" };
-  }
-
   const errCode: string | undefined =
     typeof data.body["err-code"] === "string" && data.body["err-code"] !== "0"
       ? data.body["err-code"]
       : undefined;
   const statusMessage: string = `Vonage reported SMS status: ${rawStatus}${errCode ? ` (code ${errCode})` : ""}.`;
 
-  await SmsLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: smsLogId,
-    data: {
+  // The final status this report moved the log into, counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeSmsProviderReport({
+      smsLog: smsLog,
       status: nextStatus,
-      statusMessage,
-      ...(errCode ? { errorCode: errCode } : {}),
-    },
-    expectedData: {
-      status: smsLog.status!,
-    },
-  });
+      statusMessage: statusMessage,
+      errorCode: errCode,
+    });
 
-  if (FINAL_SMS_STATUSES.includes(nextStatus)) {
+  if (deliveryStatus) {
     NotificationDeliveryMetrics.recordDelivery({
       channel: NotificationDeliveryChannel.SMS,
       provider: NotificationDeliveryProvider.Vonage,
       providerConfig: getProviderConfigOfCallback(data.query),
       isOnCallPage: Boolean(smsLog.userOnCallLogTimelineId),
-      status:
-        nextStatus === SmsStatus.Delivered
-          ? NotificationDeliveryStatus.Delivered
-          : nextStatus === SmsStatus.Undelivered
-            ? NotificationDeliveryStatus.Undelivered
-            : NotificationDeliveryStatus.Failed,
+      status: deliveryStatus,
       timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
         smsLog.createdAt,
       ),
@@ -318,6 +306,7 @@ export async function processVonageCallStatusCallback(data: {
       _id: true,
       projectId: true,
       status: true,
+      statusMessage: true,
       statusCallbackToken: true,
       userOnCallLogTimelineId: true,
       createdAt: true,
@@ -368,28 +357,28 @@ export async function processVonageCallStatusCallback(data: {
 
   const statusMessage: string = `Vonage reported call status: ${rawStatus}.`;
 
-  await CallLogService.compareAndSetColumnsByIdWithoutHooks({
-    id: callLogId,
-    data: {
-      status: mapped.callStatus,
-      statusMessage,
-    },
-    expectedData: {
-      status: callLog.status!,
-    },
-  });
+  // How the call ended, if this report wrote it: counted once.
+  const deliveryStatus: NotificationDeliveryStatus | null =
+    await writeCallProviderReport({
+      callLog: callLog,
+      callStatus: mapped.callStatus,
+      statusMessage: statusMessage,
+      deliveryStatus: mapped.deliveryStatus,
+    });
 
-  NotificationDeliveryMetrics.recordDelivery({
-    channel: NotificationDeliveryChannel.Call,
-    provider: NotificationDeliveryProvider.Vonage,
-    providerConfig: getProviderConfigOfCallback(data.query),
-    isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
-    status: mapped.deliveryStatus,
-    timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
-      callLog.createdAt,
-    ),
-    projectId: callLog.projectId,
-  });
+  if (deliveryStatus) {
+    NotificationDeliveryMetrics.recordDelivery({
+      channel: NotificationDeliveryChannel.Call,
+      provider: NotificationDeliveryProvider.Vonage,
+      providerConfig: getProviderConfigOfCallback(data.query),
+      isOnCallPage: Boolean(callLog.userOnCallLogTimelineId),
+      status: deliveryStatus,
+      timeToStatusInMs: NotificationDeliveryMetrics.getMillisecondsSince(
+        callLog.createdAt,
+      ),
+      projectId: callLog.projectId,
+    });
+  }
 
   if (callLog.userOnCallLogTimelineId) {
     await recordProviderReport({

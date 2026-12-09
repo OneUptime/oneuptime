@@ -134,7 +134,7 @@ Un message vers le webhook propre d'un abonné à une page de statut compte une 
 | `call` | `telnyx` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Telnyx signale le statut |
 | `call` | `vonage` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Vonage signale le statut |
 | `call` | `plivo` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Plivo signale le statut |
-| `call` | `azure_communication_services` | `not_answered`, `failed` | Jusqu'à ce qu'Azure signale le statut |
+| `call` | `azure_communication_services` | `answered`, `not_answered`, `failed` | Jusqu'à ce qu'Azure signale le statut |
 | `call` | `sinch` | `answered`, `not_answered`, `failed` | Jusqu'à ce que Sinch signale le statut |
 | `call` | `sip_voice_gateway` | `answered`, `not_answered`, `failed` | Jusqu'à ce que le SIP Voice Gateway signale le statut |
 | `push` | `expo`, `push_relay` | `delivered`, `undelivered`, `failed` | Non chronométré : un reçu dit si Apple ou Google a pris le push, pas quand |
