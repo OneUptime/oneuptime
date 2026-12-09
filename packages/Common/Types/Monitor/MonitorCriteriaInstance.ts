@@ -327,6 +327,50 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
       return monitorCriteriaInstance;
     }
 
+    if (arg.monitorType === MonitorType.CronJob) {
+      const monitorCriteriaInstance: MonitorCriteriaInstance =
+        new MonitorCriteriaInstance();
+
+      // Online when none of the three things that can go wrong has.
+      monitorCriteriaInstance.data = {
+        id: ObjectID.generate().toString(),
+        monitorStatusId: arg.monitorStatusId,
+        filterCondition: FilterCondition.All,
+        filters: [
+          {
+            checkOn: CheckOn.CronJobRunMissed,
+            filterType: FilterType.False,
+            value: undefined,
+          },
+          {
+            checkOn: CheckOn.CronJobRunFailed,
+            filterType: FilterType.False,
+            value: undefined,
+          },
+          {
+            checkOn: CheckOn.CronJobRunTooLong,
+            filterType: FilterType.False,
+            value: undefined,
+          },
+        ],
+        incidents: [],
+        alerts: [],
+        createAlerts: false,
+        changeMonitorStatus: true,
+        createIncidents: false,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is online",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is online",
+          values,
+        ),
+      };
+
+      return monitorCriteriaInstance;
+    }
+
     if (arg.monitorType === MonitorType.IncomingEmail) {
       const monitorCriteriaInstance: MonitorCriteriaInstance =
         new MonitorCriteriaInstance();
@@ -2719,6 +2763,75 @@ export default class MonitorCriteriaInstance extends DatabaseProperty {
             keyword:
               MonitorCriteriaInstance.DEFAULT_INCOMING_BODY_ERROR_KEYWORD,
           },
+        ),
+      };
+    }
+
+    if (arg.monitorType === MonitorType.CronJob) {
+      // Offline when any one of them has: a missed, failed or overrunning run.
+      monitorCriteriaInstance.data = {
+        id: ObjectID.generate().toString(),
+        monitorStatusId: arg.monitorStatusId,
+        filterCondition: FilterCondition.Any,
+        filters: [
+          {
+            checkOn: CheckOn.CronJobRunMissed,
+            filterType: FilterType.True,
+            value: undefined,
+          },
+          {
+            checkOn: CheckOn.CronJobRunFailed,
+            filterType: FilterType.True,
+            value: undefined,
+          },
+          {
+            checkOn: CheckOn.CronJobRunTooLong,
+            filterType: FilterType.True,
+            value: undefined,
+          },
+        ],
+        alerts: [
+          {
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
+            alertSeverityId: arg.alertSeverityId,
+            autoResolveAlert: true,
+            id: ObjectID.generate().toString(),
+            onCallPolicyIds: [],
+          },
+        ],
+        createAlerts: false,
+        incidents: [
+          {
+            title: translator.translateTemplate(
+              "{{monitorName}} is offline",
+              values,
+            ),
+            description: translator.translateTemplate(
+              "{{monitorName}} is currently offline.",
+              values,
+            ),
+            incidentSeverityId: arg.incidentSeverityId,
+            autoResolveIncident: true,
+            id: ObjectID.generate().toString(),
+            onCallPolicyIds: [],
+          },
+        ],
+        changeMonitorStatus: true,
+        createIncidents: true,
+        name: translator.translateTemplate(
+          "Check if {{monitorName}} is offline",
+          values,
+        ),
+        description: translator.translateTemplate(
+          "This criteria checks if the {{monitorName}} is offline",
+          values,
         ),
       };
     }

@@ -4,6 +4,9 @@ import { JSONObject } from "../../JSON";
 import ObjectID from "../../ObjectID";
 import MonitorEvaluationSummary from "../MonitorEvaluationSummary";
 import WebhookVerificationProvider from "./WebhookVerificationProvider";
+import CronJobRunState, {
+  CronJobPingEvent,
+} from "../CronJobMonitor/CronJobRunState";
 
 export default interface IncomingMonitorRequest {
   projectId: ObjectID;
@@ -31,4 +34,13 @@ export default interface IncomingMonitorRequest {
    * answers its sender itself.
    */
   answeredVerification?: WebhookVerificationProvider | undefined;
+  /*
+   * Cron Job monitors only: what this ping said and the exit code it
+   * carried (unset on the every-minute sweep, which brings no ping), and the
+   * job's run state with it folded in (Monitor.cronJobRunState), which the
+   * criteria judge.
+   */
+  cronJobEvent?: CronJobPingEvent | undefined;
+  exitCode?: number | undefined;
+  cronJobRunState?: CronJobRunState | undefined;
 }

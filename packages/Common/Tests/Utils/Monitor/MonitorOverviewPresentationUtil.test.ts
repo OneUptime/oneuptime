@@ -1885,6 +1885,59 @@ describe("MonitorOverviewPresentationUtil facts", () => {
     ).toBe("Unavailable");
   });
 
+  /*
+   * A Cron Job has no missing-request window and no heartbeat sweep: the
+   * header said "Missing-request window: Set in Criteria" for it. It says
+   * the job's schedule, in its own timezone, and when the next run is due.
+   */
+  it("a cron job says its schedule and next expected run", () => {
+    const cronJob: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, {
+        monitorSteps: stepsOf({
+          cronJobMonitor: {
+            schedule: "0 2 * * *",
+            timezone: Timezone.EuropeOslo,
+            gracePeriodInMinutes: 15,
+            maxDurationInMinutes: 60,
+          },
+        }),
+      }),
+    );
+
+    expect(factKeys(cronJob)).toEqual([
+      "cron-schedule",
+      "cron-next-run",
+      "owners",
+    ]);
+    expect(fact(cronJob, "cron-schedule")).toEqual({
+      key: "cron-schedule",
+      label: "Schedule",
+      value: "Every day at 02:00 (Europe/Oslo)",
+      linkKey: "criteria",
+    });
+    // 02:00 in Oslo (summer time) on the 22nd is 00:00 UTC.
+    expect(fact(cronJob, "cron-next-run")).toEqual({
+      key: "cron-next-run",
+      label: "Next run expected",
+      value: "",
+      valueDate: new Date("2026-09-22T00:00:00.000Z"),
+    });
+
+    // Without its step's schedule, the header says so.
+    const withoutSchedule: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, { monitorSteps: NO_STEPS }),
+    );
+
+    expect(factKeys(withoutSchedule)).toEqual(["cron-schedule", "owners"]);
+    expect(fact(withoutSchedule, "cron-schedule")).toEqual({
+      key: "cron-schedule",
+      label: "Schedule",
+      value: "Unavailable",
+      isMuted: true,
+      linkKey: "criteria",
+    });
+  });
+
   it('heartbeat missing-window falls back to "Set in Criteria"', () => {
     const withWindow: MonitorOverviewPresentation = build(
       running(MonitorType.IncomingRequest, {
@@ -3753,6 +3806,40 @@ describe("MonitorOverviewPresentationUtil push monitors the server has judged", 
     expect(presentation.sections.setup).toBe(
       MonitorOverviewSetupKind.HeartbeatUrl,
     );
+  });
+
+  it("a cron job waits for its first run, and judged offline says no run was reported", () => {
+    const waiting: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, {
+        createdAt: secondsAgo(3600),
+        heartbeat: {},
+      }),
+    );
+
+    expect(waiting.runState).toBe(MonitorOverviewRunState.AwaitingFirstData);
+    expect(waiting.headline).toEqual({ text: "Waiting for first run" });
+    expect(waiting.explanation).toBe(
+      "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.",
+    );
+    expect(waiting.callToAction).toEqual({
+      text: "Setup instructions",
+      linkKey: "documentation",
+    });
+    expect(waiting.sections.setup).toBe(MonitorOverviewSetupKind.HeartbeatUrl);
+
+    const judged: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, {
+        currentStatus: OFFLINE,
+        createdAt: secondsAgo(3 * DAY),
+        heartbeat: {},
+      }),
+    );
+
+    expect(judged.tone).toBe("danger");
+    expect(judged.headline).toEqual({
+      text: "No run has been reported since this monitor was created 3d ago",
+    });
+    expect(judged.explanation).toBe(waiting.explanation);
   });
 
   it("an email or agent monitor judged degraded or offline leads with its tone", () => {

@@ -3,6 +3,9 @@ import { withDateDisplayLanguage } from "../../Types/DateLanguage";
 import { CheckOn } from "../../Types/Monitor/CriteriaFilter";
 import MonitorMetricType from "../../Types/Monitor/MonitorMetricType";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
+import MonitorStepCronJobMonitor from "../../Types/Monitor/MonitorStepCronJobMonitor";
+import CronJobSchedule from "./CronJobSchedule";
+import { describeCronSchedule } from "../CronScheduleText";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import ProbeStatusMonitorResponse, {
   ProbeStatusMonitorProbe,
@@ -166,6 +169,8 @@ export type MonitorOverviewFactKey =
   | "probes"
   | "missing-window"
   | "heartbeat-check"
+  | "cron-schedule"
+  | "cron-next-run"
   | "host"
   | "cpu"
   | "memory"
@@ -1327,6 +1332,61 @@ export default class MonitorOverviewPresentationUtil {
     });
   }
 
+  /*
+   * A Cron Job is judged against its schedule, not a missing-request window
+   * (it has no such criteria) or the heartbeat sweep: what the job is
+   * expected to do, in its own timezone, and when it is next expected to.
+   */
+  private static getCronJobFacts(
+    input: MonitorOverviewPresentationInput,
+    t: Translator,
+  ): Array<MonitorOverviewFact> {
+    const config: MonitorStepCronJobMonitor | undefined =
+      input.monitorSteps?.data?.monitorStepsInstanceArray?.[0]?.data
+        ?.cronJobMonitor;
+
+    if (!config) {
+      return [
+        {
+          key: "cron-schedule",
+          label: t.translateTemplate("Schedule"),
+          value: t.translateTemplate("Unavailable"),
+          isMuted: true,
+          linkKey: "criteria",
+        },
+      ];
+    }
+
+    const nextRunAt: Date | null = CronJobSchedule.getNextExpectedRunAt(
+      config,
+      input.now,
+    );
+
+    return [
+      {
+        key: "cron-schedule",
+        label: t.translateTemplate("Schedule"),
+        value:
+          describeCronSchedule(config.schedule, t, config.timezone) ||
+          config.schedule,
+        linkKey: "criteria",
+      },
+      nextRunAt
+        ? {
+            key: "cron-next-run",
+            label: t.translateTemplate("Next run expected"),
+            value: "",
+            valueDate: nextRunAt,
+          }
+        : {
+            key: "cron-next-run",
+            label: t.translateTemplate("Next run expected"),
+            value: t.translateTemplate("Unavailable"),
+            isMuted: true,
+          },
+    ];
+  }
+
   private static isAwaitingFirstData(data: {
     input: MonitorOverviewPresentationInput;
     family: MonitorOverviewFamily;
@@ -1825,6 +1885,16 @@ export default class MonitorOverviewPresentationUtil {
       explanation = t.translateTemplate(
         "This monitor checks the probes it watches every minute. The first result arrives within a minute or two.",
       );
+    } else if (input.monitorType === MonitorType.CronJob) {
+      // Its job reports each run: start when it begins, success or fail after.
+      headline = t.translateTemplate("Waiting for first run");
+      explanation = t.translateTemplate(
+        "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.",
+      );
+      hasSetup = true;
+      missingSince = translationKey(
+        "No run has been reported since this monitor was created {{duration}} ago",
+      );
     } else if (input.monitorType === MonitorType.IncomingRequest) {
       headline = t.translateTemplate("Waiting for the first heartbeat");
       explanation = t.translateTemplate(
@@ -2257,6 +2327,13 @@ export default class MonitorOverviewPresentationUtil {
         break;
 
       case MonitorOverviewFamily.Heartbeat: {
+        if (input.monitorType === MonitorType.CronJob) {
+          facts.push(
+            ...MonitorOverviewPresentationUtil.getCronJobFacts(input, t),
+          );
+          break;
+        }
+
         const isEmail: boolean =
           input.monitorType === MonitorType.IncomingEmail;
         const minutes: number | null =

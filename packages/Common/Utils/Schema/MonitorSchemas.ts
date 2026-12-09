@@ -273,6 +273,8 @@ export function getMonitorStepSchema(): ZodSchema {
       storageArrayMonitor: Zod.any().optional(),
       iotMonitor: Zod.any().optional(),
       probeStatusMonitor: Zod.any().optional(),
+      // A Cron Job monitor's schedule, timezone, grace and longest run.
+      cronJobMonitor: Zod.any().optional(),
     }).openapi({
       type: "object",
       example: {

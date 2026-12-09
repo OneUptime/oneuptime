@@ -24,6 +24,8 @@ enum MonitorType {
   IoTDevice = "IoT Device",
   IP = "IP",
   IncomingRequest = "Incoming Request",
+  // A scheduled job that pings OneUptime when it starts, succeeds or fails.
+  CronJob = "Cron Job",
   IncomingEmail = "Incoming Email",
   Port = "Port",
   Server = "Server",
@@ -223,7 +225,11 @@ export class MonitorTypeHelper {
       },
       {
         label: "Inbound Monitoring",
-        monitorTypes: [MonitorType.IncomingRequest, MonitorType.IncomingEmail],
+        monitorTypes: [
+          MonitorType.IncomingRequest,
+          MonitorType.CronJob,
+          MonitorType.IncomingEmail,
+        ],
       },
       {
         label: "Network",
@@ -697,6 +703,23 @@ export class MonitorTypeHelper {
           "dead man switch",
           "alertmanager",
           "curl",
+        ],
+      },
+      {
+        monitorType: MonitorType.CronJob,
+        title: "Cron Job",
+        description:
+          "Alert when a scheduled job is late, fails, or runs too long.",
+        icon: IconProp.Clock,
+        keywords: [
+          "cron",
+          "crontab",
+          "scheduled job",
+          "scheduled task",
+          "batch",
+          "backup",
+          "heartbeat",
+          "dead man switch",
         ],
       },
       {
@@ -1182,6 +1205,7 @@ export class MonitorTypeHelper {
       MonitorType.SyntheticMonitor,
       MonitorType.CustomJavaScriptCode,
       MonitorType.IncomingRequest,
+      MonitorType.CronJob,
       MonitorType.IncomingEmail,
       MonitorType.Server,
       MonitorType.Logs,
@@ -1220,10 +1244,20 @@ export class MonitorTypeHelper {
   ): boolean {
     return (
       monitorType === MonitorType.IncomingRequest ||
+      monitorType === MonitorType.CronJob ||
       monitorType === MonitorType.IncomingEmail ||
       monitorType === MonitorType.Server ||
       monitorType === MonitorType.NetworkDevice
     );
+  }
+
+  /*
+   * The monitor types sent to a heartbeat URL (/heartbeat/<key>), whose key
+   * is the monitor's incomingRequestSecretKey: a Cron Job pings the same URL
+   * an Incoming Request monitor is sent to.
+   */
+  public static getIncomingRequestKeyMonitorTypes(): Array<MonitorType> {
+    return [MonitorType.IncomingRequest, MonitorType.CronJob];
   }
 
   public static doesMonitorTypeHaveInterval(monitorType: MonitorType): boolean {

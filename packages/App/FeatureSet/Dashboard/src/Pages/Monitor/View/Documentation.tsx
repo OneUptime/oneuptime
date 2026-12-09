@@ -1,9 +1,11 @@
 import DisabledWarning from "../../../Components/Monitor/DisabledWarning";
+import CronJobMonitorCard from "../../../Components/Monitor/CronJobMonitor/CronJobMonitorCard";
 import IncomingMonitorLink from "../../../Components/Monitor/IncomingRequestMonitor/IncomingMonitorLink";
 import IncomingEmailMonitorLink from "../../../Components/Monitor/IncomingEmailMonitor/IncomingEmailMonitorLink";
 import ServerMonitorDocumentation from "../../../Components/Monitor/ServerMonitor/Documentation";
 import PageComponentProps from "../../PageComponentProps";
 import URL from "Common/Types/API/URL";
+import { JSONObject } from "Common/Types/JSON";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
@@ -58,6 +60,8 @@ const MonitorDocumentation: FunctionComponent<
         id: modelId,
         select: {
           monitorType: true,
+          monitorSteps: true,
+          cronJobRunState: true,
           ...getReadableMonitorSecretKeySelect(),
         },
       });
@@ -96,6 +100,22 @@ const MonitorDocumentation: FunctionComponent<
         <IncomingMonitorLink
           secretKey={monitor?.incomingRequestSecretKey}
           monitorId={modelId}
+        />
+      ) : (
+        <></>
+      )}
+
+      {/* Cron Job ping URLs */}
+      {monitorType === MonitorType.CronJob &&
+      monitor?.incomingRequestSecretKey ? (
+        <CronJobMonitorCard
+          secretKey={monitor?.incomingRequestSecretKey}
+          monitorId={modelId}
+          cronJobMonitor={
+            monitor.monitorSteps?.data?.monitorStepsInstanceArray?.[0]?.data
+              ?.cronJobMonitor
+          }
+          cronJobRunState={monitor.cronJobRunState as JSONObject | undefined}
         />
       ) : (
         <></>

@@ -76,6 +76,7 @@ const MONITOR_FAMILIES: ReadonlyMap<string, MonitorFamily> = new Map<
   ["Database", "ProbeCheck"],
   ["External Status Page", "ProbeCheck"],
   ["Incoming Request", "Heartbeat"],
+  ["Cron Job", "Heartbeat"],
   ["Incoming Email", "Heartbeat"],
   ["Server", "Agent"],
   ["Logs", "TelemetrySignal"],

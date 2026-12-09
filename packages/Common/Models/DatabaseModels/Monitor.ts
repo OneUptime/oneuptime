@@ -46,6 +46,7 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import IncomingEmailMonitorRequest from "../../Types/Monitor/IncomingEmailMonitor/IncomingEmailMonitorRequest";
 import IncomingMonitorRequest from "../../Types/Monitor/IncomingMonitor/IncomingMonitorRequest";
+import CronJobRunState from "../../Types/Monitor/CronJobMonitor/CronJobRunState";
 import { IncomingRequestSecretProblem } from "../../Types/Monitor/IncomingMonitor/IncomingRequestSecret";
 import MonitorSteps from "../../Types/Monitor/MonitorSteps";
 import MonitorStepsColumnTransformer from "../../Types/Monitor/MonitorStepsColumnTransformer";
@@ -3309,6 +3310,40 @@ export default class Monitor extends BaseModel {
     nullable: true,
   })
   public incomingMonitorRequestAsReceived?: IncomingMonitorRequest = undefined;
+
+  /*
+   * What a Cron Job monitor knows about its job's latest run: when it last
+   * started and finished, how it ended, its exit code and how long it took
+   * (CronJobRunState). Built up from the job's start, success and fail pings
+   * at ingest, and read by the criteria and the every-minute sweep that
+   * notices missed and overrunning runs. Only the server writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.MonitorViewer,
+      Permission.ReadProjectMonitor,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    title: "Cron Job Run State",
+    description:
+      "The latest run of a Cron Job monitor's job: start and finish times, result, exit code and duration.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public cronJobRunState?: CronJobRunState = undefined;
 
   /*
    * Whether this Incoming Request monitor's senders send one of the project's

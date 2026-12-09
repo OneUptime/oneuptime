@@ -1,5 +1,6 @@
 import GlobalCache from "../../Infrastructure/GlobalCache";
 import ObjectID from "../../../Types/ObjectID";
+import MonitorType from "../../../Types/Monitor/MonitorType";
 import logger from "../Logger";
 import { createHash } from "crypto";
 
@@ -32,10 +33,16 @@ export enum MonitorSecretKeyKind {
   IncomingRequest = "incoming-request",
 }
 
-// The monitor a key belongs to, and the monitor's project.
+/*
+ * The monitor a key belongs to, and the monitor's project. The monitor's
+ * type is kept too when the caller knows it (an incoming request key may
+ * belong to an Incoming Request or a Cron Job monitor); an entry written
+ * without it reads back without it.
+ */
 export interface MonitorOfSecretKey {
   monitorId: ObjectID;
   projectId: ObjectID;
+  monitorType?: MonitorType | undefined;
 }
 
 export default class MonitorSecretKeyCache {
@@ -60,7 +67,9 @@ export default class MonitorSecretKeyCache {
         key,
       );
 
-      const [monitorId, projectId]: Array<string> = (value || "").split(":");
+      const [monitorId, projectId, monitorType]: Array<string> = (
+        value || ""
+      ).split(":");
 
       return monitorId &&
         projectId &&
@@ -69,6 +78,13 @@ export default class MonitorSecretKeyCache {
         ? {
             monitorId: new ObjectID(monitorId),
             projectId: new ObjectID(projectId),
+            monitorType:
+              monitorType &&
+              (Object.values(MonitorType) as Array<string>).includes(
+                monitorType,
+              )
+                ? (monitorType as MonitorType)
+                : undefined,
           }
         : null;
     } catch (err) {
@@ -93,7 +109,11 @@ export default class MonitorSecretKeyCache {
       await GlobalCache.setString(
         this.NAMESPACE,
         key,
-        `${data.monitor.monitorId.toString()}:${data.monitor.projectId.toString()}`,
+        [
+          data.monitor.monitorId.toString(),
+          data.monitor.projectId.toString(),
+          ...(data.monitor.monitorType ? [data.monitor.monitorType] : []),
+        ].join(":"),
         { expiresInSeconds: this.EXPIRES_IN_SECONDS },
       );
     } catch (err) {

@@ -42,6 +42,8 @@ sequenceDiagram
 - Prometheus Alertmanager、Grafana、その他のアラートシステムからのアラート受信
 - HTTP を扱えるあらゆるシステムからのハートビート信号の追跡
 
+スケジュールに従って実行されるジョブには、[Cronジョブ モニター](/docs/monitor/cron-job-monitor)を使用してください。スケジュールと、各実行の所要時間および結果を把握します。
+
 ## 受信リクエスト モニターを作成する
 
 :::steps

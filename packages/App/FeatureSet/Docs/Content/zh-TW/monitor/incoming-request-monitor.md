@@ -42,6 +42,8 @@ sequenceDiagram
 - 接收來自 Prometheus Alertmanager、Grafana 及其他警示系統的警示
 - 追蹤任何支援 HTTP 的系統送出的心跳訊號
 
+對於依排程執行的工作，請使用[Cron 工作監控](/docs/monitor/cron-job-monitor)：它了解排程，以及每次執行的時間長度與結果。
+
 ## 建立傳入請求監測器
 
 :::steps

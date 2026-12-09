@@ -280,6 +280,28 @@ describe("the routes the ingress serves", () => {
     expect(url).not.toMatch(/oneuptime\.example\.com\/incoming-request\//);
     expect(url).not.toContain("/heartbeat/");
   });
+
+  /*
+   * A Cron Job ping says what happened at the end of its URL and in its
+   * ?exitCode=. Dropped on the way, a fail with exit code 2 would reach the
+   * monitor as a plain heartbeat - a success.
+   */
+  test("a Cron Job ping keeps its event and exit code", () => {
+    expect(
+      getForwardUrl("another-key", {
+        cronJobEvent: "fail",
+        exitCode: "2",
+      }).toString(),
+    ).toBe(
+      "https://oneuptime.example.com/incoming-request-ingest/incoming-request/another-key/fail?exitCode=2",
+    );
+
+    expect(
+      getForwardUrl("another-key", { cronJobEvent: "start" }).toString(),
+    ).toBe(
+      "https://oneuptime.example.com/incoming-request-ingest/incoming-request/another-key/start",
+    );
+  });
 });
 
 describe("the answer the customer's device gets", () => {

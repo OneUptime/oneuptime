@@ -116,6 +116,8 @@ const EXPECTED_PAYLOAD_KIND: Record<MonitorType, PayloadKind> = {
 
   [MonitorType.Server]: PayloadKind.Server,
   [MonitorType.IncomingRequest]: PayloadKind.IncomingRequest,
+  // A Cron Job ping is an incoming request, with its run state on it.
+  [MonitorType.CronJob]: PayloadKind.IncomingRequest,
   [MonitorType.IncomingEmail]: PayloadKind.IncomingEmail,
 
   [MonitorType.Logs]: PayloadKind.Telemetry,

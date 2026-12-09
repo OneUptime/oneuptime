@@ -9,7 +9,9 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import PageComponentProps from "../../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
-import MonitorType from "Common/Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import DuplicateModel from "Common/UI/Components/DuplicateModel/DuplicateModel";
 import ExportModelCard from "Common/UI/Components/ImportExport/ExportModelCard";
@@ -147,7 +149,13 @@ const MonitorCriteria: FunctionComponent<
          * Probes & Interval page now, under the probes it counts.
          */}
 
-        {monitor?.monitorType === MonitorType.IncomingRequest ? (
+        {/*
+         * A Cron Job pings the same heartbeat URL as an Incoming Request
+         * monitor, with the same key, so it is reset the same way.
+         */}
+        {MonitorTypeHelper.getIncomingRequestKeyMonitorTypes().includes(
+          monitor.monitorType,
+        ) ? (
           <div className="mt-5">
             <ResetObjectID<Monitor>
               modelType={Monitor}

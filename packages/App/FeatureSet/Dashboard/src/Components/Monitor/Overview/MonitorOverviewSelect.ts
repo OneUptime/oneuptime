@@ -45,6 +45,7 @@ export const MONITOR_OVERVIEW_BASE_SELECT: Select<Monitor> = {
   serverMonitorRequestReceivedAt: true,
   serverMonitorResponse: true,
   incomingMonitorRequest: true,
+  cronJobRunState: true,
   incomingRequestMonitorHeartbeatCheckedAt: true,
   incomingEmailMonitorRequest: true,
   incomingEmailMonitorLastEmailReceivedAt: true,

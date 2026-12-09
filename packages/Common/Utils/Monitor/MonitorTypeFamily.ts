@@ -58,6 +58,7 @@ export default class MonitorTypeFamily {
         return MonitorOverviewFamily.ProbeCheck;
 
       case MonitorType.IncomingRequest:
+      case MonitorType.CronJob:
       case MonitorType.IncomingEmail:
         return MonitorOverviewFamily.Heartbeat;
 

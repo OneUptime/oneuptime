@@ -14,6 +14,7 @@ import {
 import { WorkflowViewOnlyContext } from "./WorkflowViewOnly";
 import IconProp from "../../../Types/Icon/IconProp";
 import CronTab from "../../../Utils/CronTab";
+import { getNextRunbookRuns } from "../../../Types/Runbook/RunbookSchedule";
 import { describeCronSchedule } from "../../../Utils/CronScheduleText";
 import OneUptimeDate from "../../../Types/Date";
 import {
@@ -42,6 +43,14 @@ export interface ComponentProps {
   error?: string | undefined;
   placeholder?: string | undefined;
   tabIndex?: number | undefined;
+  /*
+   * The timezone the schedule is read in (a Cron Job monitor's). The
+   * sentence names it and the next runs are found and written on its wall
+   * clock. Unset, the schedule is UTC, as a workflow's is.
+   */
+  timezone?: string | undefined;
+  // False where no variable can stand for the schedule (outside a workflow).
+  allowVariables?: boolean | undefined;
 }
 
 type ScheduleMode = "preset" | "custom" | "variable";
@@ -131,12 +140,20 @@ const getNextRunFormat: (
  * UTC" - on the Gregorian calendar and in the language's own digits, as
  * every date is (Common/Types/DateLanguage). On a 24-hour clock unless the
  * reader chose a 12-hour one in User Settings: "Mon, Oct 26, 2026, 9:00 AM
- * UTC" (#10304).
+ * UTC" (#10304). A schedule read in another timezone has its runs written
+ * on that wall clock, named after it: "Tue, Sep 22, 2026, 02:00
+ * Europe/Oslo".
  */
-export const formatNextRun: (date: Date, language: string) => string = (
+export const formatNextRun: (
   date: Date,
   language: string,
+  timezone?: string | undefined,
+) => string = (
+  date: Date,
+  language: string,
+  timezone?: string | undefined,
 ): string => {
+  const zone: string = timezone || "UTC";
   const options: Intl.DateTimeFormatOptions = getNextRunFormat(
     OneUptimeDate.getChosen12HourFormatOr(false),
   );
@@ -144,12 +161,12 @@ export const formatNextRun: (date: Date, language: string) => string = (
   const english: () => string = (): string => {
     const englishFormat: ReaderDateTimeFormat | null = getDateTimeFormat({
       locale: "en-US",
-      timezones: ["UTC"],
+      timezones: [zone],
       options: options,
     });
 
     return englishFormat
-      ? `${englishFormat.format(date)} UTC`
+      ? `${englishFormat.format(date)} ${zone}`
       : date.toUTCString();
   };
 
@@ -159,7 +176,7 @@ export const formatNextRun: (date: Date, language: string) => string = (
 
   const format: ReaderDateTimeFormat | null = getDateTimeFormat({
     locale: getDateLocale(language),
-    timezones: ["UTC"],
+    timezones: [zone],
     options: options,
   });
 
@@ -172,7 +189,7 @@ export const formatNextRun: (date: Date, language: string) => string = (
     name: format.format(date),
     language: language,
     context: "menu",
-  })} UTC`;
+  })} ${zone}`;
 };
 
 /**
@@ -222,19 +239,27 @@ const CronScheduleField: FunctionComponent<ComponentProps> = (
     if (trimmedValue === "" || isVariable || validationError) {
       return null;
     }
-    return describeCronSchedule(trimmedValue, translator);
-  }, [trimmedValue, isVariable, validationError, translator]);
+    return describeCronSchedule(trimmedValue, translator, props.timezone);
+  }, [trimmedValue, isVariable, validationError, translator, props.timezone]);
 
   const nextRuns: Array<Date> = useMemo(() => {
     if (trimmedValue === "" || isVariable || validationError) {
       return [];
     }
     try {
-      return CronTab.getNextExecutionTimes(trimmedValue, 3, new Date());
+      // On the timezone's wall clock, as the server finds them (DST and all).
+      return props.timezone
+        ? getNextRunbookRuns({
+            cron: trimmedValue,
+            timezone: props.timezone,
+            after: new Date(),
+            count: 3,
+          })
+        : CronTab.getNextExecutionTimes(trimmedValue, 3, new Date());
     } catch {
       return [];
     }
-  }, [trimmedValue, isVariable, validationError]);
+  }, [trimmedValue, isVariable, validationError, props.timezone]);
 
   const selectedPresetOption: DropdownOption | undefined = PRESET_OPTIONS.find(
     (option: DropdownOption) => {
@@ -329,7 +354,7 @@ const CronScheduleField: FunctionComponent<ComponentProps> = (
                         key={index}
                         className="text-xs text-gray-600 font-mono"
                       >
-                        {formatNextRun(run, nextRunsLanguage)}
+                        {formatNextRun(run, nextRunsLanguage, props.timezone)}
                       </li>
                     );
                   })}
@@ -356,11 +381,13 @@ const CronScheduleField: FunctionComponent<ComponentProps> = (
           label: "Custom cron",
           icon: IconProp.Code,
         })}
-        {renderModeTab({
-          tabMode: "variable",
-          label: "Variable",
-          icon: IconProp.Variable,
-        })}
+        {props.allowVariables === false
+          ? null
+          : renderModeTab({
+              tabMode: "variable",
+              label: "Variable",
+              icon: IconProp.Variable,
+            })}
       </div>
 
       {mode === "preset" && (

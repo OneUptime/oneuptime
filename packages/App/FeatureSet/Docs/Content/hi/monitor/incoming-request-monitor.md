@@ -42,6 +42,8 @@ sequenceDiagram
 - Prometheus Alertmanager, Grafana और दूसरे alerting सिस्टम से अलर्ट प्राप्त करना
 - HTTP बोल सकने वाले किसी भी सिस्टम से heartbeat signals ट्रैक करना
 
+किसी शेड्यूल पर चलने वाले जॉब के लिए [क्रॉन जॉब मॉनिटर](/docs/monitor/cron-job-monitor) का उपयोग करें: यह शेड्यूल के साथ हर रन की अवधि और नतीजे को भी जानता है।
+
 ## आने वाले अनुरोध मॉनिटर बनाएं
 
 :::steps

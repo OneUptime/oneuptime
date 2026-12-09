@@ -134,7 +134,8 @@ const sendEmptySuccessResponse: jest.Mock =
 interface RouteLayer {
   route?:
     | {
-        path: string;
+        // An array when one handler serves several paths.
+        path: string | Array<string>;
         methods: Record<string, boolean>;
         stack: Array<{ handle: RequestHandler }>;
       }
@@ -153,8 +154,9 @@ function handlerFor(
 
   const layer: RouteLayer | undefined = layers.find((candidate: RouteLayer) => {
     return (
-      candidate.route?.path === path &&
-      Boolean(candidate.route.methods[method.toLowerCase()])
+      Boolean(candidate.route) &&
+      ([] as Array<string>).concat(candidate.route!.path).includes(path) &&
+      Boolean(candidate.route!.methods[method.toLowerCase()])
     );
   });
 
